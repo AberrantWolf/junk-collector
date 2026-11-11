@@ -1,4 +1,4 @@
-import React,{useEffect,useState,api,registerTypeComponents,type EntryPartProps} from './runtime';
+import React,{useEffect,useState,api,registerTypeComponents,registerFallbackComponents,type EntryPartProps} from './runtime';
 import type {components} from './generated/api';
 
 // The Files tab's parts each collection type supplies: lines under each
@@ -65,3 +65,12 @@ function GameFiles({item,canEdit,editor}:EntryPartProps){
  return canEdit&&item.supports_listening?<section aria-labelledby="entry-extra-formats"><h3 id="entry-extra-formats">Extra formats for the soundtrack</h3>{editor('extra-formats')}</section>:null;
 }
 registerTypeComponents('org.junk.games',{FilesExtras:GameFiles});
+
+// Video entries are not a registered type yet, so they get the fallback
+// parts. A DVD archive opens in the archive browser on the Add page, where
+// its titles and inspection live.
+function VideoImportNotes({item,capture}:{item:Item;capture:Capture}){
+ if(item.domain.module!=='org.junk.video')return null;
+ return <p><a href={`/imports?collection=${item.collection_id}&item=${encodeURIComponent('capture:'+capture.id)}`}>Open archive · {capture.representations[0]?.files[0]?.name||'DVD'}</a></p>;
+}
+registerFallbackComponents({ImportNotes:VideoImportNotes});

@@ -128,12 +128,7 @@ impl Store {
         checkpoint()?;
         // Copy and verify the exact returned bytes outside the writer lock. All
         // temporary names/roots belong to this adapter; providers see handles only.
-        let scratch_root = self.state.join("derivative-scratch");
-        fs::create_dir_all(&scratch_root).map_err(storage)?;
-        let spool = tempfile::Builder::new()
-            .prefix(&format!("{}.{}.", claim.id, claim.claim_token))
-            .tempdir_in(&scratch_root)
-            .map_err(storage)?;
+        let spool = self.processing_spool(&format!("{}.{}.", claim.id, claim.claim_token))?;
         let encoded = spool.path().join("encoded");
         let mut output = OpenOptions::new()
             .create_new(true)
@@ -585,7 +580,16 @@ pub(crate) fn directory_bytes(path: &Path) -> Result<u64> {
 }
 
 impl Store {
-    pub(crate) fn cleanup_derivative_scratch(&self) -> Result<()> {
+    pub(crate) fn processing_spool(&self, prefix: &str) -> Result<tempfile::TempDir> {
+        let root = self.state.join("derivative-scratch");
+        fs::create_dir_all(&root).map_err(storage)?;
+        tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir_in(root)
+            .map_err(storage)
+    }
+
+    pub(crate) fn cleanup_processing_spool(&self) -> Result<()> {
         let root = self.state.join("derivative-scratch");
         if !root.try_exists().map_err(storage)? {
             return Ok(());
@@ -600,7 +604,7 @@ impl Store {
                 .collect::<Vec<_>>();
             if entry.file_type().map_err(storage)?.is_dir()
                 && parts.len() == 3
-                && parts[0].parse::<JobId>().is_ok()
+                && (parts[0] == "dvd" || parts[0].parse::<JobId>().is_ok())
                 && parts[1].parse::<TransactionId>().is_ok()
                 && !parts[2].is_empty()
             {

@@ -3361,6 +3361,7 @@ fn private_migration_pins_the_existing_first_row_default_once() {
 fn standalone_unidentified_capture_round_trips_without_fabricated_links() {
     let (_root, store, actor, service, collection) = setup();
     let capture = Capture {
+        supplied_source: None,
         purchase: None,
         id: CaptureId::new(),
         collection_id: collection.id,
@@ -3722,6 +3723,7 @@ fn malicious_paths_and_invented_file_references_are_rejected() {
     }
     let mut edited = saved;
     edited.captures.push(Capture {
+        supplied_source: None,
         purchase: None,
         id: CaptureId::new(),
         collection_id: edited.collection_id,
@@ -3941,6 +3943,7 @@ fn standalone_assets_cover_all_subjects_and_keep_independent_history() {
         &service,
         &actor,
         Capture {
+            supplied_source: None,
             purchase: None,
             id: CaptureId::new(),
             collection_id: collection.id,
@@ -6207,6 +6210,7 @@ fn review_cannot_move_another_users_capture() {
         &service,
         &owner,
         Capture {
+            supplied_source: None,
             purchase: None,
             id: CaptureId::new(),
             collection_id: private_collection.id,
@@ -6315,6 +6319,7 @@ fn review_capture_links_must_form_chain_when_middle_links_omitted() {
     });
     save_inventory(&service, &actor, second, Revision(0)).unwrap();
     let capture = Capture {
+        supplied_source: None,
         purchase: None,
         id: CaptureId::new(),
         collection_id: collection.id,
@@ -6650,6 +6655,7 @@ fn focused_inventory_commands_preserve_history_and_are_idempotent() {
         &service,
         &actor,
         Capture {
+            supplied_source: None,
             purchase: None,
             id: CaptureId::new(),
             collection_id: collection.id,
@@ -6965,6 +6971,7 @@ fn a_copy_that_is_lent_or_has_files_or_attachments_is_not_deleted() {
         &service,
         &actor,
         Capture {
+            supplied_source: None,
             purchase: None,
             id: CaptureId::new(),
             collection_id: collection.id,
@@ -7365,6 +7372,7 @@ fn component_order_and_references_are_protected_by_focused_commands() {
         .unwrap()
         .id;
     let capture = Capture {
+        supplied_source: None,
         purchase: None,
         id: CaptureId::new(),
         collection_id: collection.id,
@@ -7674,6 +7682,7 @@ fn subprocess_command_receipt_worker() {
             effects
                 .save_capture(
                     Capture {
+                        supplied_source: None,
                         purchase: None,
                         id: CaptureId::new(),
                         collection_id: collection,
@@ -14530,6 +14539,7 @@ fn content_policy_keeps_legacy_reads_and_independent_activity_and_access() {
             &actor,
             CaptureId::new(),
             collector_app::SaveCaptureCommand {
+                supplied_source: None,
                 collection_id,
                 association: CaptureAssociation::default(),
             },
@@ -19171,6 +19181,7 @@ fn a_save_that_fails_after_writing_a_legacy_capture_catches_it_up() {
         .unwrap(),
     );
     let capture = Capture {
+        supplied_source: None,
         purchase: None,
         id: CaptureId::new(),
         collection_id: collection.id,
@@ -19790,6 +19801,23 @@ fn clean_reimport_supersedes_a_partially_committed_replacement_without_resurrect
     let pending = store.item(original.id).unwrap();
     assert!(!pending.lifecycle.reimport.as_ref().unwrap().completed);
     assert_eq!(pending.captures[0].id, original.captures[0].id);
+    let replacement = Catalog::capture(store.as_ref(), first.capture_id).unwrap();
+    assert!(matches!(
+        service.capture(&actor, replacement.id),
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        service.capture_file(&actor, replacement.id, replacement.representations[0].id, 0),
+        Err(Error::NotFound)
+    ));
+    assert!(
+        service
+            .captures_page(&actor, collection.id, None, 20)
+            .unwrap()
+            .items
+            .iter()
+            .all(|row| row.id != replacement.id)
+    );
     let second = service
         .start_ingest(
             &actor,
@@ -40016,5 +40044,504 @@ fn an_unfinished_artwork_save_from_the_previous_build_keeps_its_shared_picture()
             "format {schema_version}"
         );
         AdministrationPort::reindex(&reopened).unwrap();
+    }
+}
+
+fn video_collection(service: &CollectionService, actor: &Principal) -> Collection {
+    service
+        .create_collection(
+            &test_authentication(actor),
+            CreateCollectionCommand {
+                name: "Video fixtures".into(),
+                module: ModuleId("org.junk.video".into()),
+            },
+            &command(),
+        )
+        .unwrap()
+}
+
+fn import_video(
+    service: &CollectionService,
+    actor: &Principal,
+    collection: CollectionId,
+    files: &[(&str, &[u8])],
+    inspect: bool,
+) -> ImportId {
+    let plan = service
+        .plan_ingest(
+            actor,
+            PlanIngestCommand {
+                collection_id: collection,
+                packages: vec![IngestPackageSelection {
+                    album_tracks: None,
+                    purchase: None,
+                    anchor_file_index: None,
+                    source: ImportSourceSummary {
+                        kind: ImportSourceKind::Browser,
+                        label: None,
+                        package_name: "DVD fixture".into(),
+                    },
+                    files: files
+                        .iter()
+                        .map(|(name, bytes)| UploadFile {
+                            visibility: None,
+                            name: (*name).into(),
+                            bytes: ByteLength(bytes.len() as u64),
+                            sha256: None,
+                        })
+                        .collect(),
+                }],
+            },
+        )
+        .unwrap();
+    let accepted = service
+        .start_ingest(
+            actor,
+            StartIngestCommand {
+                purchase: None,
+                clean_reimport: None,
+                plan,
+                analysis: if inspect {
+                    collector_app::IngestAnalysisPolicy::Automatic
+                } else {
+                    collector_app::IngestAnalysisPolicy::PreserveOnly
+                },
+                enrichment: IngestEnrichmentPolicy::None,
+                prepare_music: false,
+                audio_preparation: None,
+                destination: None,
+            },
+            &command(),
+        )
+        .unwrap();
+    let id = accepted.imports[0].import_id;
+    for (index, (_, bytes)) in files.iter().enumerate() {
+        service
+            .stage_provisional_import_chunk(actor, id, index, 0, bytes)
+            .unwrap();
+    }
+    id
+}
+
+#[test]
+fn video_intake_preserves_unattached_archives_private_evidence_and_copy_links() {
+    let (_root, store, actor, service, _) = setup();
+    let collection = video_collection(&service, &actor);
+    let original = import_video(
+        &service,
+        &actor,
+        collection.id,
+        &[
+            ("disc.iso", b"opaque original"),
+            (
+                "disc.map",
+                b"0 + 1
+0 15 +
+",
+            ),
+        ],
+        false,
+    );
+    while service.run_next_job("video-intake").unwrap() {}
+    let first = service.ingest_detail(&actor, original).unwrap();
+    assert_eq!(first.import.phase, ImportPhase::Published);
+    assert!(first.import.association.item_id.is_none());
+    let capture = Catalog::capture(store.as_ref(), first.import.capture_id).unwrap();
+    assert!(capture.association.specimen_id.is_none());
+    assert_eq!(
+        resource_bytes(
+            service
+                .capture_file(&actor, capture.id, first.import.representation_id, 0)
+                .unwrap()
+        ),
+        b"opaque original"
+    );
+    assert_eq!(
+        capture.representations[0].files[1].visibility,
+        Visibility::Curators
+    );
+
+    let copy = import_video(
+        &service,
+        &actor,
+        collection.id,
+        &[("backup.iso", b"separately supplied copy")],
+        false,
+    );
+    while service.run_next_job("video-intake").unwrap() {}
+    let second = service.ingest_detail(&actor, copy).unwrap();
+    let copy_capture = Catalog::capture(store.as_ref(), second.import.capture_id).unwrap();
+    let mut edit = collector_app::SaveCaptureCommand::from(copy_capture.clone());
+    edit.supplied_source = Some(SuppliedSource {
+        representation_id: first.import.representation_id,
+        method: SuppliedSourceMethod::MadeFromImage,
+    });
+    let linked = service
+        .save_capture(
+            &actor,
+            copy_capture.id,
+            edit,
+            copy_capture.revision,
+            &command(),
+        )
+        .unwrap();
+    assert_eq!(
+        linked.supplied_source.as_ref().unwrap().representation_id,
+        first.import.representation_id
+    );
+    let mut cycle = collector_app::SaveCaptureCommand::from(capture.clone());
+    cycle.supplied_source = Some(SuppliedSource {
+        representation_id: second.import.representation_id,
+        method: SuppliedSourceMethod::MadeFromImage,
+    });
+    assert!(
+        service
+            .save_capture(&actor, capture.id, cycle, capture.revision, &command())
+            .is_err()
+    );
+    assert!(
+        Catalog::capture(store.as_ref(), capture.id)
+            .unwrap()
+            .supplied_source
+            .is_none()
+    );
+    store.reindex().unwrap();
+    assert_eq!(
+        Catalog::capture(store.as_ref(), linked.id)
+            .unwrap()
+            .supplied_source
+            .unwrap()
+            .representation_id,
+        first.import.representation_id
+    );
+    assert_eq!(
+        service
+            .captures_page(&actor, collection.id, None, 1)
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    assert!(
+        service
+            .captures_page(&actor, collection.id, None, 1)
+            .unwrap()
+            .next_cursor
+            .is_some()
+    );
+
+    let viewer_id = store
+        .create_user("video-viewer", "another long password", false)
+        .unwrap();
+    AccessPort::set_grant(
+        store.as_ref(),
+        actor.user_id,
+        collection.id,
+        viewer_id,
+        Revision(0),
+        Some(Role::Viewer),
+    )
+    .unwrap();
+    let viewer = Principal {
+        user_id: viewer_id,
+        administrator: false,
+        device_id: None,
+    };
+    assert_eq!(
+        service
+            .capture(&viewer, capture.id)
+            .unwrap()
+            .representations[0]
+            .files
+            .len(),
+        1
+    );
+    assert!(matches!(
+        service.capture_file(&viewer, capture.id, first.import.representation_id, 1),
+        Err(Error::Forbidden)
+    ));
+    assert!(
+        service
+            .save_capture(
+                &viewer,
+                linked.id,
+                collector_app::SaveCaptureCommand::from(linked.clone()),
+                linked.revision,
+                &command()
+            )
+            .is_err()
+    );
+
+    let mut destination = item(collection.id);
+    destination.domain.module = ModuleId("org.junk.video".into());
+    let destination = save_inventory(&service, &actor, destination, Revision(0)).unwrap();
+    let mut edit = collector_app::SaveCaptureCommand::from(linked.clone());
+    edit.association.item_id = Some(destination.id);
+    service
+        .save_capture(&actor, linked.id, edit, linked.revision, &command())
+        .unwrap();
+    let destination = Catalog::item(store.as_ref(), destination.id).unwrap();
+    service
+        .set_item_removed(
+            &actor,
+            destination.id,
+            destination.revision,
+            true,
+            &command(),
+        )
+        .unwrap();
+
+    assert!(matches!(
+        service.capture(&viewer, linked.id),
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        service.capture_file(&viewer, linked.id, second.import.representation_id, 0),
+        Err(Error::Forbidden)
+    ));
+    let visible = service
+        .captures_page(&viewer, collection.id, None, 20)
+        .unwrap();
+    assert_eq!(
+        visible.items.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [capture.id]
+    );
+    assert!(service.capture(&actor, linked.id).is_ok());
+    assert!(matches!(
+        service.capture_file(&actor, linked.id, second.import.representation_id, 0),
+        Err(Error::NotFound)
+    ));
+}
+
+#[test]
+fn video_inbox_requires_verified_server_bytes_before_publication() {
+    let (root, store, actor, service, _) = setup();
+    let collection = video_collection(&service, &actor);
+    let inbox = root.path().join("inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
+    let source = inbox.join("disc.iso");
+    std::fs::write(&source, b"source bytes").unwrap();
+    let id = start_cleanup_fixture_import(&service, &actor, collection.id, &inbox).unwrap();
+    assert!(
+        service
+            .stage_provisional_import_chunk(&actor, id, 0, 0, b"client bytes")
+            .is_err()
+    );
+    assert_eq!(
+        store.import_record(id).unwrap().view.files[0]
+            .received_bytes
+            .0,
+        0
+    );
+
+    // Simulate interruption after the last chunk reached disk, before the
+    // staging worker could verify that the source still matched.
+    let staged = store.stage_import_chunk(id, 0, 0, b"source bytes").unwrap();
+    assert_eq!(staged.view.phase, ImportPhase::Staging);
+    std::fs::write(&source, b"edited bytes").unwrap();
+    let job = service
+        .ensure_guided_inbox_staging(id, inbox.to_str().unwrap())
+        .unwrap();
+    while service.run_next_job("verify-inbox").unwrap() {}
+    service.resume_guided_ingests().unwrap();
+    assert_eq!(service.job(&actor, job).unwrap().state, JobState::Failed);
+    assert!(matches!(
+        Catalog::capture(store.as_ref(), staged.view.capture_id),
+        Err(Error::NotFound)
+    ));
+
+    std::fs::write(&source, b"source bytes").unwrap();
+    service.retry_job(&actor, job, &command()).unwrap();
+    while service.run_next_job("verify-inbox").unwrap() {}
+    assert_eq!(
+        service.provisional_import(&actor, id).unwrap().phase,
+        ImportPhase::Published
+    );
+    assert_eq!(
+        resource_bytes(
+            service
+                .capture_file(
+                    &actor,
+                    staged.view.capture_id,
+                    staged.view.representation_id,
+                    0
+                )
+                .unwrap()
+        ),
+        b"source bytes"
+    );
+}
+
+#[test]
+fn video_inspection_failure_keeps_original_and_records_map_scope() {
+    let (root, store, actor, service, _) = setup();
+    let collection = video_collection(&service, &actor);
+    let id = import_video(
+        &service,
+        &actor,
+        collection.id,
+        &[
+            ("broken.iso", b"bad image"),
+            (
+                "broken.map",
+                b"0 + 1
+0 4 +
+4 5 -
+",
+            ),
+        ],
+        true,
+    );
+    while service.run_next_job("video-inspection").unwrap() {}
+    let import = service.ingest_detail(&actor, id).unwrap().import;
+    assert_eq!(import.phase, ImportPhase::Published);
+    assert_eq!(
+        resource_bytes(
+            service
+                .capture_file(&actor, import.capture_id, import.representation_id, 0)
+                .unwrap()
+        ),
+        b"bad image"
+    );
+    let results = service
+        .capture_processing_summaries(
+            &actor,
+            import.capture_id,
+            import.representation_id,
+            None,
+            20,
+        )
+        .unwrap();
+    assert_eq!(results.items.len(), 1);
+    assert!(!matches!(
+        results.items[0].support,
+        OperationSupport::Supported
+    ));
+    assert_eq!(
+        service.ingest_detail(&actor, id).unwrap().summary.outcome,
+        collector_app::IngestStepState::NeedsInput
+    );
+    let result: video::DvdInspection = results.items[0].result.parse().unwrap();
+    assert!(result.inspection_error.is_some());
+    assert!(result.titles.is_empty());
+    // The fixed map describes precisely nine bytes, five of which are unreadable.
+    assert_eq!(result.capture_maps[0].reported_unreadable_bytes, 5);
+    assert!(result.capture_maps[0].covers_image);
+    assert!(Catalog::capture(store.as_ref(), import.capture_id).is_ok());
+
+    // Large DVD scratch must live on the private state volume and survive
+    // process loss only until the next locked startup. Unknown paths are retained.
+    let spool = root.path().join("state/derivative-scratch");
+    assert_eq!(std::fs::read_dir(&spool).unwrap().count(), 0);
+    let interrupted = spool.join("dvd.5b1684d8-79a4-4b59-bd77-8be59d4d402c.abandoned");
+    let unrelated = spool.join("operator-notes");
+    std::fs::create_dir(&interrupted).unwrap();
+    std::fs::create_dir(&unrelated).unwrap();
+    std::fs::write(interrupted.join("broken.iso"), b"disposable copy").unwrap();
+    drop(service);
+    drop(store);
+    let reopened = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
+    assert!(!interrupted.exists());
+    assert!(unrelated.is_dir());
+    assert!(Catalog::capture(&reopened, import.capture_id).is_ok());
+}
+
+#[test]
+fn video_bulk_ownership_survives_without_creating_physical_copies() {
+    use collector_app::{
+        AppendIntake, CreateIntake, IntakeDestination, IntakePackage, StartIntake,
+    };
+    let (_root, store, actor, service, _) = setup();
+    let collection = video_collection(&service, &actor);
+    let mut batch = service
+        .create_intake(
+            &actor,
+            CreateIntake {
+                collection_id: collection.id,
+                expected_packages: 2,
+                expected_files: 2,
+                automatic_metadata: false,
+                analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
+                prepare_music: false,
+                audio_preparation: None,
+                reviewed_opus_import: None,
+            },
+            &command(),
+        )
+        .unwrap();
+    batch = service
+        .append_intake_with_preflight(
+            &actor,
+            batch.id,
+            AppendIntake {
+                expected_revision: batch.revision,
+                packages: (1..=2)
+                    .map(|number| IntakePackage {
+                        package: IngestPackageSelection {
+                            album_tracks: None,
+                            purchase: None,
+                            anchor_file_index: None,
+                            source: ImportSourceSummary {
+                                kind: ImportSourceKind::Browser,
+                                label: None,
+                                package_name: format!("disc{number}.iso"),
+                            },
+                            files: vec![UploadFile {
+                                visibility: None,
+                                name: format!("disc{number}.iso"),
+                                bytes: ByteLength(1),
+                                sha256: None,
+                            }],
+                        },
+                        destination: IntakeDestination::Separate,
+                    })
+                    .collect(),
+            },
+            &command(),
+            |_| Ok(()),
+        )
+        .unwrap();
+    service
+        .start_intake(
+            &actor,
+            batch.id,
+            StartIntake {
+                expected_revision: batch.revision,
+            },
+            &command(),
+        )
+        .unwrap();
+    while service.run_next_job("video-bulk").unwrap() {}
+    let members = service
+        .intake_members(&actor, batch.id, None, 20)
+        .unwrap()
+        .items;
+    assert_eq!(members.len(), 2);
+    for member in &members {
+        service
+            .stage_provisional_import_chunk(
+                &actor,
+                member.import_id.unwrap(),
+                0,
+                0,
+                &[member.position as u8],
+            )
+            .unwrap();
+    }
+    while service.run_next_job("video-bulk").unwrap() {}
+    for member in members {
+        let detail = service
+            .ingest_detail(&actor, member.import_id.unwrap())
+            .unwrap();
+        assert_eq!(detail.import.phase, ImportPhase::Published);
+        assert!(detail.import.association.item_id.is_none());
+        let context = store
+            .guided_ingest_intent(detail.import.id)
+            .unwrap()
+            .unwrap()
+            .bulk_context
+            .unwrap();
+        assert_eq!(context.intake_id, batch.id);
+        assert!(context.copy_id.is_none());
     }
 }

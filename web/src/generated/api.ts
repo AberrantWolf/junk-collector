@@ -626,6 +626,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/captures/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["video_capture"];
+        put: operations["update_video_capture"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/captures/{id}/accuraterip-snapshots": {
         parameters: {
             query?: never;
@@ -668,6 +684,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["processing_plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/captures/{id}/representations/{representation}/{index}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["video_capture_file"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -880,6 +912,38 @@ export interface paths {
         get: operations["asset_thumbnail"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/collections/{collection}/captures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["video_captures"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/collections/{collection}/inboxes/{label}/discover-video": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["discover_video_inbox"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3752,6 +3816,7 @@ export interface components {
             purchase?: components["schemas"]["DigitalPurchase"] | null;
             representations: components["schemas"]["Representation"][];
             revision: components["schemas"]["Revision"];
+            supplied_source?: components["schemas"]["SuppliedSource"] | null;
         };
         CaptureAssociation: {
             carrier_id?: components["schemas"]["CarrierId"] | null;
@@ -3776,6 +3841,13 @@ export interface components {
             first?: components["schemas"]["FirstImportSource"] | null;
             /** @enum {string} */
             kind: "saved_originals";
+        };
+        CaptureSummary: {
+            id: components["schemas"]["CaptureId"];
+            item_id?: components["schemas"]["ItemId"] | null;
+            name?: string | null;
+            representation_ids: components["schemas"]["RepresentationId"][];
+            supplied_source?: components["schemas"]["SuppliedSource"] | null;
         };
         Carrier: {
             id: components["schemas"]["CarrierId"];
@@ -4359,6 +4431,11 @@ export interface components {
             /** @description Selected browser directory, excluded only while determining package boundaries. */
             directory?: string | null;
             files: components["schemas"]["UploadFile"][];
+        };
+        /** @description Packages found in one inbox entry, and the files that belong to none. */
+        DiscoveredIngestPlan: {
+            plan?: components["schemas"]["IngestPlan"] | null;
+            unassigned_files: string[];
         };
         DisposeSpecimen: {
             command: components["schemas"]["DisposeSpecimenCommand"];
@@ -6226,6 +6303,16 @@ export interface components {
             }[];
             next_cursor?: string | null;
         };
+        Page_CaptureSummary: {
+            items: {
+                id: components["schemas"]["CaptureId"];
+                item_id?: components["schemas"]["ItemId"] | null;
+                name?: string | null;
+                representation_ids: components["schemas"]["RepresentationId"][];
+                supplied_source?: components["schemas"]["SuppliedSource"] | null;
+            }[];
+            next_cursor?: string | null;
+        };
         Page_CatalogSnapshotStatus: {
             items: {
                 active: boolean;
@@ -6763,6 +6850,7 @@ export interface components {
             purchase?: components["schemas"]["DigitalPurchase"] | null;
             representations: components["schemas"]["PresentedRepresentation"][];
             revision: components["schemas"]["Revision"];
+            supplied_source?: components["schemas"]["SuppliedSource"] | null;
         };
         PresentedCollection: {
             binding: components["schemas"]["CollectionBinding"];
@@ -7277,6 +7365,11 @@ export interface components {
             others: number;
             sentence: string;
         };
+        SaveCaptureCommand: {
+            association: components["schemas"]["CaptureAssociation"];
+            collection_id: components["schemas"]["CollectionId"];
+            supplied_source?: components["schemas"]["SuppliedSource"] | null;
+        };
         /**
          * @description Editable inventory fields. Revision, timestamps, deletion state, metadata
          *     observations, Evidence, Assets, and Capture representations are server-owned.
@@ -7572,6 +7665,13 @@ export interface components {
             collection_id: components["schemas"]["CollectionId"];
             names: string[];
         };
+        /** @description Curator-declared provenance for a separately imported copy. */
+        SuppliedSource: {
+            method: components["schemas"]["SuppliedSourceMethod"];
+            representation_id: components["schemas"]["RepresentationId"];
+        };
+        /** @enum {string} */
+        SuppliedSourceMethod: "same_disc_unknown_method" | "made_from_image" | "same_physical_disc";
         TrackPage: {
             items: components["schemas"]["MusicTrackAvailability"][];
             /** Format: int32 */
@@ -7635,6 +7735,10 @@ export interface components {
         UpdateMetadataPreferences: {
             expected_revision: components["schemas"]["Revision"];
             language: components["schemas"]["LanguageTag"];
+        };
+        UpdateVideoCapture: {
+            command: components["schemas"]["SaveCaptureCommand"];
+            expected_revision: components["schemas"]["Revision"];
         };
         UpdateWorkerSettings: {
             expected_revision: components["schemas"]["Revision"];
@@ -9438,6 +9542,91 @@ export interface operations {
             };
         };
     };
+    video_capture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["CaptureId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresentedCapture"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_video_capture: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["CaptureId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateVideoCapture"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresentedCapture"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     acquire_accuraterip_snapshot: {
         parameters: {
             query?: never;
@@ -9637,6 +9826,58 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    video_capture_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["CaptureId"];
+                representation: components["schemas"]["RepresentationId"];
+                index: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                };
+            };
+            /** @description Partial Content */
+            206: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Range Not Satisfiable */
+            416: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10226,6 +10467,79 @@ export interface operations {
             };
             /** @description Range Not Satisfiable */
             416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    video_captures: {
+        parameters: {
+            query?: {
+                cursor?: components["schemas"]["CaptureId"];
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                collection: components["schemas"]["CollectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_CaptureSummary"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    discover_video_inbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                collection: components["schemas"]["CollectionId"];
+                label: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StageInboxImport"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoveredIngestPlan"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

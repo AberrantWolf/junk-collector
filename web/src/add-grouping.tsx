@@ -94,7 +94,8 @@ export function GroupRow({state,unit,children}:{state:ImportsState;unit:Extract<
 // and is not a download (a download is "Digital purchase").
 export function CopyLabelField({state,entry,position}:{state:ImportsState;entry:Package;position:number}){
  const {setPackages,reviewLocked}=state;
- if(entry.destination.destination==='separate'||digitalPackage(entry))return null;
+ // Video archives keep no physical copies, so they have no copy label.
+ if(entry.destination.destination==='separate'||digitalPackage(entry)||state.videoCollection)return null;
  return <label>Copy label<input disabled={reviewLocked} placeholder="For example: purchased copy A" value={entry.destination.copy_key} onChange={e=>{const copy_key=e.target.value;setPackages(v=>v.map((a,i)=>i===position&&a.destination.destination!=='separate'?{...a,destination:{...a.destination,copy_key}}:a));}}/></label>;
 }
 

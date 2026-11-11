@@ -2182,6 +2182,21 @@ impl CollectionModule for Music {
         Ok(())
     }
 
+    fn operation_report(
+        &self,
+        capability: &CapabilityId,
+        result: &RawJson,
+    ) -> ModuleResult<(collector_core::OperationSupport, Vec<String>)> {
+        let limitations = if capability.as_str() == "org.junk.music.import-analysis" {
+            result
+                .parse::<MusicImportAnalysisOutput>()
+                .map_err(ModuleError::HostError)?
+                .limitations
+        } else {
+            vec![]
+        };
+        Ok((collector_core::OperationSupport::Supported, limitations))
+    }
     fn validate_operation_result(
         &self,
         capability: &CapabilityId,

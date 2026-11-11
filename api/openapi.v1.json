@@ -1731,6 +1731,92 @@
         }
       }
     },
+    "/api/v1/captures/{id}": {
+      "get": {
+        "operationId": "video_capture",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CaptureId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PresentedCapture"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        }
+      },
+      "put": {
+        "operationId": "update_video_capture",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CaptureId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateVideoCapture"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PresentedCapture"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
     "/api/v1/captures/{id}/accuraterip-snapshots": {
       "post": {
         "operationId": "acquire_accuraterip_snapshot",
@@ -1946,6 +2032,58 @@
           },
           "404": {
             "description": "Not Found"
+          }
+        }
+      }
+    },
+    "/api/v1/captures/{id}/representations/{representation}/{index}": {
+      "get": {
+        "operationId": "video_capture_file",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CaptureId"
+            }
+          },
+          {
+            "name": "representation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RepresentationId"
+            }
+          },
+          {
+            "name": "index",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "206": {
+            "description": "Partial Content"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "416": {
+            "description": "Range Not Satisfiable"
           }
         }
       }
@@ -2684,6 +2822,106 @@
           },
           "416": {
             "description": "Range Not Satisfiable"
+          }
+        }
+      }
+    },
+    "/api/v1/collections/{collection}/captures": {
+      "get": {
+        "operationId": "video_captures",
+        "parameters": [
+          {
+            "name": "collection",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CaptureId"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_CaptureSummary"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/collections/{collection}/inboxes/{label}/discover-video": {
+      "post": {
+        "operationId": "discover_video_inbox",
+        "parameters": [
+          {
+            "name": "collection",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          },
+          {
+            "name": "label",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StageInboxImport"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoveredIngestPlan"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Conflict"
           }
         }
       }
@@ -12639,6 +12877,16 @@
           },
           "revision": {
             "$ref": "#/components/schemas/Revision"
+          },
+          "supplied_source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SuppliedSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -12756,6 +13004,50 @@
           }
         ],
         "description": "Where an import's files came from, so the import can be named by its\nsource and date rather than by an id."
+      },
+      "CaptureSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "representation_ids"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/CaptureId"
+          },
+          "item_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ItemId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "representation_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RepresentationId"
+            }
+          },
+          "supplied_source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SuppliedSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       },
       "Carrier": {
         "type": "object",
@@ -14935,6 +15227,31 @@
           }
         },
         "additionalProperties": false
+      },
+      "DiscoveredIngestPlan": {
+        "type": "object",
+        "description": "Packages found in one inbox entry, and the files that belong to none.",
+        "required": [
+          "unassigned_files"
+        ],
+        "properties": {
+          "plan": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IngestPlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unassigned_files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
       },
       "DisposeSpecimen": {
         "type": "object",
@@ -22093,6 +22410,67 @@
           }
         }
       },
+      "Page_CaptureSummary": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "representation_ids"
+              ],
+              "properties": {
+                "id": {
+                  "$ref": "#/components/schemas/CaptureId"
+                },
+                "item_id": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ItemId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "representation_ids": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RepresentationId"
+                  }
+                },
+                "supplied_source": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/SuppliedSource"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "Page_CatalogSnapshotStatus": {
         "type": "object",
         "required": [
@@ -24337,6 +24715,16 @@
           },
           "revision": {
             "$ref": "#/components/schemas/Revision"
+          },
+          "supplied_source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SuppliedSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -26161,6 +26549,32 @@
           }
         }
       },
+      "SaveCaptureCommand": {
+        "type": "object",
+        "required": [
+          "collection_id",
+          "association"
+        ],
+        "properties": {
+          "association": {
+            "$ref": "#/components/schemas/CaptureAssociation"
+          },
+          "collection_id": {
+            "$ref": "#/components/schemas/CollectionId"
+          },
+          "supplied_source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SuppliedSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "SaveItemCommand": {
         "type": "object",
         "description": "Editable inventory fields. Revision, timestamps, deletion state, metadata\nobservations, Evidence, Assets, and Capture representations are server-owned.",
@@ -27287,6 +27701,31 @@
         },
         "additionalProperties": false
       },
+      "SuppliedSource": {
+        "type": "object",
+        "description": "Curator-declared provenance for a separately imported copy.",
+        "required": [
+          "representation_id",
+          "method"
+        ],
+        "properties": {
+          "method": {
+            "$ref": "#/components/schemas/SuppliedSourceMethod"
+          },
+          "representation_id": {
+            "$ref": "#/components/schemas/RepresentationId"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SuppliedSourceMethod": {
+        "type": "string",
+        "enum": [
+          "same_disc_unknown_method",
+          "made_from_image",
+          "same_physical_disc"
+        ]
+      },
       "TrackPage": {
         "type": "object",
         "required": [
@@ -27534,6 +27973,22 @@
           },
           "language": {
             "$ref": "#/components/schemas/LanguageTag"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateVideoCapture": {
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "$ref": "#/components/schemas/SaveCaptureCommand"
+          },
+          "expected_revision": {
+            "$ref": "#/components/schemas/Revision"
           }
         },
         "additionalProperties": false

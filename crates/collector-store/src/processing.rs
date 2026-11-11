@@ -1142,6 +1142,15 @@ impl Store {
 }
 
 impl ProcessingPort for Store {
+    fn inspect_dvd(
+        &self,
+        collection: CollectionId,
+        source: PackageScope,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<collector_app::DvdInspection> {
+        crate::dvd::inspect(self, collection, source, checkpoint)
+    }
+
     fn ensure_snapshot_current(&self, item: ItemId, snapshot: SnapshotId) -> Result<()> {
         let db = lock(&self.db)?;
         let bound:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM private.snapshot_bindings b JOIN items i ON i.id=b.item_id WHERE b.snapshot_id=? AND b.item_id=? AND b.generation=COALESCE(json_extract(i.record,'$.lifecycle.generation'),0))",params![snapshot.to_string(),item.to_string()],|r|r.get(0)).map_err(storage)?;

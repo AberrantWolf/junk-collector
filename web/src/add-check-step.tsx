@@ -141,7 +141,7 @@ function FolderRow({state,pos,plan,inGroup=false}:{state:ImportsState;pos:number
     {!check.decision&&<button type="button" onClick={toggle}>{open?'Hide details':'Show details'}</button>}
     {!inGroup&&offerDestination&&<button type="button" disabled={reviewLocked} onClick={()=>attachTo(state,pos,offerDestination)}>Add to {offerDestination.title}</button>}
     {!inGroup&&<button type="button" disabled={reviewLocked} onClick={chooseExisting}>Add to {attached?'a different':'an existing'} {musicCollection?'album':'entry'}…</button>}
-    {attached&&<button type="button" disabled={reviewLocked} onClick={()=>attachTo(state,pos,null)}>Make it a new entry instead</button>}
+    {attached&&<button type="button" disabled={reviewLocked} onClick={()=>attachTo(state,pos,null)}>{state.videoCollection?'Leave it unattached instead':'Make it a new entry instead'}</button>}
     {inGroup&&<button type="button" disabled={reviewLocked} onClick={()=>takeOut(pos)}>Take out of group</button>}
     <button type="button" disabled={reviewLocked} onClick={()=>skipAndFocus(state,pos)}>Skip this folder</button>
    </ActionMenu></span>
@@ -154,7 +154,7 @@ function attachTo(state:ImportsState,pos:number,item:Item|null){
  state.setPackages(current=>current.map((entry,i)=>{
   if(i!==pos)return entry;
   if(!item)return {...entry,destination:{destination:'separate'},destinationItem:undefined};
-  return {...entry,destination:{destination:'existing',item_id:item.id,expected_revision:item.revision,copy_key:digitalPackage(entry)?'Digital purchase':''},destinationItem:item};
+  return {...entry,destination:{destination:'existing',item_id:item.id,expected_revision:item.revision,copy_key:state.videoCollection?'Video':digitalPackage(entry)?'Digital purchase':''},destinationItem:item};
  }));
 }
 

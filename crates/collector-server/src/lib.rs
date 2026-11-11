@@ -891,6 +891,9 @@ fn client_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(music_track_availability))
         .routes(routes!(music_album_coverage))
         .routes(routes!(media))
+        .routes(routes!(video_captures))
+        .routes(routes!(video_capture))
+        .routes(routes!(video_capture_file))
         .routes(routes!(music_flac_export))
         .routes(routes!(music_stream))
 }
@@ -911,6 +914,8 @@ fn curation_api_router() -> OpenApiRouter<AppState> {
             remove_collection_grant
         ))
         .routes(routes!(save_item))
+        .routes(routes!(update_video_capture))
+        .routes(routes!(discover_video_inbox))
         .routes(routes!(remove_item))
         .routes(routes!(restore_item))
         .routes(routes!(purge_item))
@@ -4292,8 +4297,19 @@ async fn append_intake(
                 .append_intake_with_preflight(&actor, id, command, &context, |plan| {
                     for package in &plan.packages {
                         if package.source.kind == ImportSourceKind::Inbox {
-                            let (_, files) = resolve_inbox_package(&state, &package.source)?;
-                            if !same_upload_inventory(&files, &package.files) {
+                            let (_, files) = resolve_inbox_package(
+                                &state,
+                                &package.source,
+                                state
+                                    .service
+                                    .inbox_accepts_selected_files(plan.collection_id)?,
+                            )?;
+                            if !inbox_matches_review(
+                                &state,
+                                plan.collection_id,
+                                &files,
+                                &package.files,
+                            )? {
                                 return Err(Error::Conflict);
                             }
                         }
@@ -4408,9 +4424,20 @@ async fn plan_ingest(
                 .authorize(&actor, command.collection_id, Action::Curate)?;
             for package in &mut command.packages {
                 if package.source.kind == ImportSourceKind::Inbox {
-                    let (_, mut files) = resolve_inbox_package(&state, &package.source)?;
+                    let (_, mut files) = resolve_inbox_package(
+                        &state,
+                        &package.source,
+                        state
+                            .service
+                            .inbox_accepts_selected_files(command.collection_id)?,
+                    )?;
                     if !package.files.is_empty() {
-                        if !same_upload_inventory(&files, &package.files) {
+                        if !inbox_matches_review(
+                            &state,
+                            command.collection_id,
+                            &files,
+                            &package.files,
+                        )? {
                             return Err(Error::Conflict);
                         }
                         files = package.files.clone();
@@ -4440,9 +4467,19 @@ async fn start_ingest(
                 .start_ingest_with_preflight(&actor, command, &context, |plan| {
                     for package in &plan.packages {
                         if package.source.kind == ImportSourceKind::Inbox {
-                            let (path, current_files) =
-                                resolve_inbox_package(&state, &package.source)?;
-                            if !same_upload_inventory(&current_files, &package.files) {
+                            let (path, current_files) = resolve_inbox_package(
+                                &state,
+                                &package.source,
+                                state
+                                    .service
+                                    .inbox_accepts_selected_files(plan.collection_id)?,
+                            )?;
+                            if !inbox_matches_review(
+                                &state,
+                                plan.collection_id,
+                                &current_files,
+                                &package.files,
+                            )? {
                                 return Err(Error::Conflict);
                             }
                             inbox_paths.push((package.position, path));
@@ -4556,7 +4593,7 @@ async fn cleanup_ingest_inbox(
                 if !inbox_package_present(&state.inboxes, id, source) {
                     return Err(Error::Invalid(collector_app::INBOX_FILES_GONE.into()));
                 }
-                let (path, _) = resolve_inbox_package(&state, source)?;
+                let (path, _) = resolve_inbox_package(&state, source, false)?;
                 path.into_os_string()
                     .into_string()
                     .map_err(|_| Error::Invalid("Inbox path must be UTF-8".into()))
@@ -4895,6 +4932,16 @@ struct InboxPackagePage {
     next_cursor: Option<String>,
 }
 
+fn eligible_inbox_entry(name: &str, metadata: &std::fs::Metadata) -> bool {
+    (metadata.is_dir() || metadata.is_file())
+        && !metadata.file_type().is_symlink()
+        && !name.is_empty()
+        && !name.contains(['/', '\\'])
+        && !matches!(name, "." | "..")
+        && !collector_app::is_intake_housekeeping(name, metadata.is_dir())
+        && !collector_app::is_inbox_cleanup_directory(name)
+}
+
 fn paged_inbox_packages(
     root: &std::path::Path,
     query: InboxPackagesQuery,
@@ -4910,13 +4957,7 @@ fn paged_inbox_packages(
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if !(metadata.is_dir() || metadata.is_file())
-            || collector_app::is_intake_housekeeping(&name, metadata.is_dir())
-            || collector_app::is_inbox_cleanup_directory(&name)
-            || metadata.file_type().is_symlink()
-            || name.is_empty()
-            || name.contains(['/', '\\'])
-            || matches!(name.as_str(), "." | "..")
+        if !eligible_inbox_entry(&name, &metadata)
             || query.cursor.as_ref().is_some_and(|cursor| &name <= cursor)
             || !name.to_lowercase().contains(&search)
         {
@@ -4947,14 +4988,7 @@ fn direct_inbox_packages(root: &std::path::Path) -> Result<Vec<String>> {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if (metadata.is_dir() || metadata.is_file())
-            && !collector_app::is_intake_housekeeping(&name, metadata.is_dir())
-            && !collector_app::is_inbox_cleanup_directory(&name)
-            && !metadata.file_type().is_symlink()
-            && !name.is_empty()
-            && !name.contains(['/', '\\'])
-            && !matches!(name.as_str(), "." | "..")
-        {
+        if eligible_inbox_entry(&name, &metadata) {
             packages.push(name);
         }
     }
@@ -4962,11 +4996,31 @@ fn direct_inbox_packages(root: &std::path::Path) -> Result<Vec<String>> {
     Ok(packages)
 }
 
+fn inbox_matches_review(
+    state: &AppState,
+    collection: CollectionId,
+    current: &[UploadFile],
+    selected: &[UploadFile],
+) -> Result<bool> {
+    if !state.service.inbox_accepts_selected_files(collection)? {
+        return Ok(same_upload_inventory(current, selected));
+    }
+    let names: std::collections::BTreeSet<_> =
+        selected.iter().map(|file| file.name.as_str()).collect();
+    let subset = current
+        .iter()
+        .filter(|file| names.contains(file.name.as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
+    Ok(same_upload_inventory(&subset, selected))
+}
+
 fn resolve_inbox_package(
     state: &AppState,
     source: &ImportSourceSummary,
+    allow_loose_image: bool,
 ) -> Result<(std::path::PathBuf, Vec<UploadFile>)> {
-    resolve_inbox_package_retaining(state, source, None)
+    resolve_inbox_package_retaining(state, source, None, allow_loose_image)
 }
 
 /// Whether an import's folder or file is still in its server folder, either
@@ -4994,6 +5048,7 @@ fn resolve_inbox_package_retaining(
     state: &AppState,
     source: &ImportSourceSummary,
     retained: Option<&[String]>,
+    allow_loose_image: bool,
 ) -> Result<(std::path::PathBuf, Vec<UploadFile>)> {
     let label = source
         .label
@@ -5020,9 +5075,54 @@ fn resolve_inbox_package_retaining(
         std::fs::canonicalize(&unresolved).map_err(|error| Error::Storage(error.to_string()))?;
     if metadata.file_type().is_symlink()
         || !(metadata.is_dir() || metadata.is_file())
-        || !path.starts_with(canonical_root)
+        || !path.starts_with(&canonical_root)
     {
         return Err(Error::Forbidden);
+    }
+    // A Video collection imports a loose ISO together with its sidecar files.
+    if allow_loose_image
+        && metadata.is_file()
+        && source.package_name.to_ascii_lowercase().ends_with(".iso")
+    {
+        if let Some(names) = retained {
+            let files =
+                Store::inventory_selected_files(&canonical_root, names.iter().map(String::as_str))?;
+            return Ok((canonical_root, files));
+        }
+        let mut names = Vec::new();
+        for entry in
+            std::fs::read_dir(&canonical_root).map_err(|error| Error::Storage(error.to_string()))?
+        {
+            let entry = entry.map_err(|error| Error::Storage(error.to_string()))?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if collector_app::is_intake_housekeeping(&name, false) {
+                continue;
+            }
+            if name.to_ascii_lowercase().ends_with(".iso")
+                && !entry
+                    .file_type()
+                    .map_err(|error| Error::Storage(error.to_string()))?
+                    .is_file()
+            {
+                continue;
+            }
+            if let Ok(name) = PackageFileName::new(name) {
+                names.push(name);
+            }
+        }
+        names.sort_unstable();
+        let group = collector_modules::video::image_packages(&names)
+            .into_iter()
+            .find(|group| group.label == source.package_name)
+            .ok_or(Error::NotFound)?;
+        let selected = group
+            .file_indices
+            .iter()
+            .map(|&index| names[index].as_str());
+        let files = Store::inventory_selected_files(&canonical_root, selected)?;
+        return Ok((canonical_root, files));
     }
     let files = Store::inventory_directory_retaining(&path, retained.unwrap_or_default())?;
     Ok((path, files))
@@ -5059,6 +5159,9 @@ fn recover_guided_inbox_staging(state: &AppState) -> Result<()> {
                 state,
                 &import.source,
                 Some(&retained),
+                state
+                    .service
+                    .inbox_accepts_selected_files(import.collection_id)?,
             ) {
                 Ok(value) => value,
                 Err(error) => {
@@ -5074,7 +5177,10 @@ fn recover_guided_inbox_staging(state: &AppState) -> Result<()> {
                 .iter()
                 .map(|file| (file.name.as_str(), file))
                 .collect::<std::collections::BTreeMap<_, _>>();
-            if current.len() != import.files.len()
+            if (!state
+                .service
+                .inbox_accepts_selected_files(import.collection_id)?
+                && current.len() != import.files.len())
                 || import.files.iter().any(|declared| {
                     by_name.get(declared.name.as_str()).is_none_or(|source| {
                         source.bytes != declared.bytes
@@ -6776,6 +6882,113 @@ mod bearer_failure_tests {
             bearer_authentication(Err(Error::Unauthenticated), || Err(Error::Unauthenticated));
         assert!(matches!(result, Err(Error::Unauthenticated)));
     }
+}
+
+#[derive(Deserialize)]
+struct VideoCaptureQuery {
+    cursor: Option<CaptureId>,
+    limit: Option<u16>,
+}
+#[utoipa::path(get, path="/api/v1/collections/{collection}/captures", params(("collection"=CollectionId,Path),("cursor"=Option<CaptureId>,Query),("limit"=Option<u16>,Query)), responses((status=200,body=Page<collector_app::CaptureSummary>),(status=403)))]
+async fn video_captures(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(collection): Path<CollectionId>,
+    Query(query): Query<VideoCaptureQuery>,
+) -> ApiResult<Json<Page<collector_app::CaptureSummary>>> {
+    let actor = principal(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .captures_page(&actor, collection, query.cursor, query.limit.unwrap_or(50))
+        })
+        .await?,
+    ))
+}
+#[utoipa::path(get,path="/api/v1/captures/{id}",params(("id"=CaptureId,Path)),responses((status=200,body=collector_app::PresentedCapture),(status=403),(status=404)))]
+async fn video_capture(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<CaptureId>,
+) -> ApiResult<Json<collector_app::PresentedCapture>> {
+    let actor = principal(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || state.service.capture(&actor, id)).await?,
+    ))
+}
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+struct UpdateVideoCapture {
+    expected_revision: Revision,
+    command: collector_app::SaveCaptureCommand,
+}
+#[utoipa::path(put,path="/api/v1/captures/{id}",params(("id"=CaptureId,Path),("Idempotency-Key"=String,Header)),request_body=UpdateVideoCapture,responses((status=200,body=collector_app::PresentedCapture),(status=403),(status=404),(status=409)))]
+async fn update_video_capture(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<CaptureId>,
+    Json(input): Json<UpdateVideoCapture>,
+) -> ApiResult<Json<collector_app::PresentedCapture>> {
+    let actor = principal(&state, &headers).await?;
+    if input.expected_revision == Revision(0) {
+        return Err(Error::NotFound.into());
+    }
+    let context = command_context(&headers)?;
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .save_capture(&actor, id, input.command, input.expected_revision, &context)
+                .map(Into::into)
+        })
+        .await?,
+    ))
+}
+#[utoipa::path(get,path="/api/v1/captures/{id}/representations/{representation}/{index}",params(("id"=CaptureId,Path),("representation"=RepresentationId,Path),("index"=usize,Path)),responses((status=200,content_type="application/octet-stream"),(status=206),(status=403),(status=404),(status=416)))]
+async fn video_capture_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, representation, index)): Path<(CaptureId, RepresentationId, usize)>,
+) -> ApiResult<Response> {
+    let actor = principal(&state, &headers).await?;
+    let resource = blocking(move || {
+        state
+            .service
+            .capture_file(&actor, id, representation, index)
+    })
+    .await?;
+    file_response(resource, headers).await
+}
+
+#[utoipa::path(post,path="/api/v1/collections/{collection}/inboxes/{label}/discover-video",params(("collection"=CollectionId,Path),("label"=String,Path)),request_body=StageInboxImport,responses((status=200,body=collector_app::DiscoveredIngestPlan),(status=403),(status=409)))]
+async fn discover_video_inbox(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((collection, label)): Path<(CollectionId, String)>,
+    Json(input): Json<StageInboxImport>,
+) -> ApiResult<Json<collector_app::DiscoveredIngestPlan>> {
+    let actor = principal(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .authorize(&actor, collection, Action::Curate)?;
+            if !state.service.inbox_accepts_selected_files(collection)? {
+                return Err(Error::NotFound);
+            }
+            let source = ImportSourceSummary {
+                kind: ImportSourceKind::Inbox,
+                label: Some(label),
+                package_name: input.package,
+            };
+            let (_, files) = resolve_inbox_package(&state, &source, true)?;
+            state
+                .service
+                .discover_inbox_packages(&actor, collection, source, files)
+        })
+        .await?,
+    ))
 }
 
 #[cfg(test)]

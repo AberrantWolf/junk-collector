@@ -33,6 +33,7 @@ mod music_search;
 pub use backup::{restore_backup, validate_backup};
 mod snapshot_compaction;
 pub use snapshot_compaction::{SnapshotDuplicate, SnapshotDuplicatePlan};
+mod dvd;
 mod inbox_cleanup;
 mod processing;
 mod provisional_imports;
@@ -607,7 +608,7 @@ impl Store {
             _archive_lock: Arc::new(archive_lock),
             _private_lock: Arc::new(private_lock),
         };
-        store.cleanup_derivative_scratch()?;
+        store.cleanup_processing_spool()?;
         store.catalog_reused = reusable;
         if !store.catalog_reused {
             store.reindex_catalog(false)?;
@@ -3489,6 +3490,7 @@ fn migrate_databases(db: &mut Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS browse_artist ON browse_items(artist_key,title_key,id);
         CREATE INDEX IF NOT EXISTS browse_platform ON browse_items(platform_key,title_key,id);
         CREATE INDEX IF NOT EXISTS captures_item ON captures(item_id,id);
+        CREATE INDEX IF NOT EXISTS captures_collection ON captures(collection_id,id);
         CREATE INDEX IF NOT EXISTS private.jobs_item_owner_state ON jobs(item_id,user_id,state);
         CREATE INDEX IF NOT EXISTS private.imports_item_owner_phase ON imports(item_id,user_id,phase);
         DROP INDEX IF EXISTS private.imports_capture;
@@ -4294,6 +4296,52 @@ impl Catalog for Store {
         finish_v3_publication(self, publication)?;
         Ok(edition)
     }
+    fn captures_page(
+        &self,
+        collection: CollectionId,
+        after: Option<CaptureId>,
+        limit: u16,
+        include_removed_entries: bool,
+    ) -> Result<Page<Capture>> {
+        let db = lock(&self.db)?;
+        let mut statement = db
+            .prepare(
+                "SELECT c.record FROM captures c LEFT JOIN items i ON c.item_id=i.id
+                 WHERE c.collection_id=?1 AND c.id>?2
+                   AND (?4 OR c.item_id IS NULL OR i.deleted=0)
+                   AND NOT COALESCE(
+                       json_extract(i.record,'$.lifecycle.reimport.capture_id')=c.id
+                       AND json_extract(i.record,'$.lifecycle.reimport.completed')=0, 0
+                   )
+                 ORDER BY c.id LIMIT ?3",
+            )
+            .map_err(storage)?;
+        let records = statement
+            .query_map(
+                params![
+                    collection.to_string(),
+                    after.map(|id| id.to_string()).unwrap_or_default(),
+                    u32::from(limit) + 1,
+                    include_removed_entries
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(storage)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(storage)?;
+        let mut items = records
+            .into_iter()
+            .map(|record| serde_json::from_str::<Capture>(&record).map_err(storage))
+            .collect::<Result<Vec<_>>>()?;
+        let next_cursor = if items.len() > usize::from(limit) {
+            items.truncate(usize::from(limit));
+            items.last().map(|capture| capture.id.to_string())
+        } else {
+            None
+        };
+        Ok(Page { items, next_cursor })
+    }
+
     fn capture(&self, id: CaptureId) -> Result<Capture> {
         let record: String = self
             .read_db()?
@@ -5119,11 +5167,7 @@ pub(crate) fn hydrate_captures(db: &Connection, item: &mut Item) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     item.captures.retain(|capture| {
         !item.lifecycle.historical_captures.contains(&capture.id)
-            && !item
-                .lifecycle
-                .reimport
-                .as_ref()
-                .is_some_and(|pending| !pending.completed && pending.capture_id == capture.id)
+            && !item.lifecycle.has_pending_capture(capture.id)
     });
     let mut assets = item
         .assets

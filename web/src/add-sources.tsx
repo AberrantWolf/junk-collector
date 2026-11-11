@@ -73,7 +73,7 @@ function ComputerSource({state}:{state:ImportsState}){
    <p className="muted">{again?`Your choices are saved, but the browser needs the files again before it can send them.${pending?'':' If you no longer have them, start a new check instead.'}`:`A folder can hold one ${noun.one} or many. Loose files make one ${noun.one}.`}</p>
    <div className="add-drop-buttons">{again
     ?<><Picker label={reviewedFolder?'Choose the same folder again':'Choose the same files again'} folder={reviewedFolder} disabled={locked} onPick={files=>take(files,reviewedFolder)}/>{!pending&&<button type="button" disabled={sourceBusy} onClick={()=>void discardCheck()}>Start a new check instead</button>}</>
-    :<><Picker label="Choose folders" folder disabled={locked} onPick={files=>take(files,true)}/><Picker label="Choose files" disabled={locked} onPick={files=>take(files,false)}/></>}
+    :<><Picker label="Choose folders" folder disabled={locked} onPick={files=>take(files,true)}/><Picker label={state.videoCollection?'Choose ISO files and sidecars':'Choose files'} disabled={locked} onPick={files=>take(files,false)}/></>}
    </div>
   </div>
   {musicCollection&&!again&&<label className="add-folder-layout">Folder layout<select aria-label="Folder layout" value={folderLayout} disabled={reviewLocked} onChange={event=>{const layout=event.target.value as FolderLayout;if(files[0]?.webkitRelativePath)void chooseFiles(files,true,layout);else setFolderLayout(layout);}}><option value="auto">Best guess</option><option value="items">Each folder inside is one {noun.one} or disc</option><option value="album">The chosen folder is one {noun.one}</option></select></label>}

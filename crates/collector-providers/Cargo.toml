@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+junk-libs-process = { path = "../junk-libs-process" }
 junk-libs-pcm.workspace = true
 junk-libs-music = { workspace = true, features = ["musicbrainz"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }

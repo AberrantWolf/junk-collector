@@ -604,40 +604,15 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut child = isolated_command(path)
-        .args(arguments)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| Error::Unavailable(format!("failed to start tool: {error}")))?;
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
-    let started = Instant::now();
-    thread::scope(|scope| {
-        let out = scope.spawn(|| read_bounded(stdout, MAX_DIAGNOSTIC_BYTES));
-        let err = scope.spawn(|| read_bounded(stderr, MAX_DIAGNOSTIC_BYTES));
-        let status = loop {
-            if let Some(status) = child.try_wait().map_err(conversion_io)? {
-                terminate(&mut child);
-                break status;
-            }
-            if started.elapsed() > timeout {
-                terminate(&mut child);
-                return Err(Error::Unavailable("tool version probe timed out".into()));
-            }
-            thread::sleep(Duration::from_millis(10));
-        };
-        Ok((
-            status,
-            out.join()
-                .expect("version stdout reader did not panic")
-                .map_err(conversion_io)?,
-            err.join()
-                .expect("version stderr reader did not panic")
-                .map_err(conversion_io)?,
-        ))
-    })
+    let output = junk_libs_process::run(
+        Command::new(path).args(arguments),
+        timeout,
+        MAX_DIAGNOSTIC_BYTES,
+        MAX_DIAGNOSTIC_BYTES,
+        &mut || Ok(()),
+    )
+    .map_err(conversion_io)?;
+    Ok((output.status, output.stdout, output.stderr))
 }
 
 fn checkpoint(execution: &mut dyn ProcessingExecutionContext) -> Result<()> {

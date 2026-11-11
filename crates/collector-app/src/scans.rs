@@ -425,13 +425,12 @@ impl CollectionService {
         claim: &JobClaim,
         frozen: FrozenProcessingJob,
     ) -> Result<serde_json::Value> {
-        if self
-            .processing
-            .processing_record(frozen.observation_id)
-            .is_ok()
-        {
+        if let Ok(record) = self.processing.processing_record(frozen.observation_id) {
             self.enrich_retained_file_analysis(claim, &frozen)?;
-            return Ok(serde_json::json!({"observation_id":frozen.observation_id}));
+            let limited = !matches!(record.observation.support, OperationSupport::Supported);
+            return Ok(
+                serde_json::json!({"observation_id":frozen.observation_id, "limited":limited}),
+            );
         }
         frozen.validate()?;
         let eligibility = self.content_write_eligibility_for_job(
@@ -540,15 +539,10 @@ impl CollectionService {
         }
         let (support, payload, limitations) = match operated {
             Ok(output) => {
-                let limitations = if frozen.operation.as_str() == "org.junk.music.import-analysis" {
-                    output
-                        .value
-                        .parse::<collector_modules::music::MusicImportAnalysisOutput>()?
-                        .limitations
-                } else {
-                    vec![]
-                };
-                (OperationSupport::Supported, output.value, limitations)
+                let (support, limitations) = self
+                    .modules
+                    .operation_report(&frozen.operation, &output.value)?;
+                (support, output.value, limitations)
             }
             Err(ModuleError::UnavailableCapability(reason)) => (
                 OperationSupport::UnavailableDependency {
@@ -596,6 +590,7 @@ impl CollectionService {
         {
             return Err(Error::Conflict);
         }
+        let limited = !matches!(support, OperationSupport::Supported);
         let cache_value = if digital { Some(payload.clone()) } else { None };
         let inputs = Some(self.scan_identity(&frozen)?);
         let observation = ProcessingObservation {
@@ -645,6 +640,6 @@ impl CollectionService {
             }
         }
         self.enrich_retained_file_analysis(claim, &frozen)?;
-        Ok(serde_json::json!({"observation_id":frozen.observation_id}))
+        Ok(serde_json::json!({"observation_id":frozen.observation_id, "limited":limited}))
     }
 }

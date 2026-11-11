@@ -14,6 +14,7 @@ import {CheckStep} from './add-check-step';
 import {AfterImport,SavedImports,ReceiptsWaiting} from './add-after-import';
 import {finishStarting} from './add-after-import-model';
 import {useReadAlerts} from './read-alerts';
+import VideoArchives from './video-archives';
 
 // The Add page. It holds the page's state (useImportsPage) and composes the
 // parts: sources (A3), the check step (A1) with grouping (A2), and after the
@@ -70,6 +71,9 @@ function useImportsPage({userId,collection,itemId,attach='',tab='',collections,s
  const currentCollection=selected?.id===collection?selected:collections.find(c=>c.id===collection);
  const layoutAsked=folderLayoutAsked(plans,collection,currentCollection,value=>collectionTypeOf(value).add.asksFolderLayout);
  const musicCollection=layoutAsked===true;
+ // Video collections keep DVD archives: a folder or ISO is found by its
+ // VIDEO_TS layout, and an archive can stay unattached to any entry.
+ const videoCollection=currentCollection?.binding.state==='assigned'&&currentCollection.binding.module==='org.junk.video';
  // Choosing files from this computer, receipts and "just record it" need the
  // collection's type; until it is known they wait and the page says why.
  // Anything else (the server folder, finishing a started import) goes on.
@@ -113,7 +117,7 @@ function useImportsPage({userId,collection,itemId,attach='',tab='',collections,s
  // Another import's alert goes when another one opens; a read that keeps
  // failing for this one keeps its alert between polls.
  useEffect(()=>{reads.succeeded('import');},[itemId]);
- useEffect(()=>{if(!itemId)return;const controller=new AbortController();let timer:ReturnType<typeof setTimeout>;async function poll(){try{const s=await api<Session>(`/intakes/${itemId}`,{signal:controller.signal});const job=s.state==='draft'?undefined:await api<S['JobView']>(`/jobs/${itemId}`,{signal:controller.signal});let next:string|null=null;const loaded:Member[]=[];for(let n=0;n<pageCount;n++){const p:{items:Member[];next_cursor:string|null}=await api(`/intakes/${itemId}/members?limit=32${next?'&cursor='+next:''}`,{signal:controller.signal});loaded.push(...p.items);next=p.next_cursor;if(!next)break;}const trouble=s.state==='draft'?{items:[] as Member[],next_cursor:null}:await api<{items:Member[];next_cursor:string|null}>(`/intakes/${itemId}/members?problems=true&limit=32`,{signal:controller.signal});if(!controller.signal.aborted){setProblems(current=>retainUnchanged(current,{items:trouble.items,more:!!trouble.next_cursor}));setSession(current=>retainUnchanged(current,s));setAdmissionJob(current=>retainUnchanged(current,job));setMembers(current=>retainUnchanged(current,loaded));setCursor(next);setLoadedPages(pageCount);const task=transfers.get(userId+':'+itemId);setTransfer(current=>retainUnchanged(current,task?{...task}:undefined));reads.succeeded('import');}}catch(e){if(controller.signal.aborted)return;if(isApiRequestError(e)&&['not_found','forbidden'].includes(e.code)){reads.succeeded('import');setMissing(itemId);setLoadingMembers(false);return;}if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else reads.failed('import',requestErrorMessage(e));}finally{if(!controller.signal.aborted)setLoadingMembers(false);}if(!controller.signal.aborted)timer=setTimeout(poll,2000);}void poll();return()=>{controller.abort();clearTimeout(timer);};},[itemId,userId,collection,tick,pageCount]);
+ useEffect(()=>{if(!itemId||itemId.startsWith('capture:'))return;const controller=new AbortController();let timer:ReturnType<typeof setTimeout>;async function poll(){try{const s=await api<Session>(`/intakes/${itemId}`,{signal:controller.signal});const job=s.state==='draft'?undefined:await api<S['JobView']>(`/jobs/${itemId}`,{signal:controller.signal});let next:string|null=null;const loaded:Member[]=[];for(let n=0;n<pageCount;n++){const p:{items:Member[];next_cursor:string|null}=await api(`/intakes/${itemId}/members?limit=32${next?'&cursor='+next:''}`,{signal:controller.signal});loaded.push(...p.items);next=p.next_cursor;if(!next)break;}const trouble=s.state==='draft'?{items:[] as Member[],next_cursor:null}:await api<{items:Member[];next_cursor:string|null}>(`/intakes/${itemId}/members?problems=true&limit=32`,{signal:controller.signal});if(!controller.signal.aborted){setProblems(current=>retainUnchanged(current,{items:trouble.items,more:!!trouble.next_cursor}));setSession(current=>retainUnchanged(current,s));setAdmissionJob(current=>retainUnchanged(current,job));setMembers(current=>retainUnchanged(current,loaded));setCursor(next);setLoadedPages(pageCount);const task=transfers.get(userId+':'+itemId);setTransfer(current=>retainUnchanged(current,task?{...task}:undefined));reads.succeeded('import');}}catch(e){if(controller.signal.aborted)return;if(isApiRequestError(e)&&['not_found','forbidden'].includes(e.code)){reads.succeeded('import');setMissing(itemId);setLoadingMembers(false);return;}if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else reads.failed('import',requestErrorMessage(e));}finally{if(!controller.signal.aborted)setLoadingMembers(false);}if(!controller.signal.aborted)timer=setTimeout(poll,2000);}void poll();return()=>{controller.abort();clearTimeout(timer);};},[itemId,userId,collection,tick,pageCount]);
  const reviewedPackages=pending?.packages??packages;
  const needsReviewedFiles=reviewedPackages.some(entry=>entry.package.source.kind==='browser')&&!files.length;
  const reviewedFolder=needsReviewedFiles&&reviewedPackages.some(entry=>entry.package.files.some(file=>file.name.includes('/')));
@@ -156,7 +160,7 @@ function useImportsPage({userId,collection,itemId,attach='',tab='',collections,s
     files:plan.files,
     anchor_file_index:plan.anchors.find(anchor=>anchor.selected)?.file_index??null,
    },
-   destination:attachTarget&&found.length===1?{destination:'existing',item_id:attachTarget.id,expected_revision:attachTarget.revision,copy_key:plan.files.some(f=>audioFormat(f.name))&&!plan.files.some(f=>/\.(cue|toc)$/i.test(f.name))?'Digital purchase':''}:{destination:'separate'},
+   destination:attachTarget&&found.length===1?{destination:'existing',item_id:attachTarget.id,expected_revision:attachTarget.revision,copy_key:videoCollection?'Video':plan.files.some(f=>audioFormat(f.name))&&!plan.files.some(f=>/\.(cue|toc)$/i.test(f.name))?'Digital purchase':''}:{destination:'separate'},
    ...(attachTarget&&found.length===1?{destinationItem:attachTarget}:{}),
   })));
   // A receipt being added fills in the purchase details of the folders it
@@ -206,7 +210,7 @@ function useImportsPage({userId,collection,itemId,attach='',tab='',collections,s
    const input=selected.map(file=>({name:name(file),bytes:file.size,sha256:null}));
    const found:Plan[]=[];
    const unused:string[]=[];
-   if(folder){
+   if(folder||videoCollection){
     const roots=new Set(selected.map(file=>file.webkitRelativePath.split('/')[0]));
     const [selectedDirectory]=roots;
     const albumRoot=layout==='album'||layout==='auto'&&selected.some(file=>{
@@ -242,6 +246,7 @@ function useImportsPage({userId,collection,itemId,attach='',tab='',collections,s
     setFlacUnavailable(plan.flac_unavailable??null);
    }
    signal.throwIfAborted();
+   if(videoCollection&&!found.length)throw new Error('No DVD packages found. Choose an ISO or a folder containing VIDEO_TS.');
    replaceReview(found,unused,selected);
    setFolderLayout(layout);
   },'Reading the files…');
@@ -250,15 +255,23 @@ function useImportsPage({userId,collection,itemId,attach='',tab='',collections,s
  async function previewInbox(names=selectedInbox,from=label){
   const signal=scope.current.signal;
   await mutate(async()=>{
-   const found:Plan[]=[];
-   for(let offset=0;offset<names.length;offset+=64){
+   const found:Plan[]=[];const unused:string[]=[];
+   if(videoCollection){
+    // A DVD folder in the server folder can hold several archives and loose files.
+    for(const package_name of names){
+     const value=await api<S['DiscoveredIngestPlan']>(`/collections/${collection}/inboxes/${encodeURIComponent(from)}/discover-video`,{method:'POST',signal,body:JSON.stringify({package:package_name})});
+     if(value.plan)found.push(...value.plan.packages);
+     unused.push(...value.unassigned_files.map(file=>package_name+'/'+file));
+    }
+   }else for(let offset=0;offset<names.length;offset+=64){
     const packages=names.slice(offset,offset+64).map(package_name=>({source:{kind:'inbox',label:from,package_name},files:[],anchor_file_index:null}));
     const plan=await api<S['IngestPlan']>('/ingests/plan',{method:'POST',signal,body:JSON.stringify({collection_id:collection,packages})});
     found.push(...plan.packages);
     setFlacUnavailable(plan.flac_unavailable??null);
    }
    signal.throwIfAborted();
-   replaceReview(found,[],[]);
+   if(videoCollection&&!found.length)throw new Error('No DVD packages found. Choose an ISO or a folder containing VIDEO_TS.');
+   replaceReview(found,unused,[]);
   },'Checking the folders…');
  }
  // What "Switch to a music collection" can take along (carryCheck). Only
@@ -300,7 +313,7 @@ function useImportsPage({userId,collection,itemId,attach='',tab='',collections,s
  // not change it (it used to open every folder when there were ten or fewer).
  const checked=React.useMemo(()=>checkSummary(packages,plans),[packages,plans]);
  const missingAlbumSelection=packages.some((entry,index)=>!entry.skipped&&(entry.package.album_tracks?!entry.package.album_tracks.length:plans[index]?.music_layout?.needs_attention));
- const missingCopy=packages.some(p=>!p.skipped&&p.destination.destination!=='separate'&&!p.destination.copy_key.trim());
+ const missingCopy=!videoCollection&&packages.some(p=>!p.skipped&&p.destination.destination!=='separate'&&!p.destination.copy_key.trim());
  const needsDecision=(index:number)=>checked.decide.includes(index);
  const decisionPositions=checked.decide;
  const readyPositions=checked.ready;
@@ -330,14 +343,20 @@ function useImportsPage({userId,collection,itemId,attach='',tab='',collections,s
   const selectedFiles=files.length?files:originalFiles.get(userId+':'+saved.id)||[];if(intent.packages.some(entry=>entry.package.source.kind==='browser')&&selectedFiles.length){originalFiles.set(userId+':'+saved.id,selectedFiles);void transferBatch(userId,saved.id,selectedFiles,uploadLabel(intent.packages.map(entry=>entry.package.source.package_name)));}setTick(v=>v+1);onChanged();
  },'Saving import…');}
  const reviewingAudioOutsideMusic=!musicCollection&&packages.some(digitalPackage);
- const memberRow=(m:Member)=><><div className="row-text"><strong>{m.plan.default_title}</strong><small>{m.plan.files.length} files</small>{m.import?<IngestStatus summary={m.import}/>:<small>Waiting to start</small>}{m.error&&<><p role="alert">{m.error}</p><button disabled={busy} onClick={()=>void mutate(async()=>{setSession(await api<Session>(`/intakes/${session!.id}/members/${m.position}/destination`,{method:'POST',body:JSON.stringify({expected_revision:session!.revision,destination:{destination:'separate'}})}));setTick(v=>v+1);},'Saving…')}>Save as a separate entry</button></>}</div><div className="intake-row-actions">{m.import?.phase==='published'&&m.import.target_item_id&&<button onClick={()=>window.dispatchEvent(new CustomEvent('collector-open-entry',{detail:{item:m.import!.target_item_id,collection:m.import!.collection_id}}))}>Open entry</button>}{m.import_id&&<button onClick={()=>onReview({ingest:m.import_id!,tab:'progress',intake:session!.id})}>Open in Review</button>}</div></>;
- return {userId,collection,itemId,attach,collections,onQuery,onReview,onChanged,onSessionExpired,session,setSession,admissionJob,setAdmissionJob,members,setMembers,cursor,setCursor,error,setError,busy,setBusy,tick,setTick,files,setFiles,packages,setPackages,plans,setPlans,flacUnavailable,unassigned,setUnassigned,unassignedPage,setUnassignedPage,automatic,setAutomatic,audioChoice,setAudioChoice,opusReview,setOpusReview,source,setSource,manual,setManual,inboxes,setInboxes,label,setLabel,selectedInbox,setSelectedInbox,pageCount,setPageCount,hydrated,setHydrated,pending,setPending,destination,setDestination,transfer,setTransfer,problems,setProblems,suggestions,setSuggestions,suggestionBox,suggestionList,folderLayout,setFolderLayout,expanded,setExpanded,raised,setRaised,readyLimit,setReadyLimit,preserveOnly,setPreserveOnly,reviewVersion,setReviewVersion,loadingMembers,setLoadingMembers,loadedPages,setLoadedPages,musicCollection,scope,draftKey,pendingKey,opusDefault,sourceBusy,reviewLocked,fail,mutate,draft,savedDraft,setSavedDraft,reviewedPackages,needsReviewedFiles,reviewedFolder,reselectReviewedFiles,discardCheck,replaceReview,applySuggestion,dismissSuggestion,dismissed,ticked,setTicked,groupTicked,ungroupFolders,takeOut,skip,restoreFolder,purchaseAll,chooseFiles,previewInbox,choice,chooseSource,receipt,setReceipt,dropReceipt,switchCollection,carry,doing,readAlert:reads.alert,importMissing:!!itemId&&missing===itemId,chooseAnchor,groupTitle,missingAlbumSelection,missingCopy,needsDecision,decisionPositions,readyPositions,checked,reviewedPackage,start,reviewingAudioOutsideMusic,currentCollection,collectionStatus,onRetrySelected,memberRow};
+ // Video archives open on this page as `capture:<id>`; curators can edit them.
+ const canEdit=!!currentCollection?.content_permissions.can_edit;
+ const openArchive=(id:string)=>onQuery({item:id?'capture:'+id:''});
+ const focusedArchive=itemId.startsWith('capture:')?itemId.slice(8):undefined;
+ const memberRow=(m:Member)=><><div className="row-text"><strong>{m.plan.default_title}</strong><small>{m.plan.files.length} files</small>{m.import?<IngestStatus summary={m.import}/>:<small>Waiting to start</small>}{m.error&&<><p role="alert">{m.error}</p><button disabled={busy} onClick={()=>void mutate(async()=>{setSession(await api<Session>(`/intakes/${session!.id}/members/${m.position}/destination`,{method:'POST',body:JSON.stringify({expected_revision:session!.revision,destination:{destination:'separate'}})}));setTick(v=>v+1);},'Saving…')}>{videoCollection?'Leave unattached':'Save as a separate entry'}</button></>}</div><div className="intake-row-actions">{m.import?.phase==='published'&&m.import.target_item_id&&<button onClick={()=>window.dispatchEvent(new CustomEvent('collector-open-entry',{detail:{item:m.import!.target_item_id,collection:m.import!.collection_id}}))}>Open entry</button>}{m.import_id&&<button onClick={()=>onReview({ingest:m.import_id!,tab:'progress',intake:session!.id})}>Open in Review</button>}{videoCollection&&m.import?.phase==='published'&&<button onClick={()=>openArchive(m.import!.capture_id)}>Open archive</button>}</div></>;
+ return {userId,collection,itemId,attach,collections,onQuery,onReview,onChanged,onSessionExpired,session,setSession,admissionJob,setAdmissionJob,members,setMembers,cursor,setCursor,error,setError,busy,setBusy,tick,setTick,files,setFiles,packages,setPackages,plans,setPlans,flacUnavailable,unassigned,setUnassigned,unassignedPage,setUnassignedPage,automatic,setAutomatic,audioChoice,setAudioChoice,opusReview,setOpusReview,source,setSource,manual,setManual,inboxes,setInboxes,label,setLabel,selectedInbox,setSelectedInbox,pageCount,setPageCount,hydrated,setHydrated,pending,setPending,destination,setDestination,transfer,setTransfer,problems,setProblems,suggestions,setSuggestions,suggestionBox,suggestionList,folderLayout,setFolderLayout,expanded,setExpanded,raised,setRaised,readyLimit,setReadyLimit,preserveOnly,setPreserveOnly,reviewVersion,setReviewVersion,loadingMembers,setLoadingMembers,loadedPages,setLoadedPages,musicCollection,scope,draftKey,pendingKey,opusDefault,sourceBusy,reviewLocked,fail,mutate,draft,savedDraft,setSavedDraft,reviewedPackages,needsReviewedFiles,reviewedFolder,reselectReviewedFiles,discardCheck,replaceReview,applySuggestion,dismissSuggestion,dismissed,ticked,setTicked,groupTicked,ungroupFolders,takeOut,skip,restoreFolder,purchaseAll,chooseFiles,previewInbox,choice,chooseSource,receipt,setReceipt,dropReceipt,switchCollection,carry,doing,readAlert:reads.alert,importMissing:!!itemId&&missing===itemId,chooseAnchor,groupTitle,missingAlbumSelection,missingCopy,needsDecision,decisionPositions,readyPositions,checked,reviewedPackage,start,reviewingAudioOutsideMusic,currentCollection,videoCollection,canEdit,openArchive,focusedArchive,collectionStatus,onRetrySelected,memberRow};
 }
 export type ImportsState=ReturnType<typeof useImportsPage>;
 
 export default function Imports(props:Props){
  const state=useImportsPage(props);
- const {userId,collection,itemId,onQuery,onReview,onSessionExpired,error,busy}=state;
+ const {userId,collection,itemId,onQuery,onReview,onChanged,onSessionExpired,error,busy}=state;
+ if(state.videoCollection&&(state.focusedArchive||!state.canEdit))return <VideoArchives key={collection+itemId} collection={collection} captureId={state.focusedArchive} canEdit={state.canEdit} onOpen={state.openArchive} onChanged={onChanged} onSessionExpired={onSessionExpired}/>;
  return <section aria-label="Add">{error&&<p className="notice error" role="alert">{error}</p>}{state.readAlert&&<p className="notice error" role="alert">{state.readAlert}</p>}<ReceiptsWaiting key={userId} userId={userId} intake={itemId} onQuery={onQuery}/>{itemId?<AfterImport state={state}/>:<><SourceChooser state={state}><CheckStep state={state}/></SourceChooser>
+ {state.videoCollection&&<VideoArchives key={collection} collection={collection} canEdit={state.canEdit} onOpen={state.openArchive} onChanged={onChanged} onSessionExpired={onSessionExpired}/>}
  <SavedImports key={`${userId}:${collection}`} collection={collection} onOpen={s=>onQuery({item:s.id,collection:s.collection_id})} onReview={()=>onReview({tab:'added'})} onSessionExpired={onSessionExpired}/></>}{busy&&<p role="status">{state.doing}</p>}</section>;
 }

@@ -29,5 +29,6 @@
   "game-audio": "game-audio",
   "documents": "documents",
   "backup-reminder": "backup-reminder",
-  "remote-media": "remote-media"
+  "remote-media": "remote-media",
+  "dvd-ingest": "dvd-ingest"
 }

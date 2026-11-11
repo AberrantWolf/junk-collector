@@ -94,6 +94,9 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
             };
             insert.push_str(&format!("INSERT INTO entity_references SELECT '{kind}',NEW.id,'{target}',{value},NEW.collection_id WHERE {value} IS NOT NULL{live};"));
         }
+        if kind == "capture" {
+            insert.push_str("INSERT OR IGNORE INTO entity_references SELECT 'capture',NEW.id,'representation',json_extract(NEW.record,'$.supplied_source.representation_id'),NEW.collection_id WHERE json_extract(NEW.record,'$.supplied_source.representation_id') IS NOT NULL;");
+        }
         let delete = format!(
             "DELETE FROM entity_references WHERE root_kind='{kind}' AND root_id=OLD.id; DELETE FROM entity_owners WHERE root_kind='{kind}' AND root_id=OLD.id;"
         );
@@ -102,7 +105,7 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
             ("UPDATE", format!("{delete}{insert}")),
             ("DELETE", delete),
         ] {
-            db.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS references_{table}_{op} AFTER {op} ON {table} BEGIN {body} END;")).map_err(storage)?;
+            db.execute_batch(&format!("DROP TRIGGER IF EXISTS references_{table}_{op}; CREATE TRIGGER references_{table}_{op} AFTER {op} ON {table} BEGIN {body} END;")).map_err(storage)?;
         }
     }
     Ok(())
@@ -178,6 +181,9 @@ fn references(graph: &CollectionGraph) -> BTreeSet<(&'static str, uuid::Uuid)> {
         }
     }
     for capture in &graph.captures {
+        if let Some(source) = &capture.supplied_source {
+            refs.insert(("representation", source.representation_id.0));
+        }
         for (kind, id) in [
             ("item", capture.association.item_id.map(|id| id.0)),
             ("specimen", capture.association.specimen_id.map(|id| id.0)),

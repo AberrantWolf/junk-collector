@@ -646,6 +646,13 @@ pub struct ItemLifecycle {
     #[serde(default)]
     pub automatic_grouping_disabled: bool,
 }
+impl ItemLifecycle {
+    pub fn has_pending_capture(&self, id: CaptureId) -> bool {
+        self.reimport
+            .as_ref()
+            .is_some_and(|pending| !pending.completed && pending.capture_id == id)
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ItemReimport {
     pub import_id: ImportId,
@@ -1022,6 +1029,8 @@ impl DigitalPurchase {
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct Capture {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplied_source: Option<SuppliedSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purchase: Option<DigitalPurchase>,
     pub id: CaptureId,
     pub collection_id: CollectionId,
@@ -1064,6 +1073,20 @@ impl Capture {
         }
         Ok(())
     }
+}
+/// Curator-declared provenance for a separately imported copy.
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SuppliedSource {
+    pub representation_id: RepresentationId,
+    pub method: SuppliedSourceMethod,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SuppliedSourceMethod {
+    SameDiscUnknownMethod,
+    MadeFromImage,
+    SamePhysicalDisc,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CaptureAssociation {
@@ -1438,6 +1461,35 @@ impl CollectionGraph {
             capture.validate()?;
             if capture.collection_id != collection_id {
                 return Err(Error::Invalid("capture crosses collection boundary".into()));
+            }
+            if let Some(source) = &capture.supplied_source {
+                let mut seen = HashSet::from([capture.id]);
+                let mut next = Some(source.representation_id);
+                while let Some(id) = next {
+                    let owner = self
+                        .captures
+                        .iter()
+                        .find(|owner| {
+                            owner
+                                .representations
+                                .iter()
+                                .any(|representation| representation.id == id)
+                        })
+                        .ok_or_else(|| {
+                            Error::Invalid(
+                                "supplied source references an absent representation".into(),
+                            )
+                        })?;
+                    if !seen.insert(owner.id) {
+                        return Err(Error::Invalid(
+                            "supplied source links must be acyclic".into(),
+                        ));
+                    }
+                    next = owner
+                        .supplied_source
+                        .as_ref()
+                        .map(|source| source.representation_id);
+                }
             }
             let association = capture.association;
             if association.item_id.is_some_and(|id| !items.contains(&id))
@@ -1840,6 +1892,7 @@ mod tests {
             updated_at: Utc::now(),
         };
         let capture = Capture {
+            supplied_source: None,
             purchase: None,
             id: CaptureId::new(),
             collection_id: collection,
@@ -1874,6 +1927,7 @@ mod tests {
         assert!(!invalid_component.kind.data_bearing());
         let representation = RepresentationId::new();
         let capture = Capture {
+            supplied_source: None,
             purchase: None,
             id: CaptureId::new(),
             collection_id: CollectionId::new(),

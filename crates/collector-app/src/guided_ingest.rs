@@ -124,17 +124,21 @@ pub(crate) fn discovery_names(
 /// The copy an import records on the entry it creates. Add to library names
 /// copies by their reviewed copy label; a single import uses one fixed copy.
 fn automatic_copy(intent: &GuidedIngestIntent) -> (SpecimenId, String) {
-    match &intent.bulk_context {
-        Some(context) => (context.copy_id, context.copy_label.clone()),
-        None => (
+    let context = intent.bulk_context.as_ref();
+    let id = context
+        .and_then(|context| context.copy_id)
+        .unwrap_or_else(|| {
             SpecimenId(super::deterministic_inventory_uuid(
                 intent.user_id,
                 "guided-import-copy",
                 &intent.import_id.to_string(),
-            )),
-            "Imported copy".into(),
-        ),
-    }
+            ))
+        });
+    let label = context.map_or_else(
+        || "Imported copy".into(),
+        |context| context.copy_label.clone(),
+    );
+    (id, label)
 }
 
 fn validate_plan_files(files: &[UploadFile]) -> Result<()> {
@@ -294,6 +298,75 @@ impl CollectionService {
         })
     }
 
+    /// Splits one inbox entry into the packages its module recognizes. Only
+    /// names and sizes are used; nothing is read or copied.
+    pub fn discover_inbox_packages(
+        &self,
+        actor: &Principal,
+        collection_id: CollectionId,
+        source: ImportSourceSummary,
+        files: Vec<UploadFile>,
+    ) -> Result<DiscoveredIngestPlan> {
+        let eligibility = self.content_write_eligibility(actor, collection_id)?;
+        validate_plan_files(&files)?;
+        let files = files
+            .into_iter()
+            .filter(|file| !is_intake_housekeeping(&file.name, false))
+            .collect::<Vec<_>>();
+        let names = discovery_names(&files, None)?;
+        let mut used = BTreeSet::new();
+        let mut selections = Vec::new();
+        for package in self.modules.discover_imports(&eligibility.owner, &names)? {
+            let members = package
+                .file_indices
+                .into_iter()
+                .map(|index| {
+                    if !used.insert(index) {
+                        return Err(Error::Invalid("Overlapping discovered packages".into()));
+                    }
+                    files
+                        .get(index)
+                        .cloned()
+                        .ok_or_else(|| Error::Invalid("Invalid discovered file".into()))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            selections.push(IngestPackageSelection {
+                album_tracks: None,
+                purchase: None,
+                source: source.clone(),
+                files: members,
+                anchor_file_index: None,
+            });
+        }
+        let unassigned_files = files
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !used.contains(index))
+            .map(|(_, file)| file.name.clone())
+            .collect();
+        if selections.len() > 64 {
+            return Err(Error::Invalid(
+                "This inbox folder has more than 64 packages. Split it into smaller folders."
+                    .into(),
+            ));
+        }
+        let plan = if selections.is_empty() {
+            None
+        } else {
+            Some(self.plan_ingest(
+                actor,
+                PlanIngestCommand {
+                    collection_id,
+                    packages: selections,
+                },
+            )?)
+        };
+        Ok(DiscoveredIngestPlan {
+            plan,
+            unassigned_files,
+        })
+    }
+
     pub fn plan_ingest(&self, actor: &Principal, command: PlanIngestCommand) -> Result<IngestPlan> {
         if command.packages.is_empty() || command.packages.len() > 64 {
             return Err(Error::Invalid(
@@ -341,7 +414,11 @@ impl CollectionService {
                 );
             for file in &mut package.files {
                 if file.visibility.is_none() {
-                    file.visibility = Some(default_import_visibility(digital, &file.name));
+                    file.visibility = Some(
+                        self.modules
+                            .import_visibility(&eligibility.owner, &file.name)
+                            .unwrap_or_else(|| default_import_visibility(digital, &file.name)),
+                    );
                 }
             }
             validate_plan_files(&package.files)?;
@@ -834,7 +911,9 @@ impl CollectionService {
                         .collect(),
                     review: None,
                     analysis_job_id: None,
-                    phase: if package.files.iter().all(|file| file.bytes.0 == 0) {
+                    phase: if package.source.kind != ImportSourceKind::Inbox
+                        && package.files.iter().all(|file| file.bytes.0 == 0)
+                    {
                         ImportPhase::Analyzing
                     } else {
                         ImportPhase::Staging
@@ -866,7 +945,12 @@ impl CollectionService {
                 user_id: user,
                 plan_token: command.plan.token.clone(),
                 target_item_id,
-                created_item: command.destination.is_none(),
+                created_item: command.destination.is_none()
+                    && self
+                        .modules
+                        .ingest_policy(&eligibility.owner)
+                        .map_err(Error::from)?
+                        .create_entry,
                 default_title: package.default_title.clone(),
                 anchor_file_index: package
                     .anchors
@@ -961,7 +1045,13 @@ impl CollectionService {
                     deleted: false,
                     updated_at: intent.created_at,
                 };
-                if digital {
+                if digital
+                    || !self
+                        .modules
+                        .ingest_policy(&eligibility.owner)
+                        .map_err(Error::from)?
+                        .create_physical_copy
+                {
                     item.specimens.clear();
                 }
                 self.modules.inspect(&item.domain).map_err(Error::from)?;
@@ -971,9 +1061,14 @@ impl CollectionService {
             Err(error) => return Err(error),
         };
         if let Some(context) = &intent.bulk_context
+            && context.copy_id.is_some()
             && (created
                 || record.view.association.item_id != Some(item.id)
-                || (!digital && !item.specimens.iter().any(|copy| copy.id == context.copy_id)))
+                || (!digital
+                    && !item
+                        .specimens
+                        .iter()
+                        .any(|copy| Some(copy.id) == context.copy_id)))
         {
             // Establish every reviewed copy before the first child freezes the
             // album revision. Later packages may finish staging in any order.
@@ -1236,7 +1331,7 @@ impl CollectionService {
             id: job,
             user_id: intent.user_id,
             collection_id: Some(record.view.collection_id),
-            item_id: Some(intent.target_item_id),
+            item_id: record.view.association.item_id,
             kind: "import_publication".into(),
             phase: "queued".into(),
             total_units: record.view.files.iter().map(|file| file.bytes.0).sum(),
@@ -1421,40 +1516,69 @@ impl CollectionService {
                 return Ok(());
             }
         }
-        self.content_write_eligibility_for_user(intent.user_id, record.view.collection_id)?;
-        let item = self.ensure_guided_item(&intent, &record)?;
-        if record.view.phase != ImportPhase::Published
-            && record.view.association.item_id != Some(item.id)
+        if record.view.phase == ImportPhase::Analyzing
+            && record.view.source.kind == ImportSourceKind::Inbox
+            && !self
+                .provisional_imports
+                .import_job_records(id, intent.user_id)?
+                .iter()
+                .any(|job| job.kind == "import_staging" && job.state == JobState::Completed)
         {
-            record.view.association = CaptureAssociation {
-                item_id: Some(item.id),
-                specimen_id: intent
-                    .bulk_context
-                    .as_ref()
-                    .filter(|context| item.specimens.iter().any(|copy| copy.id == context.copy_id))
-                    .map(|context| context.copy_id),
-                ..Default::default()
-            };
-            if intent.created_item || intent.bulk_context.is_some() {
-                record.view.expected_item_revision = Some(item.revision);
-            }
-            let revision = record.view.revision;
-            record = self.provisional_imports.save_import(record, revision)?;
+            return Ok(());
         }
-        if let Some(context) = &intent.bulk_context
-            && item.specimens.iter().any(|copy| copy.id == context.copy_id)
-            && record.view.association.specimen_id != Some(context.copy_id)
-            && record.view.phase != ImportPhase::Published
-        {
-            record.view.association.specimen_id = Some(context.copy_id);
-            record.view.expected_item_revision = Some(item.revision);
-            let revision = record.view.revision;
-            record = self.provisional_imports.save_import(record, revision)?;
+        let eligibility =
+            self.content_write_eligibility_for_user(intent.user_id, record.view.collection_id)?;
+        let policy = self
+            .modules
+            .ingest_policy(&eligibility.owner)
+            .map_err(Error::from)?;
+        let item = if policy.create_entry || record.view.association.item_id.is_some() {
+            Some(self.ensure_guided_item(&intent, &record)?)
+        } else {
+            None
+        };
+        if let Some(item) = item.as_ref() {
+            if record.view.phase != ImportPhase::Published
+                && record.view.association.item_id != Some(item.id)
+            {
+                record.view.association = CaptureAssociation {
+                    item_id: Some(item.id),
+                    specimen_id: intent
+                        .bulk_context
+                        .as_ref()
+                        .filter(|context| {
+                            item.specimens
+                                .iter()
+                                .any(|copy| Some(copy.id) == context.copy_id)
+                        })
+                        .and_then(|context| context.copy_id),
+                    ..Default::default()
+                };
+                if intent.created_item || intent.bulk_context.is_some() {
+                    record.view.expected_item_revision = Some(item.revision);
+                }
+                let revision = record.view.revision;
+                record = self.provisional_imports.save_import(record, revision)?;
+            }
+            if let Some(context) = &intent.bulk_context
+                && item
+                    .specimens
+                    .iter()
+                    .any(|copy| Some(copy.id) == context.copy_id)
+                && record.view.association.specimen_id != context.copy_id
+                && record.view.phase != ImportPhase::Published
+            {
+                record.view.association.specimen_id = context.copy_id;
+                record.view.expected_item_revision = Some(item.revision);
+                let revision = record.view.revision;
+                record = self.provisional_imports.save_import(record, revision)?;
+            }
         }
         match record.view.phase {
             ImportPhase::Analyzing => {
                 if intent.analysis == IngestAnalysisPolicy::PreserveOnly
-                    || (item.domain.module.0 == "org.junk.games"
+                    || policy.post_publication_operation.is_some()
+                    || (eligibility.owner.0 == "org.junk.games"
                         && !record
                             .view
                             .files
@@ -1519,7 +1643,9 @@ impl CollectionService {
                         },
                         association: record.view.association,
                     });
-                    if intent.created_item || intent.bulk_context.is_some() {
+                    if let Some(item) = item.as_ref()
+                        && (intent.created_item || intent.bulk_context.is_some())
+                    {
                         record.view.expected_item_revision =
                             Some(self.reader.item(item.id)?.revision);
                     }
@@ -1534,6 +1660,15 @@ impl CollectionService {
                 }
             }
             ImportPhase::Published => {
+                if let Some(operation) = policy.post_publication_operation {
+                    let (done, error) =
+                        self.advance_import_processing(&intent, &record, operation)?;
+                    intent.settled = done;
+                    intent.enrichment_error = error;
+                    intent.updated_at = self.authentication.now();
+                    self.provisional_imports.save_guided_ingest_intent(intent)?;
+                    return Ok(());
+                }
                 // Identification can be retried against preserved digital files.
                 // Its committed result must precede metadata/preparation admission.
                 if self
@@ -1853,12 +1988,13 @@ impl CollectionService {
         } else if active || !intent.settled || !matches!(view.phase, ImportPhase::Published) {
             IngestStepState::Active
         } else if jobs.iter().any(|j| {
-            j.kind == "accuraterip_check"
-                && j.result
-                    .as_ref()
-                    .and_then(|r| r.get("completion").unwrap_or(r).get("confirmed"))
-                    .and_then(|r| r.as_bool())
-                    == Some(false)
+            (j.kind == "processing_operation" && processing_limited(j))
+                || (j.kind == "accuraterip_check"
+                    && j.result
+                        .as_ref()
+                        .and_then(|r| r.get("completion").unwrap_or(r).get("confirmed"))
+                        .and_then(|r| r.as_bool())
+                        == Some(false))
         }) {
             IngestStepState::NeedsInput
         } else {
@@ -1879,8 +2015,10 @@ impl CollectionService {
         let view_reviewed = view.review.is_some();
         let target_item_id = if view.phase == ImportPhase::Published {
             self.reader.capture(view.capture_id)?.association.item_id
-        } else {
+        } else if intent.created_item {
             Some(intent.target_item_id)
+        } else {
+            view.association.item_id
         };
         let preparation_note = match target_item_id {
             Some(item) if intent.settled && view.phase == ImportPhase::Published => {
@@ -1929,6 +2067,7 @@ impl CollectionService {
             updated_at: view.updated_at,
             permissions: IngestPermissions {
                 can_clean_inbox: can_write
+                    && !self.inbox_accepts_selected_files(view.collection_id)?
                     && view.source.kind == ImportSourceKind::Inbox
                     && view.phase == ImportPhase::Published
                     && intent.settled
@@ -2354,7 +2493,27 @@ impl CollectionService {
                 retryable: !intent.cancelled,
             });
         }
-        if !music {
+        if owner
+            .as_ref()
+            .and_then(|module| self.modules.ingest_policy(module).ok())
+            .is_some_and(|policy| policy.post_publication_operation.is_some())
+        {
+            steps.retain(|step| {
+                matches!(step.step.as_str(), "staging" | "preservation" | "workflow")
+            });
+            let job = by_kind.get("processing_operation").copied();
+            let mut step = job_step(
+                "structure_inspection",
+                job,
+                intent.analysis == IngestAnalysisPolicy::PreserveOnly,
+                None,
+            );
+            if job.is_some_and(processing_limited) {
+                step.state = IngestStepState::NeedsInput;
+                step.message = Some("Open the archive for inspection details.".into());
+            }
+            steps.push(step);
+        } else if !music {
             steps.retain(|step| {
                 step.step != "preparation" && step.step != "metadata" && step.step != "accuraterip"
             });
@@ -2568,6 +2727,67 @@ impl CollectionService {
             self.retire_reassigned_placeholder(&intent)?;
         }
         self.ingest_detail(actor, id)
+    }
+}
+
+fn processing_limited(job: &JobRecord) -> bool {
+    job.state == JobState::Completed
+        && job
+            .result
+            .as_ref()
+            .and_then(|result| result.get("limited"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+}
+
+impl CollectionService {
+    fn advance_import_processing(
+        &self,
+        intent: &GuidedIngestIntent,
+        record: &ImportRecord,
+        operation: &str,
+    ) -> Result<(bool, Option<String>)> {
+        if intent.analysis == IngestAnalysisPolicy::PreserveOnly {
+            return Ok((true, None));
+        }
+        let job_id = deterministic_job_id(
+            intent.user_id,
+            "import.post-processing",
+            &record.view.id.to_string(),
+        );
+        match self.jobs.job_record(job_id, intent.user_id) {
+            Ok(_) => {}
+            Err(Error::NotFound) => {
+                let capture = self.reader.capture(record.view.capture_id)?;
+                let spec = self.processing_operation_spec(
+                    intent.user_id,
+                    &capture,
+                    StartProcessingCommand {
+                        operation: OperationId::new(operation)?,
+                        operation_version: 1,
+                        representation_id: record.view.representation_id,
+                        snapshot_id: None,
+                        selection: RawJson::from_value(serde_json::json!({})),
+                    },
+                    job_id,
+                    intent.created_at,
+                    Some(record.view.id),
+                )?;
+                self.jobs.enqueue_job(spec)?;
+            }
+            Err(error) => return Err(error),
+        }
+        let job = self.jobs.job_record(job_id, intent.user_id)?;
+        let done = !matches!(
+            job.state,
+            JobState::Queued | JobState::Running | JobState::CancelRequested
+        );
+        let error = if job.state == JobState::Failed {
+            job.error
+        } else {
+            None
+        };
+        Ok((done, error))
     }
 }
 

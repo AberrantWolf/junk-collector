@@ -7,6 +7,8 @@ import tomllib
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ALLOWED = {
     "junk-libs-pcm": set(),
+    "junk-libs-dvd": set(),
+    "junk-libs-process": set(),
     "collector-cd-identity": set(),
     "collector-core": set(),
     "collector-api-types": {"collector-core"},

@@ -504,7 +504,7 @@ impl Store {
                 )?;
                 Self::archive_old_item_work(tx, intent.target_item_id, record.view.id)?;
             }
-            if !intent.created_item {
+            if !intent.created_item && record.view.association.item_id.is_some() {
                 let Some(expected) = record.view.expected_item_revision else {
                     return Err(Error::Invalid(
                         "existing destination has no revision".into(),
@@ -963,6 +963,7 @@ impl ProvisionalImportPort for Store {
         job: JobId,
         claim_token: &str,
         source_locator: &str,
+        accepts_selected_files: bool,
     ) -> Result<ImportRecord> {
         let mut record = self.import_record(id)?;
         // A copy that already finished is not repeated. This happens when the
@@ -994,7 +995,14 @@ impl ProvisionalImportPort for Store {
             .iter()
             .map(|file| file.name.clone())
             .collect::<Vec<_>>();
-        let initial_inventory = Self::inventory_directory_retaining(&root, &retained)?;
+        let inventory = || {
+            if accepts_selected_files {
+                Self::inventory_selected_files(&root, retained.iter().map(String::as_str))
+            } else {
+                Self::inventory_directory_retaining(&root, &retained)
+            }
+        };
+        let initial_inventory = inventory()?;
         let initial_sizes = initial_inventory
             .iter()
             .map(|file| (file.name.as_str(), file.bytes))
@@ -1033,7 +1041,13 @@ impl ProvisionalImportPort for Store {
                 if read == 0 {
                     return Err(Error::Invalid("inbox package changed while staging".into()));
                 }
-                record = self.stage_import_chunk(id, index, offset, &buffer[..read])?;
+                record = self.stage_import_chunk_checked(
+                    id,
+                    index,
+                    offset,
+                    &buffer[..read],
+                    &mut || self.ensure_job_continues(job, Some(claim_token)),
+                )?;
                 offset += read as u64;
                 let completed = record
                     .view
@@ -1045,15 +1059,19 @@ impl ProvisionalImportPort for Store {
                 self.ensure_job_continues(job, Some(claim_token))?;
             }
             let metadata_after = file.metadata().map_err(storage)?;
-            let (_, source_digest) = crate::files::hash_file(&canonical)?;
-            if metadata_after.len() != metadata_before.len()
+            let (source_bytes, source_digest) =
+                crate::files::hash_file_checked(&canonical, declared.bytes.0, &mut || {
+                    self.ensure_job_continues(job, Some(claim_token))
+                })?;
+            if source_bytes != declared.bytes
+                || metadata_after.len() != metadata_before.len()
                 || metadata_after.modified().ok() != metadata_before.modified().ok()
                 || record.view.files[index].digest.as_ref() != Some(&source_digest)
             {
                 return Err(Error::Invalid("inbox package changed while staging".into()));
             }
         }
-        let final_inventory = Self::inventory_directory_retaining(&root, &retained)?;
+        let final_inventory = inventory()?;
         if final_inventory.len() != initial_inventory.len()
             || final_inventory
                 .iter()
@@ -1062,7 +1080,11 @@ impl ProvisionalImportPort for Store {
         {
             return Err(Error::Invalid("inbox package changed while staging".into()));
         }
-        Ok(record)
+        self.ensure_job_continues(job, Some(claim_token))?;
+        // Inbox copies move on only after the whole package was checked again.
+        let revision = record.view.revision;
+        record.view.phase = ImportPhase::Analyzing;
+        self.save_import(record, revision)
     }
 
     fn reconcile_import_publication_stages(&self) -> Result<()> {
@@ -2281,6 +2303,7 @@ impl Store {
             }
         }
         let capture = Capture {
+            supplied_source: None,
             purchase: self
                 .guided_ingest_intent(id)?
                 .and_then(|intent| intent.purchase),
@@ -2629,11 +2652,12 @@ impl Store {
             }
             entry.digest = Some(observed);
         }
-        if record
-            .view
-            .files
-            .iter()
-            .all(|file| file.received_bytes == file.bytes && file.digest.is_some())
+        if record.view.source.kind != ImportSourceKind::Inbox
+            && record
+                .view
+                .files
+                .iter()
+                .all(|file| file.received_bytes == file.bytes && file.digest.is_some())
         {
             record.view.phase = ImportPhase::Analyzing;
         }

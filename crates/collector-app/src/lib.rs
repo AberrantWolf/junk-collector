@@ -91,6 +91,9 @@ pub mod security;
 
 use chrono::{DateTime, Utc};
 use collector_core::*;
+pub use collector_modules::video::{
+    DvdChapter, DvdInspection, DvdReadMap, DvdSource, DvdTitle, DvdTrack, dvd_source,
+};
 use collector_modules::{
     CapabilityId, CatalogSnapshotInput, DomainEdit, JobSubmission, ModuleDescriptor, ModuleError,
     ModuleHost, ModulePresentation, ModuleResult, OperationEntity, OperationRequest, PackageAccess,
@@ -192,6 +195,16 @@ pub trait Catalog: Send + Sync {
     fn edition(&self, id: EditionId) -> Result<Edition>;
     fn save_edition(&self, edition: Edition, expected: Revision) -> Result<Edition>;
     fn capture(&self, id: CaptureId) -> Result<Capture>;
+    fn captures_page(
+        &self,
+        _collection: CollectionId,
+        _after: Option<CaptureId>,
+        _limit: u16,
+        _include_removed_entries: bool,
+    ) -> Result<Page<Capture>> {
+        Err(Error::Unavailable("Capture listing is unavailable".into()))
+    }
+
     fn save_capture(&self, capture: Capture, expected: Revision) -> Result<Capture>;
     fn evidence(&self, item: ItemId) -> Result<Vec<Evidence>>;
 }
@@ -223,6 +236,16 @@ pub trait CollectionReadPort: Send + Sync {
     fn work(&self, id: WorkId) -> Result<Work>;
     fn edition(&self, id: EditionId) -> Result<Edition>;
     fn capture(&self, id: CaptureId) -> Result<Capture>;
+    fn captures_page(
+        &self,
+        _collection: CollectionId,
+        _after: Option<CaptureId>,
+        _limit: u16,
+        _include_removed_entries: bool,
+    ) -> Result<Page<Capture>> {
+        Err(Error::Unavailable("Capture listing is unavailable".into()))
+    }
+
     fn evidence(&self, item: ItemId) -> Result<Vec<Evidence>>;
 }
 
@@ -273,6 +296,16 @@ impl<T: Catalog + ?Sized> CollectionReadPort for T {
     fn capture(&self, id: CaptureId) -> Result<Capture> {
         Catalog::capture(self, id)
     }
+    fn captures_page(
+        &self,
+        collection: CollectionId,
+        after: Option<CaptureId>,
+        limit: u16,
+        include_removed_entries: bool,
+    ) -> Result<Page<Capture>> {
+        Catalog::captures_page(self, collection, after, limit, include_removed_entries)
+    }
+
     fn evidence(&self, item: ItemId) -> Result<Vec<Evidence>> {
         Catalog::evidence(self, item)
     }
@@ -811,6 +844,13 @@ pub struct IngestPackageSelection {
     pub anchor_file_index: Option<usize>,
 }
 
+/// Packages found in one inbox entry, and the files that belong to none.
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct DiscoveredIngestPlan {
+    pub plan: Option<IngestPlan>,
+    pub unassigned_files: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct IngestPlan {
     pub collection_id: CollectionId,
@@ -865,7 +905,8 @@ pub struct IngestDestination {
 #[serde(deny_unknown_fields)]
 pub struct GuidedBulkContext {
     pub intake_id: JobId,
-    pub copy_id: SpecimenId,
+    #[serde(default)]
+    pub copy_id: Option<SpecimenId>,
     pub copy_label: String,
     #[serde(default)]
     pub manual_title: Option<String>,
@@ -1160,6 +1201,7 @@ pub trait ProvisionalImportPort: Send + Sync {
         job: JobId,
         claim_token: &str,
         source_locator: &str,
+        accepts_selected_files: bool,
     ) -> Result<ImportRecord>;
     fn reconcile_import_publication_stages(&self) -> Result<()>;
     fn prepare_import_publication(&self, id: ImportId, job: JobId, claim_token: &str)
@@ -2194,6 +2236,24 @@ impl std::io::Seek for ProcessingReader {
 }
 
 impl ModuleHost for ProcessingHost<'_> {
+    fn inspect_dvd(
+        &self,
+        access: PackageAccess,
+    ) -> ModuleResult<collector_modules::video::DvdInspection> {
+        if access != self.access {
+            return Err(ModuleError::AccessDenied);
+        }
+        self.port
+            .inspect_dvd(access.collection_id, access.scope, &mut || {
+                if self.cancellation.requested()? {
+                    Err(Error::JobCancelled)
+                } else {
+                    Ok(())
+                }
+            })
+            .map_err(processing_module_error)
+    }
+
     fn checkpoint(&self) -> ModuleResult<()> {
         if self
             .cancellation
@@ -2443,7 +2503,44 @@ pub enum FirstImportSource {
 }
 
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
+pub struct CaptureSummary {
+    pub id: CaptureId,
+    pub item_id: Option<ItemId>,
+    pub name: Option<String>,
+    pub representation_ids: Vec<RepresentationId>,
+    pub supplied_source: Option<SuppliedSource>,
+}
+
+fn capture_summary(capture: Capture, role: Role) -> CaptureSummary {
+    let mut visible = capture
+        .representations
+        .iter()
+        .flat_map(|rep| &rep.files)
+        .filter(|file| role != Role::Viewer || file.visibility == Visibility::Shared);
+    let first = visible.clone().next();
+    let name = visible
+        .find(|file| {
+            let lower = file.name.to_ascii_lowercase();
+            lower.ends_with(".iso") || lower.rsplit('/').next() == Some("video_ts.ifo")
+        })
+        .or(first)
+        .map(|file| file.name.clone());
+    CaptureSummary {
+        id: capture.id,
+        item_id: capture.association.item_id,
+        name,
+        representation_ids: capture
+            .representations
+            .iter()
+            .map(|value| value.id)
+            .collect(),
+        supplied_source: capture.supplied_source,
+    }
+}
+
+#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
 pub struct PresentedCapture {
+    pub supplied_source: Option<SuppliedSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purchase: Option<DigitalPurchase>,
     /// Where the files came from. Absent for viewers, and for files that
@@ -2461,6 +2558,7 @@ pub struct PresentedCapture {
 impl From<Capture> for PresentedCapture {
     fn from(capture: Capture) -> Self {
         Self {
+            supplied_source: capture.supplied_source,
             purchase: capture.purchase,
             origin: None,
             id: capture.id,
@@ -2829,12 +2927,15 @@ impl From<Edition> for SaveEditionCommand {
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveCaptureCommand {
+    #[serde(default)]
+    pub supplied_source: Option<SuppliedSource>,
     pub collection_id: CollectionId,
     pub association: CaptureAssociation,
 }
 impl From<Capture> for SaveCaptureCommand {
     fn from(capture: Capture) -> Self {
         Self {
+            supplied_source: capture.supplied_source,
             collection_id: capture.collection_id,
             association: capture.association,
         }
@@ -3373,11 +3474,12 @@ impl CollectionService {
                         .iter()
                         .any(|f| f.name.to_ascii_lowercase().ends_with(".cue"))
             });
-        let supports_listening = (self.modules.supports_listening(&item.domain.module)
-            && (item.domain.module.0 == "org.junk.music" || has_cd_audio_input))
-            || !self
-                .music_track_availability_recorded(user, &item)?
-                .is_empty();
+        let supports_listening = !item.deleted
+            && ((self.modules.supports_listening(&item.domain.module)
+                && (item.domain.module.0 == "org.junk.music" || has_cd_audio_input))
+                || !self
+                    .music_track_availability_recorded(user, &item)?
+                    .is_empty());
         let files_only = crate::entry_missing_audio(&item).map(|(_, files)| files);
         let detected_system = if item.domain.module.0 == "org.junk.games" {
             self.detected_game_system(&item)?
@@ -4310,9 +4412,32 @@ impl CollectionService {
         }
         Ok(item.into())
     }
+    fn capture_read_role(
+        &self,
+        actor: &Principal,
+        capture: &Capture,
+        download: bool,
+    ) -> Result<Role> {
+        let role = self.authorize(actor, capture.collection_id, Action::Browse)?;
+        if let Some(id) = capture.association.item_id {
+            let item = self.reader.item(id)?;
+            if item.lifecycle.has_pending_capture(capture.id) {
+                return Err(Error::NotFound);
+            }
+            if item.deleted && (role == Role::Viewer || download) {
+                return Err(if role == Role::Viewer {
+                    Error::Forbidden
+                } else {
+                    Error::NotFound
+                });
+            }
+        }
+        Ok(role)
+    }
+
     pub fn capture(&self, actor: &Principal, id: CaptureId) -> Result<PresentedCapture> {
         let capture = self.reader.capture(id)?;
-        let role = self.authorize(actor, capture.collection_id, Action::Browse)?;
+        let role = self.capture_read_role(actor, &capture, false)?;
         let origin = self
             .capture_origins(role, &[capture.id])?
             .remove(&capture.id);
@@ -4330,6 +4455,82 @@ impl CollectionService {
         self.provisional_imports
             .import_sources_for_captures(captures)
     }
+    pub fn is_video_collection(&self, collection: CollectionId) -> Result<bool> {
+        Ok(
+            matches!(self.reader.collection(collection)?.binding, CollectionBinding::Assigned { module } if module.0 == collector_modules::video::MODULE),
+        )
+    }
+
+    pub fn inbox_accepts_selected_files(&self, collection: CollectionId) -> Result<bool> {
+        let CollectionBinding::Assigned { module } = self.reader.collection(collection)?.binding
+        else {
+            return Ok(false);
+        };
+        Ok(self
+            .modules
+            .ingest_policy(&module)
+            .is_ok_and(|policy| policy.accepts_selected_inbox_files))
+    }
+
+    pub fn captures_page(
+        &self,
+        actor: &Principal,
+        collection: CollectionId,
+        after: Option<CaptureId>,
+        limit: u16,
+    ) -> Result<Page<CaptureSummary>> {
+        let role = self.authorize(actor, collection, Action::Browse)?;
+        if !(1..=100).contains(&limit) {
+            return Err(Error::Invalid("Page size must be 1–100".into()));
+        }
+        let page = self
+            .reader
+            .captures_page(collection, after, limit, role != Role::Viewer)?;
+        Ok(Page {
+            items: page
+                .items
+                .into_iter()
+                .map(|capture| capture_summary(capture, role))
+                .collect(),
+            next_cursor: page.next_cursor,
+        })
+    }
+
+    pub fn capture_file(
+        &self,
+        actor: &Principal,
+        id: CaptureId,
+        representation: RepresentationId,
+        index: usize,
+    ) -> Result<MediaResource> {
+        let capture = self.reader.capture(id)?;
+        let role = self.capture_read_role(actor, &capture, true)?;
+        let file = capture
+            .representations
+            .iter()
+            .find(|value| value.id == representation)
+            .and_then(|value| value.files.get(index))
+            .ok_or(Error::NotFound)?;
+        if role == Role::Viewer && file.visibility == Visibility::Curators {
+            return Err(Error::Forbidden);
+        }
+        let scope = PackageScope::Representation(representation);
+        let inventory = self
+            .processing
+            .package_inventory(capture.collection_id, scope)?;
+        let member = inventory.files.get(index).ok_or(Error::NotFound)?;
+        Ok(MediaResource {
+            visibility: file.visibility,
+            length: file.bytes.0,
+            digest: file.digest.clone(),
+            download_name: file.name.clone(),
+            media_type: "application/octet-stream".into(),
+            reader: self
+                .processing
+                .package_file(capture.collection_id, scope, member.id)?,
+        })
+    }
+
     pub fn work(&self, actor: &Principal, id: WorkId) -> Result<Work> {
         let work = self.reader.work(id)?;
         self.authorize(actor, work.collection_id, Action::Browse)?;
@@ -4446,6 +4647,11 @@ impl CollectionService {
                         "capture cannot move across collections".into(),
                     ));
                 }
+                if let Some(item) = previous.association.item_id
+                    && self.reader.item(item)?.lifecycle.has_pending_capture(id)
+                {
+                    return Err(Error::NotFound);
+                }
                 (
                     previous.revision,
                     previous.created_at,
@@ -4458,6 +4664,7 @@ impl CollectionService {
         };
         self.content_write_eligibility(actor, command.collection_id)?;
         let capture = Capture {
+            supplied_source: command.supplied_source,
             purchase,
             id,
             collection_id: command.collection_id,
@@ -5034,7 +5241,12 @@ impl CollectionService {
         offset: u64,
         bytes: &[u8],
     ) -> Result<ImportView> {
-        self.provisional_import_for_write(actor, id)?;
+        let (record, _) = self.provisional_import_for_write(actor, id)?;
+        if record.view.source.kind == ImportSourceKind::Inbox {
+            return Err(Error::Invalid(
+                "configured inbox imports stage files on the server".into(),
+            ));
+        }
         self.provisional_imports
             .stage_import_chunk(id, index, offset, bytes)?;
         self.reconcile_guided_ingest(id)?;
@@ -6223,40 +6435,76 @@ impl CollectionService {
         let capture = self.reader.capture(capture_id)?;
         self.content_write_eligibility(actor, capture.collection_id)?;
         self.execute_command(
-            actor, context, "processing.operation.enqueue", &(capture_id, command.clone()),
+            actor,
+            context,
+            "processing.operation.enqueue",
+            &(capture_id, command.clone()),
             |effects| {
                 let plan = self.processing_plan(actor, capture_id, command)?;
                 if !plan.blockers.is_empty() {
                     return Err(Error::Invalid(plan.blockers.join(" ")));
                 }
-                let command = plan.command;
-                let eligibility = self.content_write_eligibility(actor, capture.collection_id)?;
-                let source = PackageScope::Representation(command.representation_id);
-                let fingerprint = self.processing.recorded_source(capture.collection_id, source)?;
                 let id = deterministic_job_id(actor.user_id, "processing.operation", context.key());
-                let total_units = fingerprint.files.iter().map(|v| v.bytes.0).sum();
-                let frozen = FrozenProcessingJob {
-                    collection_id: capture.collection_id,
-                    collection_binding: eligibility.binding,
-                    operation: command.operation,
-                    operation_version: command.operation_version,
-                    source,
-                    source_fingerprint: fingerprint,
-                    snapshot_id: command.snapshot_id,
-                    observation_id: ObservationId(id.0),
-                    selection: command.selection,
-                    created_at: self.authentication.now(),
-                };
-                frozen.validate()?;
-                effects.enqueue_job(JobSpec {
-                    id, user_id: actor.user_id, collection_id: Some(capture.collection_id),
-                    item_id: capture.association.item_id, kind: "processing_operation".into(),
-                    phase: "queued".into(), total_units,
-                    request: serde_json::json!({"capture_id":capture_id,"observation_id":frozen.observation_id}),
-                    frozen_input: Some(FrozenJobInput::Processing(frozen)),
-                })
+                effects.enqueue_job(self.processing_operation_spec(
+                    actor.user_id,
+                    &capture,
+                    plan.command,
+                    id,
+                    self.authentication.now(),
+                    None,
+                )?)
             },
         )
+    }
+
+    pub(crate) fn processing_operation_spec(
+        &self,
+        user: UserId,
+        capture: &Capture,
+        command: StartProcessingCommand,
+        id: JobId,
+        created_at: DateTime<Utc>,
+        import: Option<ImportId>,
+    ) -> Result<JobSpec> {
+        let eligibility = self.content_write_eligibility_for_user(user, capture.collection_id)?;
+        if !capture
+            .representations
+            .iter()
+            .any(|representation| representation.id == command.representation_id)
+            || self.validate_operation_eligibility(&eligibility, &command.operation)?
+                != command.operation_version
+        {
+            return Err(Error::Conflict);
+        }
+        let source = PackageScope::Representation(command.representation_id);
+        let fingerprint = self
+            .processing
+            .recorded_source(capture.collection_id, source)?;
+        let total_units = fingerprint.files.iter().map(|file| file.bytes.0).sum();
+        let frozen = FrozenProcessingJob {
+            collection_id: capture.collection_id,
+            collection_binding: eligibility.binding,
+            operation: command.operation,
+            operation_version: command.operation_version,
+            source,
+            source_fingerprint: fingerprint,
+            snapshot_id: command.snapshot_id,
+            observation_id: ObservationId(id.0),
+            selection: command.selection,
+            created_at,
+        };
+        frozen.validate()?;
+        Ok(JobSpec {
+            id,
+            user_id: user,
+            collection_id: Some(capture.collection_id),
+            item_id: capture.association.item_id,
+            kind: "processing_operation".into(),
+            phase: "queued".into(),
+            total_units,
+            request: serde_json::json!({"capture_id":capture.id,"observation_id":frozen.observation_id,"import_id":import}),
+            frozen_input: Some(FrozenJobInput::Processing(frozen)),
+        })
     }
 
     fn report_processing_phase(&self, claim: &JobClaim, phase: &str) -> Result<()> {
@@ -6441,7 +6689,13 @@ impl CollectionService {
                     return Err(Error::Conflict);
                 }
                 self.provisional_imports
-                    .stage_inbox_import(import_id, claim.id, &claim.claim_token, source_locator)
+                    .stage_inbox_import(
+                        import_id,
+                        claim.id,
+                        &claim.claim_token,
+                        source_locator,
+                        self.inbox_accepts_selected_files(record.view.collection_id)?,
+                    )
                     .map(|record| serde_json::json!({"import_id":record.view.id}))
             })(),
             "import_analysis" => self

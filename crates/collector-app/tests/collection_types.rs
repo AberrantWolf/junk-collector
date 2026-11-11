@@ -79,7 +79,14 @@ fn legacy_inspection_is_explicit_for_empty_mixed_unknown_and_preserved_data() {
     );
     let report = service.inspect(id).unwrap();
     assert!(report.eligible);
-    assert_eq!(report.eligible_modules.len(), 2);
+    assert_eq!(
+        report
+            .eligible_modules
+            .iter()
+            .map(|module| module.0.as_str())
+            .collect::<std::collections::BTreeSet<_>>(),
+        std::collections::BTreeSet::from(["org.junk.games", "org.junk.music", "org.junk.video"])
+    );
     assert!(matches!(
         service
             .assign(

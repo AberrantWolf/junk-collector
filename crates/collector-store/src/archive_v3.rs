@@ -225,6 +225,7 @@ mod tests {
             specimens: vec![],
             wishlist: false,
             captures: vec![Capture {
+                supplied_source: None,
                 purchase: None,
                 id: CaptureId::new(),
                 collection_id: CollectionId::new(),

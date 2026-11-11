@@ -723,6 +723,17 @@ pub struct MetadataMaintenanceCandidate {
 
 /// Persistence and package access; authorization stays in CollectionService.
 pub trait ProcessingPort: ProcessingReadPort + SnapshotPort + Send + Sync {
+    fn inspect_dvd(
+        &self,
+        _collection: CollectionId,
+        _source: PackageScope,
+        _checkpoint: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<collector_modules::video::DvdInspection> {
+        Err(collector_core::Error::Unavailable(
+            "DVD inspection requires lsdvd.".into(),
+        ))
+    }
+
     fn ensure_snapshot_current(
         &self,
         item: collector_core::ItemId,

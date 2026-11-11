@@ -447,3 +447,19 @@ label.intake-select {
 .intake-row-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-left:auto}
 /* The Add page's "Edit selected albums" dialog. */
 .curation-modal{width:760px}
+.video-archives { margin-block: 1rem; }
+.video-archives h2 { display: flex; align-items: center; gap: .5rem; }
+.video-archive-list { display: grid; }
+.video-archives .video-archive-row {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: .4rem 1rem; text-align: left; margin: 0;
+  border-radius: 0; border-width: 0 0 1px; padding: .55rem .35rem;
+  background: transparent; color: inherit; overflow-wrap: anywhere;
+}
+.video-archives .care-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.video-archives details { margin-block: .5rem; }
+.video-archives summary { padding-block: .35rem; }
+.video-archives details label { display: block; margin-block: .5rem; }
+.video-archives select { max-width: 100%; }
+.video-archives li { overflow-wrap: anywhere; }
+.video-title-list > details { border-bottom: 1px solid var(--line); }

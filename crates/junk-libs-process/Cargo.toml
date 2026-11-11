@@ -1,0 +1,8 @@
+[package]
+name = "junk-libs-process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

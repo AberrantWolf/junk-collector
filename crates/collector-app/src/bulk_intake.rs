@@ -512,6 +512,17 @@ impl CollectionService {
                             title,
                             copy_key,
                         } => {
+                            if !self
+                                .modules
+                                .ingest_policy(&eligibility.owner)
+                                .map_err(Error::from)?
+                                .create_physical_copy
+                            {
+                                return Err(Error::Invalid(
+                                    "These packages use an existing entry or stay unattached."
+                                        .into(),
+                                ));
+                            }
                             validate_intake_label(key)?;
                             if let Some(title) = title {
                                 validate_intake_label(title)?;
@@ -1016,20 +1027,32 @@ impl CollectionService {
                 if let Some(title) = title {
                     intent.default_title = title;
                 }
+                let physical = self
+                    .modules
+                    .ingest_policy(&eligibility.owner)
+                    .map_err(Error::from)?
+                    .create_physical_copy;
                 // A separate entry gets one copy; grouped or attached folders
-                // use the copy name the person gave.
-                let copy_label = match &member.destination {
-                    IntakeDestination::Separate => "Imported copy".to_string(),
-                    _ => copy_key.clone(),
+                // use the copy name the person gave. Collections whose module
+                // keeps no physical copies (Video) get none.
+                let copy_label = if !physical {
+                    String::new()
+                } else {
+                    match &member.destination {
+                        IntakeDestination::Separate => "Imported copy".to_string(),
+                        _ => copy_key.clone(),
+                    }
                 };
                 intent.bulk_context = Some(GuidedBulkContext {
                     intake_id: claim.id,
                     manual_title,
-                    copy_id: SpecimenId(deterministic_inventory_uuid(
-                        claim.user_id,
-                        "intake.copy",
-                        &format!("{}:{}:{copy_key}", claim.id, intent.target_item_id),
-                    )),
+                    copy_id: physical.then(|| {
+                        SpecimenId(deterministic_inventory_uuid(
+                            claim.user_id,
+                            "intake.copy",
+                            &format!("{}:{}:{copy_key}", claim.id, intent.target_item_id),
+                        ))
+                    }),
                     copy_label,
                     album_order: matches!(member.destination, IntakeDestination::AlbumGroup { .. })
                         .then_some(member.position),

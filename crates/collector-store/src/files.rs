@@ -735,6 +735,7 @@ impl Store {
             Some(capture) => capture,
             None => {
                 let capture = Capture {
+                    supplied_source: None,
                     purchase: None,
                     id: upload.capture_id,
                     collection_id: item.collection_id,
@@ -1885,6 +1886,46 @@ impl Store {
     }
 
     /// Existing accepted inventories retain their exact housekeeping originals on recovery.
+    /// Read only reviewed files, retaining their requested order. Siblings are
+    /// independent packages and cannot affect staging of this selection.
+    pub fn inventory_selected_files<'a>(
+        root: &Path,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Vec<UploadFile>> {
+        names
+            .into_iter()
+            .map(|name| {
+                safe_name(name)?;
+                let mut path = root.to_path_buf();
+                let mut components = name.split('/').peekable();
+                while let Some(component) = components.next() {
+                    path.push(component);
+                    let metadata = fs::symlink_metadata(&path).map_err(storage)?;
+                    if metadata.file_type().is_symlink()
+                        || if components.peek().is_some() {
+                            !metadata.is_dir()
+                        } else {
+                            !metadata.is_file()
+                        }
+                    {
+                        return Err(Error::Invalid(
+                            "selected inbox path must name a regular file without symlinks".into(),
+                        ));
+                    }
+                    if components.peek().is_none() {
+                        return Ok(UploadFile {
+                            visibility: None,
+                            name: name.to_owned(),
+                            bytes: ByteLength(metadata.len()),
+                            sha256: None,
+                        });
+                    }
+                }
+                Err(Error::Invalid("empty inbox path".into()))
+            })
+            .collect()
+    }
+
     pub fn inventory_directory_retaining(
         source: &Path,
         retained: &[String],

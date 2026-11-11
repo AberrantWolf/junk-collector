@@ -2,6 +2,7 @@
 //! they do not construct storage, network, scheduler, or transport adapters.
 pub mod games;
 pub mod music;
+pub mod video;
 
 pub mod import_discovery;
 pub mod scan_inputs;
@@ -254,6 +255,12 @@ pub trait ModuleHost {
         Ok(())
     }
 
+    fn inspect_dvd(&self, _access: PackageAccess) -> ModuleResult<video::DvdInspection> {
+        Err(ModuleError::UnavailableCapability(
+            "DVD inspection requires lsdvd.".into(),
+        ))
+    }
+
     fn package_inventory(&self, access: PackageAccess) -> ModuleResult<PackageInventory>;
     fn package_file(
         &self,
@@ -453,7 +460,33 @@ pub struct ImportReadiness {
     pub blockers: Vec<IngestBlocker>,
 }
 
+#[derive(Clone, Copy)]
+pub struct IngestPolicy {
+    pub create_entry: bool,
+    pub create_physical_copy: bool,
+    pub accepts_selected_inbox_files: bool,
+    pub post_publication_operation: Option<&'static str>,
+}
+impl Default for IngestPolicy {
+    fn default() -> Self {
+        Self {
+            create_entry: true,
+            create_physical_copy: true,
+            accepts_selected_inbox_files: false,
+            post_publication_operation: None,
+        }
+    }
+}
+
 pub trait CollectionModule: Send + Sync {
+    fn ingest_policy(&self) -> IngestPolicy {
+        IngestPolicy::default()
+    }
+
+    fn import_visibility(&self, _name: &str) -> Option<Visibility> {
+        None
+    }
+
     fn scan_inputs(
         &self,
         _operation: &CapabilityId,
@@ -498,6 +531,13 @@ pub trait CollectionModule: Send + Sync {
         capability: &CapabilityId,
         result: &RawJson,
     ) -> ModuleResult<()>;
+    fn operation_report(
+        &self,
+        _capability: &CapabilityId,
+        _result: &RawJson,
+    ) -> ModuleResult<(OperationSupport, Vec<String>)> {
+        Ok((OperationSupport::Supported, vec![]))
+    }
     fn migrate_adjacent(&self, from: u32, _payload: &RawJson) -> ModuleResult<RawJson> {
         Err(ModuleError::UnsupportedSchema {
             found: from,
@@ -568,10 +608,22 @@ impl Registry {
             .map(|module| module.import_readiness(names, anchor_file_index))
     }
 
+    pub fn ingest_policy(&self, owner: &ModuleId) -> ModuleResult<IngestPolicy> {
+        self.modules
+            .get(&owner.0)
+            .map(|module| module.ingest_policy())
+            .ok_or_else(|| ModuleError::UnavailableCapability(owner.0.clone()))
+    }
+
+    pub fn import_visibility(&self, owner: &ModuleId, name: &str) -> Option<Visibility> {
+        self.modules.get(&owner.0)?.import_visibility(name)
+    }
+
     pub fn builtins() -> Self {
         let mut result = Self::default();
         result.register(Box::new(games::Games)).unwrap();
         result.register(Box::new(music::Music)).unwrap();
+        result.register(Box::new(video::Video)).unwrap();
         result
     }
     pub fn register(&mut self, module: Box<dyn CollectionModule>) -> Result<()> {
@@ -821,6 +873,15 @@ impl Registry {
         module.validate_operation_result(&capability_id, &output.value)?;
         Ok(output)
     }
+    pub fn operation_report(
+        &self,
+        capability: &CapabilityId,
+        result: &RawJson,
+    ) -> ModuleResult<(OperationSupport, Vec<String>)> {
+        let owner = self.capability_owner(capability)?.0;
+        self.modules[&owner.0].operation_report(capability, result)
+    }
+
     pub fn capability_owner(&self, capability: &CapabilityId) -> ModuleResult<(ModuleId, u32)> {
         let contract = self.capability_contract(capability)?;
         Ok((contract.owner, contract.schema_version))
