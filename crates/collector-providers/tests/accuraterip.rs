@@ -342,9 +342,11 @@ fn timeout_and_transient_outage_are_bounded_to_three_attempts() {
 
 #[test]
 fn cancellation_stops_before_success_or_retry_publication() {
+    // A long Retry-After keeps the retry out of reach however slowly this
+    // thread is scheduled; cancellation still arrives after a few checks.
     let server = serve(vec![(
         Duration::ZERO,
-        "503 Unavailable\r\nRetry-After: 1".into(),
+        "503 Unavailable\r\nRetry-After: 30".into(),
         vec![],
     )]);
     let provider = AccurateRipProvider::with_test_origin(
