@@ -1,8 +1,7 @@
 # DVD-Video preservation, identification and playback
 
-Investigation, 2026-11-11. Discussion material for the deferred video capability in
-[HL-13](remaining-work.md#concrete-follow-ups). This records observations and recommendations;
-it makes no architecture decision or implementation assignment. Scope: DVD-Video,
+Discussion material for the video capability. This records observations and
+recommendations; it makes no architecture decision or implementation assignment. Scope: DVD-Video,
 including episodic and commercial discs. DVD-Audio, HD DVD, Blu-ray and optical-drive
 automation are separate questions.
 
@@ -64,7 +63,7 @@ multiple discs.
 | [My Movies](https://kb.mymovies.dk/KnowledgebaseArticle50063.aspx) and [Microsoft DVD ID](https://learn.microsoft.com/en-us/windows/win32/api/strmif/nf-strmif-idvdinfo2-getdiscid) | Commercial-disc lookup exists. My Movies documents disc ID, its own archive Online ID, barcode and title searches, but no direct private-individual API access and restrictions on third-party apps. Don't depend on it. Microsoft's filesystem-derived 64-bit identifier is yet another namespace, different from libdvdread's IFO MD5. |
 | [TMDB](https://developer.themoviedb.org/docs/finding-data) | Work/series/episode metadata and artwork via title/year or external IDs; useful after disc lookup or a user confirms a match. It doesn't assign DVD title numbers to episodes. Check provider terms and attribution before shipping. |
 
-Read-only spot check on 2026-11-11: the public
+A read-only spot check found that the public
 [data revision](https://github.com/TheDiscDb/data/tree/c3ac87ea8ad26df3316e685a854f2e7adc584343)
 has a DVD entry for *13 Going on 30*. Its
 [disc-ID request](https://thediscdb.com/api/discid/C452D1BF79D6E3B8EDD03C1D443EA196)
@@ -189,9 +188,9 @@ same selected angle and stream coordinates.
    viewers, A/V sync and cancellation. Measure startup, menu response,
    sustained resource cost and restart behavior on intended hosts.
 
-For the architecture discussion, use [source-bound evidence](decisions/0006-source-bound-evidence-and-coverage.md),
-[manual authority](decisions/0007-manual-metadata-authority.md), and
-[playback delivery](decisions/0014-playback-delivery-separate-from-integrity.md)
+For the architecture discussion, use [source-bound evidence](../decisions/0006-source-bound-evidence-and-coverage.md),
+[manual authority](../decisions/0007-manual-metadata-authority.md), and
+[playback delivery](../decisions/0014-playback-delivery-separate-from-integrity.md)
 as boundaries. Capture, deep scans and offline conversion are candidates for
 cancellable background Jobs; live playback is a separately bounded session.
 A saved title or track selection should survive refreshed metadata and playback

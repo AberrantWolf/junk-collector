@@ -6,17 +6,7 @@ use collector_providers::{DvdEncode, probe_dvd, stream_dvd};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 fn allowed(state: &AppState) -> collector_core::Result<()> {
-    if !state.direct_media
-        && !state
-            .service
-            .audio_connection_policy(state.remote_media_allowed)?
-            .remote_media_allowed
-    {
-        return Err(Error::Unavailable(
-            "This connection does not allow video playback.".into(),
-        ));
-    }
-    Ok(())
+    crate::media_connection_allowed(state, "This connection does not allow video playback.")
 }
 
 #[derive(Clone, Copy, Deserialize, utoipa::IntoParams)]
@@ -76,12 +66,6 @@ impl Selection {
     }
 }
 
-#[derive(Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
-pub(crate) struct AccessQuery {
-    revision: Revision,
-}
-
 type CapturePath = (CaptureId, RepresentationId);
 
 fn source((capture, representation): CapturePath) -> VideoSource {
@@ -91,15 +75,18 @@ fn source((capture, representation): CapturePath) -> VideoSource {
     }
 }
 
+/// Opening a stream needs the catalog revision the viewer chose from. Later
+/// checks only confirm access: saving a selection or editing the archive
+/// changes the revision but not the immutable title the viewer is watching.
 fn verify_access(
     state: &AppState,
     actor: &Principal,
     source: VideoSource,
-    revision: Revision,
+    opening: Option<Revision>,
 ) -> collector_core::Result<DvdAccess> {
     allowed(state)?;
     let access = state.service.dvd_access(actor, source)?;
-    if access.revision != revision {
+    if opening.is_some_and(|revision| access.revision() != revision) {
         return Err(Error::Conflict);
     }
     Ok(access)
@@ -117,15 +104,14 @@ pub(crate) async fn dvd_catalog(
     ))
 }
 
-#[utoipa::path(head, path="/api/v1/captures/{id}/video/{representation}/access", params(("id"=CaptureId,Path),("representation"=RepresentationId,Path),AccessQuery), responses((status=204,description="Video access confirmed"),(status=401,description="Sign in required"),(status=403,description="Playback or curation permission denied"),(status=404,description="Capture or representation unavailable"),(status=409,description="The capture revision changed"),(status=503,description="Playback or decoder unavailable")))]
+#[utoipa::path(head, path="/api/v1/captures/{id}/video/{representation}/access", params(("id"=CaptureId,Path),("representation"=RepresentationId,Path)), responses((status=204,description="Video access confirmed"),(status=401,description="Sign in required"),(status=403,description="Playback or curation permission denied"),(status=404,description="Capture or representation unavailable"),(status=503,description="Playback or decoder unavailable")))]
 pub(crate) async fn dvd_access(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(ids): Path<CapturePath>,
-    Query(query): Query<AccessQuery>,
 ) -> ApiResult<StatusCode> {
     let actor = principal(&state, &headers).await?;
-    blocking(move || verify_access(&state, &actor, source(ids), query.revision)).await?;
+    blocking(move || verify_access(&state, &actor, source(ids), None)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -158,14 +144,14 @@ async fn probe(
     let _cancel = CancelOnDrop(cancelled.clone());
     let state = state.clone();
     blocking(move || -> collector_core::Result<_> {
-        let access = verify_access(&state, &actor, source, selection.revision)?;
+        let access = verify_access(&state, &actor, source, Some(selection.revision))?;
         let catalog = state.service.dvd_playback_catalog(&actor, source)?;
         let range = selection.range(&catalog)?;
         let view = state.service.dvd_media_view(&access)?;
         let tracks = probe_dvd(&state.dvd_ffprobe, view.path(), range, &mut || {
             check_cancelled(&cancelled)
         })?;
-        verify_access(&state, &actor, source, selection.revision)?;
+        verify_access(&state, &actor, source, Some(selection.revision))?;
         Ok((range, tracks, view, lease))
     })
     .await
@@ -212,7 +198,7 @@ pub(crate) async fn dvd_stream(
             if actor.user_id != user {
                 return Err(Error::Unauthenticated.into());
             }
-            verify_access(&state, &actor, source, selection.revision)?;
+            verify_access(&state, &actor, source, Some(selection.revision))?;
             Ok(())
         },
     )

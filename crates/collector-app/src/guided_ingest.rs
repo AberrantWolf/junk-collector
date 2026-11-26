@@ -2759,12 +2759,18 @@ impl CollectionService {
             Ok(_) => {}
             Err(Error::NotFound) => {
                 let capture = self.reader.capture(record.view.capture_id)?;
+                let operation = OperationId::new(operation)?;
+                // The import asks for whatever version the module offers now.
+                let eligibility =
+                    self.content_write_eligibility_for_user(intent.user_id, capture.collection_id)?;
+                let operation_version =
+                    self.validate_operation_eligibility(&eligibility, &operation)?;
                 let spec = self.processing_operation_spec(
                     intent.user_id,
                     &capture,
                     StartProcessingCommand {
-                        operation: OperationId::new(operation)?,
-                        operation_version: 1,
+                        operation,
+                        operation_version,
                         representation_id: record.view.representation_id,
                         snapshot_id: None,
                         selection: RawJson::from_value(serde_json::json!({})),

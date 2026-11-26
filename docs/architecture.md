@@ -13,7 +13,7 @@ lives in the guides linked at the end; proposed (unreviewed) design decisions ar
 | --- | --- | --- |
 | `collector-core` | Typed IDs, portable records, errors | HTTP, filesystem, database, GUI, devices |
 | `collector-api-types` | Serializable read DTOs shared with clients | Services, storage, transport |
-| `collector-modules` | Game and music schemas, interpretation, eligibility, result validation | Provider requests, scheduling |
+| `collector-modules` | Game, music and video schemas, interpretation, eligibility, result validation | Provider requests, scheduling |
 | `collector-app` | Use cases, authorization, metadata authority, workflow policy, ports | Concrete adapters |
 | `collector-store` | Archive publication, SQLite catalog and private state, recovery | GUI, server |
 | `collector-providers` | Bounded HTTP clients, catalog/DAT parsing, mail, encoder processes | Store, server, GUI |
@@ -22,6 +22,8 @@ lives in the guides linked at the end; proposed (unreviewed) design decisions ar
 | `collector-client` | Enrolled transport, endpoint trust, offline cache | Server storage |
 | `collector-cd-identity` | Standalone CD capture naming tool | — |
 | `junk-libs-pcm` | Streaming PCM decoding/adaptation for FLAC, MP3, WAV | Collector crates |
+| `junk-libs-dvd` | Reading capture reports such as ddrescue maps | Collector crates |
+| `junk-libs-process` | Running a native tool with a time limit, cancellation and child cleanup | Collector crates |
 
 The rules:
 
@@ -44,7 +46,7 @@ links in the docs.
 
 ## Data model
 
-A collection holds either games or music and is bound to the module that owns
+A collection holds games, music or video and is bound to the module that owns
 its type. Inside it, these identities are separate Rust newtypes and never
 interchangeable: work, edition, item, specimen (a physical copy), component,
 carrier, capture, representation, package file, asset, evidence, processing
@@ -73,7 +75,7 @@ observation, snapshot and recipe. Paths and SQLite row IDs are never identity.
   note, so that combine can no longer be undone.
 - Importing a dump does not invent a physical copy unless the user confirms one
   (guided physical imports default to one owned copy). Digital purchases create
-  no specimen.
+  no specimen. A Video capture can stay unattached to any entry.
 - Module data is stored as a lossless raw JSON envelope. Known schemas are parsed
   into module-owned views; unknown fields and newer or unsupported schemas are
   preserved and round-trip unchanged. Older schemas migrate one version at a
@@ -299,6 +301,9 @@ are stored once; equivalent lookups do not need a permanent history.
   images) therefore gets its exact sample count written into the stream header.
   Live FLAC decoded from compressed files still has no length in its header.
 - Media is exposed through authorized opaque readers, never archive paths.
+- [DVD playback](dvd-video-playback.md) decodes a chosen title and chapter range
+  with FFmpeg into fragmented MP4 per request, through the same bounded live
+  output, cancellation and access rechecks as live audio.
 - Artwork is shown beside game and music text in browsing, search and offline
   views. Missing artwork and uncertain identity are different states.
 
@@ -488,7 +493,8 @@ and the status heading it replaces from `collection-types.ts`.
 | L3 Multi-select | `library-selection.tsx`, `library-selection-model.ts`, `collection-list-chooser.tsx` | Ticks on Library rows for curators. Each action reuses the single-entry path: the list dialog (`append_entries` adds every ticked entry in one change), the grouping screen from `album-grouping.tsx` (loaded from `curation.js`), and the remove request (`RemoveEntriesDialog` in `remove-entry.tsx`, hide only). A new collection, search or filter clears the ticks; a new sort keeps them, including ticked rows the new order hasn't loaded yet. |
 | L4 Page shell | `library-page.tsx`, `import-origin.ts` | `import-origin.ts` names an import by its date and source (server folder or upload) wherever the Library or the entry page names one. The Library's one row of controls (search, Sort and show, Add) is in `library-filters.tsx`. |
 | Lists (no chunk) | `collection-lists.tsx` | |
-| Player (no chunk) | `music-player.tsx`, `media-dock.tsx`, `music-queue.ts`, `local-playback.ts`, `music-media-session.ts`, `playback-sw.ts`, `playback-format.tsx`, `digital-submissions.ts` | |
+| Player (no chunk) | `music-player.tsx`, `media-dock.tsx`, `music-queue.ts`, `local-playback.ts`, `media-session.ts`, `playback-sw.ts`, `playback-format.tsx`, `digital-submissions.ts` | |
+| Video (no chunk) | `video-player.tsx`, `video-library.tsx`, `video-archives.tsx`, `video-session.ts`, `video-playback.css`, `dvd-stream.ts`, `dvd-tracks.ts` | DVD archives and video files in Video collections. Video is not in the collection type registry yet, so shell files ask `video-session.ts` (`isVideoCollection`) instead of naming the type id, and an entry's Watch buttons (`type-overview-parts.tsx`) ask the router to open the player with a window event. |
 | Activity (no chunk) | `activity-page.tsx`, `library-activity.tsx`, `work-history.tsx`, `jobs.css` | |
 
 ### Collection type registry
@@ -542,4 +548,5 @@ a second importer, authorization check, parser or playback queue in a frontend.
 - [Private playback](automatic-private-playback.md) and [direct HTTPS media](../deploy/container/media.md)
 - [Email purchases](email-purchases.md) and [inbox cleanup](inbox-cleanup.md)
 - [Archive export](archive-export.md) and [server operations](server-operations.md)
+- [DVD archives](dvd-video-ingest.md) and [DVD playback](dvd-video-playback.md)
 - [Product requirements](release-requirements.md)

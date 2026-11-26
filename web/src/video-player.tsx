@@ -1,16 +1,11 @@
 import React,{useEffect,useRef,useState,ApiRequestError,isApiRequestError,requestErrorMessage} from './runtime';
 import {dvdMediaType,dvdPosition,streamDvd} from './dvd-stream';
-import {usePlaybackMediaSession} from './playback-media-session';
-import type {DvdTrack,VideoSession,VideoTarget} from './video-session';
-import {claimMediaFocus,useMediaFocus} from './media-dock';
+import {useMediaSession,clearMediaSession} from './media-session';
+import type {VideoSession,VideoTarget} from './video-session';
+import {claimMediaFocus,releaseMediaFocus,useMediaFocus} from './media-dock';
+import {trackLabel} from './dvd-tracks';
 
 const time=(seconds:number)=>[Math.floor(seconds/60),String(Math.floor(seconds%60)).padStart(2,'0')].join(':');
-const streamLanguages=new Intl.DisplayNames(undefined,{type:'language'});
-export function trackLabel(track:DvdTrack,index:number){
- const code=track.language;
- const language=code&&/^[a-z]{2,3}$/.test(code)?streamLanguages.of(code)||code:'Unknown language';
- return `${language} · Track ${index+1}${track.channels?` · ${track.channels} ch`:''}`;
-}
 type Phase='opening'|'playing'|'paused'|'ended'|'failed';
 type Props={
  playback:VideoSession; id:number; target:VideoTarget; start:number; compact:boolean;
@@ -18,7 +13,6 @@ type Props={
 };
 export default function VideoPlayer({playback,id,target,start,compact,onExpand,onMinimize,onSessionExpired}:Props){
  const element=useRef<HTMLVideoElement>(null);
- const deactivate=useRef<()=>void>(()=>{});
  const stage=useRef<HTMLElement>(null);
  const transportButton=useRef<HTMLButtonElement>(null);
  const opener=useRef(document.activeElement instanceof HTMLElement?document.activeElement:null);
@@ -53,7 +47,8 @@ export default function VideoPlayer({playback,id,target,start,compact,onExpand,o
  }
  const stop=useRef<()=>void>(()=>{});
  stop.current=()=>{
-  deactivate.current();
+  clearMediaSession('video');
+  releaseMediaFocus('video');
   playback.bookmark(target,ended.current?0:current.current);
   clearMedia();
  };
@@ -73,7 +68,7 @@ export default function VideoPlayer({playback,id,target,start,compact,onExpand,o
    response.status===503?'This connection does not allow video playback.':'Video access changed. Reopen the source to continue.');
   return response;
  }
- const checkUrl=target.kind==='file'?target.url:target.base+'/access?revision='+target.revision;
+ const checkUrl=target.kind==='file'?target.url:target.base+'/access';
  async function open(at=current.current,selection={audio,subtitle}){
   const media=element.current;
   if(!media||playback.read()?.id!==id)return;
@@ -102,7 +97,8 @@ export default function VideoPlayer({playback,id,target,start,compact,onExpand,o
     offset.current=dvdPosition(target,at).position;
     update(offset.current);
     await streamDvd(media,target,at,selection.audio,selection.subtitle,signal,url=>{
-     signal.throwIfAborted();
+     // A cancelled attempt has already been cleared, so release its URL here.
+     if(signal.aborted){URL.revokeObjectURL(url);signal.throwIfAborted();}
      objectUrl.current=url;
      void media.play().catch(cause=>{if(!signal.aborted)fail(cause);});
     });
@@ -110,17 +106,24 @@ export default function VideoPlayer({playback,id,target,start,compact,onExpand,o
   }catch(cause){if(!signal.aborted)fail(cause);}
  }
  useEffect(()=>{void open();return()=>stop.current();},[id]);
+ // While playing, recheck access so revoked access stops buffered video. A
+ // network hiccup is not a revocation; the next check or request decides.
+ const watching=phase==='playing'||phase==='opening';
  useEffect(()=>{
+  if(!watching)return;
   const controller=new AbortController();
   let timer:ReturnType<typeof setTimeout>;
   async function validate(){
    try{await check(checkUrl,controller.signal);}
-   catch(cause){if(!controller.signal.aborted)fail(cause);return;}
+   catch(cause){
+    if(controller.signal.aborted)return;
+    if(isApiRequestError(cause)&&[401,403,404,503].includes(cause.status)){fail(cause);return;}
+   }
    if(!controller.signal.aborted)timer=setTimeout(validate,5000);
   }
   timer=setTimeout(validate,5000);
   return()=>{controller.abort();clearTimeout(timer);};
- },[id,checkUrl]);
+ },[id,checkUrl,watching]);
  function pause(){
   clearTimeout(timer.current);
   timer.current=undefined;
@@ -172,8 +175,8 @@ export default function VideoPlayer({playback,id,target,start,compact,onExpand,o
   if(kind==='audio')setAudio(selected);else setSubtitle(selected);
   if(phase==='playing'||phase==='opening')void open(current.current,{audio:kind==='audio'?selected:audio,subtitle:kind==='subtitle'?selected:subtitle});
  }
- deactivate.current=usePlaybackMediaSession({
-  identity:String(id),metadata:{title:target.title},element,enabled:phase!=='failed'&&phase!=='ended',
+ useMediaSession({
+  owner:'video',identity:String(id),metadata:{title:target.title},element,enabled:phase!=='failed'&&phase!=='ended',
   play,pause,seek,stop:playback.close,
   position:()=>({position:current.current,duration}),
  });

@@ -21,6 +21,8 @@ export class VideoSession {
  private sequence=0;
  private listeners=new Set<()=>void>();
  private checkpoints=new Map<string,number>();
+ private positionVersion=0;
+ private positionListeners=new Set<()=>void>();
 
  read=()=>this.current;
  subscribe=(listener:()=>void)=>{
@@ -46,11 +48,22 @@ export class VideoSession {
   this.checkpoints.delete(key);
   if(position>=1)this.checkpoints.set(key,position);
   if(this.checkpoints.size>50)this.checkpoints.delete(this.checkpoints.keys().next().value!);
+  this.positionVersion++;
+  for(const listener of this.positionListeners)listener();
  }
+ readPositions=()=>this.positionVersion;
+ subscribePositions=(listener:()=>void)=>{
+  this.positionListeners.add(listener);
+  return ()=>this.positionListeners.delete(listener);
+ };
  position(target:VideoTarget){return this.checkpoints.get(this.key(target))||0;}
 }
 export function useVideoRequest(session:VideoSession){
  return useSyncExternalStore(session.subscribe,session.read);
+}
+// Re-renders when a saved position changes, such as when a video closes.
+export function useVideoPositions(session:VideoSession){
+ return useSyncExternalStore(session.subscribePositions,session.readPositions);
 }
 
 // Whether a collection holds Video archives. Video is not in the collection

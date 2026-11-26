@@ -17,6 +17,7 @@ What the server currently does. Planned work is in [remaining work](remaining-wo
 | Playback | Original, High Bandwidth (saved audio or live FLAC) and Low Bandwidth (Opus, default 128 kbps) modes; per-account format preference; live conversion without touching the archive | [Settings](configuration.md) |
 | Media transport | Normal authenticated audio by default; optional [private](automatic-private-playback.md) or isolated [direct HTTPS](../deploy/container/media.md) media service | |
 | Accounts and access | Passwords, passkeys, browser enrollment, collection roles, recovery/revocation, listener exposure controls | Administrators get no implicit collection access |
+| Video | DVD ISO and `VIDEO_TS` [archives](dvd-video-ingest.md) with structure inspection and capture-map reading; [title and chapter playback](dvd-video-playback.md) with audio, subtitle and angle choices; MP4/WebM playback | Not qualified on real commercial discs; no menus, identification or offline copies ([plan](plans/dvd-video.md)) |
 | Documents | PDF/text originals with browser previews | No server-side PDF rendering |
 | Email receipts | Optional Proton Bridge [email intake](email-purchases.md) with receipt review | No Gmail |
 | Backup and export | Stopped-server backup/restore, [portable export/import](archive-export.md), optional backup-age reminder | No scheduled backups |

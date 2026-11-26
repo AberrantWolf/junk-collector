@@ -19820,14 +19820,6 @@ fn clean_reimport_supersedes_a_partially_committed_replacement_without_resurrect
         service.capture_file(&actor, replacement.id, replacement.representations[0].id, 0),
         Err(Error::NotFound)
     ));
-    assert!(
-        service
-            .captures_page(&actor, collection.id, None, 20)
-            .unwrap()
-            .items
-            .iter()
-            .all(|row| row.id != replacement.id)
-    );
     let second = service
         .start_ingest(
             &actor,
@@ -40554,4 +40546,52 @@ fn video_bulk_ownership_survives_without_creating_physical_copies() {
         assert_eq!(context.intake_id, batch.id);
         assert!(context.copy_id.is_none());
     }
+}
+
+#[test]
+fn capture_routes_serve_only_video_collections() {
+    let (_root, store, actor, service, collection) = setup();
+    let names = ["01.mp3"];
+    let detail = admit_digital_test_package_with_review(
+        &service,
+        &actor,
+        collection.id,
+        &names,
+        &[b"music bytes"],
+        |_| None,
+        None,
+    );
+    let item = detail.summary.target_item_id.unwrap();
+    let capture = store.item(item).unwrap().captures[0].clone();
+    let representation = capture.representations[0].id;
+    // The general read still works for music; the Video archive routes don't.
+    assert!(service.capture(&actor, capture.id).is_ok());
+    assert!(matches!(
+        service.video_capture(&actor, capture.id),
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        service.capture_file(&actor, capture.id, representation, 0),
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        service.captures_page(&actor, collection.id, None, 10),
+        Err(Error::NotFound)
+    ));
+    let mut moved = capture.clone();
+    moved.association = CaptureAssociation::default();
+    assert!(matches!(
+        service.save_video_capture(
+            &actor,
+            capture.id,
+            moved.into(),
+            capture.revision,
+            &command()
+        ),
+        Err(Error::NotFound)
+    ));
+    assert_eq!(
+        store.item(item).unwrap().captures[0].association,
+        capture.association
+    );
 }

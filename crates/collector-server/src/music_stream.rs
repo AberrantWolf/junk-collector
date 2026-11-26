@@ -55,17 +55,7 @@ pub(crate) struct StreamQuery {
 }
 
 fn allowed(state: &AppState) -> collector_core::Result<()> {
-    if !state.direct_media
-        && !state
-            .service
-            .audio_connection_policy(state.remote_media_allowed)?
-            .remote_media_allowed
-    {
-        return Err(Error::Unavailable(
-            "Playback is not available on this connection".into(),
-        ));
-    }
-    Ok(())
+    crate::media_connection_allowed(state, "Playback is not available on this connection")
 }
 
 #[utoipa::path(get, path = "/api/v1/items/{id}/music-stream/{source}", params(("id"=ItemId,Path),("source"=RepresentationId,Path),StreamQuery), responses((status=200,content(("audio/flac"),("audio/ogg"),("audio/wav"),("audio/mpeg"))),(status=206),(status=400),(status=401),(status=403),(status=404),(status=429),(status=503)))]

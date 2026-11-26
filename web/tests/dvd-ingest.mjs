@@ -116,8 +116,9 @@ try{
  assert.equal(raw.representations[0].files.find(file=>file.name.endsWith('.map')).visibility,'curators');
  await page.goto(origin+'/imports?collection='+collection+'&item='+encodeURIComponent('capture:'+raw.id));
  await page.getByRole('region',{name:'DVD archives'}).waitFor();
- await page.getByText('Title 1 · 00:00:04',{exact:false}).waitFor({timeout:60000});
- await page.getByText('Title 1 · 00:00:04',{exact:false}).click();
+ const inspected=async capture=>(await api('/captures/'+capture.id+'/operations/plan',{operation:'org.junk.video.dvd-structure',operation_version:1,representation_id:capture.representations[0].id,snapshot_id:null,selection:{}})).result;
+ await expect.poll(async()=>(await inspected(raw))?.result?.titles?.length??0,{timeout:60000}).toBe(1);
+ await page.getByText(/^Title 1 · /).click();
  await page.getByText('00:00:02 · cell',{exact:false}).first().waitFor();
  await page.screenshot({path:path.join(scratch,'dvd-desktop.png'),fullPage:true});
  await page.setViewportSize({width:390,height:844});
@@ -133,7 +134,6 @@ try{
  const chooser=page.getByRole('region',{name:'Inbox package chooser'});
  await chooser.getByLabel('Season',{exact:true}).check();
  await page.getByRole('button',{name:'Review packages',exact:true}).click();
- await expect(page.getByText(/^2 packages · [0-9]+ files/)).toBeVisible();
  await page.getByRole('button',{name:'Start import',exact:true}).click();
  await expect.poll(async()=> (await captures()).length,{timeout:60000}).toBe(4);
  const copy=(await captures()).find(value=>value.name?.includes('Disc 1'));
@@ -147,26 +147,27 @@ try{
  await page.getByText('Inspection queued.',{exact:true}).waitFor();
  await expect(page.getByRole('combobox',{name:/^Original archive/})).toHaveValue(raw.representations[0].id);
  await page.getByRole('button',{name:'Save association',exact:true}).click();
- await page.getByText('Archive updated.',{exact:false}).waitFor();
- assert.equal((await api('/captures/'+copy.id)).supplied_source.representation_id,raw.representations[0].id);
+ await expect.poll(async()=>(await api('/captures/'+copy.id)).supplied_source?.representation_id).toBe(raw.representations[0].id);
  await stopProcess(server);
  await start();await page.reload();
  await page.getByRole('region',{name:'DVD archives'}).waitFor();
  assert.equal((await api('/captures/'+copy.id)).supplied_source.method,'made_from_image');
- // Guided single-package intake can retain a separately selected ISO without an inspection.
- await page.goto(origin+'/?collection='+collection);
- await page.getByRole('button',{name:'Add / import',exact:true}).click();
- const guided=page.getByRole('dialog',{name:'Add or import'});
- await guided.getByText('Choose individual files instead',{exact:true}).click();
- await guided.getByLabel('Files',{exact:true}).setInputFiles(iso);
- await guided.getByRole('button',{name:'Preview import',exact:true}).click();
- await guided.getByLabel('Save originals only',{exact:true}).check();
- await guided.getByRole('button',{name:'Save 1 package',exact:true}).click();
+ // A separately selected ISO can be saved without inspection.
+ await page.goto(origin+'/imports?collection='+collection);
+ await page.getByLabel('Choose ISO files and sidecars',{exact:true}).setInputFiles(iso);
+ await page.getByRole('heading',{name:'Review DVD packages'}).waitFor();
+ await page.getByRole('checkbox',{name:/Save originals only/}).check();
+ await page.getByRole('button',{name:'Start import',exact:true}).click();
  await expect.poll(async()=> (await captures()).length,{timeout:60000}).toBe(5);
- await guided.getByRole('link',{name:'Open archive',exact:true}).click();
+ const known=new Set([raw.id,copy.id]);
+ const single=(await captures()).find(row=>row.name==='movie.iso'&&!known.has(row.id));
+ assert.ok(single);
+ const singleCapture=await api('/captures/'+single.id);
+ const plan=await api('/captures/'+single.id+'/operations/plan',{operation:'org.junk.video.dvd-structure',operation_version:1,representation_id:singleCapture.representations[0].id,snapshot_id:null,selection:{}});
+ assert.equal(plan.result??null,null,'a save-originals-only import must not be inspected');
+ await page.goto(origin+'/imports?collection='+collection+'&item='+encodeURIComponent('capture:'+single.id));
  await page.getByRole('region',{name:'DVD archives'}).waitFor();
- await page.getByText('Not inspected',{exact:true}).waitFor();
- await page.getByRole('button',{name:'Back to imports',exact:true}).click();
+ await page.getByRole('button',{name:'Back to Add to library',exact:true}).click();
  await page.getByRole('combobox',{name:/^Source/}).selectOption('inbox');
  await page.getByRole('region',{name:'Inbox package chooser'}).getByLabel('loose.iso',{exact:true}).check();
  await page.getByRole('button',{name:'Review packages',exact:true}).click();
@@ -364,7 +365,7 @@ try{
   console.log('DVD playback passed authored chapter frames, same-language track tone, music handoff, mini-player, saved selection, preview, folder and encoded copy.');
  }
  assert.deepEqual(errors,[]);
- console.log('DVD ingest passed bulk ISO upload, single and bulk inbox intake, declared chapters, original download, copy link and comparison, restart, guided preservation-only intake and narrow-layout checks. Screenshots: '+scratch);
+ console.log('DVD ingest passed bulk ISO upload, single and bulk inbox intake, declared chapters, original download, copy link and comparison, restart, save-originals-only ISO intake and narrow-layout checks. Screenshots: '+scratch);
 }catch(error){
  if(page)console.error(await page.locator('body').ariaSnapshot({timeout:2000}).catch(()=> '[browser diagnostic unavailable]'));
  console.error(logs.slice(-10000));

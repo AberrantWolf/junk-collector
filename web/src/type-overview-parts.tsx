@@ -111,5 +111,5 @@ registerFallbackComponents({
 function VideoWatch({item}:{item:EntryPartProps['item']}){
  if(item.domain.module!==VIDEO_MODULE)return null;
  const playable=item.captures.filter(capture=>capture.representations.some(rep=>rep.files.some(file=>/\.iso$|video_ts\.ifo$|\.(mp4|webm)$/i.test(file.name))));
- return <>{playable.map(capture=><p key={capture.id}><button type="button" onClick={()=>window.dispatchEvent(new CustomEvent<OpenVideoDetail>(OPEN_VIDEO_EVENT,{detail:{capture:capture.id,collection:item.collection_id}}))}>Watch {capture.representations[0]?.files[0]?.name||'archive'}</button></p>)}</>;
+ return <>{playable.map(capture=><p key={capture.id}><button type="button" onClick={()=>window.dispatchEvent(new CustomEvent<OpenVideoDetail>(OPEN_VIDEO_EVENT,{detail:{capture:capture.id,collection:item.collection_id}}))}>Open video · {capture.representations[0]?.files[0]?.name||'archive'}</button></p>)}</>;
 }

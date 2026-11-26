@@ -22,6 +22,52 @@ fn folder(name: &str) -> Option<&str> {
     Some(dir)
 }
 
+/// The files a native DVD reader may see, under controlled names: the image as
+/// `disc.iso`, or the DVD folder's IFO, BUP and VOB files in upper case. Other
+/// files in the package (logs, extras) stay out of the reader's view. `None`
+/// when two members would get the same name.
+pub fn reader_members(
+    names: &[PackageFileName],
+    input: &DvdSource,
+) -> Option<Vec<(usize, String)>> {
+    let mut members = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (index, name) in names.iter().enumerate() {
+        let basename = match input {
+            DvdSource::Image(selected) if index == *selected => "disc.iso".to_owned(),
+            DvdSource::Directory(dir) => {
+                let Some((parent, basename)) = name.as_str().rsplit_once('/') else {
+                    continue;
+                };
+                let basename = basename.to_ascii_uppercase();
+                if parent != dir || !dvd_member(&basename) {
+                    continue;
+                }
+                basename
+            }
+            _ => continue,
+        };
+        if !seen.insert(basename.clone()) {
+            return None;
+        }
+        members.push((index, basename));
+    }
+    Some(members)
+}
+
+fn dvd_member(name: &str) -> bool {
+    if matches!(name, "VIDEO_TS.IFO" | "VIDEO_TS.BUP" | "VIDEO_TS.VOB") {
+        return true;
+    }
+    let bytes = name.as_bytes();
+    bytes.len() == 12
+        && bytes.starts_with(b"VTS_")
+        && bytes[4..6].iter().all(u8::is_ascii_digit)
+        && bytes[6] == b'_'
+        && bytes[7].is_ascii_digit()
+        && matches!(&bytes[8..], b".IFO" | b".BUP" | b".VOB")
+}
+
 pub fn evidence_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     [

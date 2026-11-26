@@ -736,7 +736,7 @@ pub trait ProcessingPort: ProcessingReadPort + SnapshotPort + Send + Sync {
         _checkpoint: &mut dyn FnMut() -> Result<()>,
     ) -> Result<collector_modules::video::DvdInspection> {
         Err(collector_core::Error::Unavailable(
-            "DVD inspection requires lsdvd.".into(),
+            "DVD inspection is unavailable on this server.".into(),
         ))
     }
 

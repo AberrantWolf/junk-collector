@@ -16,8 +16,30 @@ export function registerMediaSurface(id:string,surface:Surface){
  for(const listener of listeners)listener();
 }
 
+let focusOwner:string|undefined;
+const ownerListeners=new Set<()=>void>();
+function publishOwner(owner:string|undefined){
+ if(focusOwner===owner)return;
+ focusOwner=owner;
+ for(const listener of ownerListeners)listener();
+}
+
 export function claimMediaFocus(owner:string){
+ publishOwner(owner);
  for(const listener of focusListeners)listener(owner);
+}
+
+// A player that closes hands focus back, so a paused player can take the
+// media keys again.
+export function releaseMediaFocus(owner:string){
+ if(focusOwner===owner)publishOwner(undefined);
+}
+
+export function useMediaFocusOwner(){
+ return React.useSyncExternalStore(
+  listener=>{ownerListeners.add(listener);return()=>{ownerListeners.delete(listener);};},
+  ()=>focusOwner,
+ );
 }
 
 export function useMediaFocus(owner:string,pause:()=>void){

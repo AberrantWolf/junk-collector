@@ -1,6 +1,5 @@
 //! Authorization and source coordinates for capture playback.
 use crate::*;
-use std::collections::HashSet;
 
 #[derive(Clone, Copy)]
 pub struct VideoSource {
@@ -10,11 +9,32 @@ pub struct VideoSource {
 
 #[derive(Clone)]
 pub struct DvdAccess {
-    pub collection: CollectionId,
-    pub source: VideoSource,
-    pub revision: Revision,
-    pub files: Vec<(usize, String)>,
-    pub image: bool,
+    collection: CollectionId,
+    source: VideoSource,
+    revision: Revision,
+    files: Vec<(usize, String)>,
+    image: bool,
+}
+
+/// Only `dvd_access` builds one, after checking the viewer may read every
+/// member, so holding a value is proof of that check.
+impl DvdAccess {
+    pub fn collection(&self) -> CollectionId {
+        self.collection
+    }
+    pub fn source(&self) -> VideoSource {
+        self.source
+    }
+    pub fn revision(&self) -> Revision {
+        self.revision
+    }
+    /// Archive file index and the controlled name the reader sees.
+    pub fn files(&self) -> &[(usize, String)] {
+        &self.files
+    }
+    pub fn image(&self) -> bool {
+        self.image
+    }
 }
 
 /// A read-only path lease for a native DVD reader. The adapter owns its lifetime.
@@ -101,19 +121,6 @@ impl DvdStreamTracks {
     }
 }
 
-fn dvd_member(name: &str) -> bool {
-    if matches!(name, "VIDEO_TS.IFO" | "VIDEO_TS.BUP" | "VIDEO_TS.VOB") {
-        return true;
-    }
-    let bytes = name.as_bytes();
-    bytes.len() == 12
-        && bytes.starts_with(b"VTS_")
-        && bytes[4..6].iter().all(u8::is_ascii_digit)
-        && bytes[6] == b'_'
-        && bytes[7].is_ascii_digit()
-        && matches!(&bytes[8..], b".IFO" | b".BUP" | b".VOB")
-}
-
 impl CollectionService {
     pub fn dvd_access(&self, actor: &Principal, source: VideoSource) -> Result<DvdAccess> {
         let capture = self.reader.capture(source.capture)?;
@@ -134,30 +141,14 @@ impl CollectionService {
         let input = dvd_source(&names)
             .ok_or_else(|| Error::Invalid("Choose a DVD image or VIDEO_TS folder".into()))?;
         let image = matches!(input, DvdSource::Image(_));
-        let mut files = Vec::new();
-        let mut seen = HashSet::new();
-        for (index, name) in names.iter().enumerate() {
-            let basename = match &input {
-                DvdSource::Image(selected) if index == *selected => "disc.iso".into(),
-                DvdSource::Directory(dir) => {
-                    let Some((parent, basename)) = name.as_str().rsplit_once('/') else {
-                        continue;
-                    };
-                    let basename = basename.to_ascii_uppercase();
-                    if parent != dir || !dvd_member(&basename) {
-                        continue;
-                    }
-                    basename
-                }
-                _ => continue,
-            };
-            if !seen.insert(basename.clone()) {
-                return Err(Error::Invalid("DVD file names collide".into()));
-            }
-            if role == Role::Viewer && rep.files[index].visibility != Visibility::Shared {
-                return Err(Error::Forbidden);
-            }
-            files.push((index, basename));
+        let files = collector_modules::video::reader_members(&names, &input)
+            .ok_or_else(|| Error::Invalid("DVD file names collide".into()))?;
+        if role == Role::Viewer
+            && files
+                .iter()
+                .any(|(index, _)| rep.files[*index].visibility != Visibility::Shared)
+        {
+            return Err(Error::Forbidden);
         }
         Ok(DvdAccess {
             collection: capture.collection_id,

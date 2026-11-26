@@ -241,6 +241,9 @@ function App(){
  const clientOnly=!!features&&!features.curation&&!features.administration;
  const noCollections=collectionsReady&&collections.length===0&&!collectionSearch;
  const selectedCollection=selectedCollectionExact?.id===collection?selectedCollectionExact:collections.find(c=>c.id===collection);
+ // The Video page lists only a Video collection's archives; the hidden library
+ // behind a minimized player stays on the video's own collection.
+ const videoLibraryCollection=route.page==='video'?(selectedCollection&&!isVideoCollection(selectedCollection)?'':collection):video?.target.collection||'';
  const accountName=account?.id===actor.user_id?account.display_name||account.username:'';
  const canCurate=curatorReady;
  // Queue mode is Review's, so only people who curate get it.
@@ -305,9 +308,9 @@ function App(){
    {video&&<VideoPlayer key={video.id} playback={playback} id={video.id} target={video.target} start={video.start} compact={!showVideoStage}
     onExpand={()=>openVideoArchive(video.target.capture,video.target.collection)} onMinimize={()=>setMinimizedVideo(video.id)}
     onSessionExpired={expired}/>}
-   {(route.page==='video'||video)&&<VideoLibrary key={actor.user_id+'/'+(route.page==='video'?collection:video?.target.collection)}
-    collection={route.page==='video'?collection:video!.target.collection} captureId={route.page==='video'?route.item:video!.target.capture}
-    canCurate={!!features?.curation&&!!selectedCollection?.effective_permissions.can_curate} hidden={route.page!=='video'||showVideoStage} playback={playback}
+   {(route.page==='video'||video)&&<VideoLibrary key={actor.user_id+'/'+videoLibraryCollection}
+    collection={videoLibraryCollection} captureId={route.page==='video'?route.item:video!.target.capture}
+    canCurate={!!features?.curation&&selectedCollection?.id===videoLibraryCollection&&!!selectedCollection?.effective_permissions.can_curate} hidden={route.page!=='video'||showVideoStage} playback={playback}
     onOpen={id=>openVideoArchive(id)} onSessionExpired={expired}/>}
    {page()}
   </main>

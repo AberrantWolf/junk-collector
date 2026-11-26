@@ -3,7 +3,7 @@
 Select a Video collection and open **Video archives**. Open a saved ISO or
 `VIDEO_TS` folder and choose a title, start chapter and end chapter. The title
 table comes from the [archive inspection](dvd-video-ingest.md). If the archive
-was saved without inspection, a curator can inspect it in Imports. An archive
+was saved without inspection, a curator can inspect it from **Add to library**. An archive
 can be watched before it has a catalog title or a physical copy attached.
 
 **Preview** plays up to 18 seconds from the first selected chapter. **Watch**
@@ -20,17 +20,13 @@ file can be preserved through explicit intake with **Save originals only**.
 
 ## Play while browsing
 
-Music has a dock when a track is active or paused. **Queue** opens the
-account's personal music queue. A waiting queue uses the header when there is
-no music dock. A fresh page load is quiet.
-
 Opening the title picker leaves music playing. Starting a preview or video
-pauses music and saves its position in the tab. The video controls take over.
+pauses music where it is, and the music bar stays so you can resume it. The
+video controls take over the media keys.
 Watch can continue in a small player while you browse elsewhere. **Expand**
 returns to the archive. A short preview closes when it finishes or you leave
-its archive. Closing video releases the decoder and leaves **Resume music**
-available. You can also choose a track directly from the queue while watching
-to switch to music. Video positions for recently watched sources can be
+its archive. Closing video releases the decoder and hands the media keys back
+to music. Playing music while a video is open pauses the video. Video positions for recently watched sources can be
 resumed in the same tab. Closing the tab ends playback.
 
 The watch screen has its seek controls under the picture. **Chapters** opens
@@ -72,15 +68,15 @@ its own authorization and supports audio.
   older buffers. Pause, a superseding seek or a track change cancels the
   previous DVD request. A fresh request starts at a chapter and decodes to the
   selected offset. Stored files use authenticated byte ranges.
-- The shared browser coordinator grants playback ownership to one adapter at
-  a time. It uses the existing music queue and playback routes. The video
-  element stays mounted when switching between the watch screen and compact
-  player. One Media Session binding owns media keys and playback metadata.
+- Video is one more player in the media dock: starting it claims media focus,
+  which pauses music, and the player that holds focus owns the media keys and
+  lock-screen metadata. The video element stays mounted when switching
+  between the watch screen and the compact player.
 - A saved DVD selection is a revisioned, capture-owned record with a stable
   ID, the exact representation, a label and source coordinates. Archive
   publication and command receipts retain it independently of any stream.
   The playback probe rechecks its choices before opening a stream.
 
 Original menu navigation, forced-only subtitles, video encoding for offline
-use and Blu-ray belong to the [later milestones](dvd-video-milestones.md).
+use and Blu-ray belong to the [later milestones](plans/dvd-video.md).
 See [remaining qualification](remaining-work.md) for real discs and browsers.

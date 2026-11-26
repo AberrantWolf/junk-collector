@@ -12,12 +12,43 @@ pub struct Output {
     pub stderr: Vec<u8>,
 }
 
-struct OwnedChild(Child);
+struct OwnedChild(Child, bool);
+impl OwnedChild {
+    /// Whether the tool has exited. On Unix the exited process is left
+    /// unreaped, so its process group id can't be reused before the group is
+    /// killed in `drop`.
+    fn exited(&mut self) -> io::Result<bool> {
+        #[cfg(unix)]
+        {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let result = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    self.0.id() as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if result != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(unsafe { info.si_pid() } != 0)
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(self.0.try_wait()?.is_some())
+        }
+    }
+}
 impl Drop for OwnedChild {
     fn drop(&mut self) {
+        if self.1 {
+            return; // Already reaped by run(); its group id may be reused.
+        }
         #[cfg(unix)]
         unsafe {
-            // run() starts a new process group owned by this invocation.
+            // run() starts a new process group owned by this invocation. The
+            // leader is not reaped yet, so the group id still belongs to it.
             libc::kill(-(self.0.id() as i32), libc::SIGKILL);
         }
         let _ = self.0.kill();
@@ -58,6 +89,7 @@ pub fn run(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?,
+        false,
     );
     let stdout = child
         .0
@@ -77,24 +109,35 @@ pub fn run(
         let mut err = Some(scope.spawn(move || read_bounded(stderr, stderr_limit)));
         let mut stdout = None;
         let mut stderr = None;
-        let status = loop {
-            checkpoint()?;
+        let mut checked = None::<Instant>;
+        loop {
+            // Cancellation checks may hit a database; a few per second is enough.
+            if checked.is_none_or(|at| at.elapsed() >= Duration::from_millis(250)) {
+                checkpoint()?;
+                checked = Some(Instant::now());
+            }
             if out.as_ref().is_some_and(|reader| reader.is_finished()) {
                 stdout = Some(join_reader(out.take().unwrap())?);
             }
             if err.as_ref().is_some_and(|reader| reader.is_finished()) {
                 stderr = Some(join_reader(err.take().unwrap())?);
             }
-            if let Some(status) = child.0.try_wait()? {
-                break status;
+            if child.exited()? {
+                break;
             }
             if started.elapsed() >= timeout {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "tool timed out"));
             }
             thread::sleep(Duration::from_millis(10));
-        };
-        // Descendants cannot keep the output pipes alive after the parent exits.
-        drop(child);
+        }
+        // Kill any descendants first so they can't keep the output pipes open,
+        // then reap the tool itself.
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(child.0.id() as i32), libc::SIGKILL);
+        }
+        let status = child.0.wait()?;
+        child.1 = true;
         Ok(Output {
             status,
             stdout: match out {

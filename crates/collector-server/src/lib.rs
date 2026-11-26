@@ -3348,14 +3348,7 @@ async fn media(
     Path((id, representation, index)): Path<(ItemId, RepresentationId, usize)>,
 ) -> ApiResult<Response> {
     let actor = principal(&state, &headers).await?;
-    if !state.direct_media
-        && !state
-            .service
-            .audio_connection_policy(state.remote_media_allowed)?
-            .remote_media_allowed
-    {
-        return Err(Error::Unavailable("Remote playback is disabled".into()).into());
-    }
+    media_connection_allowed(&state, "Remote playback is disabled")?;
     let resource = blocking(move || {
         state
             .service
@@ -3392,14 +3385,7 @@ async fn music_flac_export(
     Path((item, source, position)): Path<(ItemId, RepresentationId, u16)>,
 ) -> ApiResult<Response> {
     let actor = principal(&state, &headers).await?;
-    if !state.direct_media
-        && !state
-            .service
-            .audio_connection_policy(state.remote_media_allowed)?
-            .remote_media_allowed
-    {
-        return Err(Error::Unavailable("Download requires a local connection".into()).into());
-    }
+    media_connection_allowed(&state, "Download requires a local connection")?;
     let slot = state
         .music_export_slots
         .clone()
@@ -4945,6 +4931,22 @@ struct InboxPackagesQuery {
 struct InboxPackagePage {
     items: Vec<String>,
     next_cursor: Option<String>,
+}
+
+/// Media bytes leave only over a connection whose policy allows them.
+pub(crate) fn media_connection_allowed(
+    state: &AppState,
+    refusal: &str,
+) -> collector_core::Result<()> {
+    if !state.direct_media
+        && !state
+            .service
+            .audio_connection_policy(state.remote_media_allowed)?
+            .remote_media_allowed
+    {
+        return Err(Error::Unavailable(refusal.into()));
+    }
+    Ok(())
 }
 
 fn eligible_inbox_entry(name: &str, metadata: &std::fs::Metadata) -> bool {
@@ -6929,7 +6931,7 @@ async fn video_capture(
 ) -> ApiResult<Json<collector_app::PresentedCapture>> {
     let actor = principal(&state, &headers).await?;
     Ok(Json(
-        blocking(move || state.service.capture(&actor, id)).await?,
+        blocking(move || state.service.video_capture(&actor, id)).await?,
     ))
 }
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -6946,15 +6948,12 @@ async fn update_video_capture(
     Json(input): Json<UpdateVideoCapture>,
 ) -> ApiResult<Json<collector_app::PresentedCapture>> {
     let actor = principal(&state, &headers).await?;
-    if input.expected_revision == Revision(0) {
-        return Err(Error::NotFound.into());
-    }
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
             state
                 .service
-                .save_capture(&actor, id, input.command, input.expected_revision, &context)
+                .save_video_capture(&actor, id, input.command, input.expected_revision, &context)
                 .map(Into::into)
         })
         .await?,
@@ -6967,6 +6966,7 @@ async fn video_capture_file(
     Path((id, representation, index)): Path<(CaptureId, RepresentationId, usize)>,
 ) -> ApiResult<Response> {
     let actor = principal(&state, &headers).await?;
+    media_connection_allowed(&state, "Remote playback is disabled")?;
     let resource = blocking(move || {
         state
             .service

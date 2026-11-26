@@ -1,8 +1,8 @@
 import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,useOperationScope} from './runtime';
 import type {components} from './generated/api';
 import {dvdQuery} from './dvd-stream';
-import {trackLabel} from './video-player';
-import type {DvdTarget,DvdTracks,FileTarget,VideoSession} from './video-session';
+import {trackLabel} from './dvd-tracks';
+import {useVideoPositions,type DvdTarget,type DvdTracks,type FileTarget,type VideoSession} from './video-session';
 
 type S=components['schemas'];
 type Title=S['DvdTitle'];
@@ -52,6 +52,7 @@ function VideoCaptures({collection,onOpen,onSessionExpired}:Props){
 }
 
 function CapturePlayback({collection,captureId,playback,canCurate,onOpen,onSessionExpired}:Props){
+ useVideoPositions(playback);
  const [capture,setCapture]=useState<S['PresentedCapture']>();
  const [related,setRelated]=useState<S['CaptureSummary'][]>([]);
  const [relatedError,setRelatedError]=useState('');
@@ -124,6 +125,7 @@ function DvdTitles({base,label,collection,capture,representation,playback,canCur
  base:string;revision:number;label:string;collection:string;capture:string;representation:string;
  playback:VideoSession;canCurate:boolean;onSessionExpired:()=>void;
 }){
+ useVideoPositions(playback);
  const [catalog,setCatalog]=useState<Catalog>();
  const [titleNo,setTitle]=useState(0);
  const [savedId,setSavedId]=useState<string>();

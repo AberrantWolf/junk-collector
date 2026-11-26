@@ -1,8 +1,12 @@
-# DVD-Video milestone proposal
+# DVD-Video plan
 
-Proposed 2026-11-11 for the video expansion in [HL-13](remaining-work.md#conditional-work-select-a-bounded-delivery-before-implementation). The [DVD-Video investigation](dvd-video-research.md) records library candidates, catalog observations and capture tradeoffs. Select an implementation milestone through the existing open-work queue.
-
-The goal is to import a whole DVD once and use it two ways. **Play disc** follows the original menus and authored navigation. **Play title** opens a chosen film, episode or extra directly, with the option to keep a playable copy on a device. Automatic identification should save typing on known discs. Preview and review should make an unknown or ambiguous disc usable with a few choices.
+The goal is to import a whole DVD once and use it two ways. **Play disc** follows
+the original menus and authored navigation. **Play title** opens a chosen film,
+episode or extra directly, with the option to keep a playable copy on a device.
+Automatic identification should save typing on known discs. Preview and review
+should make an unknown or ambiguous disc usable with a few choices. The
+[research notes](dvd-video-research.md) record library candidates, catalog
+observations and capture tradeoffs.
 
 | Milestone | What a user can do at completion | Depends on |
 | --- | --- | --- |
@@ -14,34 +18,18 @@ The goal is to import a whole DVD once and use it two ways. **Play disc** follow
 
 The menu experiment can start once an inspectable fixture exists. Its result informs milestone 5 while milestones 2 through 4 deliver linear viewing. The first proposed browser target is the existing web app over its authenticated connection. Select one offline client at the start of milestone 4 and qualify that client end to end.
 
-## 1. Preserve and inspect a disc
+## 1–2. Done
 
-See the [detailed intake design](dvd-video-ingest-proposal.md) for archive ownership,
-capture evidence, supplied copies, and the proposed screen flow. The first delivery
-includes [bulk intake](dvd-video-ingest-proposal.md#bulk-intake-from-disk-or-upload)
-through browser upload and configured inboxes. Video is the collection type.
-DVD-Video is the first inspected format, with room for digital downloads and
-Blu-ray in the same collection.
-
-**Goal and feature.** A curator can import a DVD they imaged elsewhere, preserve the complete input, and see which parts Collector could inspect. Accept a logical ISO and a grouped DVD directory with a `VIDEO_TS` tree. Include a short capture recipe for an ordinary unencrypted disc and a supported protected-disc workflow once qualified. Accept capture logs, read maps and relevant sidecars as evidence attached to the capture. For CSS discs, the initial proposal is to preserve the image and accept a separately supplied playable backup, with its transformation and provenance linked to the original.
-
-**Architecture proposal.** Reuse grouped intake, immutable archive publication and recovery. A capture can exist before a work, edition or physical copy is identified. Preserve DVD-ROM extras inside the supplied package, and retain exact file names and bytes. Give a DVD module ownership of interpretation and evidence, and use a bounded libdvdread adapter for structure reads. Separate the archive digest, capture completeness, structure results and playback eligibility. Key the inventory by representation and source revision. Use a cancellable Job for inspection, with bounded projections for browsing and separate claims for declared and observed properties. A readable control table is evidence of structure only. See [collection identities](decisions/0002-independent-collection-identities.md) and [evidence coverage](decisions/0006-source-bound-evidence-and-coverage.md).
-
-**UI/UX requirements.** The intake review should show the package root, included files and sidecars, collection and optional physical-disc association. Let the user finish without a catalog match. Show preservation and inspection independently in Jobs and on the disc detail. The detail should expose the original, scan coverage, chapters, angles and declared tracks, with explicit reasons for an unreadable, partial or protected source. Retry inspection or associate a playable backup from that screen. Keep internal sector and program-chain coordinates in expandable details.
-
-**Acceptance.** Import a known ISO and a grouped directory, then prove that export and reindex recover the original file inventory and bytes. A damaged or protected input should retain its archive and show the correct analysis or playback status. Exercise interrupted intake and retry without duplicate publication. Verify any advertised protected-disc workflow with the drive disconnected. Confirm that browse and status reads perform no whole-image scan.
-
-## 2. Preview and play a title
-
-The [playback guide](dvd-video-playback.md) describes title and chapter
-selection, named selections, compatible file playback, and the shared player
-and queue. See [remaining work](remaining-work.md) for qualification.
+[DVD archives](../dvd-video-ingest.md) covers preserving and inspecting a disc,
+and [watching video](../dvd-video-playback.md) covers title and chapter
+playback. Qualifying them on real discs and browsers is listed in
+[remaining work](../remaining-work.md).
 
 ## 3. Identify and organize the disc
 
 **Goal and feature.** A curator can accept a prefilled disc and episode mapping in one pass, correct only the ambiguous rows, and find accepted films, episodes and extras by name. Unmatched discs remain inspectable and playable through the same title list.
 
-**Architecture proposal.** Start with TheDiscDb's libdvdread-compatible disc ID, using an optional, bounded provider adapter. Evaluate a pinned local catalog index because the public dataset and the live service can differ. Check the returned title coordinates, segment map and duration where available against the local scan. Keep the fingerprint, candidate edition or pressing, title mapping and confirmed metadata as separate records. Preserve one-to-many release candidates for reused masterings. Use accepted external work or series IDs for optional metadata and artwork enrichment. Volume label, filename, box barcode and local title groups can suggest candidates when disc lookup misses. Gate automatic adoption on evidence from representative collections. Start with automatic suggestions and explicit confirmation. See [metadata authority](decisions/0007-manual-metadata-authority.md) and the [catalog findings](dvd-video-research.md#what-can-be-identified-automatically).
+**Architecture proposal.** Start with TheDiscDb's libdvdread-compatible disc ID, using an optional, bounded provider adapter. Evaluate a pinned local catalog index because the public dataset and the live service can differ. Check the returned title coordinates, segment map and duration where available against the local scan. Keep the fingerprint, candidate edition or pressing, title mapping and confirmed metadata as separate records. Preserve one-to-many release candidates for reused masterings. Use accepted external work or series IDs for optional metadata and artwork enrichment. Volume label, filename, box barcode and local title groups can suggest candidates when disc lookup misses. Gate automatic adoption on evidence from representative collections. Start with automatic suggestions and explicit confirmation. See [metadata authority](../decisions/0007-manual-metadata-authority.md) and the [catalog findings](dvd-video-research.md#what-can-be-identified-automatically).
 
 **UI/UX requirements.** Show the proposed work, edition and disc number above a review table of local titles and suggested labels. Let the curator confirm consistent rows together, reorder episodes, label extras, distinguish a play-all from individual episodes, and preview exceptions in place. Show whether the catalog had no match, returned conflicting matches or could not be reached. The same form should allow a minimal manual label, with optional fields available when needed. Display accepted artwork and names in disc detail, browse and search. Preserve manual corrections when suggestions refresh.
 
@@ -51,7 +39,7 @@ and queue. See [remaining work](remaining-work.md) for qualification.
 
 **Goal and feature.** A user can select a film or several confirmed episodes, choose a device-compatible profile, and download finished copies. Each copy plays on the supported client after disconnecting, with the requested chapters, audio and subtitle treatment.
 
-**Architecture proposal.** Reuse the title resolver and durable Jobs. Freeze the source identity, title or chapter coordinates, angle, selected tracks, profile and tool version at admission. Validate source bytes in background preparation. Publish each completed derivative with its provenance through the existing archive writer. Converge equivalent preparation requests where possible. Treat durable server preparation and the client download as separate lifecycles. Verify the completed download before exposing it offline. Evaluate H.264/AAC MP4 with chapters for the first client. Qualify a clear policy for DVD bitmap subtitles, such as a selected forced or full track burned into that profile. Offer selectable audio or subtitles only for profiles and clients that can play the included tracks. See [durable workflow ownership](decisions/0012-durable-workflow-ownership-and-fencing.md) and the [subtitle and output findings](dvd-video-research.md#watching-a-title-without-a-dvd-player).
+**Architecture proposal.** Reuse the title resolver and durable Jobs. Freeze the source identity, title or chapter coordinates, angle, selected tracks, profile and tool version at admission. Validate source bytes in background preparation. Publish each completed derivative with its provenance through the existing archive writer. Converge equivalent preparation requests where possible. Treat durable server preparation and the client download as separate lifecycles. Verify the completed download before exposing it offline. Evaluate H.264/AAC MP4 with chapters for the first client. Qualify a clear policy for DVD bitmap subtitles, such as a selected forced or full track burned into that profile. Offer selectable audio or subtitles only for profiles and clients that can play the included tracks. See [durable workflow ownership](../decisions/0012-durable-workflow-ownership-and-fencing.md) and the [subtitle and output findings](dvd-video-research.md#watching-a-title-without-a-dvd-player).
 
 **UI/UX requirements.** Show the selection and effective audio and subtitle behavior before starting. Offer a batch action for confirmed episodes and show per-title progress, failures and retries. Distinguish **Ready to download** from **Available offline**. Show stored size and let the user remove a local copy. Display title, episode and artwork offline. Offer an opt-in rule to prepare confirmed titles with saved preferences once the batch path is qualified. Leave titles with unresolved choices visible for review.
 
@@ -61,7 +49,7 @@ and queue. See [remaining work](remaining-work.md) for qualification.
 
 **Goal and feature.** A viewer can open the archived disc in the browser, navigate the original menu with keyboard, pointer or touch, choose a chapter or extra, and return to the menu as authored. The title list stays available for discs or paths outside supported menu coverage.
 
-**Architecture proposal.** Compare a native libdvdnav worker against the webdvd WebAssembly approach using the same authored fixtures and a native reference player. Prefer the implementation that follows the actual navigation stream through first play, stills, loops, title jumps and post-title commands. Keep one VM per viewing session, with bounded read-only access to the chosen archive. Route commands and media through the authorized session. Use a generation for each transition so stale highlights, button presses and media cannot affect a later menu. Measure a low-buffer stream before choosing a transport. Assess headless LibVLC as a comparison for menu rendering and navigation. Keep the worker behind the existing authorization and exposure boundaries. Any direct media path must satisfy the separate isolation contract. See [menu research](dvd-video-research.md#watching-the-disc-as-a-disc), [exposure and authorization](decisions/0009-exposure-composition-and-independent-authorization.md), and [direct media isolation](decisions/0015-isolated-direct-media-delivery.md).
+**Architecture proposal.** Compare a native libdvdnav worker against the webdvd WebAssembly approach using the same authored fixtures and a native reference player. Prefer the implementation that follows the actual navigation stream through first play, stills, loops, title jumps and post-title commands. Keep one VM per viewing session, with bounded read-only access to the chosen archive. Route commands and media through the authorized session. Use a generation for each transition so stale highlights, button presses and media cannot affect a later menu. Measure a low-buffer stream before choosing a transport. Assess headless LibVLC as a comparison for menu rendering and navigation. Keep the worker behind the existing authorization and exposure boundaries. Any direct media path must satisfy the separate isolation contract. See [menu research](dvd-video-research.md#watching-the-disc-as-a-disc), [exposure and authorization](../decisions/0009-exposure-composition-and-independent-authorization.md), and [direct media isolation](../decisions/0015-isolated-direct-media-delivery.md).
 
 **UI/UX requirements.** Place **Play disc** beside **Play title** on the disc detail. Start with the disc's authored first play. Provide directional controls, Activate, and a Menu action with visible focus and selection. Keep button hit areas and highlights aligned in letterboxed, widescreen and full-screen playback. Handle still menus, loading, session expiry and unsupported navigation visibly. Let the viewer return to the title list from the player and start a new disc session after an interruption.
 

@@ -1,12 +1,11 @@
 # DVD archives in Video collections
 
 Create a **Video** collection under **Administration → Create collection**.
-Under **Imports**, select that collection and choose folders or files from the
-browser, or packages from a configured server inbox. The same review works for
-one package or a batch. **Add or import** also offers guided import for an
-individual source. A disk or mounted share on the server must be configured as
+Under **Add to library**, select that collection and choose folders, or an ISO
+with its sidecar files, from the browser, or packages from a configured server
+inbox. The same review works for one package or a batch. A disk or mounted share on the server must be configured as
 an inbox; Collector does not read an optical drive directly. See the
-[capture recipe and tradeoffs](dvd-video-research.md#getting-an-archive).
+[capture recipe and tradeoffs](plans/dvd-video-research.md#getting-an-archive).
 
 | Supplied files | Package boundary |
 | --- | --- |
@@ -27,7 +26,7 @@ selection, including on restart. Sidecars with overlapping names follow the
 longest matching ISO stem in their directory. Inbox cleanup is available for
 other collection types with dedicated package directories.
 
-Open **DVD archives** from the Video collection's Imports page. The archive
+Open **DVD archives** from the Video collection's **Add to library** page. The archive
 detail provides original downloads, file sharing status, inspection and
 association. An unattached archive belongs to its collection and remains
 accessible there. To assign it to a physical disc, add the physical inventory
@@ -69,4 +68,4 @@ The Video collection type can also preserve explicit packages for other
 formats. [Watch video](dvd-video-playback.md) covers DVD title playback and
 compatible stored files. Video preparation, automatic identification and
 Blu-ray interpretation are later work. See the
-[research](dvd-video-research.md) and [milestone proposals](dvd-video-milestones.md).
+[research](plans/dvd-video-research.md) and [milestone proposals](plans/dvd-video.md).

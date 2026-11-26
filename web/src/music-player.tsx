@@ -3,7 +3,7 @@ import {getPlaybackPreference} from './playback-preference';
 import React,{useEffect,useRef,useState,api,ApiRequestError,isApiRequestError,requestErrorMessage} from './runtime';
 import {useMusicQueue,selectMusicTrack,removeMusicTrack,reorderMusicTrack,clearMusicQueue,musicTrackUrl,streamTrackUrl,type QueuedTrack} from './music-queue';
 import {prepareLocalPlayback,checkPlaybackAccess,playbackUrl,remotePlaybackActive,normalPlaybackAvailable} from './local-playback';
-import {useMusicMediaSession,clearMusicMediaSession} from './music-media-session';
+import {useMediaSession,clearMediaSession} from './media-session';
 import {registerMediaSurface,claimMediaFocus,useMediaFocus,type MediaSurfaceProps} from './media-dock';
 const time=(n:number)=>`${Math.floor(n/60)}:${String(Math.floor(n%60)).padStart(2,'0')}`;
 
@@ -47,8 +47,8 @@ export default function MusicPlayer({onSessionExpired}:MediaSurfaceProps){
  const streamCheck=useRef<{track:string;path?:string}|undefined>(undefined);
  const pendingSeek=useRef<{element:HTMLAudioElement;position:number}|undefined>(undefined);
  const expired=useRef(onSessionExpired);expired.current=onSessionExpired;
- const bindAudio=React.useCallback((element:HTMLAudioElement|null)=>{if(audio.current!==element){clearTimeout(liveSeek.current);liveSeek.current=undefined;live.current=undefined;resume.current=undefined;streamCheck.current=undefined;generation.current++;request.current?.abort();diagnosis.current?.abort();const previous=audio.current;if(previous){clearMusicMediaSession();previous.pause();previous.removeAttribute('src');previous.load();}audio.current=element;loaded.current='';active.current=null;}},[]);
- function release(){clearTimeout(liveSeek.current);liveSeek.current=undefined;live.current=undefined;resume.current=undefined;streamCheck.current=undefined;clearMusicMediaSession();pendingSeek.current=undefined;generation.current++;request.current?.abort();diagnosis.current?.abort();active.current=null;loaded.current='';const element=audio.current;if(element){element.pause();element.removeAttribute('src');element.load();}setPosition(0);setDuration(0);setRouteLabel('');setState('Ready');}
+ const bindAudio=React.useCallback((element:HTMLAudioElement|null)=>{if(audio.current!==element){clearTimeout(liveSeek.current);liveSeek.current=undefined;live.current=undefined;resume.current=undefined;streamCheck.current=undefined;generation.current++;request.current?.abort();diagnosis.current?.abort();const previous=audio.current;if(previous){clearMediaSession('music');previous.pause();previous.removeAttribute('src');previous.load();}audio.current=element;loaded.current='';active.current=null;}},[]);
+ function release(){clearTimeout(liveSeek.current);liveSeek.current=undefined;live.current=undefined;resume.current=undefined;streamCheck.current=undefined;clearMediaSession('music');pendingSeek.current=undefined;generation.current++;request.current?.abort();diagnosis.current?.abort();active.current=null;loaded.current='';const element=audio.current;if(element){element.pause();element.removeAttribute('src');element.load();}setPosition(0);setDuration(0);setRouteLabel('');setState('Ready');}
  useEffect(()=>{if(active.current!==current?.id){release();setError('');}},[current?.id]);
  // The bar shows only while something is playing or paused in this tab.
  // A saved queue alone shows a small Resume button instead.
@@ -164,7 +164,13 @@ export default function MusicPlayer({onSessionExpired}:MediaSurfaceProps){
  }
  function toggle(){const element=audio.current;if(!element||!current)return;if(!element.paused||state==='Loading')pause();else void play(current);}
  function move(delta:number,automatic=false){const track=queue.tracks[index+delta];if(track)void play(track);else if(automatic)setState('Queue finished');}
- useMusicMediaSession({track:current,audio,enabled:visible&&!!current&&active.current===current.id&&state!=='Ready'&&state!=='Queue finished',play:()=>{if(current)void play(current);},pause,stop:release,previous:index>0?()=>move(-1):undefined,next:index>=0&&index<queue.tracks.length-1?()=>move(1):undefined});
+ useMediaSession({owner:'music',identity:current?[current.id,current.title,current.artist,current.album,current.artwork,current.collectionId].join('\n'):'',
+  metadata:current&&{title:current.title,artist:current.artist||'',album:current.album,artwork:current.artwork?[{src:new URL(`/api/v1/collections/${current.collectionId}/assets/${current.artwork}/thumbnail`,location.href).href}]:[]},
+  element:audio,enabled:visible&&!!current&&active.current===current.id&&state!=='Ready'&&state!=='Queue finished',
+  play:()=>{if(current)void play(current);},pause,stop:release,
+  seek:value=>{const element=audio.current;if(element&&Number.isFinite(value)&&Number.isFinite(element.duration)&&element.duration>0)element.currentTime=Math.max(0,Math.min(value,element.duration));},
+  position:()=>({position:audio.current?.currentTime??0,duration:audio.current?.duration??0}),
+  previous:index>0?()=>move(-1):undefined,next:index>=0&&index<queue.tracks.length-1?()=>move(1):undefined});
  const pauseAction=state==='Now playing'||state==='Loading';
  const audioElement=<audio ref={bindAudio} crossOrigin="anonymous" preload="none" data-representation-id={current?.representationId} onLoadedMetadata={e=>{setDuration(live.current?.duration||(Number.isFinite(e.currentTarget.duration)?(live.current?.offset||0)+e.currentTarget.duration:0));const pending=pendingSeek.current;if(pending?.element===e.currentTarget){pendingSeek.current=undefined;try{e.currentTarget.currentTime=pending.position;}catch{setError('Couldn’t resume from the saved position.');}}}} onDurationChange={e=>setDuration(live.current?.duration||(Number.isFinite(e.currentTarget.duration)?(live.current?.offset||0)+e.currentTarget.duration:0))} onTimeUpdate={e=>{if(loaded.current&&!liveSeek.current)setPosition((live.current?.offset||0)+e.currentTarget.currentTime);}} onPlay={e=>{if(!e.currentTarget.paused)setState('Now playing');}} onPause={e=>{if(e.currentTarget.paused&&!e.currentTarget.ended&&e.currentTarget.currentSrc)setState('Paused');}} onEnded={e=>{if(e.currentTarget.ended)move(1,true);}} onError={e=>{if(e.currentTarget.error&&e.currentTarget.currentSrc&&current){if(!live.current&&remotePlaybackActive(musicTrackUrl(current))&&!recoveredGrant.current){recoveredGrant.current=true;void play(current,true);return;}loaded.current='';setState('Paused');setError('Playback failed. Press Play to try again.');if(!e.currentTarget.currentSrc.includes('/music-stream/'))void diagnosePlaybackFailure(current,e.currentTarget,generation.current);}}}/>;
  // The dock stays mounted with the audio element inside it, so showing or

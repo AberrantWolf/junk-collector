@@ -10064,9 +10064,7 @@ export interface operations {
     };
     dvd_access: {
         parameters: {
-            query: {
-                revision: components["schemas"]["Revision"];
-            };
+            query?: never;
             header?: never;
             path: {
                 id: components["schemas"]["CaptureId"];
@@ -10099,13 +10097,6 @@ export interface operations {
             };
             /** @description Capture or representation unavailable */
             404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description The capture revision changed */
-            409: {
                 headers: {
                     [name: string]: unknown;
                 };

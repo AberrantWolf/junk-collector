@@ -2,7 +2,7 @@
 use crate::*;
 use collector_app::ProcessingPort;
 use collector_app::{DvdChapter, DvdInspection, DvdReadMap, DvdSource, DvdTitle, DvdTrack};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::process::Command;
 
 pub(crate) struct MediaView {
@@ -103,104 +103,19 @@ fn inspection(disc: Disc) -> DvdInspection {
     }
 }
 
-pub(crate) fn inspect(
-    store: &Store,
-    collection: CollectionId,
-    source: PackageScope,
+/// Runs lsdvd in one output format. A cancelled job stops the reader and
+/// returns the cancellation; any other failure is left for the caller to
+/// describe.
+fn run_lsdvd(
+    format: &str,
+    path: &std::ffi::OsStr,
     checkpoint: &mut dyn FnMut() -> Result<()>,
-) -> Result<DvdInspection> {
-    let inventory = store.package_inventory(collection, source)?;
-    let names: Vec<_> = inventory
-        .files
-        .iter()
-        .map(|file| file.display_name.clone())
-        .collect();
-    let input = collector_app::dvd_source(&names)
-        .ok_or_else(|| Error::Invalid("Choose one ISO or DVD folder".into()))?;
-    let temporary = store.processing_spool(&format!("dvd.{}.", TransactionId::new()))?;
-    let mut maps = Vec::new();
-    let image_bytes = match &input {
-        DvdSource::Image(index) => Some(inventory.files[*index].bytes.0),
-        _ => None,
-    };
-    // Give the native reader controlled relative names. Folder inspections
-    // need only control files. Archive paths and original bytes stay intact.
-    let reader_path = match &input {
-        DvdSource::Image(_) => "image.iso",
-        DvdSource::Directory(_) => "VIDEO_TS",
-    };
-    let mut buffer = vec![0u8; 1024 * 1024];
-    for (index, file) in inventory.files.iter().enumerate() {
-        checkpoint()?;
-        let name = file.display_name.as_str();
-        let is_map = name.to_ascii_lowercase().ends_with(".map");
-        let staged_name = match &input {
-            DvdSource::Image(selected) if index == *selected => Some(reader_path.to_owned()),
-            DvdSource::Directory(dir) => name.rsplit_once('/').and_then(|(parent, basename)| {
-                let basename = basename.to_ascii_uppercase();
-                (parent == dir && (basename.ends_with(".IFO") || basename.ends_with(".BUP")))
-                    .then(|| format!("{reader_path}/{basename}"))
-            }),
-            _ => None,
-        };
-        if staged_name.is_none() && !is_map {
-            continue;
-        }
-        let mut reader = store.package_file(collection, source, file.id)?;
-        if is_map {
-            if file.bytes.0 <= 1024 * 1024 {
-                let mut bytes = Vec::new();
-                reader
-                    .take(1024 * 1024 + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(storage)?;
-                if let Some(map) = junk_libs_dvd::read_map(&bytes, index, image_bytes) {
-                    maps.push(DvdReadMap {
-                        file_index: map.file_index,
-                        reported_finished_bytes: map.reported_finished_bytes,
-                        reported_unreadable_bytes: map.reported_unreadable_bytes,
-                        reported_unresolved_bytes: map.reported_unresolved_bytes,
-                        covers_image: map.covers_image,
-                    });
-                }
-            }
-            continue;
-        }
-        let path = temporary.path().join(staged_name.ok_or(Error::Conflict)?);
-        fs::create_dir_all(path.parent().ok_or(Error::Conflict)?).map_err(storage)?;
-        let mut writer = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(storage)?;
-        let mut copied = 0u64;
-        loop {
-            checkpoint()?;
-            let length = reader.read(&mut buffer).map_err(storage)?;
-            if length == 0 {
-                break;
-            }
-            copied = copied.checked_add(length as u64).ok_or(Error::Conflict)?;
-            if copied > file.bytes.0 {
-                return Err(Error::Conflict);
-            }
-            writer.write_all(&buffer[..length]).map_err(storage)?;
-        }
-        if copied != file.bytes.0 {
-            return Err(Error::Conflict);
-        }
-    }
+) -> Result<std::io::Result<junk_libs_process::Output>> {
     let mut cancelled = None;
-    let result = junk_libs_process::run(
-        Command::new("lsdvd").current_dir(temporary.path()).args([
-            "-Ox",
-            "-a",
-            "-c",
-            "-s",
-            "-n",
-            "-v",
-            reader_path,
-        ]),
+    let output = junk_libs_process::run(
+        Command::new("lsdvd")
+            .args([format, "-a", "-c", "-s", "-n", "-v"])
+            .arg(path),
         std::time::Duration::from_secs(120),
         1024 * 1024,
         16 * 1024,
@@ -214,9 +129,98 @@ pub(crate) fn inspect(
             })
         },
     );
-    if let Some(error) = cancelled {
-        return Err(error);
+    match cancelled {
+        Some(error) => Err(error),
+        None => Ok(output),
     }
+}
+
+/// The installed reader's own version line, read once per server run.
+fn reader_version() -> String {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            junk_libs_process::run(
+                Command::new("lsdvd").arg("-V"),
+                std::time::Duration::from_secs(5),
+                4096,
+                4096,
+                &mut || Ok(()),
+            )
+            .ok()
+            .and_then(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .next()
+                    .map(|line| line.chars().filter(|c| !c.is_control()).take(200).collect())
+            })
+            .filter(|line: &String| !line.is_empty())
+            .unwrap_or_else(|| "lsdvd/libdvdread".into())
+        })
+        .clone()
+}
+
+pub(crate) fn inspect(
+    store: &Store,
+    collection: CollectionId,
+    source: PackageScope,
+    checkpoint: &mut dyn FnMut() -> Result<()>,
+) -> Result<DvdInspection> {
+    let PackageScope::Representation(representation) = source else {
+        return Err(Error::Invalid("Inspect a saved DVD archive".into()));
+    };
+    let inventory = store.package_inventory(collection, source)?;
+    let names: Vec<_> = inventory
+        .files
+        .iter()
+        .map(|file| file.display_name.clone())
+        .collect();
+    let input = collector_app::dvd_source(&names)
+        .ok_or_else(|| Error::Invalid("Choose one ISO or DVD folder".into()))?;
+    let image_bytes = match &input {
+        DvdSource::Image(index) => Some(inventory.files[*index].bytes.0),
+        _ => None,
+    };
+    let mut maps = Vec::new();
+    for (index, file) in inventory.files.iter().enumerate() {
+        checkpoint()?;
+        if !file
+            .display_name
+            .as_str()
+            .to_ascii_lowercase()
+            .ends_with(".map")
+            || file.bytes.0 > 1024 * 1024
+        {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        store
+            .package_file(collection, source, file.id)?
+            .take(1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(storage)?;
+        if let Some(map) = junk_libs_dvd::read_map(&bytes, index, image_bytes) {
+            maps.push(DvdReadMap {
+                file_index: map.file_index,
+                reported_finished_bytes: map.reported_finished_bytes,
+                reported_unreadable_bytes: map.reported_unreadable_bytes,
+                reported_unresolved_bytes: map.reported_unresolved_bytes,
+                covers_image: map.covers_image,
+            });
+        }
+    }
+    let members = collector_app::reader_members(&names, &input)
+        .ok_or_else(|| Error::Invalid("DVD file names collide".into()))?;
+    // The reader sees links into the archive under controlled names, so
+    // nothing is copied and archive paths never reach it.
+    let view = store.dvd_view(
+        collection,
+        representation,
+        &members,
+        matches!(input, DvdSource::Image(_)),
+    )?;
+    let reader_path = view.path.as_os_str();
+    let result = run_lsdvd("-Ox", reader_path, checkpoint)?;
     let limitation = |message: &str, reader_unavailable| DvdInspection {
         inspection_error: Some(message.into()),
         reader_unavailable,
@@ -229,25 +233,7 @@ pub(crate) fn inspect(
             Ok(result) if !result.titles.is_empty() => result,
             // lsdvd 0.21 can exit successfully with empty XML on macOS.
             _ if output.stdout.iter().all(u8::is_ascii_whitespace) => {
-                let alternate = junk_libs_process::run(
-                    Command::new("lsdvd").current_dir(temporary.path()).args([
-                        "-Oj",
-                        "-a",
-                        "-c",
-                        "-s",
-                        "-n",
-                        "-v",
-                        reader_path,
-                    ]),
-                    std::time::Duration::from_secs(120),
-                    1024 * 1024,
-                    16 * 1024,
-                    &mut || {
-                        checkpoint()
-                            .map_err(|_| std::io::Error::other("DVD inspection interrupted"))
-                    },
-                );
-                checkpoint()?;
+                let alternate = run_lsdvd("-Oj", reader_path, checkpoint)?;
                 alternate
                     .ok()
                     .filter(|value| value.status.success())
@@ -282,23 +268,7 @@ pub(crate) fn inspect(
         }
     };
     result.capture_maps = maps;
-    if let Ok(version) = junk_libs_process::run(
-        Command::new("lsdvd").arg("-V"),
-        std::time::Duration::from_secs(5),
-        4096,
-        4096,
-        &mut || Ok(()),
-    ) {
-        let version = String::from_utf8_lossy(&version.stdout);
-        result.reader = version
-            .lines()
-            .next()
-            .unwrap_or("lsdvd/libdvdread")
-            .chars()
-            .filter(|value| !value.is_control())
-            .take(200)
-            .collect();
-    }
+    result.reader = reader_version();
     checkpoint()?;
     Ok(result)
 }

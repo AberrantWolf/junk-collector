@@ -18,4 +18,5 @@ Feature guides: [game identification](game-identification.md),
 [audio support](audio-preparation.md), [game-disc audio](game-disc-audio.md),
 [library reads](layered-library-refresh.md), [player metadata](album-metadata-consumers.md),
 [private playback](automatic-private-playback.md), [inbox cleanup](inbox-cleanup.md),
-[snapshot conversion](snapshot-duplicate-conversion.md), [web design](design.md).
+[snapshot conversion](snapshot-duplicate-conversion.md), [DVD archives](dvd-video-ingest.md),
+[DVD playback](dvd-video-playback.md), [web design](design.md).

@@ -257,7 +257,7 @@ pub trait ModuleHost {
 
     fn inspect_dvd(&self, _access: PackageAccess) -> ModuleResult<video::DvdInspection> {
         Err(ModuleError::UnavailableCapability(
-            "DVD inspection requires lsdvd.".into(),
+            "DVD inspection is unavailable on this server.".into(),
         ))
     }
 

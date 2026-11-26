@@ -31,6 +31,10 @@ Work for a later collection type stays off `main` until its version starts.
   frontend, and confirm container resource limits are actually enforced by the host.
 - **Intake I/O:** avoid the extra inbox → private → archive copy while keeping
   cancellation, cross-filesystem publication and retry.
+- **DVD qualification:** test inspection and playback on real ripped discs, including
+  authored navigation boundaries, multi-angle, PAL/interlaced content and damaged
+  captures; check startup, seek and track switching in the packaged runtime and
+  target browsers. Later DVD work is in the [plan](plans/dvd-video.md).
 - **Performance:** measure startup, browse, search, import and preparation on real
   storage and fix slow paths that show up. A longer-term goal is warm browse/search
   under 500 ms p95 with 100,000 items and five users on a modest four-core host; it is
@@ -55,6 +59,6 @@ These need a concrete need and a design before starting:
 - Offline activity sync and pushed events.
 - General relay/failover and authenticated trust rotation.
 - Synchronized listening, more original codecs (AAC/ALAC/Opus), album-image splitting,
-  smart lists, mobile apps, PriceCharting, video, emulators, ripping hardware,
+  smart lists, mobile apps, PriceCharting, Blu-ray and other video formats, emulators, ripping hardware,
   replication, runtime plugins and cross-collection deduplication.
 - Persistent or distributed rate limiting.

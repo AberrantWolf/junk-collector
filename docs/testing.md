@@ -73,9 +73,13 @@ Useful environment variables:
 |---|---|
 | `COLLECTOR_SERVER_BINARY`, `COLLECTOR_MEDIA_BINARY` | Executables under test (default `target/debug/…`). |
 | `COLLECTOR_TEST_BROWSER=chrome` | Use real Chrome for every journey. |
+| `COLLECTOR_TEST_DVD_PLAYBACK=1` | Also play the authored disc in the `dvd-ingest` journey. Needs an FFmpeg built with `dvdvideo` (see [DVD playback](dvd-video-playback.md#runtime)) and `spumux`. |
 | `CHROME_PATH` | Chrome executable location. |
 | `COLLECTOR_OPUS`, `COLLECTOR_FLAC` | Encoders for the preparation journeys. |
 | `COLLECTOR_TEST_ORIGIN`, `COLLECTOR_TEST_PASSWORD` | Run the smoke test against an existing disposable server. Never point it at a real installation; it modifies data. |
+
+The `dvd-ingest` journey authors a small DVD with `ffmpeg` and `dvdauthor` and inspects
+it with `lsdvd`; Linux also needs `genisoimage`.
 
 Each journey starts its own temporary server and data directory. The runner continues
 after a failure and exits non-zero if any journey failed. Some offline provider

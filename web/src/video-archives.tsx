@@ -44,7 +44,7 @@ export default function VideoArchives({collection,captureId,canEdit,onOpen,onWat
  const [destination,setDestination]=useState<Item|null>(null),[source,setSource]=useState(''),[method,setMethod]=useState('same_disc_unknown_method'),[notice,setNotice]=useState('');
  const lifetime=useRef(new AbortController());
  const pending=useRef<{key:string;body:string}|undefined>(undefined);
- function fail(value:unknown,signal:AbortSignal){if(signal.aborted)return;if(isApiRequestError(value)&&value.code==='unauthenticated')onSessionExpired();else setError(requestErrorMessage(value));}
+ function fail(value:unknown,signal:AbortSignal){if(signal.aborted)return;if(isApiRequestError(value)&&value.status===401)onSessionExpired();else setError(requestErrorMessage(value));}
  useEffect(()=>{
   const controller=new AbortController();lifetime.current=controller;
   setCapture(undefined);setCaptures([]);setCursor(null);setResults([]);setError('');
@@ -66,8 +66,7 @@ export default function VideoArchives({collection,captureId,canEdit,onOpen,onWat
   return()=>controller.abort();
  },[collection,captureId,tick]);
  useEffect(()=>{
-  setInspectionPlans({});setResults([]);
-  if(!capture||!canEdit)return;
+  if(!capture||!canEdit){setInspectionPlans({});setResults([]);return;}
   const controller=new AbortController();
   const signal=controller.signal;
   let timer:ReturnType<typeof setTimeout>|undefined;
@@ -79,8 +78,10 @@ export default function VideoArchives({collection,captureId,canEdit,onOpen,onWat
     setInspectionPlans(Object.fromEntries(pages));
     setQueuedInspection(undefined);
     setResults(pages.flatMap(([,plan])=>plan.result?[plan.result]:[]));
+    // Keep checking only while an inspection is waiting or running.
+    if(pages.some(([,plan])=>plan.state==='running'||plan.state==='cancelling'||!!plan.job&&['queued','running','cancel_requested'].includes(plan.job.state)))
+     timer=setTimeout(()=>void pollInspection(value),2500);
    }catch(e){if(!signal.aborted){fail(e,signal);setQueuedInspection(undefined);}}
-   if(!signal.aborted)timer=setTimeout(()=>void pollInspection(value),2500);
   }
   void pollInspection(capture);
   return()=>{controller.abort();if(timer)clearTimeout(timer);};
@@ -120,7 +121,7 @@ export default function VideoArchives({collection,captureId,canEdit,onOpen,onWat
  return <section aria-label="DVD archives" className="video-archives">
   {error&&<p role="alert" className="notice error">{error}{!capture&&<button disabled={busy} onClick={()=>setTick(v=>v+1)}>Retry loading</button>}</p>}
   {notice&&<p role="status">{notice}</p>}
-  {captureId?<><button onClick={()=>onOpen('')}>Back to imports</button>{!capture?(!error&&<p role="status">Loading archive…</p>):<>
+  {captureId?<><button onClick={()=>onOpen('')}>Back to Add to library</button>{!capture?(!error&&<p role="status">Loading archive…</p>):<>
    <h2>{captureName(capture)}</h2>{!removedEntry&&<button onClick={()=>onWatch(capture.id)}>Watch archive</button>}
    <p>Original saved · {bytes(capture.representations.flatMap(rep=>rep.files).reduce((total,file)=>total+file.bytes,0))} <InfoHelp label="preservation">Recorded digests identify the saved bytes. Capture reports and structure inspection describe their own coverage.</InfoHelp></p>
    {capture.representations.map(rep=>{

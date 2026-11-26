@@ -1037,22 +1037,6 @@ label.intake-select {
  .import-size-column{width:4.5rem}
  .import-privacy-column{width:5.5rem}
 }
-.video-archives { margin-block: 1rem; }
-.video-archives h2 { display: flex; align-items: center; gap: .5rem; }
-.video-archive-list { display: grid; }
-.video-archives .video-archive-row {
-  display: flex; align-items: center; justify-content: space-between;
-  flex-wrap: wrap; gap: .4rem 1rem; text-align: left; margin: 0;
-  border-radius: 0; border-width: 0 0 1px; padding: .55rem .35rem;
-  background: transparent; color: inherit; overflow-wrap: anywhere;
-}
-.video-archives .care-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-.video-archives details { margin-block: .5rem; }
-.video-archives summary { padding-block: .35rem; }
-.video-archives details label { display: block; margin-block: .5rem; }
-.video-archives select { max-width: 100%; }
-.video-archives li { overflow-wrap: anywhere; }
-.video-title-list > details { border-bottom: 1px solid var(--line); }
 
 /* Add page check step (A1): one line per folder, details opened from the
    row's menu, and the options with Start import pinned to the window's foot. */
@@ -1164,6 +1148,22 @@ label.intake-select {
 .intake-row-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-left:auto}
 /* The Add page's "Edit selected albums" dialog. */
 .curation-modal{width:760px}
+.video-archives { margin-block: 1rem; }
+.video-archives h2 { display: flex; align-items: center; gap: .5rem; }
+.video-archive-list { display: grid; }
+.video-archives .video-archive-row {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: .4rem 1rem; text-align: left; margin: 0;
+  border-radius: 0; border-width: 0 0 1px; padding: .55rem .35rem;
+  background: transparent; color: inherit; overflow-wrap: anywhere;
+}
+.video-archives .care-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.video-archives details { margin-block: .5rem; }
+.video-archives summary { padding-block: .35rem; }
+.video-archives details label { display: block; margin-block: .5rem; }
+.video-archives select { max-width: 100%; }
+.video-archives li { overflow-wrap: anywhere; }
+.video-title-list > details { border-bottom: 1px solid var(--line); }
 
 .job-list {
   border-top: 1px solid var(--line);
@@ -1524,23 +1524,6 @@ label.intake-select {
 .remove-entry .button-row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
 button.danger { background: var(--danger); color: var(--paper); border-color: var(--danger); }
 
-.workspace-scope > .queue-toggle {
- margin-inline-start: auto;
- align-self: center;
- white-space: nowrap;
-}
-.playback-queue {
- position: fixed;
- inset: auto 20px 20px auto;
- width: min(420px, calc(100vw - 40px));
- max-height: min(26rem, 70dvh);
- overflow: auto;
- z-index: 12;
- box-shadow: 0 8px 28px #17233433;
-}
-.has-music-dock .playback-queue {
- bottom: calc(var(--music-dock-height, 140px) + 12px);
-}
 .video-source {
  border-top: 1px solid var(--line);
  padding-block: 1rem;
@@ -1676,28 +1659,18 @@ button.danger { background: var(--danger); color: var(--paper); border-color: va
  text-overflow: ellipsis;
  white-space: nowrap;
 }
-body:has(.video-mini) .shell { padding-bottom: 280px; }
-@media (max-width: 1150px) {
- .viewing-entry .workspace-scope:has(.queue-toggle) {
-  display: flex;
-  margin: 0 0 .5rem;
-  padding: 0;
-  border: 0;
- }
- .viewing-entry .workspace-scope > :not(.queue-toggle) { display: none; }
+/* The compact player sits above the music bar when both are shown, and the
+   page leaves room for both. */
+body { --video-mini-space: 280px; }
+.has-music-dock .video-mini { bottom: calc(var(--music-dock-height, 140px) + 12px); }
+body:has(.video-mini) .shell { padding-bottom: var(--video-mini-space); }
+body.has-music-dock:has(.video-mini) .shell {
+ padding-bottom: calc(var(--music-dock-height, 140px) + var(--video-mini-space));
 }
 @media (max-width: 700px) {
  .dvd-picker { grid-template-columns: 1fr; }
- .workspace-scope:has(> .collection-scope):has(> .queue-toggle) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
- }
- .workspace-scope > .queue-toggle { grid-area: 1 / 2; align-self: center; }
- .workspace-scope > .scope-explanation { grid-column: 1 / -1; }
- .viewing-entry .workspace-scope:has(> .queue-toggle) { display: flex; }
  .video-mini button { min-height: 44px; padding-inline: .55rem; }
  .video-mini { width: min(260px, calc(100vw - 24px)); right: 12px; }
- body:has(.video-mini) .shell { padding-bottom: 210px; }
+ body { --video-mini-space: 210px; }
  .video-stage .video-transport .seek { flex-basis: calc(100% - 6rem); }
 }

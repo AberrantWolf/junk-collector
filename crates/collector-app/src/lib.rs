@@ -95,6 +95,7 @@ use chrono::{DateTime, Utc};
 use collector_core::*;
 pub use collector_modules::video::{
     DvdChapter, DvdInspection, DvdReadMap, DvdSource, DvdTitle, DvdTrack, dvd_source,
+    reader_members,
 };
 use collector_modules::{
     CapabilityId, CatalogSnapshotInput, DomainEdit, JobSubmission, ModuleDescriptor, ModuleError,
@@ -4457,6 +4458,41 @@ impl CollectionService {
         self.provisional_imports
             .import_sources_for_captures(captures)
     }
+
+    /// The Video archive screens read and edit captures directly. Other
+    /// collection types reach theirs through entry and import flows.
+    pub fn video_capture(&self, actor: &Principal, id: CaptureId) -> Result<PresentedCapture> {
+        let capture = self.capture(actor, id)?;
+        self.ensure_video_collection(capture.collection_id)?;
+        Ok(capture)
+    }
+
+    /// Edits an existing Video capture; imports create captures.
+    pub fn save_video_capture(
+        &self,
+        actor: &Principal,
+        id: CaptureId,
+        command: SaveCaptureCommand,
+        expected: Revision,
+        context: &CommandContext,
+    ) -> Result<Capture> {
+        let current = self.reader.capture(id)?;
+        self.ensure_video_collection(current.collection_id)?;
+        if expected == Revision(0) {
+            return Err(Error::NotFound);
+        }
+        self.save_capture(actor, id, command, expected, context)
+    }
+    /// The capture routes serve Video archives only. Other collection types
+    /// reach their captures through their own entry and import flows.
+    fn ensure_video_collection(&self, collection: CollectionId) -> Result<()> {
+        if self.is_video_collection(collection)? {
+            Ok(())
+        } else {
+            Err(Error::NotFound)
+        }
+    }
+
     pub fn is_video_collection(&self, collection: CollectionId) -> Result<bool> {
         Ok(
             matches!(self.reader.collection(collection)?.binding, CollectionBinding::Assigned { module } if module.0 == collector_modules::video::MODULE),
@@ -4482,6 +4518,7 @@ impl CollectionService {
         limit: u16,
     ) -> Result<Page<CaptureSummary>> {
         let role = self.authorize(actor, collection, Action::Browse)?;
+        self.ensure_video_collection(collection)?;
         if !(1..=100).contains(&limit) {
             return Err(Error::Invalid("Page size must be 1–100".into()));
         }
@@ -4507,6 +4544,7 @@ impl CollectionService {
     ) -> Result<MediaResource> {
         let capture = self.reader.capture(id)?;
         let role = self.capture_read_role(actor, &capture, true)?;
+        self.ensure_video_collection(capture.collection_id)?;
         let file = capture
             .representations
             .iter()

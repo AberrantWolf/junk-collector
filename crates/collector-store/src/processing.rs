@@ -1173,38 +1173,50 @@ impl Store {
     }
 }
 
-impl ProcessingPort for Store {
-    fn dvd_media_view(
+impl Store {
+    /// A temporary folder of links into the immutable archive, holding only
+    /// the given DVD members under their controlled names. Nothing is copied
+    /// or hashed; each link target is checked against its recorded size.
+    pub(crate) fn dvd_view(
         &self,
-        access: &collector_app::DvdAccess,
-    ) -> Result<Box<dyn collector_app::DvdMediaView>> {
-        let inventory = self.package_inventory_record(
-            access.collection,
-            PackageScope::Representation(access.source.representation),
-        )?;
+        collection: CollectionId,
+        representation: RepresentationId,
+        files: &[(usize, String)],
+        image: bool,
+    ) -> Result<crate::dvd::MediaView> {
+        let inventory = self
+            .package_inventory_record(collection, PackageScope::Representation(representation))?;
         let view = self.processing_spool(&format!("dvd.{}.", TransactionId::new()))?;
         let root = view.path().to_owned();
-        let media = if access.image {
+        let media = if image {
             root.clone()
         } else {
             root.join("VIDEO_TS")
         };
         fs::create_dir_all(&media).map_err(storage)?;
-        for (index, basename) in &access.files {
+        for (index, basename) in files {
             let source = self.representation_member_path(&inventory, *index)?;
-            // The controlled name points into the immutable archive. The
-            // decoder gets a view of only the authorized DVD members.
             #[cfg(unix)]
             std::os::unix::fs::symlink(source, media.join(basename)).map_err(storage)?;
             #[cfg(not(unix))]
             fs::hard_link(source, media.join(basename)).map_err(storage)?;
         }
-        let path = if access.image {
-            root.join("disc.iso")
-        } else {
-            root
-        };
-        Ok(Box::new(crate::dvd::MediaView { _view: view, path }))
+        let path = if image { root.join("disc.iso") } else { root };
+        Ok(crate::dvd::MediaView { _view: view, path })
+    }
+}
+
+impl ProcessingPort for Store {
+    fn dvd_media_view(
+        &self,
+        access: &collector_app::DvdAccess,
+    ) -> Result<Box<dyn collector_app::DvdMediaView>> {
+        Ok(Box::new(self.dvd_view(
+            access.collection(),
+            access.source().representation,
+            access.files(),
+            access.image(),
+        )?))
     }
 
     fn inspect_dvd(
