@@ -1,5 +1,16 @@
 # Remaining work
 
+## Roadmap
+
+Each major version adds a supported collection type:
+
+- **v1:** music. The open items below are v1 work.
+- **v2 and v3:** DVD playback and better retro game support, one per version. The
+  order is not decided yet.
+- **Later versions:** more collection types.
+
+Work for a later collection type stays off `main` until its version starts.
+
 ## Open items
 
 - **Shutdown under load:** stop blocking audio work within the container's stop grace
