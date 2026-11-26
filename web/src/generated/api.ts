@@ -706,6 +706,102 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/captures/{id}/video/{representation}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head: operations["dvd_access"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/captures/{id}/video/{representation}/files/{index}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["saved_video"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/captures/{id}/video/{representation}/selections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["save_dvd_selection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/captures/{id}/video/{representation}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["dvd_stream"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/captures/{id}/video/{representation}/titles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["dvd_catalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/captures/{id}/video/{representation}/tracks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["dvd_tracks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/client/albums": {
         parameters: {
             query?: never;
@@ -3812,6 +3908,7 @@ export interface components {
             collection_id: components["schemas"]["CollectionId"];
             /** Format: date-time */
             created_at: string;
+            dvd_selections?: components["schemas"]["DvdSavedSelection"][];
             id: components["schemas"]["CaptureId"];
             purchase?: components["schemas"]["DigitalPurchase"] | null;
             representations: components["schemas"]["Representation"][];
@@ -4486,6 +4583,77 @@ export interface components {
         } | {
             /** @enum {string} */
             type: "structured";
+        };
+        DvdChapter: {
+            /** Format: int32 */
+            first_cell: number;
+            /** Format: int32 */
+            number: number;
+            /** Format: double */
+            seconds: number;
+        };
+        DvdPlaybackCatalog: {
+            revision: components["schemas"]["Revision"];
+            selections: components["schemas"]["DvdSavedSelection"][];
+            titles: components["schemas"]["DvdTitle"][];
+        };
+        /** @description Coordinates relative to one immutable DVD representation. */
+        DvdRange: {
+            /** Format: int32 */
+            angle: number;
+            /** Format: int32 */
+            first: number;
+            /** Format: int32 */
+            last: number;
+            /** Format: int32 */
+            title: number;
+        };
+        DvdSavedSelection: {
+            /** Format: int32 */
+            audio?: number | null;
+            id: components["schemas"]["DvdSelectionId"];
+            label: string;
+            range: components["schemas"]["DvdRange"];
+            representation: components["schemas"]["RepresentationId"];
+            /** Format: int32 */
+            subtitle?: number | null;
+        };
+        /** Format: uuid */
+        DvdSelectionId: string;
+        DvdStreamTrack: {
+            /** Format: int32 */
+            channels?: number | null;
+            codec: string;
+            /** Format: int32 */
+            id: number;
+            language?: string | null;
+        };
+        DvdStreamTracks: {
+            audio: components["schemas"]["DvdStreamTrack"][];
+            subtitles: components["schemas"]["DvdStreamTrack"][];
+        };
+        DvdTitle: {
+            /** Format: int32 */
+            angles?: number | null;
+            audio: components["schemas"]["DvdTrack"][];
+            chapters: components["schemas"]["DvdChapter"][];
+            /** Format: int32 */
+            number: number;
+            /** Format: double */
+            seconds: number;
+            subtitles: components["schemas"]["DvdTrack"][];
+            /** Format: int32 */
+            title_in_set: number;
+            /** Format: int32 */
+            title_set: number;
+        };
+        DvdTrack: {
+            /** Format: int32 */
+            channels?: number | null;
+            format?: string | null;
+            language?: string | null;
+            /** Format: int32 */
+            number: number;
         };
         /** Format: uuid */
         EditionId: string;
@@ -7370,6 +7538,15 @@ export interface components {
             collection_id: components["schemas"]["CollectionId"];
             supplied_source?: components["schemas"]["SuppliedSource"] | null;
         };
+        SaveDvdSelection: {
+            /** Format: int32 */
+            audio?: number | null;
+            expected_revision: components["schemas"]["Revision"];
+            label: string;
+            range: components["schemas"]["DvdRange"];
+            /** Format: int32 */
+            subtitle?: number | null;
+        };
         /**
          * @description Editable inventory fields. Revision, timestamps, deletion state, metadata
          *     observations, Evidence, Assets, and Capture representations are server-owned.
@@ -9878,6 +10055,368 @@ export interface operations {
             };
             /** @description Range Not Satisfiable */
             416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    dvd_access: {
+        parameters: {
+            query: {
+                revision: components["schemas"]["Revision"];
+            };
+            header?: never;
+            path: {
+                id: components["schemas"]["CaptureId"];
+                representation: components["schemas"]["RepresentationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Video access confirmed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sign in required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Playback or curation permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Capture or representation unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The capture revision changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Playback or decoder unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    saved_video: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["CaptureId"];
+                representation: components["schemas"]["RepresentationId"];
+                index: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authorized video bytes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "video/mp4": unknown;
+                    "video/webm": unknown;
+                };
+            };
+            /** @description Requested video byte range */
+            206: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Playback or curation permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Capture or representation unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unsatisfiable byte range */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Playback or decoder unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    save_dvd_selection: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["CaptureId"];
+                representation: components["schemas"]["RepresentationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveDvdSelection"];
+            };
+        };
+        responses: {
+            /** @description Selection saved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Playback or curation permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Capture or representation unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The capture revision changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The DVD decoder is busy */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Playback or decoder unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    dvd_stream: {
+        parameters: {
+            query: {
+                title: number;
+                first: number;
+                last: number;
+                angle: number;
+                revision: components["schemas"]["Revision"];
+                audio?: number;
+                subtitle?: number;
+                offset_ms?: number;
+                /** @description Remaining preview duration, 1–18,000 milliseconds. Omit for Watch. */
+                preview_ms?: number;
+            };
+            header?: never;
+            path: {
+                id: components["schemas"]["CaptureId"];
+                representation: components["schemas"]["RepresentationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Fragmented MP4 stream for the selected range */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "video/mp4": unknown;
+                };
+            };
+            /** @description Playback or curation permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Capture or representation unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The capture revision changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The DVD decoder is busy */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Playback or decoder unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    dvd_catalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["CaptureId"];
+                representation: components["schemas"]["RepresentationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Declared DVD titles and saved selections */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DvdPlaybackCatalog"];
+                };
+            };
+            /** @description Playback or curation permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Capture or representation unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Playback or decoder unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    dvd_tracks: {
+        parameters: {
+            query: {
+                title: number;
+                first: number;
+                last: number;
+                angle: number;
+                revision: components["schemas"]["Revision"];
+                audio?: number;
+                subtitle?: number;
+                offset_ms?: number;
+                /** @description Remaining preview duration, 1–18,000 milliseconds. Omit for Watch. */
+                preview_ms?: number;
+            };
+            header?: never;
+            path: {
+                id: components["schemas"]["CaptureId"];
+                representation: components["schemas"]["RepresentationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Decoder track choices for the selected DVD range */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DvdStreamTracks"];
+                };
+            };
+            /** @description Playback or curation permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Capture or representation unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The capture revision changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The DVD decoder is busy */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Playback or decoder unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

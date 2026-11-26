@@ -225,6 +225,7 @@ mod tests {
             specimens: vec![],
             wishlist: false,
             captures: vec![Capture {
+                dvd_selections: vec![],
                 supplied_source: None,
                 purchase: None,
                 id: CaptureId::new(),

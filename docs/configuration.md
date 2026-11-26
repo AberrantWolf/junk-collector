@@ -81,6 +81,8 @@ allowed_origins = ["http://localhost:9842"]
 flac = "/usr/bin/flac"
 # opus = "/usr/bin/opusenc"
 # ffmpeg = "/usr/bin/ffmpeg"
+# dvd_ffmpeg = "/opt/collector-dvd/bin/ffmpeg"
+# dvd_ffprobe = "/opt/collector-dvd/bin/ffprobe"
 
 [providers]
 musicbrainz_user_agent = "JunkCollector/0.1.0 (you@example.com)"
@@ -132,6 +134,11 @@ lets running jobs finish. More workers mean more CPU, memory and disk contention
 
 The scheduler favours finishing a disc that is already copied before starting the next
 copy, and gives metadata lookups priority over queued encoding.
+
+## DVD decoder
+
+See [DVD playback runtime](dvd-video-playback.md#runtime) for the native
+decoder settings and container build.
 
 ## Audio encoders
 

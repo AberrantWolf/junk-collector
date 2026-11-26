@@ -735,6 +735,7 @@ impl Store {
             Some(capture) => capture,
             None => {
                 let capture = Capture {
+                    dvd_selections: vec![],
                     supplied_source: None,
                     purchase: None,
                     id: upload.capture_id,

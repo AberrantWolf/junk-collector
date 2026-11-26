@@ -1,4 +1,5 @@
 import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,startMusicTracks,addMusicTracks,queuedMessage,queueTooLong,registerTypeComponents,registerFallbackComponents,type EntryPartProps} from './runtime';
+import {VIDEO_MODULE,OPEN_VIDEO_EVENT,type OpenVideoDetail} from './video-session';
 import type {components} from './generated/api';
 import MusicTracks,{albumQueueTracks} from './music-tracks';
 import {headerPlayback} from './album-playback';
@@ -102,5 +103,13 @@ registerTypeComponents('org.junk.games',{
 // Any entry whose files play gets the track list, with Play in the header.
 registerFallbackComponents({
  HeaderActions:AlbumPlayback,
- Overview:props=>props.item.supports_listening?<Tracks {...props}/>:null,
+ Overview:props=><>{!props.item.deleted&&<VideoWatch item={props.item}/>}{props.item.supports_listening&&<Tracks {...props}/>}</>,
 });
+
+// A Video entry's archives and video files that can play, each with a Watch
+// button. The router opens the player on the Video page.
+function VideoWatch({item}:{item:EntryPartProps['item']}){
+ if(item.domain.module!==VIDEO_MODULE)return null;
+ const playable=item.captures.filter(capture=>capture.representations.some(rep=>rep.files.some(file=>/\.iso$|video_ts\.ifo$|\.(mp4|webm)$/i.test(file.name))));
+ return <>{playable.map(capture=><p key={capture.id}><button type="button" onClick={()=>window.dispatchEvent(new CustomEvent<OpenVideoDetail>(OPEN_VIDEO_EVENT,{detail:{capture:capture.id,collection:item.collection_id}}))}>Watch {capture.representations[0]?.files[0]?.name||'archive'}</button></p>)}</>;
+}

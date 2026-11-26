@@ -166,6 +166,16 @@ impl LiveEncoder {
         })
     }
 
+    pub(crate) fn from_output(mut child: Child) -> Self {
+        Self {
+            output: child.stdout.take().expect("piped stdout"),
+            child,
+            input: None,
+            flac_total: None,
+            header: Vec::new(),
+        }
+    }
+
     pub async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if let Some(total) = self.flac_total.take() {
             let mut header = [0; STREAM_HEADER_BYTES];

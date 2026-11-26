@@ -152,7 +152,7 @@ pub struct DvdInspection {
     pub capture_maps: Vec<DvdReadMap>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DvdTitle {
     pub number: u16,
@@ -165,7 +165,7 @@ pub struct DvdTitle {
     pub subtitles: Vec<DvdTrack>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DvdChapter {
     pub number: u16,
@@ -173,7 +173,7 @@ pub struct DvdChapter {
     pub first_cell: u16,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DvdTrack {
     pub number: u16,

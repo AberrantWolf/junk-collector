@@ -252,31 +252,63 @@ impl Store {
                     .join(format!("{index}.part"));
                 open_package_file(&self.state, &path, inventory.files[index].bytes)
             }
-            PackageScope::Representation(id) => {
-                let capture = reference_index::capture_for_representation(
-                    &*lock(&self.db)?,
-                    collection_id,
-                    id,
-                )?;
-                let path = if let Some(item_id) = capture.association.item_id {
-                    self.representation_path(item_id, id, index)?.0
-                } else {
-                    let collection = {
-                        let db = lock(&self.db)?;
-                        collection_path(&db, &self.archive, collection_id)?
-                    };
-                    collection
-                        .join("captures")
-                        .join(capture.id.to_string())
-                        .join("payload")
-                        .join(id.to_string())
-                        .join(collector_core::archive_relative_path(
-                            inventory.files[index].display_name.as_str(),
-                        ))
-                };
-                open_package_file(&self.archive, &path, inventory.files[index].bytes)
+            PackageScope::Representation(_) => {
+                let path = self.representation_member_path(&inventory, index)?;
+                Ok(Box::new(File::open(path).map_err(storage)?))
             }
         }
+    }
+
+    /// The checked archive path of one published original. The file must still
+    /// match its recorded size and stay inside its own payload folder.
+    fn representation_member_path(
+        &self,
+        inventory: &PackageInventory,
+        index: usize,
+    ) -> Result<PathBuf> {
+        let PackageScope::Representation(id) = inventory.scope else {
+            return Err(Error::Invalid("not a published original".into()));
+        };
+        let collection_id = inventory.collection_id;
+        let member = inventory.files.get(index).ok_or(Error::NotFound)?;
+        let capture =
+            reference_index::capture_for_representation(&*lock(&self.db)?, collection_id, id)?;
+        let (path, package_root) = if let Some(item_id) = capture.association.item_id {
+            // representation_path already checks its exact payload root.
+            (self.representation_path(item_id, id, index)?.0, None)
+        } else {
+            let collection = {
+                let db = lock(&self.db)?;
+                collection_path(&db, &self.archive, collection_id)?
+            };
+            let root = collection
+                .join("captures")
+                .join(capture.id.to_string())
+                .join("payload")
+                .join(id.to_string());
+            (
+                root.join(collector_core::archive_relative_path(
+                    member.display_name.as_str(),
+                )),
+                Some(root),
+            )
+        };
+        let canonical = fs::canonicalize(&path).map_err(storage)?;
+        if !canonical.starts_with(fs::canonicalize(&self.archive).map_err(storage)?)
+            || match package_root {
+                Some(root) => !canonical.starts_with(fs::canonicalize(root).map_err(storage)?),
+                None => false,
+            }
+        {
+            return Err(Error::Storage("package path escapes storage root".into()));
+        }
+        let metadata = canonical.metadata().map_err(storage)?;
+        if !metadata.is_file() || metadata.len() != member.bytes.0 {
+            return Err(Error::Storage(
+                "package file no longer matches its inventory".into(),
+            ));
+        }
+        Ok(canonical)
     }
 
     fn publish_v4<T: Serialize>(
@@ -1142,6 +1174,39 @@ impl Store {
 }
 
 impl ProcessingPort for Store {
+    fn dvd_media_view(
+        &self,
+        access: &collector_app::DvdAccess,
+    ) -> Result<Box<dyn collector_app::DvdMediaView>> {
+        let inventory = self.package_inventory_record(
+            access.collection,
+            PackageScope::Representation(access.source.representation),
+        )?;
+        let view = self.processing_spool(&format!("dvd.{}.", TransactionId::new()))?;
+        let root = view.path().to_owned();
+        let media = if access.image {
+            root.clone()
+        } else {
+            root.join("VIDEO_TS")
+        };
+        fs::create_dir_all(&media).map_err(storage)?;
+        for (index, basename) in &access.files {
+            let source = self.representation_member_path(&inventory, *index)?;
+            // The controlled name points into the immutable archive. The
+            // decoder gets a view of only the authorized DVD members.
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(source, media.join(basename)).map_err(storage)?;
+            #[cfg(not(unix))]
+            fs::hard_link(source, media.join(basename)).map_err(storage)?;
+        }
+        let path = if access.image {
+            root.join("disc.iso")
+        } else {
+            root
+        };
+        Ok(Box::new(crate::dvd::MediaView { _view: view, path }))
+    }
+
     fn inspect_dvd(
         &self,
         collection: CollectionId,

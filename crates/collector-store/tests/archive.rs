@@ -3361,6 +3361,7 @@ fn private_migration_pins_the_existing_first_row_default_once() {
 fn standalone_unidentified_capture_round_trips_without_fabricated_links() {
     let (_root, store, actor, service, collection) = setup();
     let capture = Capture {
+        dvd_selections: vec![],
         supplied_source: None,
         purchase: None,
         id: CaptureId::new(),
@@ -3723,6 +3724,7 @@ fn malicious_paths_and_invented_file_references_are_rejected() {
     }
     let mut edited = saved;
     edited.captures.push(Capture {
+        dvd_selections: vec![],
         supplied_source: None,
         purchase: None,
         id: CaptureId::new(),
@@ -3943,6 +3945,7 @@ fn standalone_assets_cover_all_subjects_and_keep_independent_history() {
         &service,
         &actor,
         Capture {
+            dvd_selections: vec![],
             supplied_source: None,
             purchase: None,
             id: CaptureId::new(),
@@ -6210,6 +6213,7 @@ fn review_cannot_move_another_users_capture() {
         &service,
         &owner,
         Capture {
+            dvd_selections: vec![],
             supplied_source: None,
             purchase: None,
             id: CaptureId::new(),
@@ -6319,6 +6323,7 @@ fn review_capture_links_must_form_chain_when_middle_links_omitted() {
     });
     save_inventory(&service, &actor, second, Revision(0)).unwrap();
     let capture = Capture {
+        dvd_selections: vec![],
         supplied_source: None,
         purchase: None,
         id: CaptureId::new(),
@@ -6655,6 +6660,7 @@ fn focused_inventory_commands_preserve_history_and_are_idempotent() {
         &service,
         &actor,
         Capture {
+            dvd_selections: vec![],
             supplied_source: None,
             purchase: None,
             id: CaptureId::new(),
@@ -6971,6 +6977,7 @@ fn a_copy_that_is_lent_or_has_files_or_attachments_is_not_deleted() {
         &service,
         &actor,
         Capture {
+            dvd_selections: vec![],
             supplied_source: None,
             purchase: None,
             id: CaptureId::new(),
@@ -7372,6 +7379,7 @@ fn component_order_and_references_are_protected_by_focused_commands() {
         .unwrap()
         .id;
     let capture = Capture {
+        dvd_selections: vec![],
         supplied_source: None,
         purchase: None,
         id: CaptureId::new(),
@@ -7682,6 +7690,7 @@ fn subprocess_command_receipt_worker() {
             effects
                 .save_capture(
                     Capture {
+                        dvd_selections: vec![],
                         supplied_source: None,
                         purchase: None,
                         id: CaptureId::new(),
@@ -19181,6 +19190,7 @@ fn a_save_that_fails_after_writing_a_legacy_capture_catches_it_up() {
         .unwrap(),
     );
     let capture = Capture {
+        dvd_selections: vec![],
         supplied_source: None,
         purchase: None,
         id: CaptureId::new(),

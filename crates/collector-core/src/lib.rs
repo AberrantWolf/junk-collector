@@ -39,6 +39,7 @@ identity!(
     ComponentId,
     CarrierId,
     CaptureId,
+    DvdSelectionId,
     RepresentationId,
     AssetId,
     EvidenceId,
@@ -1028,6 +1029,8 @@ impl DigitalPurchase {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct Capture {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dvd_selections: Vec<DvdSavedSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplied_source: Option<SuppliedSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1052,6 +1055,22 @@ impl Capture {
         if ids.len() != self.representations.len() {
             return Err(Error::Invalid("duplicate representation identity".into()));
         }
+        let mut selections = HashSet::new();
+        if self.dvd_selections.len() > 100
+            || self.dvd_selections.iter().any(|selection| {
+                !selections.insert(selection.id)
+                    || !ids.contains(&selection.representation)
+                    || selection.label.trim().is_empty()
+                    || selection.label.chars().count() > 120
+                    || selection.label.chars().any(char::is_control)
+                    || selection.range.title == 0
+                    || selection.range.first == 0
+                    || selection.range.last < selection.range.first
+                    || selection.range.angle == 0
+            })
+        {
+            return Err(Error::Invalid("Invalid DVD saved selection".into()));
+        }
         for representation in &self.representations {
             for file in &representation.files {
                 file.digest.validate()?;
@@ -1074,6 +1093,27 @@ impl Capture {
         Ok(())
     }
 }
+/// Coordinates relative to one immutable DVD representation.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DvdRange {
+    pub title: u16,
+    pub first: u16,
+    pub last: u16,
+    pub angle: u8,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DvdSavedSelection {
+    pub id: DvdSelectionId,
+    pub representation: RepresentationId,
+    pub label: String,
+    pub range: DvdRange,
+    pub audio: Option<u16>,
+    pub subtitle: Option<u16>,
+}
+
 /// Curator-declared provenance for a separately imported copy.
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -1892,6 +1932,7 @@ mod tests {
             updated_at: Utc::now(),
         };
         let capture = Capture {
+            dvd_selections: vec![],
             supplied_source: None,
             purchase: None,
             id: CaptureId::new(),
@@ -1927,6 +1968,7 @@ mod tests {
         assert!(!invalid_component.kind.data_bearing());
         let representation = RepresentationId::new();
         let capture = Capture {
+            dvd_selections: vec![],
             supplied_source: None,
             purchase: None,
             id: CaptureId::new(),

@@ -5,6 +5,17 @@ use collector_app::{DvdChapter, DvdInspection, DvdReadMap, DvdSource, DvdTitle, 
 use std::io::{Read, Write};
 use std::process::Command;
 
+pub(crate) struct MediaView {
+    pub(crate) _view: tempfile::TempDir,
+    pub(crate) path: PathBuf,
+}
+
+impl collector_app::DvdMediaView for MediaView {
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
 #[derive(Deserialize)]
 struct Disc {
     #[serde(rename = "track", default)]
@@ -58,7 +69,11 @@ pub(crate) fn parse_disc(mut xml: &[u8]) -> Result<DvdInspection> {
     }
     let disc: Disc = quick_xml::de::from_reader(xml)
         .map_err(|_| Error::Invalid("DVD reader returned an invalid title table".into()))?;
-    Ok(DvdInspection {
+    Ok(inspection(disc))
+}
+
+fn inspection(disc: Disc) -> DvdInspection {
+    DvdInspection {
         inspection_error: None,
         reader_unavailable: false,
         reader: "lsdvd/libdvdread".into(),
@@ -85,7 +100,7 @@ pub(crate) fn parse_disc(mut xml: &[u8]) -> Result<DvdInspection> {
             })
             .collect(),
         capture_maps: vec![],
-    })
+    }
 }
 
 pub(crate) fn inspect(
@@ -212,6 +227,37 @@ pub(crate) fn inspect(
     let mut result = match result {
         Ok(output) if output.status.success() => match parse_disc(&output.stdout) {
             Ok(result) if !result.titles.is_empty() => result,
+            // lsdvd 0.21 can exit successfully with empty XML on macOS.
+            _ if output.stdout.iter().all(u8::is_ascii_whitespace) => {
+                let alternate = junk_libs_process::run(
+                    Command::new("lsdvd").current_dir(temporary.path()).args([
+                        "-Oj",
+                        "-a",
+                        "-c",
+                        "-s",
+                        "-n",
+                        "-v",
+                        reader_path,
+                    ]),
+                    std::time::Duration::from_secs(120),
+                    1024 * 1024,
+                    16 * 1024,
+                    &mut || {
+                        checkpoint()
+                            .map_err(|_| std::io::Error::other("DVD inspection interrupted"))
+                    },
+                );
+                checkpoint()?;
+                alternate
+                    .ok()
+                    .filter(|value| value.status.success())
+                    .and_then(|value| serde_json::from_slice::<Disc>(&value.stdout).ok())
+                    .map(inspection)
+                    .filter(|value| !value.titles.is_empty())
+                    .unwrap_or_else(|| {
+                        limitation("The DVD reader did not return a usable title table.", false)
+                    })
+            }
             _ => {
                 return Ok(limitation(
                     "The DVD reader did not return a usable title table.",

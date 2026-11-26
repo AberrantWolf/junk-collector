@@ -20,7 +20,7 @@ import VideoArchives from './video-archives';
 // parts: sources (A3), the check step (A1) with grouping (A2), and after the
 // import (A4). Owned by chunk A1.
 // `tab` is the source chosen on the page (add-sources-model.ts).
-export type Props={userId:string;collection:string;itemId:string;attach?:string;tab?:string;collections:S['PresentedCollection'][];selected?:S['PresentedCollection'];selectedRead?:SelectedRead;onRetrySelected?:()=>void;onQuery:(v:{item?:string;collection?:string;attach?:string;tab?:string},replace?:boolean)=>void;onReview:(change:{intake?:string;ingest?:string;tab?:string})=>void;onChanged:()=>void;onSessionExpired:()=>void};
+export type Props={userId:string;collection:string;itemId:string;attach?:string;tab?:string;collections:S['PresentedCollection'][];selected?:S['PresentedCollection'];selectedRead?:SelectedRead;onRetrySelected?:()=>void;onQuery:(v:{item?:string;collection?:string;attach?:string;tab?:string},replace?:boolean)=>void;onWatch:(id:string,collection:string)=>void;onReview:(change:{intake?:string;ingest?:string;tab?:string})=>void;onChanged:()=>void;onSessionExpired:()=>void};
 
 // A check taken to another collection ("Switch to a music collection" in
 // the check step). The shell draws Add again for the new collection, which
@@ -355,8 +355,9 @@ export type ImportsState=ReturnType<typeof useImportsPage>;
 export default function Imports(props:Props){
  const state=useImportsPage(props);
  const {userId,collection,itemId,onQuery,onReview,onChanged,onSessionExpired,error,busy}=state;
- if(state.videoCollection&&(state.focusedArchive||!state.canEdit))return <VideoArchives key={collection+itemId} collection={collection} captureId={state.focusedArchive} canEdit={state.canEdit} onOpen={state.openArchive} onChanged={onChanged} onSessionExpired={onSessionExpired}/>;
+ const watch=(id:string)=>props.onWatch(id,collection);
+ if(state.videoCollection&&(state.focusedArchive||!state.canEdit))return <VideoArchives key={collection+itemId} collection={collection} captureId={state.focusedArchive} canEdit={state.canEdit} onOpen={state.openArchive} onWatch={watch} onChanged={onChanged} onSessionExpired={onSessionExpired}/>;
  return <section aria-label="Add">{error&&<p className="notice error" role="alert">{error}</p>}{state.readAlert&&<p className="notice error" role="alert">{state.readAlert}</p>}<ReceiptsWaiting key={userId} userId={userId} intake={itemId} onQuery={onQuery}/>{itemId?<AfterImport state={state}/>:<><SourceChooser state={state}><CheckStep state={state}/></SourceChooser>
- {state.videoCollection&&<VideoArchives key={collection} collection={collection} canEdit={state.canEdit} onOpen={state.openArchive} onChanged={onChanged} onSessionExpired={onSessionExpired}/>}
+ {state.videoCollection&&<VideoArchives key={collection} collection={collection} canEdit={state.canEdit} onOpen={state.openArchive} onWatch={watch} onChanged={onChanged} onSessionExpired={onSessionExpired}/>}
  <SavedImports key={`${userId}:${collection}`} collection={collection} onOpen={s=>onQuery({item:s.id,collection:s.collection_id})} onReview={()=>onReview({tab:'added'})} onSessionExpired={onSessionExpired}/></>}{busy&&<p role="status">{state.doing}</p>}</section>;
 }

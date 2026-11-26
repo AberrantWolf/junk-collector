@@ -6,7 +6,9 @@ use collector_app::{
     WorkEntry, WorkHistoryCommand, WorkJobView, WorkJobsQuery, WorkQuery, WorkTarget,
 };
 mod email_purchases;
+mod live_media;
 mod music_stream;
+mod video_playback;
 use email_purchases::*;
 use music_stream::{__path_music_stream, music_stream};
 pub mod local_playback;
@@ -89,7 +91,10 @@ pub struct AppState {
     artwork_preview_slots: Arc<tokio::sync::Semaphore>,
     catalog_upload_slots: Arc<tokio::sync::Semaphore>,
     music_export_slots: Arc<tokio::sync::Semaphore>,
-    live_audio_slots: Arc<music_stream::LiveSlots>,
+    live_audio_slots: Arc<live_media::LiveSlots>,
+    dvd_slots: Arc<live_media::LiveSlots>,
+    pub dvd_ffmpeg: std::path::PathBuf,
+    pub dvd_ffprobe: std::path::PathBuf,
     pub live_audio_ffmpeg: std::path::PathBuf,
 }
 impl AppState {
@@ -123,6 +128,9 @@ impl AppState {
             catalog_upload_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             music_export_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             live_audio_slots: Arc::default(),
+            dvd_slots: Arc::default(),
+            dvd_ffmpeg: "ffmpeg".into(),
+            dvd_ffprobe: "ffprobe".into(),
             live_audio_ffmpeg: "ffmpeg".into(),
             passkeys: passkeys::Configuration::Disabled(passkeys::UnavailableReason::NotConfigured),
         }
@@ -780,6 +788,7 @@ pub fn router(state: AppState) -> Router {
         .route("/settings", get(index))
         .route("/settings/", get(index))
         .route("/settings/{*rest}", get(index))
+        .route("/video", get(index))
         .route("/app.js", get(app_js))
         .route("/playback-sw.js", get(local_playback::worker))
         .route("/app.css", get(app_css))
@@ -894,6 +903,11 @@ fn client_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(video_captures))
         .routes(routes!(video_capture))
         .routes(routes!(video_capture_file))
+        .routes(routes!(video_playback::dvd_catalog))
+        .routes(routes!(video_playback::dvd_tracks))
+        .routes(routes!(video_playback::dvd_stream))
+        .routes(routes!(video_playback::saved_video))
+        .routes(routes!(video_playback::dvd_access))
         .routes(routes!(music_flac_export))
         .routes(routes!(music_stream))
 }
@@ -915,6 +929,7 @@ fn curation_api_router() -> OpenApiRouter<AppState> {
         ))
         .routes(routes!(save_item))
         .routes(routes!(update_video_capture))
+        .routes(routes!(video_playback::save_dvd_selection))
         .routes(routes!(discover_video_inbox))
         .routes(routes!(remove_item))
         .routes(routes!(restore_item))

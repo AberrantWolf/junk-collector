@@ -6,5 +6,5 @@ await build({entryPoints:['src/playback-sw.ts'],bundle:true,minify:true,format:'
 // Lazily loaded entrypoints use the React instance and shared state that
 // app.js exports (see build-guard.mjs).
 for(const entry of ['curation','administration','security','collection-access','library-metadata','library-imports','library-preparation','library-activity','purchase-inbox']) await build({entryPoints:[`src/${entry}.tsx`],bundle:true,minify:true,format:'esm',outfile:`dist/${entry}.js`,plugins:[sharedRuntimeGuard()],jsxFactory:'React.createElement',jsxFragment:'React.Fragment',jsx:'transform'});
-const styles=['app','assets','imports','jobs','music-tracks','metadata-review','dialog'];
+const styles=['app','assets','imports','jobs','music-tracks','metadata-review','dialog','video-playback'];
 await writeFile('dist/app.css',(await Promise.all(styles.map(name=>readFile(`src/${name}.css`,'utf8')))).join('\n'));

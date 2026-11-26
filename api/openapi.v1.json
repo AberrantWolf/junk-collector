@@ -2088,6 +2088,493 @@
         }
       }
     },
+    "/api/v1/captures/{id}/video/{representation}/access": {
+      "head": {
+        "operationId": "dvd_access",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CaptureId"
+            }
+          },
+          {
+            "name": "representation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RepresentationId"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Revision"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Video access confirmed"
+          },
+          "401": {
+            "description": "Sign in required"
+          },
+          "403": {
+            "description": "Playback or curation permission denied"
+          },
+          "404": {
+            "description": "Capture or representation unavailable"
+          },
+          "409": {
+            "description": "The capture revision changed"
+          },
+          "503": {
+            "description": "Playback or decoder unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/captures/{id}/video/{representation}/files/{index}": {
+      "get": {
+        "operationId": "saved_video",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CaptureId"
+            }
+          },
+          {
+            "name": "representation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RepresentationId"
+            }
+          },
+          {
+            "name": "index",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authorized video bytes",
+            "content": {
+              "video/mp4": {},
+              "video/webm": {}
+            }
+          },
+          "206": {
+            "description": "Requested video byte range"
+          },
+          "403": {
+            "description": "Playback or curation permission denied"
+          },
+          "404": {
+            "description": "Capture or representation unavailable"
+          },
+          "416": {
+            "description": "Unsatisfiable byte range"
+          },
+          "503": {
+            "description": "Playback or decoder unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/captures/{id}/video/{representation}/selections": {
+      "post": {
+        "operationId": "save_dvd_selection",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CaptureId"
+            }
+          },
+          {
+            "name": "representation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RepresentationId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveDvdSelection"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "204": {
+            "description": "Selection saved"
+          },
+          "403": {
+            "description": "Playback or curation permission denied"
+          },
+          "404": {
+            "description": "Capture or representation unavailable"
+          },
+          "409": {
+            "description": "The capture revision changed"
+          },
+          "429": {
+            "description": "The DVD decoder is busy"
+          },
+          "503": {
+            "description": "Playback or decoder unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/captures/{id}/video/{representation}/stream": {
+      "get": {
+        "operationId": "dvd_stream",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CaptureId"
+            }
+          },
+          {
+            "name": "representation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RepresentationId"
+            }
+          },
+          {
+            "name": "title",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "first",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "last",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "angle",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Revision"
+            }
+          },
+          {
+            "name": "audio",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "subtitle",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset_ms",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "preview_ms",
+            "in": "query",
+            "description": "Remaining preview duration, 1–18,000 milliseconds. Omit for Watch.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Fragmented MP4 stream for the selected range",
+            "content": {
+              "video/mp4": {}
+            }
+          },
+          "403": {
+            "description": "Playback or curation permission denied"
+          },
+          "404": {
+            "description": "Capture or representation unavailable"
+          },
+          "409": {
+            "description": "The capture revision changed"
+          },
+          "429": {
+            "description": "The DVD decoder is busy"
+          },
+          "503": {
+            "description": "Playback or decoder unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/captures/{id}/video/{representation}/titles": {
+      "get": {
+        "operationId": "dvd_catalog",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CaptureId"
+            }
+          },
+          {
+            "name": "representation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RepresentationId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Declared DVD titles and saved selections",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DvdPlaybackCatalog"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Playback or curation permission denied"
+          },
+          "404": {
+            "description": "Capture or representation unavailable"
+          },
+          "503": {
+            "description": "Playback or decoder unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/captures/{id}/video/{representation}/tracks": {
+      "get": {
+        "operationId": "dvd_tracks",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CaptureId"
+            }
+          },
+          {
+            "name": "representation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RepresentationId"
+            }
+          },
+          {
+            "name": "title",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "first",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "last",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "angle",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Revision"
+            }
+          },
+          {
+            "name": "audio",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "subtitle",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset_ms",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "preview_ms",
+            "in": "query",
+            "description": "Remaining preview duration, 1–18,000 milliseconds. Omit for Watch.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Decoder track choices for the selected DVD range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DvdStreamTracks"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Playback or curation permission denied"
+          },
+          "404": {
+            "description": "Capture or representation unavailable"
+          },
+          "409": {
+            "description": "The capture revision changed"
+          },
+          "429": {
+            "description": "The DVD decoder is busy"
+          },
+          "503": {
+            "description": "Playback or decoder unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/client/albums": {
       "get": {
         "operationId": "client_albums",
@@ -12856,6 +13343,12 @@
             "type": "string",
             "format": "date-time"
           },
+          "dvd_selections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DvdSavedSelection"
+            }
+          },
           "id": {
             "$ref": "#/components/schemas/CaptureId"
           },
@@ -15431,6 +15924,279 @@
             }
           }
         ]
+      },
+      "DvdChapter": {
+        "type": "object",
+        "required": [
+          "number",
+          "seconds",
+          "first_cell"
+        ],
+        "properties": {
+          "first_cell": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "number": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "seconds": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DvdPlaybackCatalog": {
+        "type": "object",
+        "required": [
+          "revision",
+          "titles",
+          "selections"
+        ],
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "selections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DvdSavedSelection"
+            }
+          },
+          "titles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DvdTitle"
+            }
+          }
+        }
+      },
+      "DvdRange": {
+        "type": "object",
+        "description": "Coordinates relative to one immutable DVD representation.",
+        "required": [
+          "title",
+          "first",
+          "last",
+          "angle"
+        ],
+        "properties": {
+          "angle": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "first": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "last": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "title": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "DvdSavedSelection": {
+        "type": "object",
+        "required": [
+          "id",
+          "representation",
+          "label",
+          "range"
+        ],
+        "properties": {
+          "audio": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "id": {
+            "$ref": "#/components/schemas/DvdSelectionId"
+          },
+          "label": {
+            "type": "string"
+          },
+          "range": {
+            "$ref": "#/components/schemas/DvdRange"
+          },
+          "representation": {
+            "$ref": "#/components/schemas/RepresentationId"
+          },
+          "subtitle": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "DvdSelectionId": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "DvdStreamTrack": {
+        "type": "object",
+        "required": [
+          "id",
+          "codec"
+        ],
+        "properties": {
+          "channels": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "codec": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DvdStreamTracks": {
+        "type": "object",
+        "required": [
+          "audio",
+          "subtitles"
+        ],
+        "properties": {
+          "audio": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DvdStreamTrack"
+            }
+          },
+          "subtitles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DvdStreamTrack"
+            }
+          }
+        }
+      },
+      "DvdTitle": {
+        "type": "object",
+        "required": [
+          "number",
+          "seconds",
+          "title_set",
+          "title_in_set",
+          "chapters",
+          "audio",
+          "subtitles"
+        ],
+        "properties": {
+          "angles": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "audio": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DvdTrack"
+            }
+          },
+          "chapters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DvdChapter"
+            }
+          },
+          "number": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "subtitles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DvdTrack"
+            }
+          },
+          "title_in_set": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "title_set": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "DvdTrack": {
+        "type": "object",
+        "required": [
+          "number"
+        ],
+        "properties": {
+          "channels": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "number": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "EditionId": {
         "type": "string",
@@ -26571,6 +27337,42 @@
                 "type": "null"
               }
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SaveDvdSelection": {
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "label",
+          "range"
+        ],
+        "properties": {
+          "audio": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "expected_revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "label": {
+            "type": "string"
+          },
+          "range": {
+            "$ref": "#/components/schemas/DvdRange"
+          },
+          "subtitle": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
           }
         },
         "additionalProperties": false

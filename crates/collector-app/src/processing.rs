@@ -723,6 +723,12 @@ pub struct MetadataMaintenanceCandidate {
 
 /// Persistence and package access; authorization stays in CollectionService.
 pub trait ProcessingPort: ProcessingReadPort + SnapshotPort + Send + Sync {
+    fn dvd_media_view(&self, _access: &crate::DvdAccess) -> Result<Box<dyn crate::DvdMediaView>> {
+        Err(collector_core::Error::Unavailable(
+            "DVD playback is unavailable on this server.".into(),
+        ))
+    }
+
     fn inspect_dvd(
         &self,
         _collection: CollectionId,

@@ -208,6 +208,8 @@ struct EncoderConfig {
     opus: Option<PathBuf>,
     /// FFmpeg executable for live playback. Defaults to ffmpeg on PATH.
     ffmpeg: Option<PathBuf>,
+    dvd_ffmpeg: Option<PathBuf>,
+    dvd_ffprobe: Option<PathBuf>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1243,6 +1245,18 @@ async fn main() -> Result<()> {
                 }
                 None => None,
             };
+            state.dvd_ffmpeg = config
+                .encoders
+                .dvd_ffmpeg
+                .clone()
+                .or_else(|| std::env::var_os("COLLECTOR_DVD_FFMPEG").map(PathBuf::from))
+                .unwrap_or_else(|| "ffmpeg".into());
+            state.dvd_ffprobe = config
+                .encoders
+                .dvd_ffprobe
+                .clone()
+                .or_else(|| std::env::var_os("COLLECTOR_DVD_FFPROBE").map(PathBuf::from))
+                .unwrap_or_else(|| "ffprobe".into());
             state.live_audio_ffmpeg = config
                 .encoders
                 .ffmpeg

@@ -7,14 +7,15 @@ import {historyIndex,pushHistory} from './work-navigation';
 // BrowseLocation and moves with `navigate`; no other file builds an address
 // or reads location.pathname for routing.
 //
-// Pages: 'metadata' is Review, 'imports' is Add, 'preparation' is Extra
+// Pages: 'video' is the Video player page (DVD titles and video files),
+// 'metadata' is Review, 'imports' is Add, 'preparation' is Extra
 // formats. 'entry' is one entry's page (/entry/<id>/<tab>; the id is kept in
 // `item`, and `from` is 'review' when Review opened it, and `queue` is the Review queue
 // it is a step of, if any; see review-queue.ts). 'settings' is the
 // Settings page (/settings/<section>; a type's own sections are
 // /settings/<type key>/<section>).
-export type BrowseLocation={page:'lists'|'library'|'metadata'|'imports'|'preparation'|'activity'|'entry'|'settings';list:string;group:string;batch:string;reason:string;attention:boolean;preparationPreset:PreparationPreset;collection:string;search:string;sort:LibrarySort;filter:LibraryFilter;item:string;tab:string;intake:string;ingest:string;system:string;attach:string;section:string;from:string;queue:string};
-export type Place='library'|'lists'|'imports'|'metadata'|'settings';
+export type BrowseLocation={page:'video'|'lists'|'library'|'metadata'|'imports'|'preparation'|'activity'|'entry'|'settings';list:string;group:string;batch:string;reason:string;attention:boolean;preparationPreset:PreparationPreset;collection:string;search:string;sort:LibrarySort;filter:LibraryFilter;item:string;tab:string;intake:string;ingest:string;system:string;attach:string;section:string;from:string;queue:string};
+export type Place='library'|'lists'|'imports'|'metadata'|'settings'|'video';
 
 // The sidebar place a page belongs to. An entry opened from Review stays
 // under Review; Extra formats and Activity are reached from Settings.
@@ -27,8 +28,8 @@ export function placeOf(route:Pick<BrowseLocation,'page'|'from'>):Place{
 // fresh (or from what that page last had), so a Library search does not
 // follow you into Review or Add.
 const pageFields:Partial<BrowseLocation>={list:'',group:'',batch:'',reason:'',attention:true,search:'',sort:'title',filter:'all',item:'',tab:'',intake:'',ingest:'',system:'',attach:'',section:'',from:'',queue:''};
-const fixedPaths:Record<string,BrowseLocation['page']>={'/lists':'lists','/review':'metadata','/library-care/metadata':'metadata','/imports':'imports','/library-care/music-preparation':'preparation','/activity':'activity'};
-const pagePaths:Record<Exclude<BrowseLocation['page'],'entry'|'settings'>,string>={lists:'/lists',library:'/',metadata:'/review',imports:'/imports',preparation:'/library-care/music-preparation',activity:'/activity'};
+const fixedPaths:Record<string,BrowseLocation['page']>={'/video':'video','/lists':'lists','/review':'metadata','/library-care/metadata':'metadata','/imports':'imports','/library-care/music-preparation':'preparation','/activity':'activity'};
+const pagePaths:Record<Exclude<BrowseLocation['page'],'entry'|'settings'>,string>={video:'/video',lists:'/lists',library:'/',metadata:'/review',imports:'/imports',preparation:'/library-care/music-preparation',activity:'/activity'};
 
 // One path segment as text. A malformed escape (such as "%E0%A4%A") is kept
 // as written, so it names no entry or section and the page says so instead

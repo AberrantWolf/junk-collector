@@ -8,8 +8,10 @@ mod accuraterip;
 pub use accuraterip::*;
 mod conversion;
 mod live_audio;
+mod live_dvd;
 pub use conversion::*;
 pub use live_audio::*;
+pub use live_dvd::*;
 mod metadata;
 pub use metadata::*;
 

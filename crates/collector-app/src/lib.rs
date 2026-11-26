@@ -19,10 +19,12 @@ pub use disc_numbering::{DiscSource, disc_sources, discs_unnumbered};
 mod file_music;
 mod music_export;
 mod music_stream;
+mod video_playback;
 pub use file_music::{
     UpdateDigitalPurchase, file_music_search_projection, import_preservation_format,
 };
 pub use music_stream::*;
+pub use video_playback::*;
 mod documents;
 pub use documents::*;
 mod backup_reminder;
@@ -4639,31 +4641,34 @@ impl CollectionService {
         context: &CommandContext,
     ) -> Result<Capture> {
         let request = (id, expected, command.clone());
-        let (revision, created_at, representations, purchase) = match self.reader.capture(id) {
-            Ok(previous) => {
-                self.content_write_eligibility(actor, previous.collection_id)?;
-                if previous.collection_id != command.collection_id {
-                    return Err(Error::Invalid(
-                        "capture cannot move across collections".into(),
-                    ));
+        let (revision, created_at, representations, purchase, dvd_selections) =
+            match self.reader.capture(id) {
+                Ok(previous) => {
+                    self.content_write_eligibility(actor, previous.collection_id)?;
+                    if previous.collection_id != command.collection_id {
+                        return Err(Error::Invalid(
+                            "capture cannot move across collections".into(),
+                        ));
+                    }
+                    if let Some(item) = previous.association.item_id
+                        && self.reader.item(item)?.lifecycle.has_pending_capture(id)
+                    {
+                        return Err(Error::NotFound);
+                    }
+                    (
+                        previous.revision,
+                        previous.created_at,
+                        previous.representations,
+                        previous.purchase,
+                        previous.dvd_selections,
+                    )
                 }
-                if let Some(item) = previous.association.item_id
-                    && self.reader.item(item)?.lifecycle.has_pending_capture(id)
-                {
-                    return Err(Error::NotFound);
-                }
-                (
-                    previous.revision,
-                    previous.created_at,
-                    previous.representations,
-                    previous.purchase,
-                )
-            }
-            Err(Error::NotFound) => (Revision(0), Utc::now(), vec![], None),
-            Err(error) => return Err(error),
-        };
+                Err(Error::NotFound) => (Revision(0), Utc::now(), vec![], None, vec![]),
+                Err(error) => return Err(error),
+            };
         self.content_write_eligibility(actor, command.collection_id)?;
         let capture = Capture {
+            dvd_selections,
             supplied_source: command.supplied_source,
             purchase,
             id,

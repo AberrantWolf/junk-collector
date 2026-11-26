@@ -6,6 +6,9 @@ import type {components} from './generated/api';
 import PairDevice from './pair-device';
 import {RecoveryCodesPrompt} from './settings-you';
 import MediaDock from './media-dock';
+import VideoPlayer from './video-player';
+import VideoLibrary from './video-library';
+import {VideoSession,useVideoRequest,isVideoCollection,OPEN_VIDEO_EVENT,type OpenVideoDetail} from './video-session';
 import './music-player';
 import CollectionLists from './collection-lists';
 import CollectionListChooser from './collection-list-chooser';
@@ -55,7 +58,7 @@ type Account=components['schemas']['AccountView'];
 type CollectionType=components['schemas']['ModuleDescriptor'];
 type ReviewCounts={needs_you:number;nice_to_haves:number;setup:number};
 
-const pageTitles:Record<Exclude<BrowseLocation['page'],'entry'>,string>={library:'Library',lists:'Lists',imports:'Add',metadata:'Review',preparation:'Extra formats',activity:'Activity',settings:'Settings'};
+const pageTitles:Record<Exclude<BrowseLocation['page'],'entry'>,string>={video:'Video archives',library:'Library',lists:'Lists',imports:'Add',metadata:'Review',preparation:'Extra formats',activity:'Activity',settings:'Settings'};
 // Pages only curators use, with the sentence a viewer sees there instead.
 const curatorPages:Partial<Record<BrowseLocation['page'],string>>={imports:'Adding to a collection',metadata:'Review',preparation:'Making extra formats',activity:'Activity'};
 
@@ -80,6 +83,21 @@ function App(){
  const [access,setAccess]=useState<{ready:boolean;curate:boolean;manage:boolean}>({ready:false,curate:false,manage:false});
  const collectionKey=JSON.stringify([actor?.user_id,collectionSearch,collectionRevision]);const collectionReads=useOperationScope(collectionKey);const collectionCurrent=collectionPage.key===collectionKey;const collections=collectionCurrent?collectionPage.items:[];const collectionCursor=collectionCurrent?collectionPage.cursor:null;const collectionsReady=collectionCurrent&&collectionPage.ready;const collectionLoading=!collectionCurrent||collectionPage.loading;const collectionError=collectionCurrent?collectionPage.error:'';
  useEffect(()=>{setMusicQueueUser(actor?.user_id);return()=>setMusicQueueUser(undefined);},[actor?.user_id]);
+ // The one video open in this tab. It plays full size on its own Video page
+ // and shrinks to a corner player anywhere else.
+ const playback=React.useMemo(()=>new VideoSession(),[actor?.user_id]);
+ const video=useVideoRequest(playback);
+ const [minimizedVideo,setMinimizedVideo]=useState<number>();
+ const onVideoRoute=route.page==='video'&&route.item===video?.target.capture&&route.collection===video?.target.collection;
+ const showVideoStage=!!video&&onVideoRoute&&minimizedVideo!==video.id;
+ // A short preview belongs to its archive and ends when the viewer leaves it.
+ useEffect(()=>{if(video?.target.kind==='dvd'&&video.target.preview&&!onVideoRoute)playback.close();},[video,onVideoRoute,playback]);
+ function openVideoArchive(id:string,videoCollection=collection){
+  setMinimizedVideo(undefined);
+  window.scrollTo(0,0);
+  navigate({page:'video',collection:videoCollection,item:id,search:'',batch:'',group:''});
+ }
+ useEffect(()=>{const open=(event:Event)=>{const detail=(event as CustomEvent<OpenVideoDetail>).detail;openVideoArchive(detail.capture,detail.collection);};window.addEventListener(OPEN_VIDEO_EVENT,open);return()=>window.removeEventListener(OPEN_VIDEO_EVENT,open);},[route]);
  function setActor(value?:Principal){setApiIdentity(value);setActorState(value);}
  function adoptAccount(next:Account){setAccount(current=>current?.id===next.id&&current.revision>next.revision?current:next);}
  useEffect(()=>{
@@ -259,7 +277,8 @@ function App(){
    case 'lists':return <CollectionLists key={`${actor!.user_id}/${collection}`} collection={collection} listId={route.list} search={search} canEdit={!!features?.curation&&!!selectedCollection?.effective_permissions.can_curate} onSelect={list=>navigate({list,item:''})} onEntry={item=>openEntry(item)} onPrepare={item=>navigate({page:'preparation',item,list:''})} onSessionExpired={expired}/>;
    case 'preparation':return PreparationPage?<PreparationPage restore={navigation.restore} navigationRevision={navigation.revision} userId={actor!.user_id} pages={navigation.pages} onMore={()=>navigation.setPages(navigation.pages+1)} collection={collection} search={search} attention={route.attention} preset={route.preparationPreset} itemId={route.item} batchId={route.batch} onQuery={navigate} onChanged={()=>setRefresh(v=>v+1)} onSessionExpired={expired}/>:<p role="status">Opening extra formats…</p>;
    case 'activity':return <ActivityPage collection={collection} collections={collections} itemId={route.item} batchId={route.batch} onQuery={navigate} onTask={(target,item,itemCollection,preparationPreset)=>(target==='review'||target==='metadata')&&item?openEntry(item,'identity',itemCollection):target==='review'||target==='metadata'?navigate({page:'metadata',item:'',batch:'',collection:itemCollection}):navigate({page:target,item,collection:itemCollection,batch:'',...(preparationPreset?{preparationPreset}:{})})} onChanged={()=>setRefresh(v=>v+1)} onSessionExpired={expired}/>;
-   case 'imports':return ImportsPage?<ImportsPage key={`${actor!.user_id}:${collection}`} userId={actor!.user_id} collection={collection} collections={collections} selected={selectedCollection} selectedRead={selectedReadState} onRetrySelected={retrySelected} itemId={route.item} attach={route.attach} tab={route.tab} onQuery={navigate} onReview={change=>navigate({page:'metadata',item:'',ingest:'',intake:'',tab:'',...change})} onChanged={()=>setRefresh(v=>v+1)} onSessionExpired={expired}/>:<p role="status">Opening Add…</p>;
+   case 'video':return null;
+   case 'imports':return ImportsPage?<ImportsPage key={`${actor!.user_id}:${collection}`} userId={actor!.user_id} collection={collection} onWatch={openVideoArchive} collections={collections} selected={selectedCollection} selectedRead={selectedReadState} onRetrySelected={retrySelected} itemId={route.item} attach={route.attach} tab={route.tab} onQuery={navigate} onReview={change=>navigate({page:'metadata',item:'',ingest:'',intake:'',tab:'',...change})} onChanged={()=>setRefresh(v=>v+1)} onSessionExpired={expired}/>:<p role="status">Opening Add…</p>;
    case 'metadata':return MetadataPage?<MetadataPage restore={navigation.restore} navigationRevision={navigation.revision} userId={actor!.user_id} collection={collection} search={search} intake={route.intake} tab={route.tab} reason={route.reason} system={route.system} batchId={route.batch} groupIds={route.group} ingestId={route.ingest} onScreen={(change,row)=>{if(row)navigation.rememberFocus(row);navigate({batch:'',group:'',...change,item:''});}} onLeaveScreen={()=>navigation.leaveScreen({batch:'',group:''})} onLibrary={item=>navigate({page:'library',collection:item.collection_id,item:item.id,search:'',filter:item.deleted?'removed':'all'})} onOpenEntry={(item,itemCollection,queue,place)=>openEntry(item,place?.tab??'overview',itemCollection,'review',queue,place)} onOpenWork={work=>openWork(work)} onQuery={navigate} onCounts={setReviewCounts} onChanged={()=>setRefresh(value=>value+1)} onSessionExpired={expired} canAdminister={canAdminister} onOpenSettings={(section,id)=>navigate({page:'settings',section,collection:id})}/>:<p role="status">Opening Review…</p>;
    default:return <LibraryPage route={route} userId={actor!.user_id} pages={navigation.pages} onPages={navigation.setPages} restore={navigation.restore} navigationRevision={navigation.revision} curation={!!features?.curation} canCurate={canCurate} canAdminister={canAdminister} canAddAnywhere={canCurate} collectionTypes={collectionTypes} collection={selectedCollection} noCollections={noCollections} refresh={refresh} onNavigate={navigate} onOpenEntry={(item,tab,itemCollection)=>openEntry(item,tab,itemCollection)} onAddTrackToList={(item,source,track)=>setListAddition({item,source,track,audio:true})} onCreateCollection={()=>openSettings('collections')} onAdd={()=>navigate({page:'imports'})} onRefresh={()=>setRefresh(v=>v+1)} onFailure={handleFailure} onCount={setLibraryCount} onSessionExpired={expired}/>;
   }
@@ -268,9 +287,9 @@ function App(){
  // Links to the app's own pages (the sidebar's name, links inside pages)
  // move through navigate, so unsaved work gets the app's own question.
  return <div className="shell" onClick={navigation.followLink}><a className="skip-link" href="#workspace">Skip to content</a>
-  <Sidebar place={placeOf(route)} curate={canCurate} reviewCount={canCurate?reviewCounts?.needs_you??0:0} running={running} accountName={accountName} menuOpen={menuOpen} onMenu={setMenuOpen} onPlace={goToPlace} onCollection={chooseCollection} onRunning={()=>navigate({page:'activity'})} onSignOut={()=>void signOut()} choices={{collections,selected:selectedCollection,selectedId:collection,search:collectionSearch,onSearch:setCollectionSearch,loading:collectionLoading,ready:collectionsReady,error:collectionError,more:!!collectionCursor,onRetry:()=>setCollectionRevision(value=>value+1),onMore:()=>void moreCollections()}}/>
+  <Sidebar place={placeOf(route)} video={route.page==='video'||isVideoCollection(selectedCollection)} curate={canCurate} reviewCount={canCurate?reviewCounts?.needs_you??0:0} running={running} accountName={accountName} menuOpen={menuOpen} onMenu={setMenuOpen} onPlace={goToPlace} onCollection={chooseCollection} onRunning={()=>navigate({page:'activity'})} onSignOut={()=>void signOut()} choices={{collections,selected:selectedCollection,selectedId:collection,search:collectionSearch,onSearch:setCollectionSearch,loading:collectionLoading,ready:collectionsReady,error:collectionError,more:!!collectionCursor,onRetry:()=>setCollectionRevision(value=>value+1),onMore:()=>void moreCollections()}}/>
   <main id="workspace" tabIndex={-1}>
-   {route.page!=='entry'&&<header className={route.page==='library'?'page-heading library-heading':'page-heading'}><div><h1>{pageTitles[route.page]}</h1></div>{route.page==='library'&&libraryCount&&<span className="collection-count">{libraryCount}</span>}</header>}
+   {route.page!=='entry'&&!showVideoStage&&<header className={route.page==='library'?'page-heading library-heading':'page-heading'}><div><h1>{pageTitles[route.page]}</h1></div>{route.page==='library'&&libraryCount&&<span className="collection-count">{libraryCount}</span>}</header>}
    <UploadBar onShow={importId=>navigate({page:'imports',item:importId})} onShowEntry={item=>openEntry(item,'attachments')}/>
    {recovered&&<p role="status" className="notice">Account recovered. Save new recovery codes before signing out. <button onClick={()=>openSettings('sign-in')}>Save new recovery codes</button></p>}
    {!recovered&&<RecoveryCodesPrompt key={`recovery-prompt:${actor.user_id}`} hidden={route.page==='settings'&&route.section==='sign-in'} onSetUp={()=>openSettings('sign-in')} onSessionExpired={expired}/>}
@@ -283,6 +302,13 @@ function App(){
    {searchable&&!refused&&<div className="toolbar"><label className="search"><span aria-hidden="true">⌕</span><input type="search" value={search} maxLength={256} onChange={e=>navigate({search:e.target.value,item:''},true)} placeholder={route.page==='lists'?'Find a list':searchPlaceholder(libraryType?[libraryType]:knownCollectionTypes())} aria-label={route.page==='lists'?'Search lists':'Search collection'}/></label></div>}
    {digitalAdmissions.map(receipt=><p key={receipt.key} role={receipt.error?'alert':'status'} className={receipt.error?'notice error':'notice'}>{receipt.title}: {receipt.error?`${receipt.failure==='rejected'?'Match search refused.':'Match search not confirmed.'} ${receipt.error}`:'Looking for a match…'} {receipt.error&&<button disabled={receipt.unreadable} onClick={()=>void submitDigitalAlbum(receipt).catch(()=>{})}>Retry match search</button>}{(receipt.failure==='rejected'||receipt.unreadable&&!!receipt.itemId)&&<button onClick={()=>dismissDigitalSubmission(receipt)}>{receipt.unreadable?'Discard unreadable receipt':'Dismiss'}</button>}</p>)}
    {notice&&<div role="status" className="notice">{notice}<button onClick={()=>setNotice('')} aria-label="Dismiss notice">×</button></div>}{error&&<div role="alert" className="notice error">{error}<button onClick={()=>setError('')} aria-label="Dismiss error">×</button></div>}
+   {video&&<VideoPlayer key={video.id} playback={playback} id={video.id} target={video.target} start={video.start} compact={!showVideoStage}
+    onExpand={()=>openVideoArchive(video.target.capture,video.target.collection)} onMinimize={()=>setMinimizedVideo(video.id)}
+    onSessionExpired={expired}/>}
+   {(route.page==='video'||video)&&<VideoLibrary key={actor.user_id+'/'+(route.page==='video'?collection:video?.target.collection)}
+    collection={route.page==='video'?collection:video!.target.collection} captureId={route.page==='video'?route.item:video!.target.capture}
+    canCurate={!!features?.curation&&!!selectedCollection?.effective_permissions.can_curate} hidden={route.page!=='video'||showVideoStage} playback={playback}
+    onOpen={id=>openVideoArchive(id)} onSessionExpired={expired}/>}
    {page()}
   </main>
   <MediaDock key={actor.user_id} onSessionExpired={expired}/>

@@ -1,47 +1,14 @@
 //! Normal authenticated HTTP live audio. Never falls through a private audio policy.
+use super::live_media::Lease;
 use super::*;
 use axum::http::Method;
 use collector_app::{MusicStreamRequest, StreamCodec, StreamCoordinate, StreamInput};
 use collector_providers::LiveEncoder;
 use std::{
     io::{self, Read, Seek, SeekFrom},
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
-use tokio::sync::mpsc;
-
-#[derive(Default)]
-pub(crate) struct LiveSlots(Mutex<std::collections::HashMap<String, usize>>);
-struct Lease(Arc<LiveSlots>, String);
-impl LiveSlots {
-    fn acquire(self: &Arc<Self>, client: String) -> collector_core::Result<Lease> {
-        let mut slots = self
-            .0
-            .lock()
-            .map_err(|_| Error::Unavailable("Live audio admission unavailable".into()))?;
-        // One normal playback request plus brief overlap on track switch/seek.
-        if slots.values().sum::<usize>() >= 8 || slots.get(&client).copied().unwrap_or(0) >= 2 {
-            return Err(Error::RateLimited(1));
-        }
-        *slots.entry(client.clone()).or_default() += 1;
-        Ok(Lease(self.clone(), client))
-    }
-}
-impl Drop for Lease {
-    fn drop(&mut self) {
-        if let Ok(mut slots) = self.0.0.lock()
-            && let Some(count) = slots.get_mut(&self.1)
-        {
-            *count -= 1;
-            if *count == 0 {
-                slots.remove(&self.1);
-            }
-        }
-    }
-}
 
 // Length-delimited CD WAV reads still traverse the original package.
 struct AdmittedDiscReader {
@@ -134,18 +101,10 @@ pub(crate) async fn music_stream(
     let start_ms = query.start_ms.unwrap_or(0);
     // Bound concurrent source opens, including HEAD; passthrough releases this
     // lease before serving bytes and consumes no transcoding slot.
-    let user = actor.user_id;
-    let credential = browser_session_cookie(&headers)
-        .or_else(|| {
-            headers
-                .get(header::AUTHORIZATION)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.strip_prefix("Bearer "))
-        })
-        .ok_or(Error::Unauthenticated)?;
     let lease = state
         .live_audio_slots
-        .acquire(Digest::sha256(credential.as_bytes()).hex)?;
+        .acquire(super::live_media::client_key(&headers)?, 8, 2)?;
+    let user = actor.user_id;
     let service = state.service.clone();
     let cancelled = Arc::new(AtomicBool::new(false));
     let _cancel = CancelOnDrop(cancelled.clone());
@@ -206,73 +165,21 @@ pub(crate) async fn music_stream(
             .body(Body::empty())
             .map_err(|e| Error::Storage(e.to_string()).into());
     }
-    let mut encoder = LiveEncoder::start(&state.live_audio_ffmpeg, input, codec, start_ms)?;
-    let (send, mut receive) = mpsc::channel::<io::Result<axum::body::Bytes>>(2);
-    tokio::spawn(async move {
-        let _lease = lease;
-        let recheck = async {
-            loop {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                let state = state.clone();
-                let headers = headers.clone();
-                let result = tokio::task::spawn_blocking(move || -> ApiResult<()> {
-                    let current = crate::authenticate_request(&state.service, &headers)?.principal;
-                    if current.user_id != user {
-                        return Err(Error::Unauthenticated.into());
-                    }
-                    allowed(&state)?;
-                    state.service.recheck_stream(&current, access)?;
-                    Ok(())
-                })
-                .await;
-                if !matches!(result, Ok(Ok(()))) {
-                    return Err(io::Error::other("live audio access ended"));
-                }
+    let encoder = LiveEncoder::start(&state.live_audio_ffmpeg, input, codec, start_ms)?;
+    super::live_media::response(
+        encoder,
+        lease,
+        builder,
+        "Playback could not start; check the server log",
+        move || {
+            let current = crate::authenticate_request(&state.service, &headers)?.principal;
+            if current.user_id != user {
+                return Err(Error::Unauthenticated.into());
             }
-        };
-        let stream = async {
-            loop {
-                let mut buf = vec![0; 32768];
-                let read =
-                    tokio::time::timeout(Duration::from_secs(30), encoder.read(&mut buf)).await??;
-                if read == 0 {
-                    return tokio::time::timeout(Duration::from_secs(5), encoder.finish()).await?;
-                }
-                buf.truncate(read);
-                tokio::time::timeout(Duration::from_secs(30), send.send(Ok(buf.into())))
-                    .await?
-                    .map_err(io::Error::other)?;
-            }
-        };
-        let result = tokio::select! {
-            _ = send.closed() => { encoder.stop().await; return; },
-            result = recheck => result,
-            result = stream => result,
-            _ = tokio::time::sleep(Duration::from_secs(6 * 3600)) => Err(io::Error::other("live audio time limit")),
-        };
-        if let Err(error) = result {
-            encoder.stop().await;
-            tracing::warn!(%error, "live audio ended before completion");
-            let _ = tokio::time::timeout(Duration::from_secs(2), send.send(Err(error))).await;
-        }
-    });
-    let first = match tokio::time::timeout(Duration::from_secs(15), receive.recv()).await {
-        Ok(Some(Ok(bytes))) => bytes,
-        _ => {
-            return Err(Error::Unavailable(
-                "Playback could not start; check the server log".into(),
-            )
-            .into());
-        }
-    };
-    let body =
-        futures_util::stream::unfold((Some(first), receive), |(first, mut receive)| async move {
-            match first {
-                Some(bytes) => Some((Ok(bytes), (None, receive))),
-                None => receive.recv().await.map(|result| (result, (None, receive))),
-            }
-        });
-    builder
-        .body(Body::from_stream(body))
-        .map_err(|e| Error::Storage(e.to_string()).into())
+            allowed(&state)?;
+            state.service.recheck_stream(&current, access)?;
+            Ok(())
+        },
+    )
+    .await
 }

@@ -66,6 +66,7 @@ files, reports and inspection. The relation neither grants access nor selects
 a source for playback.
 
 The Video collection type can also preserve explicit packages for other
-formats. DVD playback, video preparation, automatic identification and
-Blu-ray or digital video interpretation are later work. See the
+formats. [Watch video](dvd-video-playback.md) covers DVD title playback and
+compatible stored files. Video preparation, automatic identification and
+Blu-ray interpretation are later work. See the
 [research](dvd-video-research.md) and [milestone proposals](dvd-video-milestones.md).

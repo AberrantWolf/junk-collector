@@ -13,7 +13,7 @@ type Item=S['PresentedItem'];
 type Summary=S['ProcessingSummary'];
 type Title={number:number;seconds:number;angles?:number;title_set:number;title_in_set:number;chapters:{number:number;seconds:number;first_cell:number}[];audio:{number:number;language?:string;format?:string;channels?:number}[];subtitles:{number:number;language?:string}[]};
 type Inspection={inspection_error?:string;reader?:string;titles?:Title[];capture_maps?:{file_index:number;reported_finished_bytes:number;reported_unreadable_bytes:number;reported_unresolved_bytes:number;covers_image:boolean}[]};
-type Props={collection:string;captureId?:string;canEdit:boolean;onOpen:(id:string)=>void;onChanged:()=>void;onSessionExpired:()=>void};
+type Props={collection:string;captureId?:string;canEdit:boolean;onOpen:(id:string)=>void;onWatch:(id:string)=>void;onChanged:()=>void;onSessionExpired:()=>void};
 
 const captureName=(capture:Capture)=>capture.representations.flatMap(rep=>rep.files).find(file=>/\.iso$/i.test(file.name)||/video_ts\.ifo$/i.test(file.name))?.name||capture.representations[0]?.files[0]?.name||'DVD archive';
 function duration(seconds:number){
@@ -33,7 +33,7 @@ function layout(result:Inspection|undefined){
  ]));
 }
 
-export default function VideoArchives({collection,captureId,canEdit,onOpen,onChanged,onSessionExpired}:Props){
+export default function VideoArchives({collection,captureId,canEdit,onOpen,onWatch,onChanged,onSessionExpired}:Props){
  const [captures,setCaptures]=useState<ArchiveRow[]>([]),[cursor,setCursor]=useState<string|null>(null),[capture,setCapture]=useState<Capture>(),[results,setResults]=useState<Summary[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false),[tick,setTick]=useState(0);
  const [physical,setPhysical]=useState<S['CaptureAssociation']>({item_id:null,specimen_id:null,component_id:null,carrier_id:null});
  const [inspectionPlans,setInspectionPlans]=useState<Record<string,S['ScanPlan']>>({});
@@ -121,7 +121,7 @@ export default function VideoArchives({collection,captureId,canEdit,onOpen,onCha
   {error&&<p role="alert" className="notice error">{error}{!capture&&<button disabled={busy} onClick={()=>setTick(v=>v+1)}>Retry loading</button>}</p>}
   {notice&&<p role="status">{notice}</p>}
   {captureId?<><button onClick={()=>onOpen('')}>Back to imports</button>{!capture?(!error&&<p role="status">Loading archive…</p>):<>
-   <h2>{captureName(capture)}</h2>
+   <h2>{captureName(capture)}</h2>{!removedEntry&&<button onClick={()=>onWatch(capture.id)}>Watch archive</button>}
    <p>Original saved · {bytes(capture.representations.flatMap(rep=>rep.files).reduce((total,file)=>total+file.bytes,0))} <InfoHelp label="preservation">Recorded digests identify the saved bytes. Capture reports and structure inspection describe their own coverage.</InfoHelp></p>
    {capture.representations.map(rep=>{
     const observation=results.filter(result=>result.current&&result.source.scope==='representation'&&result.source.id===rep.id&&result.operation==='org.junk.video.dvd-structure').sort((a,b)=>b.created_at.localeCompare(a.created_at))[0];

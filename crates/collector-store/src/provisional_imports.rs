@@ -2303,6 +2303,7 @@ impl Store {
             }
         }
         let capture = Capture {
+            dvd_selections: vec![],
             supplied_source: None,
             purchase: self
                 .guided_ingest_intent(id)?

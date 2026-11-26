@@ -33,13 +33,9 @@ Blu-ray in the same collection.
 
 ## 2. Preview and play a title
 
-**Goal and feature.** A viewer can open an unnamed disc, preview the likely feature or episode, choose a chapter, angle, audio track and supported subtitle mode, and watch immediately. A curator can save a title or chapter range and its default tracks for reuse, including when several episodes share one play-all title.
-
-**Architecture proposal.** Introduce a video target resolver in the application layer. Resolve title, chapter range, angle and logical track choices against the selected immutable representation and scan. Preserve the distinction between a disc track and a tool's stream index. Use the same resolver for previews, live playback and later preparation. Evaluate a packaged FFmpeg build with `dvdvideo` as the extraction and streaming adapter, and compare difficult scans against HandBrakeCLI and a native DVD player. Serve browser-compatible media through a bounded playback session. Cancel superseded requests and release the encoder when the viewer closes or switches playback. Start with sequential titles and explicit chapter ranges. Classify paths the adapter cannot reproduce and make that result visible. See [playback delivery](decisions/0014-playback-delivery-separate-from-integrity.md) and the [demuxer findings](dvd-video-research.md#watching-a-title-without-a-dvd-player).
-
-**UI/UX requirements.** Provide a title list with duration, chapter count, likely content type and track summary. Offer thumbnails or chapter previews, audio audition and a sample subtitle cue where available. Show unknown language, same-language alternatives and observed forced cues without guessing their roles. Show the effective selections before play and let the viewer change them. Keep a viewer's selection for the current session separate from a curator's saved defaults. Playback should support chapter jumps, cancellation and recovery from a failed stream without losing the selection.
-
-**Acceptance.** In a real browser, play a known chapter range and seek within it. Verify the selected angle, audio and subtitle cue against an independently inspected fixture. Include a play-all title and two tracks with the same language so a longest-title or first-track shortcut fails. Check aspect ratio and cadence on representative PAL and NTSC material. Exercise an unsupported title and a superseded stream, including encoder cleanup. Confirm `dvdvideo` and actual playback in the runtime used for acceptance.
+The [playback guide](dvd-video-playback.md) describes title and chapter
+selection, named selections, compatible file playback, and the shared player
+and queue. See [remaining work](remaining-work.md) for qualification.
 
 ## 3. Identify and organize the disc
 
@@ -76,7 +72,7 @@ Blu-ray in the same collection.
 | When | Choice to settle | Evidence to bring |
 | --- | --- | --- |
 | Before 1 | First supported archive forms, treatment of CSS and linkage of playable copies | Capture inventory and recovery logs from an unencrypted disc, a damaged disc and a CSS disc. Separate capture completeness from playback coverage. |
-| Before 2 | Extraction backend, deployment build and initial track/angle coverage | The packaged tool's output on an episodic disc with overlapping titles, commentary and forced bitmaps, and a film with a known chapter map. |
+| Qualify 2 | Decoder coverage and startup on representative discs | The packaged tool’s output on an episodic disc and a film with known chapter, audio, subtitle and angle choices. |
 | Before 3 | Live, local or hybrid catalog lookup, and whether any mapping can be adopted automatically | Match and mapping accuracy on representative titles, including multiple editions and API misses. Review provider terms before using live data in a shipped workflow. |
 | Before 4 | First offline client and its supported audio/subtitle profile | A completed download played with the network disabled, including forced subtitles and seeking. |
 | Before 5 | VM placement, media/control transport and supported authored behavior | Comparison of native and WASM approaches on the same discs, with measured interaction latency and session cost. |
