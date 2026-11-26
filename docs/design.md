@@ -6,6 +6,12 @@ Tokens: paper #f7f6f0, ink #26362e, secondary #6d766e, forest #295744, rule #dcd
 
 Cover art is always adjacent to textual entries; reserved image space avoids layout shifts. Missing covers have a consistent marked placeholder. Tentative identity gets a separate textual status, never an artwork error icon. Navigation and primary actions have visible keyboard focus. No motion is required. Management entrypoints are separate bundles mounted only on permitted listeners.
 
+Problems are shown in the server's words. Each review reason arrives with its
+level, a short label, a plain sentence and its ways out; screens show those as
+given and never keep their own table of reason names, levels or fixes. A
+reason's level sets its mark (blocked, decision, polish, setup), and a way out
+is a button only when it does what its label says.
+
 Repeated list and table rows should use alternating backgrounds by default.
 Use the shared `--row-stripe` token or the `striped-rows` class. Section headings
 and pagination controls do not count as data rows. Keep corresponding fields

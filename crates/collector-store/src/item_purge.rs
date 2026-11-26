@@ -1469,6 +1469,9 @@ pub(crate) fn entry_row_statements() -> Vec<String> {
         format!("DELETE FROM metadata_refreshes WHERE item_id IN {ITEMS}"),
         format!("DELETE FROM metadata_candidates WHERE item_id IN {ITEMS}"),
         format!("DELETE FROM metadata_health WHERE item_id IN {ITEMS}"),
+        format!("DELETE FROM review_derived WHERE item_id IN {ITEMS}"),
+        // A separation names its owner and both entries of the pair.
+        format!("DELETE FROM album_group_separations WHERE owner_id IN {ITEMS} OR item_id IN {ITEMS} OR peer_id IN {ITEMS}"),
         format!("DELETE FROM metadata_language_display WHERE item_id IN {ITEMS}"),
         format!("DELETE FROM album_group_members WHERE item_id IN {ITEMS}"),
         format!("DELETE FROM music_search WHERE item_id IN {ITEMS}"),

@@ -2,6 +2,44 @@
 use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Why an album of several imports can't play as a whole. Library, the entry
+/// and Review show these words; the playback record carries an issue code
+/// beside them, so nothing matches on the words.
+pub const ALBUM_DISCS_UNNUMBERED: &str =
+    "Give each import a disc number so the album can play as a whole.";
+pub const ALBUM_DUPLICATE_DISCS: &str =
+    "Two imports are numbered as the same disc. Give each its own disc number.";
+pub const ALBUM_ALTERNATIVE_IMPORTS: &str =
+    "Several imports offer the same disc. Choose which one plays.";
+pub const ALBUM_TRACKS_NOT_READ: &str = "The tracks of one import haven't been read yet.";
+pub const ALBUM_TRACKS_UNPLAYABLE: &str = "Some tracks can't play from their files.";
+pub const ALBUM_CDS_UNPLACED: &str = "Choose which disc of the release each CD is.";
+pub const ALBUM_CHOOSE_ALTERNATES: &str = "Choose which alternate encodings belong in the album using Edit track details. Individual originals remain playable.";
+pub const ALBUM_PURCHASED_TRACKS_MISSING: &str =
+    "Some purchased tracks are unavailable; add individual available tracks instead.";
+pub const ALBUM_GAME_AUDIO_MISSING: &str = "The complete game disc audio scope is unavailable.";
+pub const ALBUM_DISC_LAYOUT_UNKNOWN: &str =
+    "This disc's track list isn't known yet. Add individual tracks instead.";
+pub const ALBUM_DISC_AUDIO_MISSING: &str =
+    "This disc's audio isn't available. Add individual tracks instead.";
+pub const ALBUM_NO_TRACKS: &str =
+    "No recorded audio tracks are available. Finish audio analysis first.";
+
+/// What kind of problem each of the album resolver's refusals is. Every
+/// refusal it makes is listed; anything else (a read that failed) can't
+/// play, so it is shown as tracks that can't play.
+pub fn album_playback_issue(reason: &str) -> collector_api_types::AlbumPlaybackIssue {
+    use collector_api_types::AlbumPlaybackIssue as Issue;
+    match reason {
+        ALBUM_DISCS_UNNUMBERED => Issue::DiscsUnnumbered,
+        ALBUM_DUPLICATE_DISCS => Issue::DuplicateDiscNumbers,
+        ALBUM_CDS_UNPLACED => Issue::CdDiscsUnplaced,
+        ALBUM_ALTERNATIVE_IMPORTS | ALBUM_CHOOSE_ALTERNATES => Issue::AlternativeImports,
+        ALBUM_TRACKS_NOT_READ | ALBUM_DISC_LAYOUT_UNKNOWN | ALBUM_NO_TRACKS => Issue::TracksNotRead,
+        _ => Issue::TracksUnplayable,
+    }
+}
+
 pub use collector_api_types::{
     CollectionListChange, CollectionListSummary, CollectionListView, CollectionListsQuery,
     CreateCollectionList, ListEntriesQuery, ListEntryAvailability, PresentedListEntry,
@@ -282,7 +320,7 @@ impl CollectionService {
                 source.is_none_or(|id| id == r.source_representation_id)
                     && r.album_selection == collector_api_types::MusicAlbumSelection::NeedsReview
             }) {
-                return Err(Error::Invalid("Choose which alternate encodings belong in the album using Edit track details. Individual originals remain playable.".into()));
+                return Err(Error::Invalid(ALBUM_CHOOSE_ALTERNATES.into()));
             }
             for candidate in coverage.sources.iter().filter(|candidate| {
                 source.is_none_or(|id| candidate.source_representation_id == id)
@@ -305,7 +343,7 @@ impl CollectionService {
                         &manifest,
                         &available,
                     )? {
-                        return Err(Error::Unavailable("Some purchased tracks are unavailable; add individual available tracks instead.".into()));
+                        return Err(Error::Unavailable(ALBUM_PURCHASED_TRACKS_MISSING.into()));
                     }
                     continue;
                 }
@@ -326,9 +364,7 @@ impl CollectionService {
                         .map(|r| r.track_position)
                         .collect::<BTreeSet<_>>();
                     if recorded != available {
-                        return Err(Error::Unavailable(
-                            "The complete game disc audio scope is unavailable.".into(),
-                        ));
+                        return Err(Error::Unavailable(ALBUM_GAME_AUDIO_MISSING.into()));
                     }
                     continue;
                 }
@@ -338,9 +374,27 @@ impl CollectionService {
                         candidate.source_representation_id,
                     )?
                 else {
+                    // Audio files whose tracks were never read are not a disc.
+                    let files = item
+                        .captures
+                        .iter()
+                        .flat_map(|capture| &capture.representations)
+                        .find(|source| source.id == candidate.source_representation_id)
+                        .map(|source| {
+                            source
+                                .files
+                                .iter()
+                                .filter_map(|file| PackageFileName::new(file.name.clone()).ok())
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
                     return Err(Error::Invalid(
-                        "This disc's track list isn't known yet. Add individual tracks instead."
-                            .into(),
+                        if collector_modules::music::files::is_file_package(&files) {
+                            ALBUM_TRACKS_NOT_READ
+                        } else {
+                            ALBUM_DISC_LAYOUT_UNKNOWN
+                        }
+                        .into(),
                     ));
                 };
                 let recorded = tracks
@@ -357,9 +411,7 @@ impl CollectionService {
                     .map(|row| row.track_position)
                     .collect::<BTreeSet<_>>();
                 if recorded != available {
-                    return Err(Error::Invalid(
-                        "This disc's audio isn't available. Add individual tracks instead.".into(),
-                    ));
+                    return Err(Error::Invalid(ALBUM_DISC_AUDIO_MISSING.into()));
                 }
             }
         }
@@ -392,26 +444,50 @@ impl CollectionService {
         }
         let selected = if let Some(source) = source {
             if !discs.values().any(|values| values.contains(&source)) {
-                return Err(Error::Invalid("This original has no recorded supported audio tracks. Finish audio analysis first.".into()));
+                return Err(Error::Invalid(ALBUM_TRACKS_NOT_READ.into()));
             }
             BTreeSet::from([source])
         } else {
             if discs.values().any(|values| values.len() != 1) {
-                return Err(Error::Invalid("This album has alternative originals for a disc. Add each disc from the original you want to use.".into()));
+                return Err(Error::Invalid(ALBUM_ALTERNATIVE_IMPORTS.into()));
             }
-            if discs.len() > 1
-                && coverage
-                    .sources
+            let unplaced = coverage
+                .sources
+                .iter()
+                .filter(|s| {
+                    discs
+                        .values()
+                        .any(|ids| ids.contains(&s.source_representation_id))
+                })
+                .filter(|s| {
+                    s.medium_position.is_none()
+                        && !(file_sources.contains(&s.source_representation_id)
+                            && rows
+                                .iter()
+                                .filter(|row| {
+                                    row.primary_playback()
+                                        && row.source_representation_id
+                                            == s.source_representation_id
+                                        && row.album_selection
+                                            == collector_api_types::MusicAlbumSelection::Included
+                                })
+                                .all(|row| row.disc_position.is_some()))
+                })
+                .collect::<Vec<_>>();
+            if discs.len() > 1 && !unplaced.is_empty() {
+                // A CD is placed by choosing its disc of the release; files
+                // are placed by their disc numbers.
+                let cd = unplaced
                     .iter()
-                    .filter(|s| {
-                        discs
-                            .values()
-                            .any(|ids| ids.contains(&s.source_representation_id))
-                    })
-                    .any(|s| s.medium_position.is_none() && !(file_sources.contains(&s.source_representation_id)
-                        && rows.iter().filter(|row| row.primary_playback() && row.source_representation_id == s.source_representation_id && row.album_selection == collector_api_types::MusicAlbumSelection::Included).all(|row| row.disc_position.is_some())))
-            {
-                return Err(Error::Invalid("Assign each original to a disc before adding the whole album.".into()));
+                    .any(|s| !file_sources.contains(&s.source_representation_id));
+                return Err(Error::Invalid(
+                    if cd {
+                        ALBUM_CDS_UNPLACED
+                    } else {
+                        ALBUM_DISCS_UNNUMBERED
+                    }
+                    .into(),
+                ));
             }
             let mut digital_discs = BTreeMap::new();
             for row in rows.iter().filter(|row| {
@@ -424,7 +500,7 @@ impl CollectionService {
                         .insert(disc, row.source_representation_id)
                         .is_some_and(|source| source != row.source_representation_id)
                 {
-                    return Err(Error::Invalid("Multiple digital originals are assigned to the same album disc. Review their disc numbers or playback files.".into()));
+                    return Err(Error::Invalid(ALBUM_DUPLICATE_DISCS.into()));
                 }
             }
             discs.values().flat_map(|v| v.iter().copied()).collect()
@@ -454,9 +530,7 @@ impl CollectionService {
             )
         });
         if rows.is_empty() {
-            return Err(Error::Invalid(
-                "No recorded audio tracks are available. Finish audio analysis first.".into(),
-            ));
+            return Err(Error::Invalid(ALBUM_NO_TRACKS.into()));
         }
         Ok(rows
             .into_iter()

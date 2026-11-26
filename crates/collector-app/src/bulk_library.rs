@@ -743,7 +743,7 @@ impl CollectionService {
                                             } else {
                                                 let review = self
                                                     .metadata_review(&actor, member.view.item_id)?;
-                                                let reasons=review.review_reasons.into_iter().filter(|r|matches!(r,MetadataReviewReason::AlbumAmbiguity|MetadataReviewReason::IncompleteProviderInformation|MetadataReviewReason::NoMatch|MetadataReviewReason::ManualConflict)).collect::<Vec<_>>();
+                                                let reasons=review.review_reasons.into_iter().filter(|r|matches!(r.code,crate::review_reasons::SEVERAL_MATCHES|crate::review_reasons::INCOMPLETE_MATCH|crate::review_reasons::NO_MATCH|crate::review_reasons::MANUAL_CONFLICT)).collect::<Vec<_>>();
                                                 if reasons.is_empty() {
                                                     Some((BulkMemberState::Succeeded, None))
                                                 } else {

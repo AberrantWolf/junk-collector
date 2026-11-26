@@ -176,6 +176,9 @@ pub fn start_job_workers(state: AppState) -> collector_core::Result<JobRuntime> 
                     state.service.reconcile_background_jobs()?;
                     recover_guided_inbox_staging(&state)?;
                     state.service.resume_bulk_intakes()?;
+                    // Never lets one entry, or this whole step, stop the
+                    // resume steps after it.
+                    release_suggested_album_titles(&state);
                     state.service.resume_bulk_library()?;
                     state.service.resume_guided_ingests()
                 })();
@@ -888,6 +891,9 @@ fn curation_api_router() -> OpenApiRouter<AppState> {
         )
         .routes(routes!(metadata_care))
         .routes(routes!(review_counts))
+        .routes(routes!(review_reasons))
+        .routes(routes!(review_done))
+        .routes(routes!(intake_review_summary))
         .routes(routes!(saved_formats))
         .routes(routes!(remove_saved_format))
         .routes(routes!(preparation_care))
@@ -2027,9 +2033,10 @@ async fn remove_saved_format(
 #[derive(Deserialize)]
 struct ReviewCountsQuery {
     collection_id: Option<CollectionId>,
+    intake_id: Option<JobId>,
 }
 
-#[utoipa::path(get, path = "/api/v1/review/counts", params(("collection_id" = Option<CollectionId>, Query)), responses((status = 200, body = collector_app::ReviewCounts), (status = 401), (status = 403)))]
+#[utoipa::path(get, path = "/api/v1/review/counts", params(("collection_id" = Option<CollectionId>, Query), ("intake_id" = Option<JobId>, Query, description = "only entries and imports of one batch import")), responses((status = 200, body = collector_app::ReviewCounts), (status = 401), (status = 403)))]
 async fn review_counts(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2037,11 +2044,65 @@ async fn review_counts(
 ) -> ApiResult<Json<collector_app::ReviewCounts>> {
     let actor = principal(&state, &headers).await?;
     Ok(Json(
-        blocking(move || state.service.review_counts(&actor, query.collection_id)).await?,
+        blocking(move || {
+            state
+                .service
+                .review_counts(&actor, query.collection_id, query.intake_id)
+        })
+        .await?,
     ))
 }
 
-#[utoipa::path(get, path = "/api/v1/library-care/metadata", params(("collection_id" = Option<CollectionId>, Query), ("search" = Option<String>, Query), ("reason" = Option<collector_app::MetadataReviewReason>, Query), ("level" = Option<String>, Query, description = "polish or setup"), ("needs_attention" = Option<bool>, Query), ("setup_system" = Option<String>, Query, description = "a review counts setup_systems key"), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<collector_app::MetadataCareEntry>), (status = 401), (status = 403)))]
+#[derive(Deserialize)]
+struct ReviewReasonsQuery {
+    collection_id: CollectionId,
+}
+
+/// The reasons a Review filter may offer for one collection, from its type.
+#[utoipa::path(get, path = "/api/v1/review/reasons", params(("collection_id" = CollectionId, Query)), responses((status = 200, body = Vec<collector_app::ReviewReasonOption>), (status = 401), (status = 403)))]
+async fn review_reasons(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ReviewReasonsQuery>,
+) -> ApiResult<Json<Vec<collector_app::ReviewReasonOption>>> {
+    let actor = principal(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .review_reason_options(&actor, query.collection_id)
+        })
+        .await?,
+    ))
+}
+
+/// Entries whose imports finished recently and need nothing, newest first.
+#[utoipa::path(get, path = "/api/v1/review/done", params(collector_app::ReviewDoneQuery), responses((status = 200, body = Page<collector_app::ReviewDoneEntry>), (status = 401), (status = 403), (status = 422)))]
+async fn review_done(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<collector_app::ReviewDoneQuery>,
+) -> ApiResult<Json<Page<collector_app::ReviewDoneEntry>>> {
+    let actor = principal(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || state.service.review_done(&actor, query)).await?,
+    ))
+}
+
+/// What became of one batch import: added, needs you and still working.
+#[utoipa::path(get, path = "/api/v1/intakes/{id}/review-summary", params(("id" = JobId, Path)), responses((status = 200, body = collector_app::IntakeReviewSummary), (status = 401), (status = 403), (status = 404)))]
+async fn intake_review_summary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<JobId>,
+) -> ApiResult<Json<collector_app::IntakeReviewSummary>> {
+    let actor = principal(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || state.service.intake_review_summary(&actor, id)).await?,
+    ))
+}
+
+#[utoipa::path(get, path = "/api/v1/library-care/metadata", params(("collection_id" = Option<CollectionId>, Query), ("search" = Option<String>, Query), ("reason" = Option<collector_app::MetadataReviewReason>, Query), ("level" = Option<String>, Query, description = "polish or setup"), ("needs_attention" = Option<bool>, Query), ("setup_system" = Option<String>, Query, description = "a review counts setup_systems key"), ("intake_id" = Option<JobId>, Query, description = "only entries one batch import went into"), ("include_polish" = Option<bool>, Query, description = "with needs_attention, also entries with only nice-to-haves"), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<collector_app::MetadataCareEntry>), (status = 401), (status = 403)))]
 async fn metadata_care(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3635,6 +3696,8 @@ async fn preparation_care(
         reason: None,
         level: None,
         setup_system: None,
+        intake_id: None,
+        include_polish: false,
         cursor: query.cursor,
         limit: query.limit,
     };
@@ -4588,6 +4651,19 @@ fn resolve_inbox_package_retaining(
     }
     let files = Store::inventory_directory_retaining(&path, retained.unwrap_or_default())?;
     Ok((path, files))
+}
+
+/// The one-time release of importer-suggested album titles saved as typed.
+/// Failures are logged; the entries involved are looked at again next pass.
+fn release_suggested_album_titles(state: &AppState) {
+    match state.service.release_suggested_album_titles() {
+        Ok(outcome) => {
+            for (item, error) in outcome.failed {
+                tracing::warn!(%item, %error, "suggested album title release deferred");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "suggested album title release deferred"),
+    }
 }
 
 fn recover_guided_inbox_staging(state: &AppState) -> Result<()> {

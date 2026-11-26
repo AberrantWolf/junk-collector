@@ -10,6 +10,12 @@ pub use acoustid_submission::*;
 mod digital_pipeline;
 pub use digital_matching::*;
 pub use digital_pipeline::DigitalMatchingProgress;
+mod disc_numbering;
+pub mod review_states;
+pub use collector_modules::games::extension_system;
+pub use collector_modules::music::MusicImportAnalysisOutput;
+pub use collector_modules::music::files::FileTrackManifest;
+pub use disc_numbering::{DiscSource, disc_sources, discs_unnumbered};
 mod file_music;
 mod music_export;
 mod music_stream;
@@ -709,6 +715,11 @@ pub struct IngestPlan {
     pub packages: Vec<IngestPlanPackage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opus_import: Option<OpusImportDefault>,
+    /// Why no folder can get a FLAC copy on this server (no FLAC encoder).
+    /// Said once for the whole import, and only worth showing when someone
+    /// asks for FLAC; rows then carry no FLAC warning of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flac_unavailable: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -755,6 +766,14 @@ pub struct GuidedBulkContext {
     pub copy_label: String,
     #[serde(default)]
     pub manual_title: Option<String>,
+    /// Where this folder was listed among its album group's folders, so
+    /// discs can be numbered in the order the person saw them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_order: Option<u32>,
+    /// The one-time check for an importer-suggested title saved as typed
+    /// is done for this entry, so a title typed later is never touched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_release_checked: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -892,6 +911,11 @@ pub struct IngestSummary {
     pub preparation_profile: Option<ConversionProfile>,
     pub updated_at: DateTime<Utc>,
     pub permissions: IngestPermissions,
+    /// For an import that needs the user and never became an entry: its
+    /// reasons, in the same words as reasons on entries. Empty otherwise
+    /// (an entry's import is a reason on the entry).
+    #[serde(default)]
+    pub reasons: Vec<crate::ReviewReasonView>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -926,11 +950,45 @@ pub struct RetryIngestCommand {
     pub job_id: Option<JobId>,
 }
 
+/// For each capture: the import it came from, its folder name and its
+/// listing order in an album group.
+/// How an entry is identified, from what its metadata shows. Imports leave
+/// the stored identity unidentified and name the entry through its metadata,
+/// so a game the catalog recognized would otherwise read "Unidentified".
+pub fn presented_identity(
+    stored: IdentityState,
+    display: &ResolvedMetadataDisplay,
+) -> IdentityState {
+    if stored != IdentityState::Unidentified || display.candidate.is_none() {
+        return stored;
+    }
+    match display.resolution {
+        collector_core::MetadataResolutionKind::Selected => IdentityState::Selected,
+        // Matched without anyone choosing it.
+        _ => IdentityState::Tentative,
+    }
+}
+
+pub type ImportOrigins = std::collections::BTreeMap<CaptureId, (ImportId, String, Option<u32>)>;
+
 pub trait ProvisionalImportPort: Send + Sync {
     /// Derived activity for an authorized album, excluding cancelled, settled or
     /// terminally blocked imports.
     fn item_has_active_ingest(&self, item: ItemId) -> Result<bool>;
     fn items_with_active_ingest(&self, items: &[ItemId]) -> Result<Vec<ItemId>>;
+    /// Entries a batch import created with a title its album group gave,
+    /// not yet checked for a released suggestion: (user, batch, entry,
+    /// title), one per entry.
+    fn album_group_titles(&self) -> Result<Vec<(UserId, JobId, ItemId, String)>>;
+    /// Record that the entry's suggested-title check is done, so it is
+    /// never repeated.
+    fn mark_album_group_title_checked(&self, intake: JobId, item: ItemId) -> Result<()>;
+    /// The import, folder name and album listing order each of these
+    /// captures came from, when known.
+    fn import_names_for_captures(&self, captures: &[CaptureId]) -> Result<ImportOrigins>;
+    /// A browser upload nothing has arrived for in ten minutes, for it or
+    /// any other folder of its batch import.
+    fn upload_interrupted(&self, id: ImportId) -> Result<bool>;
     fn queue_inbox_cleanup(&self, id: ImportId, source: String, spec: JobSpec) -> Result<JobId>;
     fn inbox_cleanup_status(&self, id: ImportId) -> Result<Option<InboxCleanupView>>;
     fn clean_inbox_source(
@@ -1629,8 +1687,8 @@ pub struct StoredPasskey {
 }
 
 pub use collector_api_types::{
-    AlbumPlaybackReadiness, EnrollmentPhase, EnrollmentStart, EnrollmentView, MediaFile,
-    NativeCredentialIssue, PlaybackTarget,
+    AlbumPlaybackIssue, AlbumPlaybackReadiness, EnrollmentPhase, EnrollmentStart, EnrollmentView,
+    MediaFile, NativeCredentialIssue, PlaybackTarget,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -2257,6 +2315,11 @@ pub struct PresentedItem {
     pub purchase_orders: Vec<PurchaseOrder>,
     pub import_in_progress: bool,
     pub album_playback: Option<collector_api_types::AlbumPlaybackReadiness>,
+    /// Set when the entry's files hold nothing to play: a short count of
+    /// what they are ("1 text file"). A normal state ("Files only"), not a
+    /// problem; Review asks once, as "No audio".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_only: Option<String>,
     pub supports_listening: bool,
     pub digital_audio: bool,
     pub workflow_generation: u64,
@@ -2899,7 +2962,12 @@ impl CollectionService {
         let import_in_progress = !item.deleted
             && item.domain.module.0 == "org.junk.music"
             && self.provisional_imports.item_has_active_ingest(item.id)?;
-        let album_playback = if !item.deleted && item.domain.module.0 == "org.junk.music" {
+        // Files with nothing to play have no album to play; their entry says
+        // "No audio" instead.
+        let album_playback = if !item.deleted
+            && item.domain.module.0 == "org.junk.music"
+            && crate::entry_missing_audio(&item).is_none()
+        {
             Some(self.album_playback_readiness(actor, &item)?)
         } else {
             None
@@ -3032,12 +3100,14 @@ impl CollectionService {
             || !self
                 .music_track_availability_recorded(user, &item)?
                 .is_empty();
+        let files_only = crate::entry_missing_audio(&item).map(|(_, files)| files);
         let inventory_title = item.title;
         let inventory_subtitle = item.subtitle;
         Ok(PresentedItem {
             purchase_orders: item.purchase_orders,
             import_in_progress,
             album_playback,
+            files_only,
             supports_listening,
             digital_audio,
             workflow_generation: item.lifecycle.generation,
@@ -3073,7 +3143,7 @@ impl CollectionService {
                 schema_version: item.domain.schema_version,
                 payload: private.then_some(item.domain.payload),
             },
-            identity: item.identity,
+            identity: presented_identity(item.identity, &effective_metadata),
             translations: item.translations,
             identifiers: item.identifiers,
             specimens: item

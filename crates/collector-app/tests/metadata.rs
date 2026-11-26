@@ -352,7 +352,7 @@ fn shared_disc_id_on_different_albums_needs_review_even_in_different_languages()
     let (_, uncertain) = collector_app::automatic_metadata_candidate(&values, "en");
     assert_eq!(
         collector_app::unresolved_match_reason(&MetadataAuthority::default(), &display, uncertain),
-        Some(collector_app::MetadataReviewReason::AlbumAmbiguity)
+        Some(collector_app::review_reasons::SEVERAL_MATCHES)
     );
     // The provider still lists both albums, but the user answered the question.
     let picked = MetadataAuthority {
@@ -388,7 +388,7 @@ fn missing_album_identity_is_inconclusive_and_name_search_never_auto_resolves() 
     assert!(resolved.is_none());
     assert_eq!(
         reason,
-        Some(collector_app::MetadataReviewReason::IncompleteProviderInformation)
+        Some(collector_app::review_reasons::INCOMPLETE_MATCH)
     );
     let second = album_candidate(
         "33333333-3333-4333-8333-333333333333",

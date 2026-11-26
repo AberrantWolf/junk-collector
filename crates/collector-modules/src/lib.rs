@@ -7,6 +7,7 @@ pub mod import_discovery;
 pub mod scan_inputs;
 
 pub mod disc_audio;
+pub mod review;
 
 use collector_core::*;
 use serde::{Deserialize, Serialize};
@@ -482,6 +483,12 @@ pub trait CollectionModule: Send + Sync {
         MigrationPolicy::Additive
     }
 
+    /// What this type says about review: its reasons, their words and its
+    /// ways out. Types without one get the shared reasons only.
+    fn review(&self) -> Option<&'static dyn review::ReviewCatalog> {
+        None
+    }
+
     fn descriptor(&self) -> ModuleDescriptor;
     fn validate_current(&self, data: &ModuleData) -> ModuleResult<()>;
     fn apply_edit(&self, current: &ModuleData, edit: &RawJson) -> ModuleResult<ModuleData>;
@@ -847,6 +854,17 @@ impl Registry {
         self.modules
             .get(module.0.as_str())
             .is_some_and(|owner| owner.descriptor().supports_listening)
+    }
+    /// Each registered type's review catalog.
+    pub fn review_catalogs(&self) -> Vec<(ModuleId, &'static dyn review::ReviewCatalog)> {
+        self.modules
+            .values()
+            .filter_map(|module| {
+                module
+                    .review()
+                    .map(|catalog| (module.descriptor().id, catalog))
+            })
+            .collect()
     }
     pub fn descriptors(&self) -> Vec<ModuleDescriptor> {
         self.modules

@@ -92,18 +92,46 @@ pub trait LibraryCarePort: Send + Sync {
     fn metadata_care_items(&self, user: UserId, query: &MetadataCareQuery) -> Result<Page<Item>>;
     /// Whether a saved format covers fewer tracks than the album plays.
     fn partial_saved_format(&self, item: ItemId) -> Result<bool>;
-    /// Whether the entry shares an album proposal with another live entry, the
-    /// same test the review list uses for its grouping reason.
-    fn grouping_proposed(&self, item: ItemId) -> Result<bool>;
+    /// Reasons of one entry worked out when read (a failed lookup or import,
+    /// an import waiting for a choice, other failed work, a grouping
+    /// proposal, blocked album playback): the same rules the Review list
+    /// uses, so an entry's own review agrees with its row.
+    fn live_review_reasons(
+        &self,
+        user: UserId,
+        item: ItemId,
+        module: &str,
+    ) -> Result<Vec<(crate::MetadataReviewReason, crate::ReviewReasonFacts)>>;
+    /// Save the reasons worked out after reading an entry's tracks for the
+    /// entry's version `generation`; a newer version ignores them.
+    fn save_review_derived(
+        &self,
+        item: ItemId,
+        generation: &str,
+        reasons: &[(crate::MetadataReviewReason, crate::StoredReasonFacts)],
+        blocked: bool,
+    ) -> Result<()>;
+    /// Whether any two of these entries were marked as separate.
+    fn any_separated(&self, items: &[ItemId]) -> Result<bool>;
+    /// Entries whose imports finished recently and that need nothing, newest
+    /// first. One row per entry, however many imports went into it.
+    fn review_done(&self, user: UserId, query: &ReviewDoneQuery) -> Result<Page<ReviewDoneEntry>>;
+    /// Entry and import ids of one batch import, by where they stand now.
+    fn intake_review_groups(&self, user: UserId, intake: JobId) -> Result<IntakeReviewGroups>;
     /// Albums with saved (non-original) formats, with totals per format.
     fn saved_format_albums(
         &self,
         user: UserId,
         query: &crate::SavedFormatsQuery,
     ) -> Result<crate::SavedFormatsPage>;
-    /// Entry counts per review level across collections the user curates.
-    fn review_counts(&self, user: UserId, collection: Option<CollectionId>)
-    -> Result<ReviewCounts>;
+    /// Entry counts per review level across collections the user curates,
+    /// optionally only for one batch import.
+    fn review_counts(
+        &self,
+        user: UserId,
+        collection: Option<CollectionId>,
+        intake: Option<JobId>,
+    ) -> Result<ReviewCounts>;
     fn album_group_proposals(
         &self,
         user: UserId,
@@ -179,6 +207,13 @@ pub struct MetadataCareQuery {
     /// Only entries waiting for this game catalog (a `SetupSystemCount` key).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_system: Option<String>,
+    /// Only entries that one batch import went into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intake_id: Option<JobId>,
+    /// With `needs_attention`, also list entries whose only reasons are
+    /// nice-to-haves (Polish).
+    #[serde(default)]
+    pub include_polish: bool,
     pub cursor: Option<String>,
     pub limit: Option<u16>,
 }
@@ -333,18 +368,91 @@ impl CollectionService {
     }
 }
 
-/// Counts for the Review tabs and the sidebar badge. Read from catalog rows;
-/// no payload is opened.
+/// Counts for the Review tabs and the sidebar badge. Read from catalog and
+/// private rows; no payload is opened.
 #[derive(Clone, Debug, Default, Serialize, utoipa::ToSchema)]
 pub struct ReviewCounts {
-    /// Entries with a Blocked or Decision reason (including failed lookups and
-    /// possible album groups).
+    /// Rows under Needs you: entries with a Blocked or Decision reason plus
+    /// imports that stopped before they became an entry.
     pub needs_you: u64,
-    pub polish: u64,
+    /// The entries among `needs_you`.
+    pub needs_you_entries: u64,
+    /// The imports without an entry among `needs_you`.
+    pub needs_you_imports: u64,
+    /// Rows under Needs you with nice-to-haves switched on
+    /// (`needs_you + nice_to_haves`).
+    pub needs_you_with_polish: u64,
+    /// Entries the "Also show nice-to-haves" switch adds: a Polish reason
+    /// and nothing more urgent.
+    pub nice_to_haves: u64,
     /// Entries waiting on setup, such as a game catalog for their system.
     pub setup: u64,
+    /// Imports still being saved, identified or converted.
+    pub working: u64,
+    /// Entries under Done recently.
+    pub done_recently: u64,
     /// Entries waiting for a game catalog, grouped by the download they need.
     pub setup_systems: Vec<SetupSystemCount>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub struct ReviewDoneQuery {
+    pub collection_id: Option<CollectionId>,
+    /// Only entries one batch import went into.
+    pub intake_id: Option<JobId>,
+    pub cursor: Option<String>,
+    pub limit: Option<u16>,
+}
+
+/// One entry under Done recently. A grouped two-disc album is one row.
+#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
+pub struct ReviewDoneEntry {
+    pub id: ItemId,
+    pub collection_id: CollectionId,
+    pub module: ModuleId,
+    pub title: String,
+    pub subtitle: String,
+    pub artwork: Option<LibraryArtwork>,
+    /// How many finished imports went into it.
+    pub imports: u32,
+    pub finished_at: DateTime<Utc>,
+}
+
+/// Ids of one batch import's results, by where they stand now. Each list
+/// holds at most 200 ids; the counts are exact.
+#[derive(Clone, Debug, Default, Serialize, utoipa::ToSchema)]
+pub struct IntakeReviewGroups {
+    /// Entries that finished and need nothing.
+    pub added: Vec<ItemId>,
+    pub added_count: u64,
+    /// Entries with a Blocked or Decision reason.
+    pub needs_you: Vec<ItemId>,
+    pub needs_you_count: u64,
+    /// Imports that stopped before they became an entry.
+    pub needs_you_imports: Vec<ImportId>,
+    pub needs_you_imports_count: u64,
+    /// Imports still working.
+    pub working: Vec<ImportId>,
+    pub working_count: u64,
+}
+
+/// What became of one batch import, for "Import finished: 6 added, 1 needs
+/// you". The lists name the ids of each group; the `intake_id` filter on the
+/// Review list and counts shows the same groups in full.
+#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
+pub struct IntakeReviewSummary {
+    pub intake_id: JobId,
+    pub collection_id: CollectionId,
+    /// True once nothing of the batch is still working.
+    pub finished: bool,
+    /// Folders the batch was asked to import.
+    pub folders: u32,
+    /// Folders that could not start (for example, their destination changed).
+    pub not_started: u32,
+    #[serde(flatten)]
+    pub groups: IntakeReviewGroups,
 }
 
 /// Entries that wait for the same game catalog download.
@@ -363,11 +471,69 @@ impl CollectionService {
         &self,
         actor: &Principal,
         collection: Option<CollectionId>,
+        intake: Option<JobId>,
     ) -> Result<ReviewCounts> {
         if let Some(collection) = collection {
             self.authorize(actor, collection, Action::Curate)?;
         }
-        self.care.review_counts(actor.user_id, collection)
+        if let Some(intake) = intake {
+            self.intake(actor, intake)?;
+        }
+        self.care.review_counts(actor.user_id, collection, intake)
+    }
+
+    /// The reasons Review may filter by in one collection, from its type, so
+    /// a games collection never offers album reasons.
+    pub fn review_reason_options(
+        &self,
+        actor: &Principal,
+        collection: CollectionId,
+    ) -> Result<Vec<crate::ReviewReasonOption>> {
+        self.authorize(actor, collection, Action::Curate)?;
+        Ok(match self.reader.collection(collection)?.binding {
+            CollectionBinding::Assigned { module } => crate::review_reason_options(&module.0),
+            CollectionBinding::LegacyUnassigned => vec![],
+        })
+    }
+
+    /// Entries whose imports finished recently and need nothing.
+    pub fn review_done(
+        &self,
+        actor: &Principal,
+        query: ReviewDoneQuery,
+    ) -> Result<Page<ReviewDoneEntry>> {
+        if let Some(collection) = query.collection_id {
+            self.authorize(actor, collection, Action::Curate)?;
+        }
+        if let Some(intake) = query.intake_id {
+            self.intake(actor, intake)?;
+        }
+        if !(1..=200).contains(&query.limit.unwrap_or(50)) {
+            return Err(Error::Invalid("Use a page of 1–200 entries.".into()));
+        }
+        self.care.review_done(actor.user_id, &query)
+    }
+
+    /// What became of one batch import.
+    pub fn intake_review_summary(
+        &self,
+        actor: &Principal,
+        intake: JobId,
+    ) -> Result<IntakeReviewSummary> {
+        let session = self.intake(actor, intake)?;
+        let groups = self.care.intake_review_groups(actor.user_id, intake)?;
+        Ok(IntakeReviewSummary {
+            intake_id: intake,
+            collection_id: session.collection_id,
+            // Every folder was either started or turned away, and none of
+            // the started ones is still working.
+            finished: groups.working_count == 0
+                && !matches!(session.state, crate::IntakeState::Draft)
+                && session.admitted + session.rejected >= session.package_count,
+            folders: session.package_count,
+            not_started: session.rejected,
+            groups,
+        })
     }
 }
 
@@ -384,8 +550,9 @@ pub struct MetadataCareEntry {
     pub metadata_provisional: bool,
     pub metadata_tentative: bool,
     pub matching: Option<MetadataMatchingStatus>,
-    /// Open review reasons, so a row can say what is wrong without a detail read.
-    pub reasons: Vec<crate::MetadataReviewReason>,
+    /// Open review reasons with their words and ways out, most urgent first,
+    /// so a row can say what is wrong and act without a detail read.
+    pub reasons: Vec<crate::ReviewReasonView>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct MetadataMatchingStatus {

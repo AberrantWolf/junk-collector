@@ -407,16 +407,35 @@ impl CollectionService {
                         .iter()
                         .any(|file| file.name.to_ascii_lowercase().ends_with(".wav"))
                 {
-                    (false, Some("Purchased audio plays directly after import; preparation is unnecessary.".into()))
+                    // Nothing to warn about: these play as they are, and a FLAC
+                    // copy is only made when someone asks for one.
+                    (false, None)
+                } else if let Some(files) = collector_modules::review::missing_playable(
+                    &eligibility.owner.0,
+                    &package
+                        .files
+                        .iter()
+                        .map(|f| f.name.as_str())
+                        .collect::<Vec<_>>(),
+                ) {
+                    // The folder's blocker already says there is nothing to
+                    // play; nobody asked about FLAC.
+                    let _ = files;
+                    (false, None)
                 } else if analysis_blocked {
                     (
                         false,
-                        Some("Choose a usable CD anchor before preparing this package.".into()),
+                        Some(
+                            "Choose which file describes the CD (its .cue or .toc) before making a FLAC copy."
+                                .into(),
+                        ),
                     )
                 } else {
                     match self.encoder_availability(&ConversionProfile::Flac) {
                         EncoderAvailability::Available { .. } => (true, None),
-                        EncoderAvailability::Unavailable { reason } => (false, Some(reason)),
+                        // Said once for the whole import (`flac_unavailable`),
+                        // not on every folder.
+                        EncoderAvailability::Unavailable { .. } => (false, None),
                     }
                 }
             } else {
@@ -460,6 +479,17 @@ impl CollectionService {
             packages,
             opus_import: if eligibility.owner.0 == "org.junk.music" {
                 Some(self.care.cd_settings(command.collection_id)?.opus_import)
+            } else {
+                None
+            },
+            // Only types with playback make extra formats.
+            flac_unavailable: if self.modules.descriptors().iter().any(|descriptor| {
+                descriptor.id == eligibility.owner && descriptor.supports_listening
+            }) {
+                match self.encoder_availability(&ConversionProfile::Flac) {
+                    EncoderAvailability::Available { .. } => None,
+                    EncoderAvailability::Unavailable { reason } => Some(reason),
+                }
             } else {
                 None
             },
@@ -589,9 +619,13 @@ impl CollectionService {
                     .find(|package| !package.preparation_available)
             {
                 return Err(Error::Unavailable(
-                    package.preparation_reason.clone().unwrap_or_else(|| {
-                        "Optional music preparation is unavailable for this package.".into()
-                    }),
+                    package
+                        .preparation_reason
+                        .clone()
+                        .or_else(|| replanned.flac_unavailable.clone())
+                        .unwrap_or_else(|| {
+                            "These files already play as they are; no FLAC copy is needed.".into()
+                        }),
                 ));
             }
             let (records, intents) =
@@ -960,7 +994,7 @@ impl CollectionService {
                     if !item.specimens.iter().any(|copy| copy.id == id) {
                         item.specimens.push(Specimen {
                             id,
-                            label: format!("Imported copy {copy_key}"),
+                            label: copy_key.to_string(),
                             condition: Condition::Unknown,
                             ownership: Ownership::Owned,
                             possession: Possession::Present,
@@ -1130,17 +1164,22 @@ impl CollectionService {
         owner: Option<&ModuleId>,
         has_analysis_job: bool,
     ) -> bool {
-        intent.analysis == IngestAnalysisPolicy::Automatic
+        // Files saved without reading (by choice, or because analysis
+        // couldn't start) can be read later; nothing else is redone here.
+        let skipped = match intent.analysis {
+            IngestAnalysisPolicy::PreserveOnly => true,
+            _ => view
+                .limitations
+                .iter()
+                .any(|message| message.starts_with(ANALYSIS_ADMISSION_LIMITATION)),
+        };
+        skipped
             && !intent.cancelled
             && view.phase == ImportPhase::Published
             && view.association.item_id == Some(intent.target_item_id)
             && view.analysis_job_id.is_none()
             && !has_analysis_job
             && owner.is_some_and(|module| module.0 == "org.junk.music")
-            && view
-                .limitations
-                .iter()
-                .any(|message| message.starts_with(ANALYSIS_ADMISSION_LIMITATION))
             && collector_modules::music::files::is_file_package(
                 &view
                     .files
@@ -1602,10 +1641,25 @@ impl CollectionService {
             Err(Error::NotFound) => {}
             Err(error) => return Err(error),
         }
-        let analysis = record
-            .view
-            .analysis_job_id
-            .ok_or_else(|| Error::Unavailable("music structure analysis is unavailable".into()))?;
+        let Some(analysis) = record.view.analysis_job_id else {
+            // Files with no audio have nothing to look up. The entry keeps
+            // them and Review says so ("No audio found in this folder"), with
+            // ways out that can work; a retry here never could.
+            let names = record
+                .view
+                .files
+                .iter()
+                .map(|file| file.name.as_str())
+                .collect::<Vec<_>>();
+            if collector_modules::review::missing_playable(&item.domain.module.0, &names).is_some()
+            {
+                return Ok(true);
+            }
+            return Err(Error::Unavailable(
+                "The files were saved without being read, so there is nothing to look up. Run this import again to read them."
+                    .into(),
+            ));
+        };
         let observation = self
             .processing
             .processing_record(ObservationId(analysis.0))?
@@ -1648,7 +1702,7 @@ impl CollectionService {
                 .observations
                 .first()
                 .ok_or_else(|| {
-                    Error::Unavailable("music structure analysis is unavailable".into())
+                    Error::Unavailable("Reading the files found no CD layout to look up.".into())
                 })?
                 .parse()?;
             let collector_modules::music::CdProcessingResult::Layout {
@@ -1780,7 +1834,9 @@ impl CollectionService {
             IngestWorkState::Waiting => 2,
             IngestWorkState::Queued => 3,
         });
-        Ok(IngestSummary {
+        let view_reviewed = view.review.is_some();
+        let mut summary = IngestSummary {
+            reasons: Vec::new(),
             work,
             import_id: view.id,
             collection_id: view.collection_id,
@@ -1831,7 +1887,9 @@ impl CollectionService {
                     && !matches!(view.phase, ImportPhase::Publishing | ImportPhase::Published),
                 can_correct_association: can_write && view.phase == ImportPhase::Published,
             },
-        })
+        };
+        summary.reasons = self.lone_import_reasons(&summary, intent.cancelled, view_reviewed)?;
+        Ok(summary)
     }
 
     pub fn ingest_detail(&self, actor: &Principal, id: ImportId) -> Result<IngestDetail> {
@@ -2135,7 +2193,10 @@ impl CollectionService {
             game_job.is_none()
                 && record.view.phase == ImportPhase::Published
                 && !by_kind.contains_key("import_analysis"),
-            if intent.analysis == IngestAnalysisPolicy::PreserveOnly {
+            // Until the person asks for the tracks to be read after all.
+            if intent.analysis == IngestAnalysisPolicy::PreserveOnly
+                && !by_kind.contains_key("import_analysis")
+            {
                 Some("Save originals only was selected. Files were not analyzed or matched to an album or edition.".into())
             } else {
                 record.view.limitations.first().cloned()

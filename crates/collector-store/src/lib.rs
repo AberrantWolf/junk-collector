@@ -625,6 +625,7 @@ impl Store {
         {
             let db = lock(&store.db)?;
             library_care::refresh_picked_match_flags(&db)?;
+            library_care::refresh_review_reasons(&db)?;
         }
         store.convert_active_game_catalogs()?;
         store.rebuild_scan_admissions()?;

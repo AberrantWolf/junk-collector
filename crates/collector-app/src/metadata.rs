@@ -79,6 +79,32 @@ pub enum MetadataAuthorityChange {
     ClearAcceptedReview {
         reason: MetadataReviewReason,
     },
+    /// Record that these entries are separate albums, so "Possibly one album
+    /// with another entry" stops asking about them. They can still be
+    /// grouped by hand later.
+    KeepSeparate {
+        item_ids: Vec<ItemId>,
+    },
+    /// Undo `KeepSeparate` for these entries.
+    ClearKeepSeparate {
+        item_ids: Vec<ItemId>,
+    },
+    /// Give each original of a music album a disc number, so the album plays
+    /// as a whole. An empty list numbers only what can be numbered without
+    /// guessing (from tags or distinct folder names such as "Disc 2") and is
+    /// refused when anything would be left unnumbered.
+    NumberDiscs {
+        #[serde(default)]
+        discs: Vec<DiscNumber>,
+    },
+}
+
+/// One original's disc number in its album.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiscNumber {
+    pub source_representation_id: RepresentationId,
+    pub disc_position: u16,
 }
 
 // Internally tagged commands buffer their contents before variant decoding. Decode
@@ -269,98 +295,211 @@ pub struct MetadataPermissions {
     pub can_update: bool,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum MetadataReviewReason {
-    MissingName,
-    MissingArtwork,
-    AlbumAmbiguity,
-    IncompleteProviderInformation,
-    NoMatch,
-    LookupFailed,
-    ManualConflict,
-    GroupingProposal,
-    /// Several game catalog entries match these files completely.
-    CatalogAmbiguity,
-    /// Only a partial or CRC-only catalog match; never applied automatically.
-    WeakCatalogMatch,
-    /// The format is recognised but not supported (or not recognised at all).
-    /// Originals are saved; the entry can be named by hand.
-    UnsupportedFormat,
-    /// Several CUE sheets: a main file must be chosen before analysis.
-    NeedsMainFile,
-    /// No game catalog is loaded for this system yet. Not a problem with the
-    /// entry itself; it is checked again when a catalog is activated.
-    NoCatalog,
-    /// A saved format (FLAC, Opus) someone asked for covers only some tracks.
-    /// The rest play from the originals; accepting keeps what worked.
-    PartialSavedFormat,
+pub use crate::disc_numbering::DiscChoice;
+pub use collector_modules::review::{
+    ReviewAction, ReviewLevel, ReviewReason, ReviewReason as MetadataReviewReason, ReviewWayOut,
+    level as review_reason_level, reasons as review_reasons, reasons_for as review_reasons_for,
+};
+
+/// One open review reason as a person reads it: the collection type supplies
+/// its level, words and the ways out that can work. Both the Review listing
+/// and an entry's own review return this shape, with the same words.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+pub struct ReviewReasonView {
+    pub code: ReviewReason,
+    pub level: ReviewLevel,
+    /// A few words for chips and filters.
+    pub label: String,
+    /// A plain sentence a person can act on.
+    pub sentence: String,
+    /// Ways out that can actually work for this reason, best first. Never
+    /// empty: every reason a type lists has at least one.
+    pub ways_out: Vec<ReviewWayOut>,
+    /// Technical detail (raw error text) for an expandable "details" line;
+    /// never part of the sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// For `discs_need_numbers`, on the entry's own review: each import of
+    /// the album with its folder, track count, current and suggested disc,
+    /// to build the "Number the discs" form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discs: Option<Vec<DiscChoice>>,
+    /// The import the reason is about (`import_failed`, `import_waiting`,
+    /// `upload_interrupted`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_id: Option<ImportId>,
+    /// The failed work `retry` restarts (`lookup_failed`, `work_failed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<JobId>,
 }
 
-/// How urgent a review reason is. The Review queue shows Blocked and Decision
-/// by default, Polish on request, and Setup as one grouped notice.
-#[derive(
-    Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, utoipa::ToSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum ReviewLevel {
-    Blocked,
-    Decision,
-    Polish,
-    Setup,
+/// Recorded facts for one reason that its sentence or ways out depend on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReviewReasonFacts {
+    /// A short count of files by kind ("1 text file").
+    pub files: Option<String>,
+    /// Systems a game waits for a catalog of.
+    pub systems: Option<String>,
+    /// What stopped, in plain words.
+    pub work: Option<String>,
+    /// Why, in plain words.
+    pub cause: Option<String>,
+    /// Raw technical text, kept out of the sentence.
+    pub detail: Option<String>,
+    pub import_id: Option<ImportId>,
+    pub import_name: Option<String>,
+    pub job_id: Option<JobId>,
+    pub retryable: bool,
+    /// Whether the import's files are saved; `None` when not known.
+    pub files_saved: Option<bool>,
+    /// The import is the entry's only one.
+    pub only_import: bool,
+    pub discs: Option<Vec<DiscChoice>>,
 }
 
-impl MetadataReviewReason {
-    pub const ALL: [Self; 14] = [
-        Self::MissingName,
-        Self::MissingArtwork,
-        Self::AlbumAmbiguity,
-        Self::IncompleteProviderInformation,
-        Self::NoMatch,
-        Self::LookupFailed,
-        Self::ManualConflict,
-        Self::GroupingProposal,
-        Self::CatalogAmbiguity,
-        Self::WeakCatalogMatch,
-        Self::UnsupportedFormat,
-        Self::NeedsMainFile,
-        Self::NoCatalog,
-        Self::PartialSavedFormat,
-    ];
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::MissingName => "missing_name",
-            Self::MissingArtwork => "missing_artwork",
-            Self::AlbumAmbiguity => "album_ambiguity",
-            Self::IncompleteProviderInformation => "incomplete_provider_information",
-            Self::NoMatch => "no_match",
-            Self::LookupFailed => "lookup_failed",
-            Self::ManualConflict => "manual_conflict",
-            Self::GroupingProposal => "grouping_proposal",
-            Self::CatalogAmbiguity => "catalog_ambiguity",
-            Self::WeakCatalogMatch => "weak_catalog_match",
-            Self::UnsupportedFormat => "unsupported_format",
-            Self::NeedsMainFile => "needs_main_file",
-            Self::NoCatalog => "no_catalog",
-            Self::PartialSavedFormat => "partial_saved_format",
+/// Words and ways out for a reason in a collection of this type. `None` when
+/// the type does not use the reason.
+pub fn review_reason_view(
+    module: &str,
+    reason: ReviewReason,
+    facts: &ReviewReasonFacts,
+) -> Option<ReviewReasonView> {
+    let text = collector_modules::review::describe(
+        module,
+        reason,
+        &collector_modules::review::ReasonFacts {
+            import_name: facts.import_name.as_deref(),
+            files: facts.files.as_deref(),
+            systems: facts.systems.as_deref(),
+            work: facts.work.as_deref(),
+            cause: facts.cause.as_deref(),
+            retryable: facts.retryable,
+            files_saved: facts.files_saved,
+            only_import: facts.only_import,
+        },
+    )?;
+    Some(ReviewReasonView {
+        code: reason,
+        level: text.level,
+        label: text.label,
+        sentence: text.sentence,
+        ways_out: text.ways_out,
+        detail: facts.detail.clone(),
+        discs: facts.discs.clone(),
+        import_id: facts.import_id,
+        job_id: facts.job_id,
+    })
+}
+
+/// Views of an entry's reasons: each code once (the first facts win), words
+/// from the type, most urgent first, then in the type's own order. The
+/// Review list and the entry's own review both build them here.
+pub fn review_reason_views(
+    module: &str,
+    found: Vec<(ReviewReason, ReviewReasonFacts)>,
+) -> Vec<ReviewReasonView> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut views = Vec::new();
+    for (reason, facts) in found {
+        // Several imports can each have stopped; other reasons appear once.
+        let key = (reason, facts.import_id);
+        if !seen.insert(key) {
+            continue;
+        }
+        if let Some(view) = review_reason_view(module, reason, &facts) {
+            views.push(view);
         }
     }
-    pub fn level(self) -> ReviewLevel {
-        match self {
-            Self::NeedsMainFile => ReviewLevel::Blocked,
-            Self::MissingArtwork | Self::IncompleteProviderInformation => ReviewLevel::Polish,
-            Self::NoCatalog => ReviewLevel::Setup,
-            _ => ReviewLevel::Decision,
-        }
-    }
-    /// Reasons the curator can accept as they are. A failed lookup is retried
-    /// and a missing main file must be chosen; setup gaps resolve themselves.
-    pub fn acceptable(self) -> bool {
-        !matches!(
-            self,
-            Self::LookupFailed | Self::NeedsMainFile | Self::NoCatalog | Self::GroupingProposal
+    let order = collector_modules::review::reasons_for(module);
+    views.sort_by_key(|view| {
+        (
+            view.level,
+            order.iter().position(|reason| *reason == view.code),
         )
+    });
+    views
+}
+
+/// The plain name of a kind of background work, from the type that runs it.
+pub fn review_work_name(module: &str, kind: &str) -> Option<&'static str> {
+    collector_modules::review::work_name(module, kind)
+}
+
+/// Facts saved with an entry's reasons when it is projected, so the Review
+/// list words them exactly as the entry's own review does.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StoredReasonFacts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub systems: Option<String>,
+    /// The import a reason is about, for reasons worked out after the
+    /// tracks are read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_id: Option<ImportId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retryable: bool,
+}
+
+impl StoredReasonFacts {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
     }
+    pub fn facts(&self) -> ReviewReasonFacts {
+        ReviewReasonFacts {
+            files: self.files.clone(),
+            systems: self.systems.clone(),
+            import_id: self.import_id,
+            retryable: self.retryable,
+            cause: self.cause.clone(),
+            ..Default::default()
+        }
+    }
+}
+
+/// The facts one saved reason carries: the file count for "nothing to
+/// play" reasons, the systems a setup reason waits for.
+pub fn stored_reason_facts(
+    module: &str,
+    reason: ReviewReason,
+    missing: Option<&(ReviewReason, String)>,
+    identification: Option<&collector_modules::games::GameIdentification>,
+) -> StoredReasonFacts {
+    StoredReasonFacts {
+        files: missing
+            .filter(|(missing, _)| *missing == reason)
+            .map(|(_, files)| files.clone()),
+        systems: identification
+            .filter(|_| review_reason_level(module, reason) == ReviewLevel::Setup)
+            .map(|value| catalog_wait_names(&catalog_wait_key(value)).join(" or "))
+            .filter(|names| !names.is_empty()),
+        ..Default::default()
+    }
+}
+
+/// Reasons, in the type's order, that a Review filter may offer.
+#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
+pub struct ReviewReasonOption {
+    pub code: ReviewReason,
+    pub level: ReviewLevel,
+    pub label: String,
+}
+
+pub fn review_reason_options(module: &str) -> Vec<ReviewReasonOption> {
+    collector_modules::review::reasons_for(module)
+        .iter()
+        .filter_map(|reason| {
+            review_reason_view(module, *reason, &ReviewReasonFacts::default()).map(|view| {
+                ReviewReasonOption {
+                    code: view.code,
+                    level: view.level,
+                    label: view.label,
+                }
+            })
+        })
+        .collect()
 }
 
 /// Everything the shared reason policy needs about one entry. Both the detail
@@ -376,6 +515,27 @@ pub struct MetadataHealthInput<'a> {
     pub identification: Option<&'a collector_modules::games::GameIdentification>,
     /// A saved format covers fewer tracks than the album plays.
     pub partial_saved_format: bool,
+    /// The entry's files hold nothing the type can play; a short count of
+    /// what they are.
+    pub missing_audio: Option<(ReviewReason, &'a str)>,
+    /// How many imports of the album need a disc number, when any do.
+    pub unnumbered_discs: Option<usize>,
+    /// Reasons from recorded checks of the files (an AccurateRip mismatch).
+    pub checks: &'a [ReviewReason],
+}
+
+/// Whether an entry's original files hold nothing its collection type can
+/// play or check, with a short count of what they are. Names only.
+pub fn entry_missing_audio(item: &Item) -> Option<(ReviewReason, String)> {
+    let names = item
+        .captures
+        .iter()
+        .flat_map(|capture| &capture.representations)
+        .filter(|representation| representation.source.is_none())
+        .flat_map(|representation| &representation.files)
+        .map(|file| file.name.as_str())
+        .collect::<Vec<_>>();
+    collector_modules::review::missing_playable(&item.domain.module.0, &names)
 }
 
 pub struct MetadataHealth {
@@ -388,63 +548,7 @@ pub struct MetadataHealth {
     pub state: String,
 }
 
-/// Review reasons from the latest game identification of the entry's files.
-///
-/// The identification's overall status describes the catalog result: it is
-/// Recognized only when exactly one complete catalog identity matched, and
-/// Ambiguous either when several did or when the package has several CUE
-/// sheets. So the reason depends first on whether any bytes were hashed.
-pub fn game_identification_reasons(
-    identification: &collector_modules::games::GameIdentification,
-    user_picked: bool,
-) -> Vec<MetadataReviewReason> {
-    use collector_modules::games::{CatalogMatchResult, GameDetectionStatus, GameProcessingResult};
-    let hashed = identification.analyses.iter().any(|analysis| {
-        matches!(
-            analysis,
-            GameProcessingResult::Hashes { .. } | GameProcessingResult::TrackHashes { .. }
-        )
-    });
-    if !hashed {
-        // Nothing was hashed: either a file's format stopped the check, or no
-        // single main file (or CUE sheet) could be chosen automatically.
-        let format_stopped = identification.inspections.iter().any(|inspection| {
-            // Only these stop the check; an unrecognized extra file (a
-            // readme, a save) leaves the package waiting for a main file.
-            matches!(
-                inspection.status,
-                GameDetectionStatus::Malformed | GameDetectionStatus::Unsupported
-            )
-        });
-        return if format_stopped && !matches!(identification.status, GameDetectionStatus::Ambiguous)
-        {
-            vec![MetadataReviewReason::UnsupportedFormat]
-        } else {
-            vec![MetadataReviewReason::NeedsMainFile]
-        };
-    }
-    if identification.catalogs.is_empty() {
-        return vec![MetadataReviewReason::NoCatalog];
-    }
-    if user_picked {
-        return vec![];
-    }
-    let partial = identification
-        .catalogs
-        .iter()
-        .any(|c| matches!(c.catalog, CatalogMatchResult::PartialIdentification { .. }))
-        || identification
-            .limitations
-            .iter()
-            .any(|l| l.starts_with("CRC32-only"));
-    match identification.status {
-        GameDetectionStatus::Recognized if partial => vec![MetadataReviewReason::WeakCatalogMatch],
-        GameDetectionStatus::Recognized => vec![],
-        GameDetectionStatus::Ambiguous => vec![MetadataReviewReason::CatalogAmbiguity],
-        _ if partial => vec![MetadataReviewReason::WeakCatalogMatch],
-        _ => vec![MetadataReviewReason::NoMatch],
-    }
-}
+pub use collector_modules::games::identification_reasons as game_identification_reasons;
 
 /// Which game catalog download an entry waits for, as a stable key: the
 /// systems that could settle it, joined, or "unknown".
@@ -481,10 +585,30 @@ pub fn metadata_health(input: MetadataHealthInput<'_>) -> Result<MetadataHealth>
         .or(ranked);
     let user_picked = input.authority.selected_candidate.is_some()
         && input.display.candidate == input.authority.selected_candidate;
+    let typed_name = input
+        .authority
+        .field_overrides
+        .iter()
+        .any(|field| field.field == MetadataField::Title);
     let mut reasons = input
         .identification
         .map(|value| game_identification_reasons(value, user_picked))
         .unwrap_or_default();
+    // "Type a name" answers a catalog that matched nothing, or files it
+    // can't check.
+    if typed_name {
+        reasons.retain(|reason| {
+            ![
+                crate::review_reasons::NO_MATCH,
+                collector_modules::games::UNSUPPORTED_FORMAT,
+            ]
+            .contains(reason)
+        });
+    }
+    // Files with nothing to play say why there is no name, cover or match.
+    if let Some((reason, _)) = input.missing_audio {
+        reasons.push(reason);
+    }
     let game_reason = !reasons.is_empty();
     let named_by_hand = input
         .authority
@@ -493,18 +617,19 @@ pub fn metadata_health(input: MetadataHealthInput<'_>) -> Result<MetadataHealth>
         .any(|field| field.field == MetadataField::Title);
     // A game reason already says why there is no name.
     if input.display.candidate.is_none() && !named_by_hand && !game_reason {
-        reasons.push(MetadataReviewReason::MissingName);
+        reasons.push(crate::review_reasons::MISSING_NAME);
     }
-    // Only collection types with an automatic artwork source treat a missing
-    // cover as something to fix. Games have none.
-    if input.module == "org.junk.music" && input.display.artwork.is_none() && !input.has_cover {
-        reasons.push(MetadataReviewReason::MissingArtwork);
+    // Only collection types with an automatic artwork source list a missing
+    // cover among their reasons; games have none.
+    if input.display.artwork.is_none() && !input.has_cover && !game_reason {
+        reasons.push(crate::review_reasons::MISSING_ARTWORK);
     }
     if let Some(reason) = uncertain.filter(|_| !user_picked) {
         reasons.push(reason);
     }
-    if input.last_lookup_no_match && !game_reason {
-        reasons.push(MetadataReviewReason::NoMatch);
+    // A name typed by hand answers "no match found" too.
+    if input.last_lookup_no_match && !game_reason && !named_by_hand {
+        reasons.push(crate::review_reasons::NO_MATCH);
     }
     if let Some(proposed) = proposed
         && input
@@ -519,11 +644,15 @@ pub fn metadata_health(input: MetadataHealthInput<'_>) -> Result<MetadataHealth>
                 }
             })
     {
-        reasons.push(MetadataReviewReason::ManualConflict);
+        reasons.push(crate::review_reasons::MANUAL_CONFLICT);
     }
     if input.partial_saved_format {
-        reasons.push(MetadataReviewReason::PartialSavedFormat);
+        reasons.push(crate::review_reasons::PARTIAL_SAVED_FORMAT);
     }
+    if input.unnumbered_discs.is_some() {
+        reasons.push(crate::review_reasons::DISCS_NEED_NUMBERS);
+    }
+    reasons.extend(input.checks.iter().copied());
     let mut evidence = input
         .current_candidates
         .iter()
@@ -554,23 +683,34 @@ pub fn metadata_health(input: MetadataHealthInput<'_>) -> Result<MetadataHealth>
         })
         .collect::<Vec<_>>();
     typed.sort();
-    let state = hex::encode(
-        &Sha256::digest(
-            serde_json::to_vec(&(
-                "review-state-v2",
-                &evidence,
-                &input.display.candidate,
-                input.last_lookup_no_match,
-                &identification,
-                input.partial_saved_format,
-                &typed,
-            ))
-            .map_err(|error| Error::Storage(error.to_string()))?,
-        )[..16],
-    );
+    let mut digested = serde_json::to_vec(&(
+        "review-state-v2",
+        &evidence,
+        &input.display.candidate,
+        input.last_lookup_no_match,
+        &identification,
+        input.partial_saved_format,
+        &typed,
+    ))
+    .map_err(|error| Error::Storage(error.to_string()))?;
+    // Added only when present, so states accepted before this fact existed
+    // stay accepted.
+    if let Some((_, files)) = input.missing_audio {
+        digested.extend_from_slice(b"\0missing-audio\0");
+        digested.extend_from_slice(files.as_bytes());
+    }
+    // A new check result asks again; added only when present, as above.
+    for check in input.checks {
+        digested.extend_from_slice(b"\0check\0");
+        digested.extend_from_slice(check.key().as_bytes());
+    }
+    let state = hex::encode(&Sha256::digest(&digested)[..16]);
+    // A collection type only ever shows the reasons it uses.
+    let used = collector_modules::review::reasons_for(input.module);
+    reasons.retain(|reason| used.contains(reason));
     let mut accepted = Vec::new();
     reasons.retain(|reason| {
-        let taken = reason.acceptable()
+        let taken = collector_modules::review::acceptable(input.module, *reason)
             && input
                 .authority
                 .accepted_reviews
@@ -597,9 +737,11 @@ pub struct MetadataReviewView {
     pub authority: MetadataAuthority,
     pub display: ResolvedMetadataDisplay,
     pub candidates: Vec<MetadataCandidateView>,
-    pub review_reasons: Vec<MetadataReviewReason>,
+    /// Open reasons with their words and ways out, most urgent first: the
+    /// same list the Review row of this entry shows.
+    pub review_reasons: Vec<ReviewReasonView>,
     /// Reasons accepted as they are for the entry's current state.
-    pub accepted_reasons: Vec<MetadataReviewReason>,
+    pub accepted_reasons: Vec<ReviewReasonView>,
     /// Digest the client sends back when accepting a reason, so acceptance
     /// applies only to the state the curator saw.
     pub review_state: String,
@@ -1692,18 +1834,7 @@ impl CollectionService {
             .or(ranked);
         let last_lookup_no_match = self
             .processing
-            .metadata_authority(item.collection_id, item.id)?
-            .is_some_and(|record| {
-                record
-                    .observations
-                    .last()
-                    .is_some_and(|value| value.outcome == MetadataRefreshOutcome::NoMatch)
-            });
-        let lookup_failed = self
-            .care
-            .metadata_resolution_jobs(actor.user_id, item.id)?
-            .first()
-            .is_some_and(|record| record.job.state == JobState::Failed);
+            .last_metadata_refresh_no_match(item.collection_id, item.id)?;
         let proposed_candidate = proposed.map(|value| value.identity.clone());
         let candidates = view
             .candidates
@@ -1771,6 +1902,24 @@ impl CollectionService {
                 }
             }
         }
+        let missing_audio = entry_missing_audio(&item);
+        // Albums made of several imports: whether, and which, need numbers.
+        let disc_choices = if review_reasons_for(&item.domain.module.0)
+            .contains(&review_reasons::DISCS_NEED_NUMBERS)
+        {
+            let sources = self.music_disc_sources(&item)?;
+            let overrides = crate::disc_numbering::read_music_overrides(
+                view.authority.domain_overrides.as_ref(),
+            )
+            .unwrap_or_default();
+            if crate::disc_numbering::discs_unnumbered(&sources, &overrides) {
+                crate::disc_numbering::disc_choices(&sources, &overrides)
+            } else {
+                vec![]
+            }
+        } else {
+            vec![]
+        };
         let health = metadata_health(MetadataHealthInput {
             module: &item.domain.module.0,
             authority: &view.authority,
@@ -1784,17 +1933,41 @@ impl CollectionService {
             last_lookup_no_match,
             identification: identification.as_ref(),
             partial_saved_format: self.care.partial_saved_format(item.id)?,
+            missing_audio: missing_audio
+                .as_ref()
+                .map(|(reason, files)| (*reason, files.as_str())),
+            unnumbered_discs: (!disc_choices.is_empty()).then_some(disc_choices.len()),
+            checks: &self.recorded_audio_check_reasons(&item)?,
         })?;
-        let mut review_reasons = health.reasons;
-        if lookup_failed {
-            review_reasons.push(MetadataReviewReason::LookupFailed);
-        }
-        // The review list adds this reason from album grouping proposals; the
-        // entry's own review must agree, because Review opens the grouping
-        // choice from it.
-        if self.care.grouping_proposed(item.id)? {
-            review_reasons.push(MetadataReviewReason::GroupingProposal);
-        }
+        // The same facts and words the Review list shows for this entry.
+        let module = item.domain.module.0.as_str();
+        let mut facts = health
+            .reasons
+            .iter()
+            .map(|reason| {
+                let stored = stored_reason_facts(
+                    module,
+                    *reason,
+                    missing_audio.as_ref(),
+                    identification.as_ref(),
+                );
+                let mut facts = stored.facts();
+                if *reason == review_reasons::DISCS_NEED_NUMBERS {
+                    facts.discs = Some(disc_choices.clone());
+                }
+                (*reason, facts)
+            })
+            .collect::<Vec<_>>();
+        facts.extend(
+            self.care
+                .live_review_reasons(actor.user_id, item.id, module)?,
+        );
+        let review_reasons = review_reason_views(module, facts);
+        let accepted_reasons = health
+            .accepted
+            .iter()
+            .filter_map(|reason| review_reason_view(module, *reason, &ReviewReasonFacts::default()))
+            .collect::<Vec<_>>();
         if read_revision != self.metadata_read_revision(actor, item_id)?.revision {
             return Err(Error::CatalogBusy);
         }
@@ -1839,7 +2012,7 @@ impl CollectionService {
             digital_source_eligible: digital_source_eligible(&item),
             permissions: MetadataPermissions { can_update },
             review_reasons,
-            accepted_reasons: health.accepted,
+            accepted_reasons,
             review_state: health.state,
             proposed_candidate,
             preferred_language,
@@ -2148,11 +2321,18 @@ impl CollectionService {
         import: &crate::ImportRecord,
         item: &Item,
     ) -> Result<()> {
-        if !import
-            .view
-            .files
-            .iter()
-            .any(|file| file.album_selected.is_some())
+        // A folder of an album group: once its files are read, the album's
+        // discs are numbered (tags, then folder names, then listing order).
+        let grouped = intent
+            .bulk_context
+            .as_ref()
+            .is_some_and(|context| context.album_order.is_some());
+        if !grouped
+            && !import
+                .view
+                .files
+                .iter()
+                .any(|file| file.album_selected.is_some())
         {
             return Ok(());
         }
@@ -2181,16 +2361,9 @@ impl CollectionService {
                     legacy,
                     current,
                 } = self.authority_or_inventory(&item)?;
-                let mut overrides = authority
-                    .domain_overrides
-                    .as_ref()
-                    .map(|value| {
-                        value
-                            .payload
-                            .parse::<collector_modules::music::MusicMetadataOverrides>()
-                    })
-                    .transpose()?
-                    .unwrap_or_default();
+                let mut overrides = crate::disc_numbering::read_music_overrides(
+                    authority.domain_overrides.as_ref(),
+                )?;
                 let previous = overrides.track_overrides.clone();
                 let positions = previous
                     .iter()
@@ -2206,14 +2379,20 @@ impl CollectionService {
                         .files
                         .get(track.file_index)
                         .ok_or(Error::Conflict)?;
-                    let Some(selected) = file.album_selected else {
+                    // A reviewed choice; tags, folder names and order are
+                    // settled for the whole album below.
+                    let disc = file.album_disc_position;
+                    if file.album_selected.is_none() && disc.is_none() {
                         continue;
-                    };
+                    }
+                    let selected = file.album_selected;
                     if let Some(index) = positions.get(&track.position) {
                         let edit = &mut overrides.track_overrides[*index];
-                        edit.album_selected.get_or_insert(selected);
+                        if let Some(selected) = selected {
+                            edit.album_selected.get_or_insert(selected);
+                        }
                         if edit.disc_position.is_none() {
-                            edit.disc_position = file.album_disc_position;
+                            edit.disc_position = disc;
                         }
                         if edit.display_position.is_none() {
                             edit.display_position = file.album_display_position;
@@ -2223,13 +2402,17 @@ impl CollectionService {
                             collector_modules::disc_audio::TrackMetadataOverride {
                                 source_representation_id: import.view.representation_id,
                                 track_position: track.position,
-                                album_selected: Some(selected),
-                                disc_position: file.album_disc_position,
+                                album_selected: selected,
+                                disc_position: disc,
                                 display_position: file.album_display_position,
                                 title: None,
                             },
                         );
                     }
+                }
+                if grouped {
+                    let sources = self.music_disc_sources(&item)?;
+                    crate::disc_numbering::number_automatically(&mut overrides, &sources, true);
                 }
                 authority.domain_overrides = Some(ModuleData {
                     module: item.domain.module.clone(),
@@ -2332,6 +2515,68 @@ impl CollectionService {
                     return Err(Error::Invalid(
                         "album overrides require a music album".into(),
                     ));
+                }
+                if let MetadataAuthorityChange::AcceptReview { reason, .. } = &command.change
+                    && !collector_modules::review::acceptable(&item.domain.module.0, *reason)
+                {
+                    return Err(Error::Invalid(
+                        "this review reason must be fixed, not accepted".into(),
+                    ));
+                }
+                if let MetadataAuthorityChange::KeepSeparate { item_ids } = &command.change {
+                    for id in item_ids {
+                        let other = self.reader.item(*id)?;
+                        if *id == item.id || other.collection_id != item.collection_id {
+                            return Err(Error::Invalid(
+                                "Only other entries of this collection can be kept separate."
+                                    .into(),
+                            ));
+                        }
+                    }
+                }
+                if let MetadataAuthorityChange::NumberDiscs { discs } = &command.change {
+                    if !collector_modules::review::reasons_for(&item.domain.module.0)
+                        .contains(&crate::review_reasons::DISCS_NEED_NUMBERS)
+                    {
+                        return Err(Error::Invalid(
+                            "Only albums made of several discs can be numbered.".into(),
+                        ));
+                    }
+                    let sources = self.music_disc_sources(&item)?;
+                    // Read the saved choices strictly: writing back a default
+                    // would lose names, versions and disc choices we could
+                    // not read.
+                    let mut overrides = crate::disc_numbering::read_music_overrides(
+                        authority.domain_overrides.as_ref(),
+                    )?;
+                    let changed = if discs.is_empty() {
+                        // Only numbers the rules can give without guessing;
+                        // otherwise say so, so the form asks a person.
+                        let changed = crate::disc_numbering::number_automatically(
+                            &mut overrides,
+                            &sources,
+                            false,
+                        );
+                        if crate::disc_numbering::discs_unnumbered(&sources, &overrides) {
+                            return Err(Error::Invalid(
+                                "Some imports can't be numbered automatically. Give each one its disc number."
+                                    .into(),
+                            ));
+                        }
+                        changed
+                    } else {
+                        crate::disc_numbering::number_explicitly(&mut overrides, &sources, discs)?
+                    };
+                    if changed {
+                        authority.domain_overrides = Some(ModuleData {
+                            module: item.domain.module.clone(),
+                            schema_version: item.domain.schema_version,
+                            payload: RawJson::from_value(
+                                serde_json::to_value(&overrides)
+                                    .map_err(|error| Error::Invalid(error.to_string()))?,
+                            ),
+                        });
+                    }
                 }
                 apply_authority_change(&mut authority, &command.change, &candidates)?;
                 self.modules
@@ -3495,7 +3740,7 @@ pub(crate) fn resolve_metadata_fields_with_policy(
         });
         (
             best,
-            uncertain.then_some(MetadataReviewReason::AlbumAmbiguity),
+            uncertain.then_some(crate::review_reasons::SEVERAL_MATCHES),
         )
     } else {
         automatic_metadata_candidate(candidates, preferred_language)
@@ -3677,12 +3922,9 @@ fn apply_authority_change(
                 )?);
             }
         }
+        // The caller checks that the collection type lets this reason be
+        // accepted.
         MetadataAuthorityChange::AcceptReview { reason, state } => {
-            if !reason.acceptable() {
-                return Err(Error::Invalid(
-                    "this review reason must be fixed, not accepted".into(),
-                ));
-            }
             if state.len() != 32 || !state.chars().all(|c| c.is_ascii_hexdigit()) {
                 return Err(Error::Invalid("review state is invalid".into()));
             }
@@ -3699,6 +3941,25 @@ fn apply_authority_change(
                 .accepted_reviews
                 .retain(|entry| entry.reason != reason.key());
         }
+        MetadataAuthorityChange::KeepSeparate { item_ids } => {
+            if item_ids.is_empty() || item_ids.len() > 64 {
+                return Err(Error::Invalid("Name 1–64 entries to keep separate.".into()));
+            }
+            for id in item_ids {
+                if !authority.separate_entries.contains(id) {
+                    authority.separate_entries.push(*id);
+                }
+            }
+            authority.separate_entries.sort();
+        }
+        MetadataAuthorityChange::ClearKeepSeparate { item_ids } => {
+            authority
+                .separate_entries
+                .retain(|id| !item_ids.contains(id));
+        }
+        // The caller turns disc numbers into track overrides; it needs the
+        // entry's recorded tracks.
+        MetadataAuthorityChange::NumberDiscs { .. } => {}
     }
     authority.field_overrides.sort_by_key(|value| value.field);
     authority.validate()
@@ -3860,7 +4121,7 @@ pub fn automatic_metadata_candidate<'a>(
     else {
         return (
             None,
-            (!candidates.is_empty()).then_some(MetadataReviewReason::IncompleteProviderInformation),
+            (!candidates.is_empty()).then_some(crate::review_reasons::INCOMPLETE_MATCH),
         );
     };
     let lacks_album_identity = |candidate: &MetadataCandidateObservation| {
@@ -3872,10 +4133,7 @@ pub fn automatic_metadata_candidate<'a>(
                 .is_none_or(|value| value.validate().is_err() || value.release_group_id.is_none())
     };
     if lacks_album_identity(best) {
-        return (
-            None,
-            Some(MetadataReviewReason::IncompleteProviderInformation),
-        );
+        return (None, Some(crate::review_reasons::INCOMPLETE_MATCH));
     }
     let alternatives = eligible
         .iter()
@@ -3891,9 +4149,9 @@ pub fn automatic_metadata_candidate<'a>(
     let reason = if lacks_album_identity(best)
         || alternatives.iter().any(|other| lacks_album_identity(other))
     {
-        MetadataReviewReason::IncompleteProviderInformation
+        crate::review_reasons::INCOMPLETE_MATCH
     } else {
-        MetadataReviewReason::AlbumAmbiguity
+        crate::review_reasons::SEVERAL_MATCHES
     };
     (None, Some(reason))
 }
@@ -4407,6 +4665,9 @@ mod review_health_tests {
             last_lookup_no_match: no_match,
             identification,
             partial_saved_format: false,
+            missing_audio: None,
+            unnumbered_discs: None,
+            checks: &[],
         })
         .unwrap()
     }
@@ -4418,14 +4679,18 @@ mod review_health_tests {
         assert!(
             music
                 .reasons
-                .contains(&MetadataReviewReason::MissingArtwork)
+                .contains(&crate::review_reasons::MISSING_ARTWORK)
         );
         assert_eq!(
-            MetadataReviewReason::MissingArtwork.level(),
+            review_reason_level("org.junk.music", crate::review_reasons::MISSING_ARTWORK),
             ReviewLevel::Polish
         );
         let game = health("org.junk.games", &authority, None, false);
-        assert!(!game.reasons.contains(&MetadataReviewReason::MissingArtwork));
+        assert!(
+            !game
+                .reasons
+                .contains(&crate::review_reasons::MISSING_ARTWORK)
+        );
     }
 
     #[test]
@@ -4470,16 +4735,19 @@ mod review_health_tests {
         // status is never Recognized, so it must not read as unsupported.
         assert_eq!(
             reasons(&hashed(GameDetectionStatus::Unrecognized)),
-            vec![MetadataReviewReason::NoCatalog]
+            vec![collector_modules::games::NO_CATALOG]
         );
-        assert_eq!(MetadataReviewReason::NoCatalog.level(), ReviewLevel::Setup);
+        assert_eq!(
+            review_reason_level("org.junk.games", collector_modules::games::NO_CATALOG),
+            ReviewLevel::Setup
+        );
         // A catalog exists but nothing in it matched.
         assert_eq!(
             reasons(&with_catalog(
                 GameDetectionStatus::Unrecognized,
                 CatalogMatchResult::NoMatch
             )),
-            vec![MetadataReviewReason::NoMatch]
+            vec![crate::review_reasons::NO_MATCH]
         );
         // Several complete catalog identities: a catalog choice, not a file choice.
         assert_eq!(
@@ -4487,7 +4755,7 @@ mod review_health_tests {
                 GameDetectionStatus::Ambiguous,
                 CatalogMatchResult::AmbiguousCompleteMatches { candidates: vec![] }
             )),
-            vec![MetadataReviewReason::CatalogAmbiguity]
+            vec![collector_modules::games::CATALOG_AMBIGUITY]
         );
         assert!(
             game_identification_reasons(
@@ -4507,7 +4775,7 @@ mod review_health_tests {
         };
         assert_eq!(
             reasons(&unsupported),
-            vec![MetadataReviewReason::UnsupportedFormat]
+            vec![collector_modules::games::UNSUPPORTED_FORMAT]
         );
         // An unrecognized extra file (a readme) doesn't make the format unsupported.
         let with_readme = GameIdentification {
@@ -4520,15 +4788,15 @@ mod review_health_tests {
         };
         assert_eq!(
             reasons(&with_readme),
-            vec![MetadataReviewReason::NeedsMainFile]
+            vec![collector_modules::games::NEEDS_MAIN_FILE]
         );
         // Several CUE sheets: nothing is hashed until one is chosen.
         assert_eq!(
             reasons(&identification(GameDetectionStatus::Ambiguous)),
-            vec![MetadataReviewReason::NeedsMainFile]
+            vec![collector_modules::games::NEEDS_MAIN_FILE]
         );
         assert_eq!(
-            MetadataReviewReason::NeedsMainFile.level(),
+            review_reason_level("org.junk.games", collector_modules::games::NEEDS_MAIN_FILE),
             ReviewLevel::Blocked
         );
     }
@@ -4537,30 +4805,30 @@ mod review_health_tests {
     fn an_accepted_reason_stays_quiet_until_the_evidence_changes() {
         let mut authority = MetadataAuthority::default();
         let before = health("org.junk.music", &authority, None, true);
-        assert!(before.reasons.contains(&MetadataReviewReason::NoMatch));
+        assert!(before.reasons.contains(&crate::review_reasons::NO_MATCH));
         apply_authority_change(
             &mut authority,
             &MetadataAuthorityChange::AcceptReview {
-                reason: MetadataReviewReason::NoMatch,
+                reason: crate::review_reasons::NO_MATCH,
                 state: before.state.clone(),
             },
             &[],
         )
         .unwrap();
         let accepted = health("org.junk.music", &authority, None, true);
-        assert!(!accepted.reasons.contains(&MetadataReviewReason::NoMatch));
-        assert_eq!(accepted.accepted, vec![MetadataReviewReason::NoMatch]);
-        // Typing a name by hand is new evidence too.
-        let mut renamed = authority.clone();
+        assert!(!accepted.reasons.contains(&crate::review_reasons::NO_MATCH));
+        assert_eq!(accepted.accepted, vec![crate::review_reasons::NO_MATCH]);
+        // A name typed by hand answers "no match found" for good.
+        let mut renamed = MetadataAuthority::default();
         renamed.field_overrides.push(MetadataFieldOverride {
             field: MetadataField::Title,
             value: "Typed name".into(),
             language: None,
         });
         assert!(
-            health("org.junk.music", &renamed, None, true)
+            !health("org.junk.music", &renamed, None, true)
                 .reasons
-                .contains(&MetadataReviewReason::NoMatch)
+                .contains(&crate::review_reasons::NO_MATCH)
         );
         // A new lookup outcome changes the evidence, so the acceptance no
         // longer applies; a later no-match brings the reason back.
@@ -4569,29 +4837,27 @@ mod review_health_tests {
         let mut stale = authority.clone();
         stale.accepted_reviews[0].state = changed.state.clone();
         let returned = health("org.junk.music", &stale, None, true);
-        assert!(returned.reasons.contains(&MetadataReviewReason::NoMatch));
+        assert!(returned.reasons.contains(&crate::review_reasons::NO_MATCH));
     }
 
     #[test]
     fn failures_and_setup_gaps_cannot_be_accepted() {
-        let mut authority = MetadataAuthority::default();
-        for reason in [
-            MetadataReviewReason::LookupFailed,
-            MetadataReviewReason::NeedsMainFile,
-            MetadataReviewReason::NoCatalog,
+        for (module, reason) in [
+            ("org.junk.music", crate::review_reasons::LOOKUP_FAILED),
+            ("org.junk.music", crate::review_reasons::IMPORT_FAILED),
+            ("org.junk.music", crate::review_reasons::DISCS_NEED_NUMBERS),
+            ("org.junk.music", crate::review_reasons::GROUPING_PROPOSAL),
+            ("org.junk.games", collector_modules::games::NEEDS_MAIN_FILE),
+            ("org.junk.games", collector_modules::games::NO_CATALOG),
         ] {
             assert!(
-                apply_authority_change(
-                    &mut authority,
-                    &MetadataAuthorityChange::AcceptReview {
-                        reason,
-                        state: "0".repeat(32),
-                    },
-                    &[],
-                )
-                .is_err()
+                !collector_modules::review::acceptable(module, reason),
+                "{reason:?}"
             );
         }
-        assert!(authority.accepted_reviews.is_empty());
+        assert!(collector_modules::review::acceptable(
+            "org.junk.music",
+            collector_modules::music::NO_AUDIO
+        ));
     }
 }

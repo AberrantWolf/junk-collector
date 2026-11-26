@@ -123,6 +123,14 @@ impl CollectionService {
             );
         }
         visited.extend(&seen);
+        // Never merge entries someone said are separate, even through a
+        // third entry that matches both.
+        if self
+            .care
+            .any_separated(&seen.iter().copied().collect::<Vec<_>>())?
+        {
+            return Ok(());
+        }
         let mut guards = Vec::new();
         let mut groups = BTreeSet::new();
         let mut profiles = Vec::new();

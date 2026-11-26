@@ -82,7 +82,7 @@ fn file_track_tag_key(
     ))
 }
 
-fn recorded_file_disc(name: &str, tag: Option<&str>) -> Option<u16> {
+pub(crate) fn recorded_file_disc(name: &str, tag: Option<&str>) -> Option<u16> {
     collector_modules::music::files::path_disc_number(name).or_else(|| {
         tag.and_then(|value| value.split('/').next()?.parse().ok())
             .filter(|position| *position > 0)

@@ -45,6 +45,16 @@ pub fn grouped_publication_revision_is_evidence_only(
 
 pub const INTAKE_PACKAGE_LIMIT: u32 = 10_000;
 pub const INTAKE_FILE_LIMIT: u32 = 100_000;
+
+/// What one pass of [`CollectionService::release_suggested_album_titles`]
+/// did: how many titles it released, and the entries it couldn't check
+/// this time.
+#[derive(Debug, Default)]
+pub struct SuggestedTitleRelease {
+    pub released: usize,
+    pub failed: Vec<(ItemId, Error)>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum IntakeState {
@@ -696,11 +706,182 @@ impl CollectionService {
             effects.cancel_intake(actor.user_id, id)
         })
     }
+    /// For each album group of a batch, the title the importer would suggest
+    /// from its folders' names, keyed by that title. A group whose title is
+    /// this one took the suggestion; the person did not type it. Reads
+    /// private intake rows only.
+    pub(crate) fn intake_suggested_titles(
+        &self,
+        claim: &JobClaim,
+    ) -> Result<std::collections::BTreeMap<String, String>> {
+        let mut groups: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        let mut cursor = None;
+        loop {
+            let page =
+                self.intake_port
+                    .intake_members(claim.user_id, claim.id, cursor, 64, false)?;
+            cursor = page.items.last().map(|member| member.position);
+            for member in page.items {
+                if let IntakeDestination::AlbumGroup { key, .. } = &member.destination {
+                    groups
+                        .entry(key.clone())
+                        .or_default()
+                        .push(member.plan.source.package_name.clone());
+                }
+            }
+            if page.next_cursor.is_none() {
+                break;
+            }
+        }
+        Ok(groups
+            .into_iter()
+            .filter_map(|(key, names)| suggested_group_title(&names).map(|title| (title, key)))
+            .collect())
+    }
+
+    /// Entries made before importer-suggested album titles stopped counting
+    /// as typed ones: release the title where it provably came from the
+    /// suggestion, so a later match names the album. Proof: the batch's group
+    /// is exactly the folders the importer would suggest grouping, under that
+    /// title, and the entry's typed title is still that title. Anything else
+    /// is left; the entry's "Use the match's name" fixes it.
+    ///
+    /// Each entry is checked once and then marked, so a title the person
+    /// types later, even the same one, is never cleared. An entry that fails
+    /// is reported and looked at again next pass; it never stops the others.
+    pub fn release_suggested_album_titles(&self) -> Result<SuggestedTitleRelease> {
+        let mut outcome = SuggestedTitleRelease::default();
+        let mut batches: std::collections::BTreeMap<JobId, Option<Vec<IntakePackageRecord>>> =
+            std::collections::BTreeMap::new();
+        for (user_id, intake, item_id, title) in self.provisional_imports.album_group_titles()? {
+            let members = match batches.entry(intake) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    match self.album_group_members(user_id, intake) {
+                        Ok(members) => entry.insert(members),
+                        Err(error) => {
+                            outcome.failed.push((item_id, error));
+                            continue;
+                        }
+                    }
+                }
+            };
+            match self.release_suggested_album_title(user_id, item_id, &title, members.as_deref()) {
+                Ok(Some(released)) => {
+                    if let Err(error) = self
+                        .provisional_imports
+                        .mark_album_group_title_checked(intake, item_id)
+                    {
+                        outcome.failed.push((item_id, error));
+                    } else if released {
+                        outcome.released += 1;
+                    }
+                }
+                // Not published yet: look again next pass.
+                Ok(None) => {}
+                Err(error) => outcome.failed.push((item_id, error)),
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// The batch's album-group members, or `None` when the batch is gone.
+    fn album_group_members(
+        &self,
+        user_id: UserId,
+        intake: JobId,
+    ) -> Result<Option<Vec<IntakePackageRecord>>> {
+        let mut members = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = match self
+                .intake_port
+                .intake_members(user_id, intake, cursor, 64, false)
+            {
+                Ok(page) => page,
+                Err(Error::NotFound | Error::Forbidden) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            cursor = page.items.last().map(|member| member.position);
+            members.extend(page.items.into_iter().filter(|member| {
+                matches!(member.destination, IntakeDestination::AlbumGroup { .. })
+            }));
+            if page.next_cursor.is_none() {
+                return Ok(Some(members));
+            }
+        }
+    }
+
+    /// Check one entry. `Some(true)` when its title was released,
+    /// `Some(false)` when the check is settled with nothing to release, and
+    /// `None` when it can't be decided yet.
+    fn release_suggested_album_title(
+        &self,
+        user_id: UserId,
+        item_id: ItemId,
+        title: &str,
+        members: Option<&[IntakePackageRecord]>,
+    ) -> Result<Option<bool>> {
+        let names = members
+            .unwrap_or_default()
+            .iter()
+            .filter(|member| {
+                matches!(&member.destination, IntakeDestination::AlbumGroup {
+                    title: Some(group), ..
+                } if group == title)
+            })
+            .map(|member| member.plan.source.package_name.clone())
+            .collect::<Vec<_>>();
+        if suggested_group_title(&names).as_deref() != Some(title) {
+            return Ok(Some(false));
+        }
+        let item = match self.reader.item(item_id) {
+            Ok(item) => item,
+            Err(Error::NotFound) => return Ok(Some(false)),
+            Err(error) => return Err(error),
+        };
+        let Some(record) = self
+            .processing
+            .metadata_authority(item.collection_id, item.id)?
+        else {
+            return Ok(None);
+        };
+        if !record.authority.field_overrides.iter().any(|field| {
+            field.field == MetadataField::Title && field.value == title && field.language.is_none()
+        }) {
+            return Ok(Some(false));
+        }
+        let actor = Principal {
+            user_id,
+            administrator: false,
+            device_id: None,
+        };
+        match self.update_metadata_authority(
+            &actor,
+            item.id,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: record.revision,
+                change: MetadataAuthorityChange::ClearFieldOverride {
+                    field: MetadataField::Title,
+                },
+            },
+            &CommandContext::new(format!("release-suggested-title-{}", item.id))?,
+        ) {
+            Ok(_) => Ok(Some(true)),
+            // Another change won, the person may not change it, or the
+            // release already ran once (its key is taken): leave the title.
+            Err(Error::Conflict | Error::Forbidden | Error::IdempotencyConflict) => Ok(Some(false)),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) fn run_bulk_intake(&self, claim: &JobClaim) -> Result<serde_json::Value> {
         let intake = self.intake_port.intake(claim.user_id, claim.id)?;
         let eligibility =
             self.content_write_eligibility_for_user(claim.user_id, intake.session.collection_id)?;
         self.validate_frozen_binding(&eligibility, &intake.binding)?;
+        let suggested_titles = self.intake_suggested_titles(claim)?;
         loop {
             if self
                 .jobs
@@ -739,6 +920,7 @@ impl CollectionService {
                         token: member.plan_token,
                         packages: vec![package],
                         opus_import: None,
+                        flac_unavailable: None,
                     },
                     analysis: intake.session.analysis,
                     enrichment: if intake.session.automatic_metadata
@@ -808,10 +990,25 @@ impl CollectionService {
                     IntakeDestination::Existing { copy_key, .. } => (copy_key.clone(), None),
                     IntakeDestination::Separate => (member.position.to_string(), None),
                 };
-                let manual_title = title.clone();
+                // A title the importer derived from the folder names (its own
+                // "discs of one album" suggestion) is not one the person typed.
+                let manual_title = title.clone().filter(|title| {
+                    suggested_titles.get(title.as_str()).is_none_or(|key| {
+                        match &member.destination {
+                            IntakeDestination::AlbumGroup { key: group, .. } => group != key,
+                            _ => true,
+                        }
+                    })
+                });
                 if let Some(title) = title {
                     intent.default_title = title;
                 }
+                // A separate entry gets one copy; grouped or attached folders
+                // use the copy name the person gave.
+                let copy_label = match &member.destination {
+                    IntakeDestination::Separate => "Imported copy".to_string(),
+                    _ => copy_key.clone(),
+                };
                 intent.bulk_context = Some(GuidedBulkContext {
                     intake_id: claim.id,
                     manual_title,
@@ -820,7 +1017,12 @@ impl CollectionService {
                         "intake.copy",
                         &format!("{}:{}:{copy_key}", claim.id, intent.target_item_id),
                     )),
-                    copy_label: format!("Imported copy {copy_key}"),
+                    copy_label,
+                    album_order: matches!(member.destination, IntakeDestination::AlbumGroup { .. })
+                        .then_some(member.position),
+                    // This code never saves a suggestion as typed, so there
+                    // is nothing for the one-time release to look at.
+                    title_release_checked: true,
                 });
                 if intent.created_item {
                     record.view.association.item_id = None;
@@ -956,6 +1158,17 @@ impl CollectionService {
         Ok(AlbumGroupSuggestions {
             groups: collector_modules::music::suggest_album_groups(&names),
         })
+    }
+}
+
+/// The title the importer suggests when exactly these folders look like the
+/// discs of one album, or `None`.
+pub(crate) fn suggested_group_title(names: &[String]) -> Option<String> {
+    let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+    let groups = collector_modules::music::suggest_album_groups(&names);
+    match groups.as_slice() {
+        [group] if group.members.len() == names.len() => Some(group.title.clone()),
+        _ => None,
     }
 }
 

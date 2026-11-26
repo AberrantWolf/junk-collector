@@ -328,7 +328,37 @@ pub struct AlbumPlaybackSnapshot {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum AlbumPlaybackReadiness {
     Ready,
-    NeedsAttention { reason: String },
+    NeedsAttention {
+        reason: String,
+        /// What kind of problem it is, so Review offers the right way out
+        /// without reading the words.
+        #[serde(default)]
+        issue: AlbumPlaybackIssue,
+        /// The whole sentence to show, in the same words as the entry's
+        /// Review reason ("This album can't play as a whole yet: …").
+        #[serde(default)]
+        sentence: String,
+    },
+}
+
+/// Why an album can't play as a whole.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumPlaybackIssue {
+    /// Some imports have no disc number.
+    DiscsUnnumbered,
+    /// Two imports claim the same disc.
+    DuplicateDiscNumbers,
+    /// CD images can't be placed on discs until a release is chosen.
+    CdDiscsUnplaced,
+    /// Several imports offer the same disc; one must be chosen to play.
+    AlternativeImports,
+    /// The tracks have not been read yet.
+    TracksNotRead,
+    /// Some tracks can't play from their files. Library records saved
+    /// before issue codes existed read as this until they are rebuilt.
+    #[default]
+    TracksUnplayable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]

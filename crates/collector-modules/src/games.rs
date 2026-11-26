@@ -1,6 +1,8 @@
 use crate::disc_audio::{DiscAudioManifest, GAME_CD_AUDIO_OPERATION, TrackMetadataOverride};
 mod systems;
 pub use systems::*;
+mod review;
+pub use review::*;
 mod identification;
 use collector_core::PackageFileName;
 pub use identification::*;
@@ -920,6 +922,9 @@ pub fn hash_cue_package(
 pub struct Games;
 
 impl CollectionModule for Games {
+    fn review(&self) -> Option<&'static dyn crate::review::ReviewCatalog> {
+        Some(&review::GameReview)
+    }
     fn scan_inputs(
         &self,
         operation: &CapabilityId,

@@ -98,6 +98,27 @@ pub fn standard_game_systems() -> Vec<StandardGameSystem> {
     })
     .collect()
 }
+/// The standard system a file extension names on its own, such as "snes"
+/// for ".sfc". Extensions shared by several systems (".bin", ".rom") name
+/// none.
+pub fn extension_system(name: &str) -> Option<String> {
+    let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    let id = match extension.as_str() {
+        "nes" | "fds" => "nes",
+        "n64" | "z64" | "v64" => "n64",
+        "sfc" | "smc" | "fig" | "swc" => "snes",
+        "pce" => "pce",
+        // Not ".md": a README.md in a game folder must not name a system.
+        "gen" | "smd" => "megadrive",
+        "gb" => "gb",
+        "gbc" => "gbc",
+        "gba" => "gba",
+        "sms" => "sms",
+        "gg" => "gg",
+        _ => return None,
+    };
+    Some(id.into())
+}
 fn key(value: &str) -> String {
     value
         .chars()

@@ -841,6 +841,17 @@ fn project_processing(
         let item:Option<String>=tx.query_row("SELECT c.item_id FROM entity_owners o JOIN captures c ON c.id=o.root_id WHERE o.kind='representation' AND o.id=?",[source.to_string()],|r|r.get(0)).optional().map_err(storage)?.flatten();
         if let Some(item) = item {
             music_search::refresh(tx, item.parse().map_err(storage)?)?;
+            // A new result (a read of the tracks, an AccurateRip check) can
+            // change the entry's reasons: work them out in the same step.
+            let raw: Option<String> = tx
+                .query_row("SELECT record FROM items WHERE id=?", [&item], |r| r.get(0))
+                .optional()
+                .map_err(storage)?;
+            if let Some(raw) = raw {
+                let mut item: Item = serde_json::from_str(&raw).map_err(storage)?;
+                crate::hydrate_captures(tx, &mut item)?;
+                crate::library_care::project_health(tx, &item)?;
+            }
         }
     }
     Ok(())
@@ -1583,6 +1594,14 @@ impl ProcessingPort for Store {
         observation: collector_core::ObservationId,
     ) -> Result<bool> {
         lock(&self.db)?.query_row("SELECT EXISTS(SELECT 1 FROM metadata_refreshes WHERE id=? AND collection_id=? AND item_id=?)", params![observation.to_string(), collection.to_string(), item.to_string()], |row| row.get(0)).map_err(storage)
+    }
+
+    fn last_metadata_refresh_no_match(
+        &self,
+        collection: CollectionId,
+        item: collector_core::ItemId,
+    ) -> Result<bool> {
+        crate::library_care::last_refresh_no_match(&*lock(&self.db)?, collection, item)
     }
 
     fn publish_metadata_maintenance(

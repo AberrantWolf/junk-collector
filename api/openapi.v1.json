@@ -5066,6 +5066,43 @@
         }
       }
     },
+    "/api/v1/intakes/{id}/review-summary": {
+      "get": {
+        "summary": "What became of one batch import: added, needs you and still working.",
+        "operationId": "intake_review_summary",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/JobId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeReviewSummary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        }
+      }
+    },
     "/api/v1/intakes/{id}/start": {
       "post": {
         "operationId": "start_intake",
@@ -8221,7 +8258,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "$ref": "#/components/schemas/MetadataReviewReason"
+              "$ref": "#/components/schemas/ReviewReason"
             }
           },
           {
@@ -8248,6 +8285,24 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "intake_id",
+            "in": "query",
+            "description": "only entries one batch import went into",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/JobId"
+            }
+          },
+          {
+            "name": "include_polish",
+            "in": "query",
+            "description": "with needs_attention, also entries with only nice-to-haves",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -9339,6 +9394,15 @@
             "schema": {
               "$ref": "#/components/schemas/CollectionId"
             }
+          },
+          {
+            "name": "intake_id",
+            "in": "query",
+            "description": "only entries and imports of one batch import",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/JobId"
+            }
           }
         ],
         "responses": {
@@ -9348,6 +9412,107 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReviewCounts"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/review/done": {
+      "get": {
+        "summary": "Entries whose imports finished recently and need nothing, newest first.",
+        "operationId": "review_done",
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          },
+          {
+            "name": "intake_id",
+            "in": "query",
+            "description": "Only entries one batch import went into.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/JobId"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_ReviewDoneEntry"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "422": {
+            "description": "Unprocessable Entity"
+          }
+        }
+      }
+    },
+    "/api/v1/review/reasons": {
+      "get": {
+        "summary": "The reasons a Review filter may offer for one collection, from its type.",
+        "operationId": "review_reasons",
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReviewReasonOption"
+                  }
                 }
               }
             }
@@ -10841,6 +11006,18 @@
           }
         }
       },
+      "AlbumPlaybackIssue": {
+        "type": "string",
+        "description": "Why an album can't play as a whole.",
+        "enum": [
+          "discs_unnumbered",
+          "duplicate_disc_numbers",
+          "cd_discs_unplaced",
+          "alternative_imports",
+          "tracks_not_read",
+          "tracks_unplayable"
+        ]
+      },
       "AlbumPlaybackReadiness": {
         "oneOf": [
           {
@@ -10864,8 +11041,16 @@
               "status"
             ],
             "properties": {
+              "issue": {
+                "$ref": "#/components/schemas/AlbumPlaybackIssue",
+                "description": "What kind of problem it is, so Review offers the right way out\nwithout reading the words."
+              },
               "reason": {
                 "type": "string"
+              },
+              "sentence": {
+                "type": "string",
+                "description": "The whole sentence to show, in the same words as the entry's\nReview reason (\"This album can't play as a whole yet: …\")."
               },
               "status": {
                 "type": "string",
@@ -13713,6 +13898,78 @@
         },
         "additionalProperties": false
       },
+      "DiscChoice": {
+        "type": "object",
+        "description": "One import of an album that needs a disc number, for the \"Number the\ndiscs\" form: what is known and what is suggested.",
+        "required": [
+          "source_representation_id",
+          "tracks"
+        ],
+        "properties": {
+          "disc_position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The disc number it has now, if it has one nobody contradicts.",
+            "minimum": 0
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The import folder's name, when known."
+          },
+          "import_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ImportId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_representation_id": {
+            "$ref": "#/components/schemas/RepresentationId"
+          },
+          "suggested_disc_position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "A number the folder name or listing order suggests, to prefill.",
+            "minimum": 0
+          },
+          "tracks": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "DiscNumber": {
+        "type": "object",
+        "description": "One original's disc number in its album.",
+        "required": [
+          "source_representation_id",
+          "disc_position"
+        ],
+        "properties": {
+          "disc_position": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "source_representation_id": {
+            "$ref": "#/components/schemas/RepresentationId"
+          }
+        },
+        "additionalProperties": false
+      },
       "DiscardIngestCommand": {
         "type": "object",
         "required": [
@@ -14339,7 +14596,7 @@
               "string",
               "null"
             ],
-            "description": "The standard system the file's own header names (an iNES or N64\nheader, or a Mega Drive or GBA header). Absent when the bytes alone\ndon't settle it, and on identifications recorded before this existed."
+            "description": "The standard system the file's own header names (an iNES or N64\nheader, or a Mega Drive or GBA header), or else the one its\nsystem-specific extension names (\".sfc\", \".gb\"). Absent when neither\nsettles it, and on identifications recorded before this existed."
           },
           "inspections": {
             "type": "array",
@@ -15503,6 +15760,13 @@
           "collection_id": {
             "$ref": "#/components/schemas/CollectionId"
           },
+          "flac_unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why no folder can get a FLAC copy on this server (no FLAC encoder).\nSaid once for the whole import, and only worth showing when someone\nasks for FLAC; rows then carry no FLAC warning of their own."
+          },
           "opus_import": {
             "oneOf": [
               {
@@ -15762,6 +16026,13 @@
           "prepare_music": {
             "type": "boolean"
           },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewReasonView"
+            },
+            "description": "For an import that needs the user and never became an entry: its\nreasons, in the same words as reasons on entries. Empty otherwise\n(an entry's import is a reason on the entry)."
+          },
           "target_item_id": {
             "oneOf": [
               {
@@ -16006,6 +16277,112 @@
           }
         },
         "additionalProperties": false
+      },
+      "IntakeReviewGroups": {
+        "type": "object",
+        "description": "Ids of one batch import's results, by where they stand now. Each list\nholds at most 200 ids; the counts are exact.",
+        "required": [
+          "added",
+          "added_count",
+          "needs_you",
+          "needs_you_count",
+          "needs_you_imports",
+          "needs_you_imports_count",
+          "working",
+          "working_count"
+        ],
+        "properties": {
+          "added": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ItemId"
+            },
+            "description": "Entries that finished and need nothing."
+          },
+          "added_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "needs_you": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ItemId"
+            },
+            "description": "Entries with a Blocked or Decision reason."
+          },
+          "needs_you_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "needs_you_imports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportId"
+            },
+            "description": "Imports that stopped before they became an entry."
+          },
+          "needs_you_imports_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "working": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportId"
+            },
+            "description": "Imports still working."
+          },
+          "working_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "IntakeReviewSummary": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/IntakeReviewGroups"
+          },
+          {
+            "type": "object",
+            "required": [
+              "intake_id",
+              "collection_id",
+              "finished",
+              "folders",
+              "not_started"
+            ],
+            "properties": {
+              "collection_id": {
+                "$ref": "#/components/schemas/CollectionId"
+              },
+              "finished": {
+                "type": "boolean",
+                "description": "True once nothing of the batch is still working."
+              },
+              "folders": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Folders the batch was asked to import.",
+                "minimum": 0
+              },
+              "intake_id": {
+                "$ref": "#/components/schemas/JobId"
+              },
+              "not_started": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Folders that could not start (for example, their destination changed).",
+                "minimum": 0
+              }
+            }
+          }
+        ],
+        "description": "What became of one batch import, for \"Import finished: 6 added, 1 needs\nyou\". The lists name the ids of each group; the `intake_id` filter on the\nReview list and counts shows the same groups in full."
       },
       "IntakeSession": {
         "type": "object",
@@ -16761,6 +17138,13 @@
           },
           "digital_audio": {
             "type": "boolean"
+          },
+          "files_only": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when the entry's files hold nothing to play: a short count of\nwhat they are (\"1 text file\"). A normal state (\"Files only\"), not a\nproblem; Review asks once, as \"No audio\"."
           },
           "id": {
             "$ref": "#/components/schemas/ItemId"
@@ -17702,6 +18086,13 @@
                 "type": "null"
               }
             ]
+          },
+          "separate_entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ItemId"
+            },
+            "description": "Entries the curator said are separate albums, not discs or copies of\nthis one. Review stops proposing to group them; grouping by hand still\nworks."
           }
         },
         "additionalProperties": false
@@ -17902,7 +18293,7 @@
                 ]
               },
               "reason": {
-                "$ref": "#/components/schemas/MetadataReviewReason"
+                "$ref": "#/components/schemas/ReviewReason"
               },
               "state": {
                 "type": "string"
@@ -17923,7 +18314,72 @@
                 ]
               },
               "reason": {
-                "$ref": "#/components/schemas/MetadataReviewReason"
+                "$ref": "#/components/schemas/ReviewReason"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Record that these entries are separate albums, so \"Possibly one album\nwith another entry\" stops asking about them. They can still be\ngrouped by hand later.",
+            "required": [
+              "item_ids",
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "keep_separate"
+                ]
+              },
+              "item_ids": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ItemId"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Undo `KeepSeparate` for these entries.",
+            "required": [
+              "item_ids",
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "clear_keep_separate"
+                ]
+              },
+              "item_ids": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ItemId"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Give each original of a music album a disc number, so the album plays\nas a whole. An empty list numbers only what can be numbered without\nguessing (from tags or distinct folder names such as \"Disc 2\") and is\nrefused when anything would be left unnumbered.",
+            "required": [
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "number_discs"
+                ]
+              },
+              "discs": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DiscNumber"
+                }
               }
             }
           }
@@ -18172,9 +18628,9 @@
           "reasons": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/MetadataReviewReason"
+              "$ref": "#/components/schemas/ReviewReasonView"
             },
-            "description": "Open review reasons, so a row can say what is wrong without a detail read."
+            "description": "Open review reasons with their words and ways out, most urgent first,\nso a row can say what is wrong and act without a detail read."
           },
           "subtitle": {
             "type": "string"
@@ -18206,6 +18662,21 @@
               "null"
             ]
           },
+          "include_polish": {
+            "type": "boolean",
+            "description": "With `needs_attention`, also list entries whose only reasons are\nnice-to-haves (Polish)."
+          },
+          "intake_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JobId",
+                "description": "Only entries that one batch import went into."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "level": {
             "oneOf": [
               {
@@ -18231,7 +18702,7 @@
           "reason": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/MetadataReviewReason"
+                "$ref": "#/components/schemas/ReviewReason"
               },
               {
                 "type": "null"
@@ -18595,25 +19066,6 @@
           }
         }
       },
-      "MetadataReviewReason": {
-        "type": "string",
-        "enum": [
-          "missing_name",
-          "missing_artwork",
-          "album_ambiguity",
-          "incomplete_provider_information",
-          "no_match",
-          "lookup_failed",
-          "manual_conflict",
-          "grouping_proposal",
-          "catalog_ambiguity",
-          "weak_catalog_match",
-          "unsupported_format",
-          "needs_main_file",
-          "no_catalog",
-          "partial_saved_format"
-        ]
-      },
       "MetadataReviewView": {
         "type": "object",
         "required": [
@@ -18639,7 +19091,7 @@
           "accepted_reasons": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/MetadataReviewReason"
+              "$ref": "#/components/schemas/ReviewReasonView"
             },
             "description": "Reasons accepted as they are for the entry's current state."
           },
@@ -18717,8 +19169,9 @@
           "review_reasons": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/MetadataReviewReason"
-            }
+              "$ref": "#/components/schemas/ReviewReasonView"
+            },
+            "description": "Open reasons with their words and ways out, most urgent first: the\nsame list the Review row of this entry shows."
           },
           "review_state": {
             "type": "string",
@@ -20769,6 +21222,13 @@
                 "prepare_music": {
                   "type": "boolean"
                 },
+                "reasons": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReviewReasonView"
+                  },
+                  "description": "For an import that needs the user and never became an entry: its\nreasons, in the same words as reasons on entries. Empty otherwise\n(an entry's import is a reason on the entry)."
+                },
                 "target_item_id": {
                   "oneOf": [
                     {
@@ -21190,9 +21650,9 @@
                 "reasons": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/MetadataReviewReason"
+                    "$ref": "#/components/schemas/ReviewReasonView"
                   },
-                  "description": "Open review reasons, so a row can say what is wrong without a detail read."
+                  "description": "Open review reasons with their words and ways out, most urgent first,\nso a row can say what is wrong and act without a detail read."
                 },
                 "subtitle": {
                   "type": "string"
@@ -21492,6 +21952,13 @@
                 },
                 "effective_permissions": {
                   "$ref": "#/components/schemas/EffectivePermissions"
+                },
+                "files_only": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Set when the entry's files hold nothing to play: a short count of\nwhat they are (\"1 text file\"). A normal state (\"Files only\"), not a\nproblem; Review asks once, as \"No audio\"."
                 },
                 "id": {
                   "$ref": "#/components/schemas/ItemId"
@@ -21811,6 +22278,73 @@
                 }
               },
               "additionalProperties": false
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Page_ReviewDoneEntry": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One entry under Done recently. A grouped two-disc album is one row.",
+              "required": [
+                "id",
+                "collection_id",
+                "module",
+                "title",
+                "subtitle",
+                "imports",
+                "finished_at"
+              ],
+              "properties": {
+                "artwork": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/LibraryArtwork"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "collection_id": {
+                  "$ref": "#/components/schemas/CollectionId"
+                },
+                "finished_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "id": {
+                  "$ref": "#/components/schemas/ItemId"
+                },
+                "imports": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "How many finished imports went into it.",
+                  "minimum": 0
+                },
+                "module": {
+                  "$ref": "#/components/schemas/ModuleId"
+                },
+                "subtitle": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              }
             }
           },
           "next_cursor": {
@@ -22720,6 +23254,13 @@
           },
           "effective_permissions": {
             "$ref": "#/components/schemas/EffectivePermissions"
+          },
+          "files_only": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when the entry's files hold nothing to play: a short count of\nwhat they are (\"1 text file\"). A normal state (\"Files only\"), not a\nproblem; Review asks once, as \"No audio\"."
           },
           "id": {
             "$ref": "#/components/schemas/ItemId"
@@ -23829,25 +24370,80 @@
           "unknown"
         ]
       },
+      "ReviewAction": {
+        "type": "string",
+        "enum": [
+          "accept_as_is",
+          "add_cover",
+          "check_again",
+          "choose_main_file",
+          "choose_match",
+          "delete",
+          "discard_import",
+          "edit_tracks",
+          "extra_formats",
+          "game_catalogs",
+          "group_album",
+          "keep_files_only",
+          "keep_separate",
+          "name_it",
+          "number_discs",
+          "open_import",
+          "resume_upload",
+          "retry",
+          "search",
+          "use_match_name"
+        ]
+      },
       "ReviewCounts": {
         "type": "object",
-        "description": "Counts for the Review tabs and the sidebar badge. Read from catalog rows;\nno payload is opened.",
+        "description": "Counts for the Review tabs and the sidebar badge. Read from catalog and\nprivate rows; no payload is opened.",
         "required": [
           "needs_you",
-          "polish",
+          "needs_you_entries",
+          "needs_you_imports",
+          "needs_you_with_polish",
+          "nice_to_haves",
           "setup",
+          "working",
+          "done_recently",
           "setup_systems"
         ],
         "properties": {
+          "done_recently": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Entries under Done recently.",
+            "minimum": 0
+          },
           "needs_you": {
             "type": "integer",
             "format": "int64",
-            "description": "Entries with a Blocked or Decision reason (including failed lookups and\npossible album groups).",
+            "description": "Rows under Needs you: entries with a Blocked or Decision reason plus\nimports that stopped before they became an entry.",
             "minimum": 0
           },
-          "polish": {
+          "needs_you_entries": {
             "type": "integer",
             "format": "int64",
+            "description": "The entries among `needs_you`.",
+            "minimum": 0
+          },
+          "needs_you_imports": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The imports without an entry among `needs_you`.",
+            "minimum": 0
+          },
+          "needs_you_with_polish": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rows under Needs you with nice-to-haves switched on\n(`needs_you + nice_to_haves`).",
+            "minimum": 0
+          },
+          "nice_to_haves": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Entries the \"Also show nice-to-haves\" switch adds: a Polish reason\nand nothing more urgent.",
             "minimum": 0
           },
           "setup": {
@@ -23862,6 +24458,62 @@
               "$ref": "#/components/schemas/SetupSystemCount"
             },
             "description": "Entries waiting for a game catalog, grouped by the download they need."
+          },
+          "working": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Imports still being saved, identified or converted.",
+            "minimum": 0
+          }
+        }
+      },
+      "ReviewDoneEntry": {
+        "type": "object",
+        "description": "One entry under Done recently. A grouped two-disc album is one row.",
+        "required": [
+          "id",
+          "collection_id",
+          "module",
+          "title",
+          "subtitle",
+          "imports",
+          "finished_at"
+        ],
+        "properties": {
+          "artwork": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LibraryArtwork"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "collection_id": {
+            "$ref": "#/components/schemas/CollectionId"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ItemId"
+          },
+          "imports": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many finished imports went into it.",
+            "minimum": 0
+          },
+          "module": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
         }
       },
@@ -23899,7 +24551,7 @@
       },
       "ReviewLevel": {
         "type": "string",
-        "description": "How urgent a review reason is. The Review queue shows Blocked and Decision\nby default, Polish on request, and Setup as one grouped notice.",
+        "description": "How urgent a review reason is. Review shows Blocked and Decision under\nNeeds you, Polish behind the nice-to-haves switch, and Setup as one\ngrouped notice.",
         "enum": [
           "blocked",
           "decision",
@@ -23945,6 +24597,148 @@
           }
         },
         "additionalProperties": false
+      },
+      "ReviewReason": {
+        "type": "string",
+        "description": "A stable reason code. Each collection type uses the shared codes it lists and its own.",
+        "enum": [
+          "album_ambiguity",
+          "album_playback",
+          "audio_check_mismatch",
+          "catalog_ambiguity",
+          "cd_image_without_sheet",
+          "cds_need_placing",
+          "disc_match_issue",
+          "discs_need_numbers",
+          "grouping_proposal",
+          "import_failed",
+          "import_waiting",
+          "incomplete_provider_information",
+          "integrity_mismatch",
+          "lookup_failed",
+          "manual_conflict",
+          "missing_artwork",
+          "missing_name",
+          "needs_main_file",
+          "no_audio",
+          "no_catalog",
+          "no_match",
+          "partial_saved_format",
+          "tracks_not_read",
+          "unsupported_audio",
+          "unsupported_format",
+          "upload_interrupted",
+          "weak_catalog_match",
+          "work_failed"
+        ]
+      },
+      "ReviewReasonOption": {
+        "type": "object",
+        "description": "Reasons, in the type's order, that a Review filter may offer.",
+        "required": [
+          "code",
+          "level",
+          "label"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ReviewReason"
+          },
+          "label": {
+            "type": "string"
+          },
+          "level": {
+            "$ref": "#/components/schemas/ReviewLevel"
+          }
+        }
+      },
+      "ReviewReasonView": {
+        "type": "object",
+        "description": "One open review reason as a person reads it: the collection type supplies\nits level, words and the ways out that can work. Both the Review listing\nand an entry's own review return this shape, with the same words.",
+        "required": [
+          "code",
+          "level",
+          "label",
+          "sentence",
+          "ways_out"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ReviewReason"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Technical detail (raw error text) for an expandable \"details\" line;\nnever part of the sentence."
+          },
+          "discs": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/DiscChoice"
+            },
+            "description": "For `discs_need_numbers`, on the entry's own review: each import of\nthe album with its folder, track count, current and suggested disc,\nto build the \"Number the discs\" form."
+          },
+          "import_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ImportId",
+                "description": "The import the reason is about (`import_failed`, `import_waiting`,\n`upload_interrupted`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "job_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JobId",
+                "description": "The failed work `retry` restarts (`lookup_failed`, `work_failed`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "label": {
+            "type": "string",
+            "description": "A few words for chips and filters."
+          },
+          "level": {
+            "$ref": "#/components/schemas/ReviewLevel"
+          },
+          "sentence": {
+            "type": "string",
+            "description": "A plain sentence a person can act on."
+          },
+          "ways_out": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewWayOut"
+            },
+            "description": "Ways out that can actually work for this reason, best first. Never\nempty: every reason a type lists has at least one."
+          }
+        }
+      },
+      "ReviewWayOut": {
+        "type": "object",
+        "required": [
+          "action",
+          "label"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ReviewAction"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
       },
       "Revision": {
         "type": "integer",

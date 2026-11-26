@@ -817,6 +817,14 @@ pub trait ProcessingPort: ProcessingReadPort + SnapshotPort + Send + Sync {
         item: collector_core::ItemId,
         observation: collector_core::ObservationId,
     ) -> Result<bool>;
+    /// Whether the entry's newest recorded lookup found nothing. Lookups are
+    /// kept in their own history; an authority record only carries the
+    /// lookup published with it.
+    fn last_metadata_refresh_no_match(
+        &self,
+        collection: CollectionId,
+        item: collector_core::ItemId,
+    ) -> Result<bool>;
     /// Publish maintenance only while authorized and idle, fenced with job admission.
     fn publish_metadata_maintenance(
         &self,

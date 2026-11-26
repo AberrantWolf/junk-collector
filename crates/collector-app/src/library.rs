@@ -44,6 +44,11 @@ pub struct LibraryEntry {
     pub metadata_tentative: bool,
     pub import_in_progress: bool,
     pub album_playback: Option<collector_api_types::AlbumPlaybackReadiness>,
+    /// Set when the entry's files hold nothing to play: a short count of
+    /// what they are ("1 text file"). A normal state ("Files only"), not a
+    /// problem; Review asks once, as "No audio".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_only: Option<String>,
     pub digital_audio: bool,
     pub accuraterip: Option<Vec<PresentedAudioCheck>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -95,6 +100,7 @@ impl LibraryEntry {
             metadata_tentative: false,
             import_in_progress: false,
             album_playback: None,
+            files_only: None,
             digital_audio: false,
             accuraterip: None,
             preparation: Vec::new(),
@@ -141,6 +147,7 @@ impl From<PresentedItem> for LibraryEntry {
             // Operational progress is refreshed separately on every read.
             import_in_progress: false,
             album_playback: item.album_playback,
+            files_only: item.files_only,
             digital_audio: item.digital_audio,
             accuraterip: item.accuraterip,
             preparation: Vec::new(),
@@ -152,7 +159,7 @@ impl CollectionService {
     pub(crate) fn library_namespace(&self) -> Result<String> {
         Ok(Digest::sha256(
             &serde_json::to_vec(&(
-                "library-row-v7",
+                "library-row-v8",
                 env!("CARGO_PKG_VERSION"),
                 self.modules.descriptors(),
                 ConversionProfile::PRESETS
@@ -205,6 +212,19 @@ impl CollectionService {
             let mut entry =
                 LibraryEntry::from(self.presented(item, role, &build.actor, effective)?);
             entry.preparation = readiness;
+            // Reasons only known once the tracks are read are saved for this
+            // version before its summary: the build is done only once the
+            // summary is saved, so a failure or crash before then repeats
+            // both, and Review never reads reasons of an older version.
+            if role >= Role::Curator && self.modules.supports_listening(&entry.module) {
+                let (reasons, blocked) = self.track_reading_reasons(
+                    &build.actor,
+                    build.id,
+                    entry.album_playback.as_ref(),
+                )?;
+                self.care
+                    .save_review_derived(build.id, &build.generation, &reasons, blocked)?;
+            }
             self.care.cache_library_tracks(
                 &namespace,
                 &build.language,

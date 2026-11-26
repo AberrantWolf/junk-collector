@@ -6,8 +6,10 @@ pub mod catalog;
 pub mod digital_matching;
 mod discovery;
 pub mod files;
+mod review;
 use catalog::{DbarOutcome, DbarSnapshotObservation, ParsedDbarSnapshot};
 pub use digital_matching::*;
+pub use review::*;
 use std::io::{Read, SeekFrom};
 
 use collector_core::{
@@ -1862,6 +1864,9 @@ pub fn detect_package(inventory: &PackageInventory) -> ModuleResult<AudioPackage
 pub struct Music;
 
 impl CollectionModule for Music {
+    fn review(&self) -> Option<&'static dyn crate::review::ReviewCatalog> {
+        Some(&review::MusicReview)
+    }
     fn scan_inputs(
         &self,
         operation: &CapabilityId,
@@ -2054,7 +2059,10 @@ impl CollectionModule for Music {
             return ImportReadiness { anchors, blockers };
         }
         match selected.as_slice() {
-            [] => issue(IngestBlockerKind::MissingAnchor, "CD analysis needs a .cue or redumper .toc file. The files can still be imported without it.".into()),
+            [] => match review::missing_audio(&names.iter().map(|name| name.as_str()).collect::<Vec<_>>()) {
+                Some((reason, files)) => issue(IngestBlockerKind::UnsupportedPackage, review::import_note(reason, &files)),
+                None => issue(IngestBlockerKind::MissingAnchor, "CD analysis needs a .cue or redumper .toc file. The files can still be imported without it.".into()),
+            },
             [(index, AudioPackageKind::Redumper)] => {
                 let base = &names[*index].as_str()[..names[*index].as_str().len()-4];
                 for extension in ["scram", "state", "subcode"] {

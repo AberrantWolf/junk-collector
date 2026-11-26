@@ -5898,3 +5898,185 @@ async fn collection_rename_and_delete_follow_roles_listener_and_confirmation() {
         StatusCode::FORBIDDEN
     );
 }
+
+#[tokio::test]
+async fn review_routes_return_the_types_reasons_with_words_and_ways_out() {
+    let (_root, mut state) = state();
+    state.ingress = Ingress::Private;
+    let owner = state
+        .store
+        .create_user("review-http-owner", "a long owner password", true)
+        .unwrap();
+    let viewer = state
+        .store
+        .create_user("review-http-viewer", "a long viewer password", false)
+        .unwrap();
+    let actor = Principal {
+        user_id: owner,
+        administrator: true,
+        device_id: None,
+    };
+    let music = state
+        .service
+        .create_collection(
+            &test_authentication(&actor),
+            typed_collection("Review music"),
+            &command(),
+        )
+        .unwrap();
+    let games = state
+        .service
+        .create_collection(
+            &test_authentication(&actor),
+            CreateCollectionCommand {
+                name: "Review games".into(),
+                module: ModuleId("org.junk.games".into()),
+            },
+            &command(),
+        )
+        .unwrap();
+    state.store.grant(music.id, viewer, Role::Viewer).unwrap();
+    state
+        .service
+        .save_item(
+            &actor,
+            ItemId::new(),
+            collector_app::SaveItemCommand {
+                collection_id: music.id,
+                title: "No cover yet".into(),
+                subtitle: String::new(),
+                identity_link: ItemIdentityLink::None,
+                domain: ModuleData {
+                    module: ModuleId("org.junk.music".into()),
+                    schema_version: 1,
+                    payload: RawJson::from_value(serde_json::json!({})),
+                },
+                identity: IdentityState::Tentative,
+                translations: vec![],
+                identifiers: vec![],
+                wishlist: false,
+            },
+            Revision(0),
+            &command(),
+        )
+        .unwrap();
+    let (owner_token, _) = state.store.issue_session(owner, "browser").unwrap();
+    let (viewer_token, _) = state.store.issue_session(viewer, "browser").unwrap();
+    let app = router(state.clone());
+    let get = |uri: String, token: String| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 256 * 1024)
+                .await
+                .unwrap();
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default(),
+            )
+        }
+    };
+    // The reason filter is scoped to the collection's type.
+    let codes = |value: &serde_json::Value| {
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|option| option["code"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let (status, options) = get(
+        format!("/api/v1/review/reasons?collection_id={}", music.id),
+        owner_token.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let music_codes = codes(&options);
+    assert!(music_codes.contains(&"grouping_proposal".into()));
+    assert!(!music_codes.contains(&"no_catalog".into()));
+    let (_, options) = get(
+        format!("/api/v1/review/reasons?collection_id={}", games.id),
+        owner_token.clone(),
+    )
+    .await;
+    let game_codes = codes(&options);
+    for album_only in ["grouping_proposal", "discs_need_numbers", "missing_artwork"] {
+        assert!(
+            !game_codes.contains(&album_only.to_string()),
+            "{album_only}"
+        );
+    }
+    assert!(game_codes.contains(&"no_catalog".into()));
+    // Rows carry each reason's level, words and ways out.
+    let (status, page) = get(
+        format!(
+            "/api/v1/library-care/metadata?collection_id={}&needs_attention=true&include_polish=true",
+            music.id
+        ),
+        owner_token.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let reasons = &page["items"][0]["reasons"];
+    let cover = reasons
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|reason| reason["code"] == "missing_artwork")
+        .unwrap();
+    assert_eq!(cover["level"], "polish");
+    assert_eq!(cover["label"], "No cover");
+    assert_eq!(cover["sentence"], "This album has no cover yet.");
+    assert_eq!(cover["ways_out"][0]["action"], "add_cover");
+    assert_eq!(cover["ways_out"][1]["action"], "accept_as_is");
+    assert_eq!(cover["ways_out"][1]["label"], "None exists");
+    // Without nice-to-haves the cover-only entry is not under Needs you.
+    let (_, page) = get(
+        format!(
+            "/api/v1/library-care/metadata?collection_id={}&needs_attention=true",
+            music.id
+        ),
+        owner_token.clone(),
+    )
+    .await;
+    assert!(page["items"].as_array().unwrap().is_empty());
+    let (status, counts) = get(
+        format!("/api/v1/review/counts?collection_id={}", music.id),
+        owner_token.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(counts["needs_you"], 0);
+    assert_eq!(counts["nice_to_haves"], 1);
+    assert_eq!(counts["needs_you_with_polish"], 1);
+    assert_eq!(counts["working"], 0);
+    assert_eq!(counts["done_recently"], 0);
+    let (status, done) = get(
+        format!("/api/v1/review/done?collection_id={}", music.id),
+        owner_token.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(done["items"].as_array().unwrap().is_empty());
+    // Review is for curators.
+    for uri in [
+        format!("/api/v1/review/reasons?collection_id={}", music.id),
+        format!("/api/v1/review/counts?collection_id={}", music.id),
+        format!("/api/v1/review/done?collection_id={}", music.id),
+    ] {
+        assert_eq!(
+            get(uri, viewer_token.clone()).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+}

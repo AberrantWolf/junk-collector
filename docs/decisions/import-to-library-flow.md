@@ -13,10 +13,17 @@ batches; the media dock; live-playable originals no longer flagged; Saved
 formats with origins, partial detection and removal that frees disk space; a
 game heading and Soundtrack label on entry pages.
 
+The server is now the one source of "what needs a person": every reason on an
+entry, in the Review list and on the entry's own review, comes with its level,
+a plain sentence and the ways out that can work (see
+[Reasons come from the server](#reasons-come-from-the-server)).
+
 Not built yet:
 
 - The player code still ships in the main bundle, because it shares the play
   queue's state with the rest of the app.
+- Review rows still open the entry for most ways out; the Review and entry
+  pages are being rebuilt on the server's reasons.
 
 This proposes how bringing things into the library *should* work, from picking
 files to having a correctly named album or game with artwork. It is not a list
@@ -128,9 +135,79 @@ list feels endless.
 
 | Level | Reasons | Shown by default |
 | --- | --- | --- |
-| **Blocked** | Package refused, upload stopped, an import step failed | Yes, at the top |
-| **Decision** | No match, several possible matches, lookup failed, unconfirmed names, your name differs from the match, possible album group, a saved format you asked for only partly worked | Yes |
-| **Polish** | No artwork, incomplete online info | Only when you pick the "Polish" filter |
+| **Blocked** | Discs need numbers, album playback needs attention, choose the main file | Yes, at the top |
+| **Decision** | No match, several possible matches, lookup failed, an import stopped or waits, other work failed, no audio, your name differs from the match, possible album group, an extra format you asked for only partly worked | Yes |
+| **Polish** | No cover, incomplete online info | Behind the "Also show nice-to-haves" switch |
+
+### Reasons come from the server
+
+Reasons and ways out are stable string codes. Each collection type's module
+supplies its reasons and their words (`ReviewCatalog` in
+`collector_modules::review`, implemented beside each type), so adding a type
+adds a module and edits no shared table. Shared code produces only the shared
+reasons (import stopped, no name, lookup failed and so on), and a type shows
+one only if it lists it. Each reason the API returns (`ReviewReasonView`)
+carries:
+
+- `code` and `level` (blocked, decision, polish, setup);
+- `label`, a few words for chips and filters, and `sentence`, a plain sentence
+  such as "No audio found in this folder (1 text file). The files are saved.";
+  raw error text never goes in the sentence, only in `detail`;
+- `ways_out`, each an action code and its label, listing only fixes that can
+  work; every reason has at least one. "Retry" appears only when running the
+  step again can change the outcome; "Delete" only when the stopped import is
+  the entry's only one, otherwise "Discard this import";
+- `import_id` or `job_id` when a way out acts on an import or a failed job, and
+  for "Discs need numbers" on the entry's own review, `discs`: each import with
+  its folder, track count, current and suggested number, for the form.
+
+Every warning-like state the server reports is classified once, in
+`collector_app::review_states`: either a person must decide (a reason with
+words and ways out) or it is a neutral fact that must not look like a warning
+(an earlier failure a later run replaced, AccurateRip "not in the database", a
+summary the server is still building). The match there is exhaustive, so a new
+status can't be added without classifying it, and every state that needs a
+person names a test that drives it through the real import, lookup or edit
+and takes its way out. A state no real input reaches for the people who use
+Review is a fact, not an untestable reason: album tracks that can't play
+(only a listener the files aren't shared with sees that) and the identity
+label itself, since whether naming needs a person is the naming reasons'
+call (no name, no match, several matches, waiting for a catalog).
+
+Album playback says which kind of problem it is, and each kind has its own
+way out: imports that need disc numbers ("Number the discs"), CDs not yet
+placed on discs of the release ("Choose the release", "Choose the discs"),
+an import whose tracks were never read ("Read the tracks" when files were
+saved without reading), or several imports of one disc ("Choose what plays").
+
+Reasons are worked out in the same step as the facts they rest on: saved with
+the entry whenever it or one of its analysis or AccurateRip results is saved;
+read from import, job and integrity rows when listed; and, for album playback
+and how CD imports fit the release, saved with the entry's Library summary for
+that exact version, never read from an older one. Review's rows, counts, order
+and the entry's own review all read the same saved state.
+
+An import that became an entry is a reason on that entry, one reason per
+import; only an import that never became one has its own row, whether it
+stopped, waits for a choice or lost its upload. An entry whose import is still
+working is not under Needs you. The Library's "Needs my attention" filter lists
+exactly what Review lists under Needs you for curators; viewers only see their
+own failed work and imports there.
+
+Discs of an album made of several imports are numbered from their tags when no
+other import claims the same disc, otherwise from folder names ("Disc 2",
+"CD2") when they are distinct, otherwise in the order the person saw the
+folders. Anything else is left for "Number the discs", with what is known
+prefilled; nothing is guessed and nothing already saved is rewritten.
+
+"These are separate" is recorded on the entry (`separate_entries` in its
+metadata authority, so it survives a rebuild) and covers every entry the
+person was shown: none of them is proposed with another again, and automatic
+grouping never merges them. Grouping them by hand still works. "Keep as files
+only" accepts "No audio" (or audio that can't play yet) for the entry's
+current files; the entry then shows "Files only, nothing to play" as a plain
+fact.
+
 
 ### "This is fine" is a real choice that's remembered
 
@@ -311,8 +388,8 @@ which the server already does.
   all music-shaped. A game with no catalog match usually shows up as "Missing
   name", which doesn't say why.
 - **Music wording in shared screens:** Metadata rows say "No artist or edition
-  details" for games. The reason filter offers "Possible album groups" in game
-  collections. Activity says "N albums" for every batch.
+  details" for games. Activity says "N albums" for every batch. (The reason
+  filter now offers only the reasons a collection's type uses.)
 - **Library filters:** "Playable audio" and "Album playback needs attention" are
   offered in game collections.
 - **The entry detail view** has a tailored layout for albums ("Album details &

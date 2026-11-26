@@ -324,7 +324,43 @@ fn parse(row: StoredImport) -> Result<ImportRecord> {
 /// (it lost its claim and a later attempt found the inbox changed) is not a
 /// stop: the import detail shows that copy as finished, so the list must too.
 /// Activity (`work_history.rs`) repeats this exception for its own alias.
-pub(crate) const IMPORT_NEEDS_YOU: &str = "(g.enrichment_error IS NOT NULL OR g.preparation_error IS NOT NULL OR EXISTS(SELECT 1 FROM private.jobs j WHERE json_extract(j.request,'$.import_id')=imports.id AND j.state='failed' AND NOT (j.kind='import_staging' AND imports.phase NOT IN ('staging','cancelled') AND NOT EXISTS(SELECT 1 FROM json_each(imports.files) f WHERE json_extract(f.value,'$.received_bytes') IS NOT json_extract(f.value,'$.bytes') OR json_extract(f.value,'$.digest') IS NULL))))";
+/// Superseded failures (a later run of the same step exists) and inbox
+/// cleanup (about the server folder, not the import) do not count. A disc
+/// check or cover fetch that stopped counts. The job condition names the
+/// user so the `jobs_import_owner` index is used.
+pub(crate) const IMPORT_NEEDS_YOU: &str = "(g.enrichment_error IS NOT NULL OR g.preparation_error IS NOT NULL OR g.cd_check_error IS NOT NULL OR EXISTS(SELECT 1 FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.kind<>'inbox_cleanup' AND j.state='failed' AND NOT EXISTS(SELECT 1 FROM private.jobs later WHERE later.user_id=j.user_id AND json_extract(later.request,'$.import_id')=imports.id AND later.kind=j.kind AND (later.created_at,later.id)>(j.created_at,j.id)) AND NOT (j.kind='import_staging' AND imports.phase NOT IN ('staging','cancelled') AND NOT EXISTS(SELECT 1 FROM json_each(imports.files) f WHERE json_extract(f.value,'$.received_bytes') IS NOT json_extract(f.value,'$.bytes') OR json_extract(f.value,'$.digest') IS NULL))))";
+/// The SQL condition, over a `private.imports` row named `imports`, for one
+/// import status: `active` (still working), `attention` (needs the user),
+/// `attention_without_entry` (needs the user and never became a live entry)
+/// or `added` (finished cleanly). Reads private rows only.
+/// An import waiting for a choice (over a row named `imports`).
+pub(crate) const IMPORT_WAITING_ROW: &str =
+    "(imports.phase='awaiting_review' AND imports.review IS NULL)";
+/// A browser upload that stopped: still staging, and nothing arrived for ten
+/// minutes, for it or for any other folder of its batch import. The browser
+/// uploads a batch's folders one after another, so a folder waiting its turn
+/// is not interrupted while another one is arriving.
+pub(crate) const UPLOAD_INTERRUPTED_ROW: &str = "(imports.phase='staging' AND imports.source_kind='browser' AND imports.updated_at<=CAST(strftime('%s','now') AS INTEGER)-600 AND NOT EXISTS(SELECT 1 FROM private.intake_members own JOIN private.intake_members peer ON peer.intake_id=own.intake_id JOIN private.imports busy ON busy.id=peer.import_id WHERE own.import_id=imports.id AND busy.updated_at>CAST(strftime('%s','now') AS INTEGER)-600))";
+pub(crate) fn import_status_condition(status: &str) -> String {
+    // Stopped, waiting for a choice, or an upload nobody has added to for
+    // ten minutes: each needs a person.
+    let failed =
+        format!("({IMPORT_NEEDS_YOU} OR {IMPORT_WAITING_ROW} OR {UPLOAD_INTERRUPTED_ROW})");
+    match status {
+        "active" => format!(
+            "EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=0 AND g.cancelled=0 AND NOT {failed})"
+        ),
+        "attention" => format!(
+            "EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.cancelled=0 AND {failed})"
+        ),
+        "attention_without_entry" => format!(
+            "EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.cancelled=0 AND {failed} AND NOT EXISTS(SELECT 1 FROM main.items it WHERE it.id=g.target_item_id AND it.deleted=0))"
+        ),
+        _ => format!(
+            "imports.phase='published' AND EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=1 AND g.cancelled=0 AND NOT {failed})"
+        ),
+    }
+}
 const SELECT: &str = "SELECT id,user_id,revision,collection_id,source_kind,source_label,package_name,files,capture_id,representation_id,item_id,specimen_id,component_id,carrier_id,expected_item_revision,candidates,limitations,review,analysis_job_id,phase,created_at,updated_at FROM private.imports";
 
 fn insert_import(tx: &rusqlite::Transaction<'_>, record: &ImportRecord) -> Result<()> {
@@ -493,7 +529,96 @@ fn import_publication_files(initial: &ImportRecord) -> Result<Vec<StoredFile>> {
         .collect()
 }
 
+/// The import, folder name and album listing order each capture came from.
+/// Reads private import rows only.
+pub(crate) fn import_names_for_captures(
+    db: &Connection,
+    captures: &[CaptureId],
+) -> Result<collector_app::ImportOrigins> {
+    let mut statement = db
+        .prepare("SELECT imports.capture_id,imports.id,imports.package_name,json_extract(g.bulk_context,'$.album_order') FROM private.imports imports LEFT JOIN private.guided_ingest_intents g ON g.import_id=imports.id WHERE imports.capture_id IN (SELECT value FROM json_each(?1)) ORDER BY imports.created_at,imports.id")
+        .map_err(storage)?;
+    let rows = statement
+        .query_map([serde_json::to_string(captures).map_err(storage)?], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+            ))
+        })
+        .map_err(storage)?;
+    let mut names = std::collections::BTreeMap::new();
+    for row in rows {
+        let (capture, id, name, order) = row.map_err(storage)?;
+        names.insert(
+            capture.parse().map_err(storage)?,
+            (
+                id.parse().map_err(storage)?,
+                name,
+                order.and_then(|value| u32::try_from(value).ok()),
+            ),
+        );
+    }
+    Ok(names)
+}
+
 impl ProvisionalImportPort for Store {
+    fn album_group_titles(&self) -> Result<Vec<(UserId, JobId, ItemId, String)>> {
+        let db = self.read_db()?;
+        let mut statement = db
+            .prepare("SELECT DISTINCT g.user_id,json_extract(g.bulk_context,'$.intake_id'),g.target_item_id,json_extract(g.bulk_context,'$.manual_title') FROM private.guided_ingest_intents g JOIN main.items i ON i.id=g.target_item_id AND i.deleted=0 WHERE g.created_item=1 AND json_extract(g.bulk_context,'$.manual_title') IS NOT NULL AND NOT COALESCE(json_extract(g.bulk_context,'$.title_release_checked'),0)")
+            .map_err(storage)?;
+        let rows = statement
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(storage)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage)?;
+        rows.into_iter()
+            .map(|(user, intake, item, title)| {
+                Ok((
+                    user.parse().map_err(storage)?,
+                    intake.parse().map_err(storage)?,
+                    item.parse().map_err(storage)?,
+                    title,
+                ))
+            })
+            .collect()
+    }
+    fn mark_album_group_title_checked(&self, intake: JobId, item: ItemId) -> Result<()> {
+        lock(&self.db)?
+            .execute(
+                "UPDATE private.guided_ingest_intents SET bulk_context=json_set(bulk_context,'$.title_release_checked',json('true')) WHERE target_item_id=? AND json_extract(bulk_context,'$.intake_id')=?",
+                params![item.to_string(), intake.to_string()],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+    fn import_names_for_captures(
+        &self,
+        captures: &[CaptureId],
+    ) -> Result<collector_app::ImportOrigins> {
+        let db = self.read_db()?;
+        import_names_for_captures(&db, captures)
+    }
+    fn upload_interrupted(&self, id: ImportId) -> Result<bool> {
+        self.read_db()?
+            .query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM private.imports imports WHERE imports.id=? AND {UPLOAD_INTERRUPTED_ROW})"
+                ),
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(storage)
+    }
     fn items_with_active_ingest(&self, items: &[ItemId]) -> Result<Vec<ItemId>> {
         let db = self.read_db()?;
         let mut statement=db.prepare("SELECT DISTINCT g.target_item_id FROM private.guided_ingest_intents g
@@ -1130,11 +1255,19 @@ impl ProvisionalImportPort for Store {
             sql.push_str(" AND EXISTS(SELECT 1 FROM private.intake_members m WHERE m.import_id=imports.id AND m.intake_id=?)");
         }
         // These read only private import and Job rows, never payloads.
-        let failed = IMPORT_NEEDS_YOU;
         match status {
-            Some(Status::Active) => sql.push_str(&format!(" AND EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=0 AND g.cancelled=0 AND NOT {failed})")),
-            Some(Status::Attention) => sql.push_str(&format!(" AND EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.cancelled=0 AND {failed})")),
-            Some(Status::Added) => sql.push_str(&format!(" AND imports.phase='published' AND EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=1 AND g.cancelled=0 AND NOT {failed})")),
+            Some(Status::Active) => {
+                sql.push_str(&format!(" AND {}", import_status_condition("active")))
+            }
+            // An import that became an entry is a reason on that entry, so
+            // only imports without one are listed here.
+            Some(Status::Attention) => sql.push_str(&format!(
+                " AND {}",
+                import_status_condition("attention_without_entry")
+            )),
+            Some(Status::Added) => {
+                sql.push_str(&format!(" AND {}", import_status_condition("added")))
+            }
             None => {}
         }
         let newest_first = status == Some(Status::Added);

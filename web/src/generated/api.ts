@@ -1572,6 +1572,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/intakes/{id}/review-summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What became of one batch import: added, needs you and still working. */
+        get: operations["intake_review_summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/intakes/{id}/start": {
         parameters: {
             query?: never;
@@ -2836,6 +2853,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/review/done": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Entries whose imports finished recently and need nothing, newest first. */
+        get: operations["review_done"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/review/reasons": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The reasons a Review filter may offer for one collection, from its type. */
+        get: operations["review_reasons"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/saved-formats": {
         parameters: {
             query?: never;
@@ -3247,12 +3298,27 @@ export interface components {
             group: components["schemas"]["AlbumGroupResult"];
             reason?: string | null;
         };
+        /**
+         * @description Why an album can't play as a whole.
+         * @enum {string}
+         */
+        AlbumPlaybackIssue: "discs_unnumbered" | "duplicate_disc_numbers" | "cd_discs_unplaced" | "alternative_imports" | "tracks_not_read" | "tracks_unplayable";
         /** @description Recorded album eligibility, independent of device codecs and network routes. */
         AlbumPlaybackReadiness: {
             /** @enum {string} */
             status: "ready";
         } | {
+            /**
+             * @description What kind of problem it is, so Review offers the right way out
+             *     without reading the words.
+             */
+            issue?: components["schemas"]["AlbumPlaybackIssue"];
             reason: string;
+            /**
+             * @description The whole sentence to show, in the same words as the entry's
+             *     Review reason ("This album can't play as a whole yet: …").
+             */
+            sentence?: string;
             /** @enum {string} */
             status: "needs_attention";
         };
@@ -3981,6 +4047,34 @@ export interface components {
             /** Format: int64 */
             start_frame: number;
         };
+        /**
+         * @description One import of an album that needs a disc number, for the "Number the
+         *     discs" form: what is known and what is suggested.
+         */
+        DiscChoice: {
+            /**
+             * Format: int32
+             * @description The disc number it has now, if it has one nobody contradicts.
+             */
+            disc_position?: number | null;
+            /** @description The import folder's name, when known. */
+            folder?: string | null;
+            import_id?: components["schemas"]["ImportId"] | null;
+            source_representation_id: components["schemas"]["RepresentationId"];
+            /**
+             * Format: int32
+             * @description A number the folder name or listing order suggests, to prefill.
+             */
+            suggested_disc_position?: number | null;
+            /** Format: int32 */
+            tracks: number;
+        };
+        /** @description One original's disc number in its album. */
+        DiscNumber: {
+            /** Format: int32 */
+            disc_position: number;
+            source_representation_id: components["schemas"]["RepresentationId"];
+        };
         DiscardIngestCommand: {
             /** Format: int64 */
             expected_revision: number;
@@ -4143,8 +4237,9 @@ export interface components {
             catalogs: components["schemas"]["GameCatalogIdentification"][];
             /**
              * @description The standard system the file's own header names (an iNES or N64
-             *     header, or a Mega Drive or GBA header). Absent when the bytes alone
-             *     don't settle it, and on identifications recorded before this existed.
+             *     header, or a Mega Drive or GBA header), or else the one its
+             *     system-specific extension names (".sfc", ".gb"). Absent when neither
+             *     settles it, and on identifications recorded before this existed.
              */
             detected_system?: string | null;
             inspections: components["schemas"]["GameFormatInspection"][];
@@ -4418,6 +4513,12 @@ export interface components {
         };
         IngestPlan: {
             collection_id: components["schemas"]["CollectionId"];
+            /**
+             * @description Why no folder can get a FLAC copy on this server (no FLAC encoder).
+             *     Said once for the whole import, and only worth showing when someone
+             *     asks for FLAC; rows then carry no FLAC warning of their own.
+             */
+            flac_unavailable?: string | null;
             opus_import?: components["schemas"]["OpusImportDefault"] | null;
             packages: components["schemas"]["IngestPlanPackage"][];
             token: string;
@@ -4470,6 +4571,12 @@ export interface components {
             phase: components["schemas"]["ImportPhase"];
             preparation_profile?: components["schemas"]["ConversionProfile"] | null;
             prepare_music: boolean;
+            /**
+             * @description For an import that needs the user and never became an entry: its
+             *     reasons, in the same words as reasons on entries. Empty otherwise
+             *     (an entry's import is a reason on the entry).
+             */
+            reasons?: components["schemas"]["ReviewReasonView"][];
             target_item_id?: components["schemas"]["ItemId"] | null;
             total_bytes: components["schemas"]["ByteLength"];
             /** Format: date-time */
@@ -4530,6 +4637,49 @@ export interface components {
         IntakePackage: {
             destination: components["schemas"]["IntakeDestination"];
             package: components["schemas"]["IngestPackageSelection"];
+        };
+        /**
+         * @description Ids of one batch import's results, by where they stand now. Each list
+         *     holds at most 200 ids; the counts are exact.
+         */
+        IntakeReviewGroups: {
+            /** @description Entries that finished and need nothing. */
+            added: components["schemas"]["ItemId"][];
+            /** Format: int64 */
+            added_count: number;
+            /** @description Entries with a Blocked or Decision reason. */
+            needs_you: components["schemas"]["ItemId"][];
+            /** Format: int64 */
+            needs_you_count: number;
+            /** @description Imports that stopped before they became an entry. */
+            needs_you_imports: components["schemas"]["ImportId"][];
+            /** Format: int64 */
+            needs_you_imports_count: number;
+            /** @description Imports still working. */
+            working: components["schemas"]["ImportId"][];
+            /** Format: int64 */
+            working_count: number;
+        };
+        /**
+         * @description What became of one batch import, for "Import finished: 6 added, 1 needs
+         *     you". The lists name the ids of each group; the `intake_id` filter on the
+         *     Review list and counts shows the same groups in full.
+         */
+        IntakeReviewSummary: components["schemas"]["IntakeReviewGroups"] & {
+            collection_id: components["schemas"]["CollectionId"];
+            /** @description True once nothing of the batch is still working. */
+            finished: boolean;
+            /**
+             * Format: int32
+             * @description Folders the batch was asked to import.
+             */
+            folders: number;
+            intake_id: components["schemas"]["JobId"];
+            /**
+             * Format: int32
+             * @description Folders that could not start (for example, their destination changed).
+             */
+            not_started: number;
         };
         IntakeSession: {
             /** Format: int32 */
@@ -4718,6 +4868,12 @@ export interface components {
             context: string;
             deleted: boolean;
             digital_audio: boolean;
+            /**
+             * @description Set when the entry's files hold nothing to play: a short count of
+             *     what they are ("1 text file"). A normal state ("Files only"), not a
+             *     problem; Review asks once, as "No audio".
+             */
+            files_only?: string | null;
             id: components["schemas"]["ItemId"];
             identity: components["schemas"]["IdentityState"];
             import_in_progress: boolean;
@@ -4979,6 +5135,12 @@ export interface components {
             /** @description Legacy/provider-specific authority keys remain exact and portable. */
             retained_unknown_fields: Record<string, never>;
             selected_candidate?: components["schemas"]["MetadataCandidateIdentity"] | null;
+            /**
+             * @description Entries the curator said are separate albums, not discs or copies of
+             *     this one. Review stops proposing to group them; grouping by hand still
+             *     works.
+             */
+            separate_entries?: components["schemas"]["ItemId"][];
         };
         MetadataAuthorityChange: {
             candidate: components["schemas"]["MetadataCandidateIdentity"];
@@ -5020,12 +5182,24 @@ export interface components {
         } | {
             /** @enum {string} */
             change: "accept_review";
-            reason: components["schemas"]["MetadataReviewReason"];
+            reason: components["schemas"]["ReviewReason"];
             state: string;
         } | {
             /** @enum {string} */
             change: "clear_accepted_review";
-            reason: components["schemas"]["MetadataReviewReason"];
+            reason: components["schemas"]["ReviewReason"];
+        } | {
+            /** @enum {string} */
+            change: "keep_separate";
+            item_ids: components["schemas"]["ItemId"][];
+        } | {
+            /** @enum {string} */
+            change: "clear_keep_separate";
+            item_ids: components["schemas"]["ItemId"][];
+        } | {
+            /** @enum {string} */
+            change: "number_discs";
+            discs?: components["schemas"]["DiscNumber"][];
         };
         MetadataCandidate: {
             id: string;
@@ -5086,8 +5260,11 @@ export interface components {
             metadata_provisional: boolean;
             metadata_tentative: boolean;
             module: components["schemas"]["ModuleId"];
-            /** @description Open review reasons, so a row can say what is wrong without a detail read. */
-            reasons: components["schemas"]["MetadataReviewReason"][];
+            /**
+             * @description Open review reasons with their words and ways out, most urgent first,
+             *     so a row can say what is wrong and act without a detail read.
+             */
+            reasons: components["schemas"]["ReviewReasonView"][];
             subtitle: string;
             summary_state: components["schemas"]["LibrarySummaryState"];
             title: string;
@@ -5095,11 +5272,17 @@ export interface components {
         MetadataCareQuery: {
             collection_id?: components["schemas"]["CollectionId"] | null;
             cursor?: string | null;
+            /**
+             * @description With `needs_attention`, also list entries whose only reasons are
+             *     nice-to-haves (Polish).
+             */
+            include_polish?: boolean;
+            intake_id?: components["schemas"]["JobId"] | null;
             level?: components["schemas"]["ReviewLevel"] | null;
             /** Format: int32 */
             limit?: number | null;
             needs_attention?: boolean;
-            reason?: components["schemas"]["MetadataReviewReason"] | null;
+            reason?: components["schemas"]["ReviewReason"] | null;
             search?: string;
             /** @description Only entries waiting for this game catalog (a `SetupSystemCount` key). */
             setup_system?: string | null;
@@ -5186,11 +5369,9 @@ export interface components {
             result?: components["schemas"]["MetadataResolutionResult"] | null;
             stage: components["schemas"]["MetadataResolutionStage"];
         };
-        /** @enum {string} */
-        MetadataReviewReason: "missing_name" | "missing_artwork" | "album_ambiguity" | "incomplete_provider_information" | "no_match" | "lookup_failed" | "manual_conflict" | "grouping_proposal" | "catalog_ambiguity" | "weak_catalog_match" | "unsupported_format" | "needs_main_file" | "no_catalog" | "partial_saved_format";
         MetadataReviewView: {
             /** @description Reasons accepted as they are for the entry's current state. */
-            accepted_reasons: components["schemas"]["MetadataReviewReason"][];
+            accepted_reasons: components["schemas"]["ReviewReasonView"][];
             authority: components["schemas"]["MetadataAuthority"];
             candidates: components["schemas"]["MetadataCandidateView"][];
             catalog_sources: components["schemas"]["MetadataCatalogSourceView"][];
@@ -5205,7 +5386,11 @@ export interface components {
             providers: components["schemas"]["MetadataProviderView"][];
             read_revision: string;
             recognized_systems: components["schemas"]["StandardGameSystem"][];
-            review_reasons: components["schemas"]["MetadataReviewReason"][];
+            /**
+             * @description Open reasons with their words and ways out, most urgent first: the
+             *     same list the Review row of this entry shows.
+             */
+            review_reasons: components["schemas"]["ReviewReasonView"][];
             /**
              * @description Digest the client sends back when accepting a reason, so acceptance
              *     applies only to the state the curator saw.
@@ -5707,6 +5892,12 @@ export interface components {
                 phase: components["schemas"]["ImportPhase"];
                 preparation_profile?: components["schemas"]["ConversionProfile"] | null;
                 prepare_music: boolean;
+                /**
+                 * @description For an import that needs the user and never became an entry: its
+                 *     reasons, in the same words as reasons on entries. Empty otherwise
+                 *     (an entry's import is a reason on the entry).
+                 */
+                reasons?: components["schemas"]["ReviewReasonView"][];
                 target_item_id?: components["schemas"]["ItemId"] | null;
                 total_bytes: components["schemas"]["ByteLength"];
                 /** Format: date-time */
@@ -5799,8 +5990,11 @@ export interface components {
                 metadata_provisional: boolean;
                 metadata_tentative: boolean;
                 module: components["schemas"]["ModuleId"];
-                /** @description Open review reasons, so a row can say what is wrong without a detail read. */
-                reasons: components["schemas"]["MetadataReviewReason"][];
+                /**
+                 * @description Open review reasons with their words and ways out, most urgent first,
+                 *     so a row can say what is wrong and act without a detail read.
+                 */
+                reasons: components["schemas"]["ReviewReasonView"][];
                 subtitle: string;
                 summary_state: components["schemas"]["LibrarySummaryState"];
                 title: string;
@@ -5865,6 +6059,12 @@ export interface components {
                 domain: components["schemas"]["PresentedModuleData"];
                 effective_metadata: components["schemas"]["ResolvedMetadataDisplay"];
                 effective_permissions: components["schemas"]["EffectivePermissions"];
+                /**
+                 * @description Set when the entry's files hold nothing to play: a short count of
+                 *     what they are ("1 text file"). A normal state ("Files only"), not a
+                 *     problem; Review asks once, as "No audio".
+                 */
+                files_only?: string | null;
                 id: components["schemas"]["ItemId"];
                 identifiers: components["schemas"]["ProviderIdentity"][];
                 identity: components["schemas"]["IdentityState"];
@@ -5930,6 +6130,24 @@ export interface components {
                 snapshot_observation?: Record<string, never> | null;
                 source: components["schemas"]["PackageScope"];
                 support: components["schemas"]["OperationSupport"];
+            }[];
+            next_cursor?: string | null;
+        };
+        Page_ReviewDoneEntry: {
+            items: {
+                artwork?: components["schemas"]["LibraryArtwork"] | null;
+                collection_id: components["schemas"]["CollectionId"];
+                /** Format: date-time */
+                finished_at: string;
+                id: components["schemas"]["ItemId"];
+                /**
+                 * Format: int32
+                 * @description How many finished imports went into it.
+                 */
+                imports: number;
+                module: components["schemas"]["ModuleId"];
+                subtitle: string;
+                title: string;
             }[];
             next_cursor?: string | null;
         };
@@ -6139,6 +6357,12 @@ export interface components {
             domain: components["schemas"]["PresentedModuleData"];
             effective_metadata: components["schemas"]["ResolvedMetadataDisplay"];
             effective_permissions: components["schemas"]["EffectivePermissions"];
+            /**
+             * @description Set when the entry's files hold nothing to play: a short count of
+             *     what they are ("1 text file"). A normal state ("Files only"), not a
+             *     problem; Review asks once, as "No audio".
+             */
+            files_only?: string | null;
             id: components["schemas"]["ItemId"];
             identifiers: components["schemas"]["ProviderIdentity"][];
             identity: components["schemas"]["IdentityState"];
@@ -6391,19 +6615,46 @@ export interface components {
         };
         /** @enum {string} */
         ReturnedPossession: "present" | "elsewhere" | "unknown";
+        /** @enum {string} */
+        ReviewAction: "accept_as_is" | "add_cover" | "check_again" | "choose_main_file" | "choose_match" | "delete" | "discard_import" | "edit_tracks" | "extra_formats" | "game_catalogs" | "group_album" | "keep_files_only" | "keep_separate" | "name_it" | "number_discs" | "open_import" | "resume_upload" | "retry" | "search" | "use_match_name";
         /**
-         * @description Counts for the Review tabs and the sidebar badge. Read from catalog rows;
-         *     no payload is opened.
+         * @description Counts for the Review tabs and the sidebar badge. Read from catalog and
+         *     private rows; no payload is opened.
          */
         ReviewCounts: {
             /**
              * Format: int64
-             * @description Entries with a Blocked or Decision reason (including failed lookups and
-             *     possible album groups).
+             * @description Entries under Done recently.
+             */
+            done_recently: number;
+            /**
+             * Format: int64
+             * @description Rows under Needs you: entries with a Blocked or Decision reason plus
+             *     imports that stopped before they became an entry.
              */
             needs_you: number;
-            /** Format: int64 */
-            polish: number;
+            /**
+             * Format: int64
+             * @description The entries among `needs_you`.
+             */
+            needs_you_entries: number;
+            /**
+             * Format: int64
+             * @description The imports without an entry among `needs_you`.
+             */
+            needs_you_imports: number;
+            /**
+             * Format: int64
+             * @description Rows under Needs you with nice-to-haves switched on
+             *     (`needs_you + nice_to_haves`).
+             */
+            needs_you_with_polish: number;
+            /**
+             * Format: int64
+             * @description Entries the "Also show nice-to-haves" switch adds: a Polish reason
+             *     and nothing more urgent.
+             */
+            nice_to_haves: number;
             /**
              * Format: int64
              * @description Entries waiting on setup, such as a game catalog for their system.
@@ -6411,6 +6662,27 @@ export interface components {
             setup: number;
             /** @description Entries waiting for a game catalog, grouped by the download they need. */
             setup_systems: components["schemas"]["SetupSystemCount"][];
+            /**
+             * Format: int64
+             * @description Imports still being saved, identified or converted.
+             */
+            working: number;
+        };
+        /** @description One entry under Done recently. A grouped two-disc album is one row. */
+        ReviewDoneEntry: {
+            artwork?: components["schemas"]["LibraryArtwork"] | null;
+            collection_id: components["schemas"]["CollectionId"];
+            /** Format: date-time */
+            finished_at: string;
+            id: components["schemas"]["ItemId"];
+            /**
+             * Format: int32
+             * @description How many finished imports went into it.
+             */
+            imports: number;
+            module: components["schemas"]["ModuleId"];
+            subtitle: string;
+            title: string;
         };
         ReviewImportCommand: {
             association: components["schemas"]["CaptureAssociation"];
@@ -6420,8 +6692,9 @@ export interface components {
             identity: components["schemas"]["ImportIdentityDecision"];
         };
         /**
-         * @description How urgent a review reason is. The Review queue shows Blocked and Decision
-         *     by default, Polish on request, and Setup as one grouped notice.
+         * @description How urgent a review reason is. Review shows Blocked and Decision under
+         *     Needs you, Polish behind the nice-to-haves switch, and Setup as one
+         *     grouped notice.
          * @enum {string}
          */
         ReviewLevel: "blocked" | "decision" | "polish" | "setup";
@@ -6435,6 +6708,52 @@ export interface components {
             suggestion_revision?: components["schemas"]["Revision"];
             /** @description User-reviewed title for a new collection entry; existing metadata is retained. */
             title: string;
+        };
+        /**
+         * @description A stable reason code. Each collection type uses the shared codes it lists and its own.
+         * @enum {string}
+         */
+        ReviewReason: "album_ambiguity" | "album_playback" | "audio_check_mismatch" | "catalog_ambiguity" | "cd_image_without_sheet" | "cds_need_placing" | "disc_match_issue" | "discs_need_numbers" | "grouping_proposal" | "import_failed" | "import_waiting" | "incomplete_provider_information" | "integrity_mismatch" | "lookup_failed" | "manual_conflict" | "missing_artwork" | "missing_name" | "needs_main_file" | "no_audio" | "no_catalog" | "no_match" | "partial_saved_format" | "tracks_not_read" | "unsupported_audio" | "unsupported_format" | "upload_interrupted" | "weak_catalog_match" | "work_failed";
+        /** @description Reasons, in the type's order, that a Review filter may offer. */
+        ReviewReasonOption: {
+            code: components["schemas"]["ReviewReason"];
+            label: string;
+            level: components["schemas"]["ReviewLevel"];
+        };
+        /**
+         * @description One open review reason as a person reads it: the collection type supplies
+         *     its level, words and the ways out that can work. Both the Review listing
+         *     and an entry's own review return this shape, with the same words.
+         */
+        ReviewReasonView: {
+            code: components["schemas"]["ReviewReason"];
+            /**
+             * @description Technical detail (raw error text) for an expandable "details" line;
+             *     never part of the sentence.
+             */
+            detail?: string | null;
+            /**
+             * @description For `discs_need_numbers`, on the entry's own review: each import of
+             *     the album with its folder, track count, current and suggested disc,
+             *     to build the "Number the discs" form.
+             */
+            discs?: components["schemas"]["DiscChoice"][] | null;
+            import_id?: components["schemas"]["ImportId"] | null;
+            job_id?: components["schemas"]["JobId"] | null;
+            /** @description A few words for chips and filters. */
+            label: string;
+            level: components["schemas"]["ReviewLevel"];
+            /** @description A plain sentence a person can act on. */
+            sentence: string;
+            /**
+             * @description Ways out that can actually work for this reason, best first. Never
+             *     empty: every reason a type lists has at least one.
+             */
+            ways_out: components["schemas"]["ReviewWayOut"][];
+        };
+        ReviewWayOut: {
+            action: components["schemas"]["ReviewAction"];
+            label: string;
         };
         /** Format: int64 */
         Revision: number;
@@ -11387,6 +11706,49 @@ export interface operations {
             };
         };
     };
+    intake_review_summary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["JobId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakeReviewSummary"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     start_intake: {
         parameters: {
             query?: never;
@@ -14097,12 +14459,16 @@ export interface operations {
             query?: {
                 collection_id?: components["schemas"]["CollectionId"];
                 search?: string;
-                reason?: components["schemas"]["MetadataReviewReason"];
+                reason?: components["schemas"]["ReviewReason"];
                 /** @description polish or setup */
                 level?: string;
                 needs_attention?: boolean;
                 /** @description a review counts setup_systems key */
                 setup_system?: string;
+                /** @description only entries one batch import went into */
+                intake_id?: components["schemas"]["JobId"];
+                /** @description with needs_attention, also entries with only nice-to-haves */
+                include_polish?: boolean;
                 cursor?: string;
                 limit?: number;
             };
@@ -15242,6 +15608,8 @@ export interface operations {
         parameters: {
             query?: {
                 collection_id?: components["schemas"]["CollectionId"];
+                /** @description only entries and imports of one batch import */
+                intake_id?: components["schemas"]["JobId"];
             };
             header?: never;
             path?: never;
@@ -15256,6 +15624,89 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReviewCounts"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    review_done: {
+        parameters: {
+            query?: {
+                collection_id?: components["schemas"]["CollectionId"];
+                /** @description Only entries one batch import went into. */
+                intake_id?: components["schemas"]["JobId"];
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ReviewDoneEntry"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    review_reasons: {
+        parameters: {
+            query: {
+                collection_id: components["schemas"]["CollectionId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewReasonOption"][];
                 };
             };
             /** @description Unauthorized */
