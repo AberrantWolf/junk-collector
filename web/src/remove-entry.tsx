@@ -1,6 +1,6 @@
 import {useState} from '@collector/runtime';
 import type {components} from './generated/api';
-import {api,isApiRequestError,requestErrorMessage} from './runtime';
+import {api,isApiRequestError,requestErrorMessage} from '@collector/runtime';
 import {useDialogDismiss} from './dialog';
 import {bytes} from './work-progress';
 

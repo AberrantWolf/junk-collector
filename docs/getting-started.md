@@ -52,7 +52,8 @@ a missing or damaged one from the archive.
 ## Add your first collection
 
 1. Sign in on a management address and choose **Create collection** (games or music).
-2. Open **Add to library**, select the collection, and choose **Browser folder / files** or **Server inbox**.
+   It opens **Settings → Collections**.
+2. Open **Add** from the sidebar, select the collection, and choose **Browser folder / files** or **Server inbox**.
 3. Check the detected packages. Packages that need a decision are listed first;
    in large imports the rest stay in a compact list until you choose **Change**.
    Music collections show **Files and album playback**; other packages show
@@ -74,7 +75,7 @@ a missing or damaged one from the archive.
 | Prepare FLAC after import | Optional for supported CDs. FLAC/MP3 purchases play directly. |
 | Save originals only | Keep the files without analysis, lookups or audio preparation. |
 | Interrupted upload | Reopen the unfinished import and reselect the same folder/files to resume. |
-| Add / import → manual entry | Record inventory without files. Its **Import original files** and an entry's **Files** tab open Add to library, so every import takes the same path. |
+| No files, just record it | A source on **Add** that records an entry without files. Adding files later goes through **Add** too, so every import takes the same path. |
 
 Keep dump packages complete: BIN/CUE sets need their BIN files, and Redumper CDs need
 the TOC, SCRAM, STATE and SUBCODE files. Files are preserved even when identification
@@ -111,17 +112,27 @@ Check `disc.log` for errors, then import the folder with `disc.toc` as the analy
 anchor. Q-subchannel errors alone are acceptable for ordinary music CDs; run
 **Check audio with AccurateRip** to check the audio itself.
 
+## Find your way around
+
+The sidebar has five places: **Library**, **Lists**, **Add**, **Review** and
+**Settings**. Each entry has its own page (choose **Open** on it) with the tabs
+**Overview**, **Identity**, **Copies**, **Files** and **Attachments**; viewers see
+Overview and Attachments. While imports or other work run, a line at the foot of
+the sidebar says so and opens **Activity**. Settings groups what is yours, what
+belongs to the chosen collection and, for administrators, the server.
+
 ## Play music
 
 Every supported original plays: the server converts CD audio and WAV while it
 streams. Saved FLAC or Opus copies are optional extras. To make or manage them,
-configure the [encoders](configuration.md#audio-encoders) and open **Saved formats**.
+configure the [encoders](configuration.md#audio-encoders) and open **Settings → Storage → Open extra formats**,
+or an album's **Files** tab.
 See [audio support](audio-preparation.md).
 
 On an album choose **Play album**, **Play original** or a track's **Play**. Play replaces
 your queue; **Add album to queue** appends. The player keeps running while you navigate.
 
-The site follows the system color theme; **Account & security → Appearance** overrides it
+The site follows the system color theme; **Settings → Appearance** overrides it
 for this browser.
 
 ## Connect Trash Amp

@@ -34,5 +34,7 @@
   "queue": "music-queue",
   "context": "work-context",
   "labels": "presentation-labels",
-  "review-list": "review-list"
+  "review-list": "review-list",
+  "shell-model": "shell-model",
+  "build-guard": "build-guard"
 }

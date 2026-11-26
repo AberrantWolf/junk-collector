@@ -9,6 +9,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {randomBytes} from 'node:crypto';
 import assert from 'node:assert/strict';
+import {openEntry} from './shell.mjs';
 
 const root=path.resolve(import.meta.dirname,'../..');
 const scratch=await mkdtemp(path.join(tmpdir(),'collector-fx04-review-'));
@@ -25,23 +26,22 @@ try{
  browser=await chromium.launch({headless:true});
  page=await browser.newPage();page.setDefaultTimeout(30000);const errors=[];page.on('pageerror',error=>errors.push(error.message));
  await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
- await page.getByRole('button',{name:'Create collection'}).click();const admin=page.getByRole('dialog');await admin.getByLabel('Collection name').fill('Review music');await admin.getByLabel('Collection type').selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection'}).click();await expect(admin.getByLabel('Collection name')).toHaveValue('');await expect.poll(()=>page.evaluate(async name=>(await(await fetch('/api/v1/collection-search?limit=100')).json()).items.some(c=>c.name===name),'Review music')).toBe(true);await admin.getByRole('button',{name:'Close administration'}).click();
+ await page.getByRole('button',{name:'Create collection'}).click();const admin=page.locator('.settings-content');await admin.getByLabel('Collection name').fill('Review music');await admin.getByLabel('Collection type').selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection'}).click();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();await expect.poll(()=>page.evaluate(async name=>(await(await fetch('/api/v1/collection-search?limit=100')).json()).items.some(c=>c.name===name),'Review music')).toBe(true);await page.getByRole('button',{name:'Library',exact:true}).click();
  const seeded=await page.evaluate(async()=>{
   const request=async(path,init={})=>{const response=await fetch('/api/v1'+path,{...init,headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID(),...init.headers}});if(!response.ok)throw new Error(path+': '+await response.text());return response.json();};
   const collection=((await request('/collection-search?limit=100')).items).find(value=>value.name==='Review music');const id=crypto.randomUUID();
   const item=await request('/items/'+id,{method:'PUT',body:JSON.stringify({expected_revision:0,edit:{collection_id:collection.id,title:'Existing album',subtitle:'First edition',identity_link:{kind:'none'},domain_edit:{module:'org.junk.music',fields:{artist:'Existing artist'}},identity:'unidentified',translations:[],identifiers:[],wishlist:true}})});
   return {id:item.id,collectionId:collection.id};
  });
- // An entry's Files tab adds files through Add to library, with the entry chosen.
- const editor=page.getByRole('dialog');
- await page.goto(`${origin}/?collection=${seeded.collectionId}&item=${seeded.id}`);await clickAction(page,'Edit / attach files');await editor.getByRole('button',{name:'Files',exact:true}).click();await editor.getByRole('button',{name:'Add files in Add to library'}).click();await editor.waitFor({state:'detached'});
+ // An entry's Files tab adds files through Add, with the entry chosen.
+ const editor=page.locator('section[aria-labelledby=entry-details-heading]');
+ await page.goto(`${origin}/?collection=${seeded.collectionId}&item=${seeded.id}`);await openEntry(page,null,'files');await page.getByRole('button',{name:'Add files',exact:true}).click();
  const imports=page.getByRole('region',{name:'Imports workspace'});await imports.getByText('Adding files to').waitFor();
  const cue=Buffer.from('FILE "disc.bin" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n');const pcm=Buffer.alloc(2352*10);
  await imports.getByLabel("Choose one package's files",{exact:true}).setInputFiles([{name:'disc.cue',mimeType:'text/plain',buffer:cue},{name:'disc.bin',mimeType:'application/octet-stream',buffer:pcm}]);await imports.locator('.intake-review-row').first().waitFor();
  await expect(imports.locator('.intake-review-row').first()).toContainText('Destination: Existing album');await imports.getByLabel('Physical copy label').fill('Copy 1');await imports.getByRole('checkbox',{name:/Save originals only/}).check();await imports.getByRole('button',{name:'Start import',exact:true}).click();
  await expect.poll(()=>page.evaluate(async id=>{const response=await fetch('/api/v1/items/'+id);return response.ok?(await response.json()).captures.length:-1;},seeded.id),{timeout:60000}).toBe(1);
- await page.goto(`${origin}/?collection=${seeded.collectionId}&item=${seeded.id}`);await clickAction(page,'Edit / attach files');
- await editor.getByRole('button',{name:'Details',exact:true}).click();
+ await openEntry(page,seeded.id,'identity');
  assert.equal(await editor.getByLabel('Title',{exact:true}).inputValue(),'Existing album');
  assert.equal(await editor.getByLabel('Edition / variant details').inputValue(),'First edition');
  assert.equal(await editor.getByLabel('Artist').inputValue(),'Existing artist');
@@ -49,7 +49,7 @@ try{
  await editor.getByLabel('Title',{exact:true}).fill('Draft after import');
  await page.evaluate(async id=>{const current=await(await fetch('/api/v1/items/'+id+'/metadata')).json();const response=await fetch('/api/v1/items/'+id+'/metadata',{method:'PUT',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify({expected_revision:current.revision,change:{change:'set_field_override',field:'title',value:'Background metadata update',language:null}})});if(!response.ok)throw new Error(await response.text());},seeded.id);
  await page.waitForTimeout(3500);
- assert.equal(await editor.getByRole('button',{name:'Details',exact:true}).getAttribute('aria-current'),'page','background Item update changed the editing section');
+ assert.equal(await page.locator('nav.entry-tabs').getByRole('button',{name:'Identity',exact:true}).getAttribute('aria-current'),'page','background Item update changed the editing section');
  assert.equal(await editor.getByLabel('Title',{exact:true}).inputValue(),'Draft after import','background Item update discarded the title draft');
  await editor.getByRole('button',{name:'Save details'}).click();await expect.poll(()=>page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).inventory_title,seeded.id)).toBe('Draft after import');await expect(editor.getByRole('alert')).toHaveCount(0);
  const saved=await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()),seeded.id);
@@ -71,8 +71,7 @@ try{
   if(using==='automatic')review.candidates.push(review.candidates.splice(1,1)[0]);
   await route.fulfill({response,json:review});
  });
- await editor.getByRole('button',{name:'Music',exact:true}).click();
- await editor.getByRole('button',{name:'Open Metadata workspace',exact:true}).click();
+ await clickAction(page,'Open in Review');
  const ledger=page.locator('.candidate-ledger');const candidates=ledger.getByRole('article');const titles=candidates.locator('strong');const inUse=ledger.locator('article.in-use');const clearSelection=/^Use automatic /;await titles.getByText('Saved name choice',{exact:true}).waitFor();
  for(const title of ['Accepted release','Detected disc match','Recorded release match'])assert.equal(await titles.getByText(title,{exact:true}).count(),1);
  for(const title of ['Obsolete name search','New name suggestion','Old disc match'])assert.equal(await titles.getByText(title,{exact:true}).count(),0);

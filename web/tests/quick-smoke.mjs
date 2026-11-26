@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {randomBytes} from 'node:crypto';
 import assert from 'node:assert/strict';
-import {clickAction} from './actions.mjs';
+import {goToPlace} from './shell.mjs';
 const started=Date.now();
 let scratch,server,browser,page,logs='';
 const failedRequests=[];
@@ -32,9 +32,9 @@ try{
  await page.goto(origin);
  for(const file of ['app.js','app.css','curation.js'])assert.equal(await page.evaluate(async file=>(await fetch('/'+file)).text(),file),await readFile(new URL('../dist/'+file,import.meta.url),'utf8'),`stale served asset: ${file}`);
  await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
- await page.getByRole('button',{name:'Create collection',exact:true}).click();const admin=page.getByRole('dialog',{name:'Administration'});
+ await page.getByRole('button',{name:'Create collection',exact:true}).click();const admin=page.getByRole('region',{name:'Collections'});
  await admin.getByLabel('Collection name').fill('Smoke collection');await admin.getByLabel('Collection type').selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect.poll(()=>page.evaluate(async()=>(await(await fetch('/api/v1/collection-search?limit=100')).json()).items.some(c=>c.name==='Smoke collection'))).toBe(true);
- await admin.getByRole('button',{name:'Close administration'}).click();
+ await page.getByRole('button',{name:'Library',exact:true}).click();
  const fixture=await page.evaluate(async()=>{
   const call=async(url,body)=>{const response=await fetch('/api/v1'+url,{method:body?'POST':'GET',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},...body?{body:JSON.stringify(body)}:{}});if(!response.ok)throw Error(await response.text());return response.status===204?undefined:response.json();};
   const collection=(await call('/collection-search?limit=100')).items.find(c=>c.name==='Smoke collection');const id=crypto.randomUUID();
@@ -43,16 +43,22 @@ try{
   await call('/admin/grants',{collection_id:collection.id,user_id:viewer.user_id,role:'viewer'});
   return {id};
  });
- await page.reload();await page.locator(`[data-item-id="${fixture.id}"]`).click();await clickAction(page,'Edit / attach files');const editor=page.getByRole('dialog');
- await editor.getByRole('button',{name:'Artwork',exact:true}).click();await editor.getByLabel('Artwork image').setInputFiles({name:'cover.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')});await editor.getByRole('button',{name:'Attach image',exact:true}).click();await expect.poll(()=>page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).assets.length,fixture.id)).toBe(1);await expect(editor.locator('[data-unsaved="true"]')).toHaveCount(0);await editor.getByRole('button',{name:'Close curator',exact:true}).click();
+ await page.reload();await page.locator(`[data-item-id="${fixture.id}"]`).click();await page.getByRole('button',{name:'Open',exact:true}).click();
+ await page.getByRole('navigation',{name:'Smoke album sections'}).getByRole('button',{name:'Attachments',exact:true}).click();const editor=page.getByRole('region',{name:'Attachments'});await editor.getByLabel('Artwork image').setInputFiles({name:'cover.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')});await editor.getByRole('button',{name:'Attach image',exact:true}).click();await expect.poll(()=>page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).assets.length,fixture.id)).toBe(1);await expect(editor.locator('[data-unsaved="true"]')).toHaveCount(0);await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  await page.getByRole('button',{name:'Back to results',exact:true}).click();await page.getByRole('searchbox',{name:'Search collection'}).fill('Smoke album');const row=page.locator(`[data-item-id="${fixture.id}"]`);await expect(row).toBeVisible();await expect(row.locator('img')).toBeVisible();await expect.poll(()=>row.locator('img').evaluate(image=>image.complete&&image.naturalWidth>0)).toBe(true);
  await row.click();await page.getByLabel('Smoke album details',{exact:true}).waitFor();
  await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'mobile horizontal overflow');
  const results=process.env.COLLECTOR_SCREENSHOTS;if(results){await mkdir(results,{recursive:true});await page.screenshot({path:path.join(results,'smoke-mobile.png'),fullPage:true});await page.setViewportSize({width:1440,height:1000});await page.screenshot({path:path.join(results,'smoke-desktop.png'),fullPage:true});}
+ // Recording an entry without files opens its page, without asking about a draft that was just saved.
+ const prompts=[];const prompt=dialog=>{prompts.push(dialog.message());void dialog.dismiss();};page.on('dialog',prompt);
+ await goToPlace(page,'Add');await page.getByRole('region',{name:'Imports workspace'}).getByLabel('Source').selectOption('manual');
+ const manual=page.getByRole('region',{name:'Record an entry without files'});await manual.getByLabel('Title',{exact:true}).fill('Recorded by hand');await manual.getByRole('button',{name:'Add entry',exact:true}).click();
+ await page.getByRole('heading',{level:1,name:'Recorded by hand'}).waitFor();assert.match(new URL(page.url()).pathname,/^\/entry\//);assert.deepEqual(prompts,[]);page.off('dialog',prompt);
  const viewer=await browser.newContext({ignoreHTTPSErrors});const denied=await viewer.newPage();await denied.goto(origin);await denied.getByLabel('Username',{exact:true}).fill('smoke-viewer');await denied.getByLabel('Password',{exact:true}).fill('Disposable-smoke-viewer-password');await denied.getByRole('button',{name:'Sign in',exact:true}).click();await denied.getByLabel('Password',{exact:true}).waitFor({state:'detached'});
  await denied.locator(`[data-item-id="${fixture.id}"]`).click();
  await expect(denied.getByLabel('Smoke album details',{exact:true})).toBeVisible();
- await expect(denied.getByRole('button',{name:'Edit / attach files',exact:true,includeHidden:true})).toHaveCount(0);
+ await expect(denied.getByRole('button',{name:'Edit entry',exact:true,includeHidden:true})).toHaveCount(0);
+ await denied.getByRole('button',{name:'Open',exact:true}).click();await denied.getByRole('heading',{level:1,name:'Smoke album'}).waitFor();await expect(denied.locator('.entry-actions .action-menu')).toHaveCount(0);await expect(denied.getByRole('heading',{name:'Photos and scans'})).toHaveCount(0);await denied.locator('nav.entry-tabs').getByRole('button',{name:'Attachments',exact:true}).click();await denied.getByRole('heading',{name:'Photos and scans'}).waitFor();await denied.getByRole('heading',{name:'Documents'}).waitFor();assert.deepEqual(await denied.getByRole('navigation',{name:'Smoke album sections'}).getByRole('button').allTextContents(),['Overview','Attachments']);
  assert.deepEqual(errors,[]);console.log(`Short smoke passed in ${((Date.now()-started)/1000).toFixed(2)}s: login, artwork/search/detail, management bundle, viewer controls, mobile layout and served assets.`);
 } catch(error){console.error(logs);console.error('Failed requests:',failedRequests);if(page)console.error(await page.locator('body').innerText({timeout:2000}).catch(()=>''));throw error;}
 finally{try{await browser?.close();}finally{await stopProcess(server);if(scratch)await rm(scratch,{recursive:true,force:true});}}

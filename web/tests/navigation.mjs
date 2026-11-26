@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {randomBytes} from 'node:crypto';
 import assert from 'node:assert/strict';
+import {openActivity} from './shell.mjs';
 const root=path.resolve(import.meta.dirname,'../..');
 const scratch=await mkdtemp(path.join(tmpdir(),'collector-navigation-'));
 const config=path.join(scratch,'collector.toml');const password=randomBytes(24).toString('hex');
@@ -27,10 +28,54 @@ try{
   for(const [title,artist,subtitle] of [['Blue Train','John Coltrane','1957 · CD edition'],['Kind of Blue','Miles Davis','1959 · CD edition'],['Head Hunters','Herbie Hancock','1973 · CD edition'],['Time Out','The Dave Brubeck Quartet','1959 · CD edition'],['Maiden Voyage','Herbie Hancock','1965 · CD edition']])await request('/items/'+crypto.randomUUID(),{expected_revision:0,edit:{collection_id:collections[0].id,title,subtitle,identity_link:{kind:'none'},domain_edit:{module:'org.junk.music',fields:{artist}},identity:'unidentified',translations:[],identifiers:[],wishlist:false}},'PUT');
   return collections;
  });
- await page.reload();await expect(page.locator('.collection-row')).toHaveCount(5);const nav=page.getByRole('navigation',{name:'Collection tasks'});await nav.getByRole('button',{name:'Activity',exact:true}).waitFor();
+ await page.reload();await expect(page.locator('.collection-row')).toHaveCount(5);const nav=page.getByRole('navigation',{name:'Places'});await nav.getByRole('button',{name:'Settings',exact:true}).waitFor();
+ // Exactly five places; Activity and the old dialogs are not in the sidebar.
+ await nav.getByRole('button',{name:'Review',exact:true}).waitFor();assert.deepEqual(await nav.getByRole('button').allTextContents(),['Library','Lists','Add','Review','Settings']);
  assert.equal(await page.getByRole('button',{name:'Work & history',exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:'Manage collections',exact:true}).count(),0);await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
  await expect(page.getByRole('main').locator('.collection-scope')).toHaveCount(0);
  const scope=page.getByRole('complementary',{name:'App sidebar'}).locator('.collection-scope');const summary=scope.locator('summary');await summary.focus();await page.keyboard.press('Enter');await page.getByRole('button',{name:'CD collection',exact:true}).click();await expect(summary).toContainText('CD collection');await expect(summary).toBeFocused();assert.equal(await scope.getAttribute('open'),null);
+ await page.getByRole('searchbox',{name:'Search collection'}).fill('Coltrane');await expect(page.locator('.collection-row')).toHaveCount(1);
+ await nav.getByRole('button',{name:'Add',exact:true}).click();await expect(page.getByRole('heading',{name:'Add',exact:true})).toBeVisible();assert.equal(await page.getByRole('searchbox',{name:'Search collection'}).count(),0);assert.equal(new URL(page.url()).searchParams.has('search'),false);
+ await nav.getByRole('button',{name:'Review',exact:true}).click();await expect(page.getByRole('searchbox',{name:'Search collection'})).toHaveValue('');
+ await nav.getByRole('button',{name:'Library',exact:true}).click();await expect(page.getByRole('searchbox',{name:'Search collection'})).toHaveValue('Coltrane');await page.getByRole('searchbox',{name:'Search collection'}).fill('');await expect(page.locator('.collection-row')).toHaveCount(5);
+ // An entry opens as its own page with its tab in the address, and Back returns to the Library.
+ await page.locator('.collection-row').first().click();await page.getByRole('button',{name:'Open',exact:true}).click();await page.getByRole('heading',{level:1,name:'Blue Train'}).waitFor();
+ await page.getByRole('navigation',{name:'Blue Train sections'}).getByRole('button',{name:'Copies',exact:true}).click();assert.match(new URL(page.url()).pathname,/^\/entry\/[^/]+\/copies$/);
+ await page.reload();await expect(page.getByRole('navigation',{name:'Blue Train sections'}).getByRole('button',{name:'Copies',exact:true})).toHaveAttribute('aria-current','page');
+ await page.goBack();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();
+ // "‹ Library" goes back to the Library it came from instead of stacking a new copy.
+ const libraryAddress=page.url();const libraryIndex=await page.evaluate(()=>history.state.index);
+ await page.getByRole('button',{name:'Open',exact:true}).click();await page.getByRole('heading',{level:1,name:'Blue Train'}).waitFor();
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();
+ assert.equal(page.url(),libraryAddress);assert.equal(await page.evaluate(()=>history.state.index),libraryIndex,'went back rather than adding an entry');
+ // Opening another entry from an entry starts fresh: its own tab, not the last one's.
+ await page.getByRole('button',{name:'Open',exact:true}).click();await page.getByRole('navigation',{name:'Blue Train sections'}).getByRole('button',{name:'Copies',exact:true}).click();
+ const otherEntry=await page.evaluate(async()=>(await(await fetch('/api/v1/library?limit=50')).json()).items.find(row=>row.title!=='Blue Train'));
+ await page.evaluate(detail=>window.dispatchEvent(new CustomEvent('collector-open-entry',{detail})),{item:otherEntry.id,collection:otherEntry.collection_id});
+ await page.getByRole('heading',{level:1,name:otherEntry.title}).waitFor();assert.equal(new URL(page.url()).pathname,`/entry/${otherEntry.id}`);
+ await expect(page.getByRole('navigation',{name:`${otherEntry.title} sections`}).getByRole('button',{name:'Overview',exact:true})).toHaveAttribute('aria-current','page');
+ await page.goBack();await page.getByRole('heading',{level:1,name:'Blue Train'}).waitFor();
+ await page.goBack();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();await page.getByRole('button',{name:'Back to results',exact:true}).click();
+ // Malformed escapes and trailing slashes open the app and are corrected.
+ await page.goto(origin+'/entry/%E0%A4%A');await expect(page.getByRole('alert')).toBeVisible();
+ await page.goto(origin+'/review/');await expect(page.getByRole('heading',{name:'Review',exact:true})).toBeVisible();assert.equal(new URL(page.url()).pathname,'/review');
+ // A malformed entry address says so plainly.
+ await page.goto(origin+'/entry/not-an-entry');await expect(page.getByRole('alert')).toContainText('This address does not point to an entry.');
+ // An entry opened by address selects its own collection; choosing another collection from the entry shows that collection's Library.
+ const blueTrain=await page.evaluate(async()=>(await(await fetch('/api/v1/items?search=Blue%20Train&limit=5')).json()).items[0].id);
+ await page.goto(`${origin}/entry/${blueTrain}?collection=${seed[1].id}`);await page.getByRole('heading',{level:1,name:'Blue Train'}).waitFor();await expect(summary).toContainText('CD collection');
+ await expect(nav.getByRole('button',{name:'Library',exact:true})).toHaveAttribute('aria-current','page');
+ await summary.click();await page.getByRole('button',{name:'Cartridge shelf',exact:true}).click();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();assert.equal(new URL(page.url()).pathname,'/');
+ // A tab the person cannot see is corrected in the address.
+ await page.goto(`${origin}/entry/${blueTrain}/no-such-tab`);await page.getByRole('heading',{level:1,name:'Blue Train'}).waitFor();await expect.poll(()=>new URL(page.url()).pathname).toBe(`/entry/${blueTrain}`);
+ // Leaving with a half-typed name asks; declining Back keeps the page and the draft, and Forward history is not rewritten.
+ await page.goto(`${origin}/entry/${blueTrain}/identity`);const draftTitle=page.locator('section[aria-labelledby=entry-details-heading]').getByLabel('Title',{exact:true});await draftTitle.fill('Half-typed title');
+ const refused=page.waitForEvent('dialog').then(dialog=>dialog.dismiss());await nav.getByRole('button',{name:'Lists',exact:true}).click();await refused;await expect(draftTitle).toHaveValue('Half-typed title');
+ const keptOnBack=page.waitForEvent('dialog').then(dialog=>dialog.dismiss());await page.evaluate(()=>history.back());await keptOnBack;await expect.poll(()=>new URL(page.url()).pathname).toBe(`/entry/${blueTrain}/identity`);await expect(draftTitle).toHaveValue('Half-typed title');
+ // Closing or reloading the tab asks too.
+ const unload=page.waitForEvent('dialog');void page.evaluate(()=>location.reload()).catch(()=>{});const unloadDialog=await unload;assert.equal(unloadDialog.type(),'beforeunload');await unloadDialog.dismiss();await expect(draftTitle).toHaveValue('Half-typed title');
+ const left=page.waitForEvent('dialog').then(dialog=>dialog.accept());await nav.getByRole('button',{name:'Library',exact:true}).click();await left;await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();
+ await page.locator('.collection-scope summary').click();await page.getByRole('button',{name:'CD collection',exact:true}).click();
  await nav.getByRole('button',{name:'Lists',exact:true}).click();await expect(page.getByRole('heading',{name:'Lists',exact:true})).toBeVisible();assert.equal(new URL(page.url()).searchParams.get('collection'),seed[0].id);await expect(nav.getByRole('button',{name:'Lists',exact:true})).toHaveAttribute('aria-current','page');
  await page.goBack();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();await expect(summary).toContainText('CD collection');
  // Keep the real metadata rows while modeling a projection that stays pending
@@ -81,8 +126,7 @@ try{
  await page.keyboard.press('Escape');await expect(summary).toBeFocused();assert.equal(await scope.getAttribute('open'),null);await page.unroute('**/api/v1/collection-search?*');
  // Work opened inside Activity returns to the Activity list, including after reload.
  const workImport=await page.evaluate(async collection=>{const response=await fetch('/api/v1/imports',{method:'POST',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify({collection_id:collection,package_name:'Activity navigation original',files:[{name:'original.bin',bytes:4,sha256:null}]})});if(!response.ok)throw Error(await response.text());return (await response.json()).id;},seed[0].id);
- await nav.getByRole('button',{name:'Activity',exact:true}).click();
- const activity=page.getByRole('region',{name:'Activity workspace'});const historyView=activity.locator('.work-history');
+ const activity=await openActivity(page);const historyView=activity.locator('.work-history');
  await historyView.getByLabel('Search work',{exact:true}).fill('Activity navigation original');
  const openWork=historyView.locator(`[data-work-open="import:${workImport}"]`);await openWork.waitFor();
  await historyView.getByLabel('Select Activity navigation original',{exact:true}).check();
@@ -107,8 +151,15 @@ try{
  await toggle.focus();await page.keyboard.press('Enter');await expect(nav).toBeVisible();await expect(toggle).toHaveAttribute('aria-expanded','true');assert.equal(await nav.evaluate(node=>node.scrollWidth>node.clientWidth),false);await page.getByRole('button',{name:'Sign out',exact:true}).scrollIntoViewIfNeeded();await expect(page.getByRole('button',{name:'Sign out',exact:true})).toBeInViewport();
  await nav.getByRole('button',{name:'Review',exact:true}).click();await expect(page.getByRole('heading',{name:'Review',exact:true})).toBeVisible();await expect(nav).toBeHidden();await expect(page.getByRole('button',{name:'Menu',exact:true})).toBeFocused();await expect(summary).toContainText('CD collection');
  await page.getByRole('button',{name:'Menu',exact:true}).click();await page.keyboard.press('Escape');await expect(nav).toBeHidden();await expect(page.getByRole('button',{name:'Menu',exact:true})).toBeFocused();
- await page.getByRole('button',{name:'Menu',exact:true}).click();await page.getByRole('button',{name:'Account & security',exact:true}).click();await page.getByRole('dialog',{name:'Account & security'}).waitFor();await page.getByRole('button',{name:'Close account and security',exact:true}).click();await expect(page.getByRole('button',{name:'Menu',exact:true})).toBeFocused();
+ // On a phone Settings is a list of sections; one opens with a way back.
+ await page.getByRole('button',{name:'Menu',exact:true}).click();await nav.getByRole('button',{name:'Settings',exact:true}).click();await expect(page.getByRole('button',{name:'Menu',exact:true})).toBeFocused();await expect(nav).toBeHidden();await expect(page.getByRole('region',{name:'Profile',exact:true})).toBeHidden();await page.getByRole('navigation',{name:'Settings sections'}).getByRole('button',{name:'Profile',exact:true}).click();await expect(page.getByRole('region',{name:'Profile',exact:true})).toBeInViewport();await page.getByRole('button',{name:'‹ Settings',exact:true}).click();await expect(page.getByRole('navigation',{name:'Settings sections'})).toBeVisible();
+ // Phone Back from a section returns to the list, and Back from the list leaves Settings.
+ const beforeSettings=await page.evaluate(()=>history.state.index)-1;
+ await page.getByRole('navigation',{name:'Settings sections'}).getByRole('button',{name:'Appearance',exact:true}).click();await expect(page.getByRole('region',{name:'Appearance',exact:true})).toBeInViewport();
+ await page.goBack();await expect(page.getByRole('navigation',{name:'Settings sections'})).toBeVisible();assert.equal(new URL(page.url()).pathname,'/settings');
+ await page.goBack();await expect.poll(()=>new URL(page.url()).pathname).not.toMatch(/^\/settings/);assert.equal(await page.evaluate(()=>history.state.index),beforeSettings);
+ await page.goForward();await page.getByRole('navigation',{name:'Settings sections'}).waitFor();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  await page.setViewportSize({width:1360,height:600});await page.getByRole('button',{name:'Sign out',exact:true}).scrollIntoViewIfNeeded();await expect(page.getByRole('button',{name:'Sign out',exact:true})).toBeInViewport();
- const client=await browser.newPage();await client.goto('http://localhost:19961');await client.getByLabel('Username',{exact:true}).fill('owner');await client.getByLabel('Password',{exact:true}).fill(password);await client.getByRole('button',{name:'Sign in',exact:true}).click();await client.getByRole('heading',{name:'Library',exact:true}).waitFor();assert.equal(await client.getByRole('button',{name:'Administration',exact:true}).count(),0);assert.equal(await client.getByRole('button',{name:'Add to library',exact:true}).count(),0);await expect(client.getByRole('button',{name:'Lists',exact:true})).toBeVisible();
+ const client=await browser.newPage();await client.goto('http://localhost:19961');await client.getByLabel('Username',{exact:true}).fill('owner');await client.getByLabel('Password',{exact:true}).fill(password);await client.getByRole('button',{name:'Sign in',exact:true}).click();await client.getByRole('heading',{name:'Library',exact:true}).waitFor();assert.equal(await client.getByRole('button',{name:'Add',exact:true}).count(),0);assert.equal(await client.getByRole('button',{name:'Review',exact:true}).count(),0);await expect(client.getByRole('button',{name:'Lists',exact:true})).toBeVisible();
  assert.deepEqual(errors,[]);console.log('Navigation acceptance passed: destination/scope separation, populated desktop/mobile screenshots, scope preservation, browser back, search/pagination, keyboard disclosures and focus, mobile/short viewport access, listener exposure.');
 }finally{await browser?.close();await stopProcess(server);await rm(scratch,{recursive:true,force:true});}

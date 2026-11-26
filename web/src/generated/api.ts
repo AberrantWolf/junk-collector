@@ -8420,6 +8420,8 @@ export interface operations {
                 collection_id?: components["schemas"]["CollectionId"];
                 cursor?: string;
                 limit?: number;
+                /** @description Only batches still running, newest first; no cursor */
+                active?: boolean;
             };
             header?: never;
             path?: never;

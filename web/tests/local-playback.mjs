@@ -28,7 +28,7 @@ try{
   page.waitForResponse(response=>response.url()===origin+'/'&&response.request().isNavigationRequest()),
   page.getByRole('button',{name:'Sign in',exact:true}).click(),
  ]);
- await page.getByRole('button',{name:'Administration',exact:true}).waitFor();
+ await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Settings',exact:true}).waitFor();
  const routes=await (await page.request.get(origin+'/api/v1/playback/routes')).json();
  const invalid=await fetch(origin,{headers:{cookie:'collector_session='+'0'.repeat(64)}});
  const asset=await page.request.get(origin+'/app.js');
@@ -49,7 +49,7 @@ try{
    navigationPolicies.push(response.headers()['content-security-policy']);
  });
  await linked.getByRole('link',{name:'Open Collector'}).click();
- await linked.getByRole('button',{name:'Administration',exact:true}).waitFor();
+ await linked.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Settings',exact:true}).waitFor();
  assert.equal(navigationPolicies.length,2);
  for(const {https_url: endpoint} of routes.endpoints){
   assert.ok(!navigationPolicies[0].includes(endpoint));

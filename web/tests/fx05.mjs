@@ -9,6 +9,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {randomBytes} from 'node:crypto';
 import assert from 'node:assert/strict';
+import {openEntry} from './shell.mjs';
 
 const root=path.resolve(import.meta.dirname,'../..');
 const scratch=await mkdtemp(path.join(tmpdir(),'collector-fx05-'));
@@ -25,15 +26,15 @@ try{
  browser=await chromium.launch({mode:process.env.COLLECTOR_TEST_BROWSER||'chrome',headless:true});
  page=await browser.newPage();page.setDefaultTimeout(30000);const errors=[];page.on('pageerror',error=>errors.push(error.message));
  await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
- await page.getByRole('button',{name:'Create collection'}).click();const admin=page.getByRole('dialog');await admin.getByLabel('Collection name').fill('Review music');await admin.getByLabel('Collection type').selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection'}).click();await expect(admin.getByLabel('Collection name')).toHaveValue('');await expect.poll(()=>page.evaluate(async name=>(await(await fetch('/api/v1/collection-search?limit=100')).json()).items.some(c=>c.name===name),'Review music')).toBe(true);await admin.getByRole('button',{name:'Close administration'}).click();
+ await page.getByRole('button',{name:'Create collection'}).click();const admin=page.locator('.settings-content');await admin.getByLabel('Collection name').fill('Review music');await admin.getByLabel('Collection type').selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection'}).click();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();await expect.poll(()=>page.evaluate(async name=>(await(await fetch('/api/v1/collection-search?limit=100')).json()).items.some(c=>c.name===name),'Review music')).toBe(true);await page.getByRole('button',{name:'Library',exact:true}).click();
  const seeded=await page.evaluate(async()=>{
   const request=async(path,init={})=>{const response=await fetch('/api/v1'+path,{...init,headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID(),...init.headers}});if(!response.ok)throw new Error(path+': '+await response.text());return response.json();};
   const collection=((await request('/collection-search?limit=100')).items).find(value=>value.name==='Review music');const id=crypto.randomUUID();
   const item=await request('/items/'+id,{method:'PUT',body:JSON.stringify({expected_revision:0,edit:{collection_id:collection.id,title:'Existing album',subtitle:'First edition',identity_link:{kind:'none'},domain_edit:{module:'org.junk.music',fields:{artist:'Existing artist'}},identity:'unidentified',translations:[],identifiers:[],wishlist:true}})});
   return {id:item.id,collectionId:collection.id};
  });
- // The Library dialog sends imports to Add to library, the one import path.
- await page.getByRole('button',{name:'Add / import',exact:true}).click();const editor=page.getByRole('dialog');await editor.getByRole('button',{name:'Open Add to library'}).click();await editor.waitFor({state:'detached'});const imports=page.getByRole('region',{name:'Imports workspace'});
+ // Add is the one import path.
+ await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Add',exact:true}).click();const imports=page.getByRole('region',{name:'Imports workspace'});
 
  // Long enough to keep playing while reimport and availability polling complete.
  const pcm=Buffer.alloc(44100*4*90);const wav=Buffer.alloc(44+pcm.length);wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(2,22);wav.writeUInt32LE(44100,24);wav.writeUInt32LE(44100*4,28);wav.writeUInt16LE(4,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(pcm.length,40);
@@ -53,8 +54,9 @@ try{
  await page.getByRole('button',{name:'Add file to queue',exact:true}).click();
  const player=page.getByRole('region',{name:'Music player'});await page.getByRole('button',{name:/^Resume queue/}).click();
  await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});
- await clickAction(page,'Replace original files');
- const clean=editor.getByRole('region',{name:'Replace original files',exact:true});
+ // Replacing files happens on the entry page's Files tab.
+ await openEntry(page,null,'files');
+ const clean=page.getByRole('region',{name:'Replace original files',exact:true});
  await clean.getByLabel('Analyze and look up metadata automatically').uncheck();
  assert.equal(await clean.getByLabel('Clear my saved metadata').isChecked(),false);assert.equal(await clean.getByLabel('Clear my artwork choice').isChecked(),false);
  await clean.getByRole('button',{name:'Review replacement',exact:true}).click();await clean.getByRole('region',{name:'Review replacement',exact:true}).waitFor();
@@ -67,11 +69,11 @@ try{
  await page.route('**/api/v1/imports/*/files/*',route=>route.fulfill({status:503,json:{error:{code:'unavailable',message:'Interrupted replacement upload'}}}),{times:1});
  await clean.getByRole('button',{name:'Start replacement',exact:true}).click();await clean.getByRole('alert').filter({hasText:'Interrupted replacement upload'}).waitFor();
  assert.equal((await readItem()).captures[0].id,second.captures[0].id,'failed upload displaced usable capture');
- await editor.getByRole('button',{name:'Close curator'}).click();await clickAction(page,'Replace original files');await clean.getByLabel('Resume original package files').setInputFiles(packageFiles);await clean.getByRole('button',{name:'Resume upload',exact:true}).click();
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();await openEntry(page,null,'files');await clean.getByLabel('Resume original package files').setInputFiles(packageFiles);await clean.getByRole('button',{name:'Resume upload',exact:true}).click();
  await waitItem(item=>item.captures.length===1&&item.captures[0].id!==second.captures[0].id);
- await editor.getByRole('button',{name:'Close curator'}).click();
- await page.setViewportSize({width:390,height:844});await clickAction(page,'Replace original files');await clean.getByRole('button',{name:'Plan another replacement'}).click();await clean.getByRole('button',{name:'Review replacement',exact:true}).click();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.screenshot({path:'/tmp/fx05-mobile-review.png',fullPage:true});
- await clean.getByRole('button',{name:'Back to options',exact:true}).click();await editor.getByRole('button',{name:'Close curator'}).click();
- await clickAction(page,'Remove item');await page.getByRole('dialog',{name:/^Remove /}).getByRole('button',{name:'Remove entry',exact:true}).click();await page.getByRole('button',{name:'Restore entry',exact:true,includeHidden:true}).waitFor({state:'attached'});await page.waitForFunction(()=>document.querySelector('.music-player audio')?.paused===true);await clickAction(page,'Restore entry');await page.getByRole('button',{name:'Remove item',exact:true,includeHidden:true}).waitFor({state:'attached'});await player.getByRole('button',{name:'Play',exact:true}).click();await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();
+ await page.setViewportSize({width:390,height:844});await openEntry(page,null,'files');await clean.getByRole('button',{name:'Plan another replacement'}).click();await clean.getByRole('button',{name:'Review replacement',exact:true}).click();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.screenshot({path:'/tmp/fx05-mobile-review.png',fullPage:true});
+ await clean.getByRole('button',{name:'Back to options',exact:true}).click();await page.getByRole('button',{name:'‹ Library',exact:true}).click();
+ await clickAction(page,'Remove or delete…');await page.getByRole('dialog',{name:/^Remove /}).getByRole('button',{name:'Remove entry',exact:true}).click();await page.getByRole('button',{name:'Restore',exact:true,includeHidden:true}).waitFor({state:'attached'});await page.waitForFunction(()=>document.querySelector('.music-player audio')?.paused===true);await clickAction(page,'Restore');await page.getByRole('button',{name:'Remove or delete…',exact:true,includeHidden:true}).waitFor({state:'attached'});await player.getByRole('button',{name:'Play',exact:true}).click();await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});
  assert.deepEqual(errors,[]);console.log('FX-05 browser passed: retained reuse, reviewed defaults, same identity, upload failure/reopen/resume, uninterrupted historical playback, mobile review, removal/restoration.');
 }catch(error){if(page){console.error(await page.locator('body').ariaSnapshot({timeout:2000}).catch(()=> '[browser diagnostic unavailable]'));console.error(logs.slice(-3000));}throw error;}finally{if(browser)await browser.close();await stopProcess(server);await rm(scratch,{recursive:true,force:true});}

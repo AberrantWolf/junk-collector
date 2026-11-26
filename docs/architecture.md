@@ -269,6 +269,150 @@ rebuild the server after changing web assets. Asynchronous UI work uses
 cannot act on a view the user has left. Visual style is described in
 [design](design.md).
 
+### Bundles
+
+`app.js` is served on every listener, including to viewers on the public
+address. It holds the shell (router, sidebar, addresses), the Library, Lists,
+the entry page for viewing, the Settings page layout and the player. Screens
+only curators or administrators use ship as separate files (`curation.js`,
+`administration.js`, `collection-access.js`, `library-*.js`,
+`purchase-inbox.js`, `security.js`) that the server serves only where they
+are allowed; the shell loads them on demand (`lazy-management.tsx`). The
+Remove or delete dialog, file deletion, purchase details and the AccurateRip
+check load from `curation.js` this way; each entry tab's editing parts are in
+`curation-<tab>.tsx`, and `curation.tsx` only mounts them. One curator piece
+is still in `app.js`: the extra-format controls inside the shared track list
+(`music-tracks.tsx`), which viewers' track list shares state with; chunk E4
+moves them out.
+
+A lazy file imports shared code from `@collector/runtime`, which resolves to
+`app.js`, so there is one React, one play queue, one upload list and one
+collection type registry. `build-guard.mjs` fails a lazy build that imports
+React, React DOM or one of the shared files directly, comparing resolved
+paths so no spelling of the path slips through (`tests/build-guard.mjs`).
+
+### Pages and addresses
+
+The shell has five places: Library, Lists, Add (`/imports`), Review (`/review`)
+and Settings (`/settings/<section>`). An entry has its own page,
+`/entry/<id>/<tab>` with the tabs Overview, Identity, Copies, Files and
+Attachments; viewers see Overview and Attachments. An entry opened from Review
+(`?from=review`) stays under Review in the sidebar. Activity (`/activity`) and
+Extra formats belong to Settings. Pages for curators tell anyone else why they
+cannot be used and lead back to the Library.
+
+`browse-navigation.ts` is the only file that reads or builds addresses. It
+ignores trailing slashes, keeps malformed escapes as text (so they name nothing
+instead of failing), keeps each page's own search and filters to that page, and
+records the page before each history entry so "‹ Library" and "‹ Settings" go
+back instead of stacking copies. Settings sections: leaving the list for a
+section adds a history entry, moving between sections replaces it. Moving to
+another page asks first when a form holds unsaved text (`data-unsaved="true"`)
+or a page-owned upload runs (`data-uploading="true"`). Uploads started on Add
+are listed in `uploads.ts` and keep running across pages, shown by the upload
+bar; closing the tab or signing out asks while any run.
+
+### File ownership
+
+Each chunk of the UX rework owns the files in its row and edits only those,
+plus the smallest edits elsewhere (listed in its report). Every file under
+`web/src` (except the generated `generated/api.ts`) is in exactly one row;
+`scripts/check_architecture.py` fails when one is missing or listed twice,
+and when `SHELL_FILES` differs from the Shell row. Files in the Shared row
+take additive edits only (a new type entry, a new export, a new style rule).
+
+Some work needs a file another chunk owns. Those chunks edit it one after
+another, in the order given, never at the same time; the coordinator runs
+them in that order. `check_architecture.py` checks that each file and chunk
+named here exists.
+
+Sequenced edits:
+
+- `app.tsx`: L1 → L4 → R3
+- `entry-page.tsx`: E6 → R2 → R3
+- `library-page.tsx`: L1 → L2 → L3 → L4
+- `library-imports.tsx`: A1 → A2 → A3 → A4
+- `music-tracks.tsx`: E1 → E4
+- `library-metadata.tsx`: R1 → R2
+- `library-rows.tsx`: L1 → L2 → L3
+- `asset-upload.tsx`: E5 → E2
+- `purchase-fields.tsx`: E3 → A2
+- `purchase-inbox.tsx`: S2 → A3
+- `administration.tsx`: S1 → S2 → S4
+
+What each does there: L1 removes the side pane (`library-page.tsx`, and the
+`viewing-entry` class in `app.tsx`); L4 folds the Library heading, search and
+Add into one row (`app.tsx` draws them today); R3 makes queue mode (the queue
+bar's opener keeps `from=review`, but the address does not yet carry the
+Review list's settings that "N of M" needs: R3 adds them in `app.tsx` and
+`browse-navigation.ts`); E6, then R2, make the problem strip's buttons act
+(`EntryProblems` in `entry-page.tsx`); A2 to A4 change their own state and
+handlers in the `useImportsPage` hook; E4 moves the extra-format controls out
+of `music-tracks.tsx`; R2 moves the row actions out of `library-metadata.tsx`;
+S1 and S2 move Collections and Game catalogs out of `administration.tsx`.
+
+One exception to "additive only": L2 may remove the Library filter entries
+and the status heading it replaces from `collection-types.ts`.
+
+| Chunk | Files | Notes |
+| --- | --- | --- |
+| Shell | `app.tsx`, `sidebar.tsx`, `browse-navigation.ts`, `browse-scroll-restore.ts`, `work-navigation.ts`, `running-work.tsx`, `sign-in.tsx`, `lazy-management.tsx`, `album-playback.ts`, `entry-page.tsx`, `entry-tab.ts`, `entry-parts.tsx`, `settings-page.tsx`, `settings-sections.tsx`, `action-menu.tsx`, `more-button.tsx`, `info-help.tsx`, `dialog.ts`, `authentication-coordinator.ts`, `operation-scope.ts`, `use-operation-scope.ts`, `work-progress.tsx`, `collection-chooser.tsx`, `grant-command.ts` | Type-neutral plumbing; these files never name a type id. |
+| Shared | `runtime.ts`, `collection-types.ts`, `uploads.ts`, `presentation-labels.ts`, `audio-profiles.tsx`, `app.css`, `imports.css`, `metadata-review.css`, `dialog.css` | Additive edits only. |
+| E1 Overview | `entry-overview.tsx`, `curation-overview.tsx`, `type-overview-parts.tsx`, `music-tracks.tsx`, `music-tracks.css` | Also the header (Play, facts, problem strip parts) and L4's "game header like albums". |
+| E2 Identity | `entry-identity.tsx`, `curation-identity.tsx`, `metadata-review.tsx`, `details-form.tsx`, `digital-album-matching.tsx`, `musicbrainz-disc-submission.tsx` | |
+| E3 Copies | `entry-copies.tsx`, `curation-copies.tsx`, `inventory-editor.tsx`, `purchase-details.tsx`, `purchase-fields.tsx` | |
+| E4 Files | `entry-files.tsx`, `curation-files.tsx`, `type-files-parts.tsx`, `processing-workspace.tsx`, `import-workspace.tsx`, `clean-reimport.tsx`, `accuraterip-check.tsx`, `audio-check-status.tsx`, `saved-formats.tsx`, `library-preparation.tsx` | Removes "Manual import review" from Expert checks and moves the smoke journey's import steps onto the Files tab. |
+| E5 Attachments | `entry-attachments.tsx`, `curation-attachments.tsx`, `asset-editor.tsx`, `asset-upload.tsx`, `document-attachments.tsx`, `assets.css` | |
+| E6 Clean-up | `curation.tsx`, `curation-part.ts`, `remove-entry.tsx` | |
+| S1 Collections | `settings-collections.tsx` | |
+| S2 This collection | `settings-collection.tsx`, `type-settings-parts.tsx`, `collection-access.tsx`, `library-settings.tsx`, `purchase-inbox.tsx`, `mail-connection.tsx` | |
+| S3 You | `settings-you.tsx`, `security.tsx`, `passkeys.ts`, `pair-device.tsx`, `remote-media-test.tsx`, `appearance.ts`, `playback-preference.ts` | |
+| S4 Server | `settings-server.tsx`, `administration.tsx`, `server-settings.tsx` | |
+| A1 Check step | `library-imports.tsx`, `add-check-step.tsx`, `add-model.tsx`, `import-file-tree.tsx`, `import-file-order.ts`, `ingest-status.tsx` | `library-imports.tsx` holds the page's state and composes the A parts. |
+| A2 Grouping | `add-grouping.tsx`, `import-album-editor.tsx` | |
+| A3 Sources | `add-sources.tsx`, `inbox-package-chooser.tsx`, `package-upload.ts`, `destination-chooser.tsx`, `manual-entry.tsx`, `intake-drafts.ts` | |
+| A4 After import | `add-after-import.tsx`, `add-upload.ts`, `upload-bar.tsx` | |
+| R1 Lists | `library-metadata.tsx`, `review-list.ts`, `review-reasons.ts`, `bulk-library-review.tsx` | |
+| R2 Row actions | `album-grouping.tsx`, `guided-ingest.tsx` | |
+| R3 Queue bar | `review-queue-bar.tsx` | Mounted on the entry page opened from Review; shows nothing yet. |
+| L1 Album rows | `library-rows.tsx` | |
+| L2 Row status and filters | `library-filters.tsx`, `type-row-parts.tsx` | |
+| L3 Multi-select | `library-selection.tsx`, `collection-list-chooser.tsx` | Mounted in the list; shows nothing yet. |
+| L4 Page shell | `library-page.tsx` | |
+| Lists (no chunk) | `collection-lists.tsx` | |
+| Player (no chunk) | `music-player.tsx`, `media-dock.tsx`, `music-queue.ts`, `local-playback.ts`, `music-media-session.ts`, `playback-sw.ts`, `playback-format.tsx`, `digital-submissions.ts` | |
+| Activity (no chunk) | `activity-page.tsx`, `library-activity.tsx`, `work-history.tsx`, `jobs.css` | |
+
+### Collection type registry
+
+Each collection type (music, games, later video) supplies the same slots, and
+shell files ask `collection-types.ts` instead of testing a type id. A type the
+registry does not know gets a plain fallback, so new server modules still open.
+
+What a type supplies (`CollectionTypeParts`):
+
+- `key`: path-safe name; its Settings sections live at `/settings/<key>/<id>`.
+- `nouns`: the entry and its parts, each with singular and plural (music: album;
+  disc, track). Lists name an added part with these words.
+- Library: `rowFacts`, `statusHeading`, `sorts` and `filters` (`{id, label}`;
+  `sparse` marks a filter whose pages can come back empty), `searchPlaceholder`,
+  and `lists` (what a list holds for a whole entry or a part). The Library offers
+  only the selected collection's sorts and filters and corrects others.
+- `partKinds` for physical copies, `identifiedBy`, `add` (whether Add asks for a
+  folder layout) and `purchasesCreateEntries`. The Review reasons a type can
+  have, and their words, come from the server (`/review/reasons`), not from here.
+- `components`: `facts`, `HeaderActions` (such as Play), `Overview`,
+  `Identity` and `Problems` (problem strip), attached by
+  `type-overview-parts.tsx`; `FilesExtras`, by `type-files-parts.tsx`; `RowStatus` and `RowNotice` (Library row), by
+  `type-row-parts.tsx`; and `settings` (sections under Settings → This
+  collection, each with the role it `requires`), by `type-settings-parts.tsx`.
+
+Where type code may live: `collection-types.ts` (light data, safe for every
+bundle) and the `type-*-parts.tsx` files (components, `app.js` only), plus the type's
+own component files they import. A component that only curators need is
+loaded from a curation-only bundle through `LazyManagement`, never imported
+into `app.js`. Lazy files read the registry from `@collector/runtime`.
+
 ## Adding a module or subsystem
 
 Before adding a collection type or subsystem, identify its data, invariants,

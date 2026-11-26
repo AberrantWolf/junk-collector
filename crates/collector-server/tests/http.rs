@@ -5322,6 +5322,40 @@ async fn browser_command_account_precondition_cannot_switch_or_supply_authority(
 }
 
 #[tokio::test]
+async fn entry_and_settings_pages_load_on_every_listener_with_or_without_trailing_slash() {
+    let (_root, mut state) = state();
+    for ingress in [Ingress::Public, Ingress::Private] {
+        state.ingress = ingress;
+        let app = router(state.clone());
+        for path in [
+            format!("/entry/{}", ItemId::new()),
+            format!("/entry/{}/files", ItemId::new()),
+            "/settings".to_string(),
+            "/settings/profile".to_string(),
+            "/settings/music/import-defaults".to_string(),
+            "/settings/".to_string(),
+            "/lists/".to_string(),
+            "/entry".to_string(),
+            "/entry/".to_string(),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(&path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert!(
+                String::from_utf8_lossy(&body).contains("/app.js"),
+                "{path} did not serve the app"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn collection_lists_reads_and_writes_follow_listener_composition_and_roles() {
     use collector_app::CreateCollectionList;
     let (_root, mut state) = state();

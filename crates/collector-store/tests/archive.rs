@@ -19853,6 +19853,16 @@ fn bulk_preparation_freezes_filter_membership_reuses_outputs_and_retries_only_fa
     service
         .start_bulk_library(&actor, preview.id, &start_receipt)
         .unwrap();
+    assert_eq!(
+        service
+            .active_bulk_libraries(&actor, Some(collection.id), 50)
+            .unwrap()
+            .iter()
+            .map(|batch| batch.id)
+            .collect::<Vec<_>>(),
+        vec![preview.id],
+        "a started batch is reported as running"
+    );
     for _ in 0..40 {
         while service.run_next_job("bulk-care").unwrap() {}
         service.resume_bulk_library().unwrap();
@@ -19862,6 +19872,13 @@ fn bulk_preparation_freezes_filter_membership_reuses_outputs_and_retries_only_fa
     }
     let result = service.bulk_library(&actor, preview.id).unwrap();
     assert_eq!(result.state, BulkLibraryState::Completed);
+    assert!(
+        service
+            .active_bulk_libraries(&actor, None, 50)
+            .unwrap()
+            .is_empty(),
+        "a finished batch is no longer reported as running"
+    );
     assert_eq!(result.succeeded, 1);
     assert_eq!(result.failed, 1);
     assert_eq!(encoder.calls.load(Ordering::SeqCst), 2);

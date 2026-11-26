@@ -7,7 +7,10 @@ export {React as default,useState,useEffect,useRef,useId};
 export class ApiRequestError extends Error{
  readonly status:number;
  readonly code:string;
- constructor(status:number,code:string,message:string){super(message);this.name='ApiRequestError';this.status=status;this.code=code;}
+ // What the app was doing, for logs and tests. Never shown to a person:
+ // the message alone is what the server said.
+ readonly operation?:string;
+ constructor(status:number,code:string,message:string,operation?:string){super(message);this.name='ApiRequestError';this.status=status;this.code=code;this.operation=operation;}
 }
 
 export function isApiRequestError(error:unknown):error is ApiRequestError{
@@ -71,7 +74,7 @@ async function performRequest<T>(path:string,init:ApiRequestInit,retried:boolean
    if(init.body instanceof ReadableStream)throw new Error('Sign-in interrupted this upload. Start it again.');
    return performRequest<T>(path,{...request,authenticationPolicy,operation},true,submittedIdentity);
   }
-  throw new ApiRequestError(response.status,code,operation?`${operation}: ${message}`:message);
+  throw new ApiRequestError(response.status,code,message,operation);
  }
  const result=response.status===204?undefined as T:await response.json() as T;init.signal?.throwIfAborted();
  if(submittedIdentity&&identity?.user_id!==submittedIdentity.user_id)throw new Error('Account changed. Reopen this task before continuing.');
@@ -82,6 +85,11 @@ export {useMusicQueue,addMusicTracks,startMusicTracks} from './music-queue';
 export type {QueuedTrack} from './music-queue';
 
 export {OperationScope} from './operation-scope';
+// Browser uploads that outlive the page that started them.
+export {startUpload,updateUpload,finishUpload,failUpload,dismissUpload,runningUploads,uploadsRunning,subscribeUploads,type UploadState} from './uploads';
+// The one collection type registry; lazily loaded files read it from here.
+export {collectionType,collectionTypeOf,knownCollectionTypes,registerTypeComponents,registerFallbackComponents,setTypeDescriptors,typeLabel,knownSorts,knownFilters} from './collection-types';
+export type {CollectionTypeParts,EntryPartProps,CollectionSettingsProps,CollectionSettingsSection,SettingsRequirement,Choice,Noun,LibrarySort,LibraryFilter} from './collection-types';
 export {useOperationScope} from './use-operation-scope';
 
 export {registerPasskey} from './passkeys';

@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {randomBytes} from 'node:crypto';
 import assert from 'node:assert/strict';
+import {settingsSection} from './shell.mjs';
 const scratch=await mkdtemp(path.join(tmpdir(),'collector-cd-library-')),password=randomBytes(24).toString('hex');
 let server,browser,page,logs='',providerRequests=0;
 const frames=451*588,pcm=Buffer.alloc(frames*4);for(let i=0;i<frames;i++)pcm.writeInt16LE(1,i*4);
@@ -19,7 +20,7 @@ try{
  const setup=spawnSync(serverBinary,['--config',config,'setup','--username','owner'],{input:password,encoding:'utf8'});assert.equal(setup.status,0,setup.stderr);
  server=spawn(serverBinary,['--config',config,'serve'],{stdio:['ignore','pipe','pipe'],env:{...process.env,JUNK_COLLECTOR_TEST_ACCURATERIP_ORIGIN:`http://127.0.0.1:${provider.address().port}/`}});server.stdout.on('data',v=>logs+=v);server.stderr.on('data',v=>logs+=v);await waitForServer(origin+'/healthz',server,{logs:()=>logs});
  browser=await chromium.launch();page=await browser.newPage({viewport:{width:1440,height:1000}});const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await page.getByRole('button',{name:'Create collection',exact:true}).click();
- const admin=page.getByRole('dialog',{name:'Administration'});await admin.getByLabel('Collection name').fill('CD workflow fixture');await admin.getByLabel('Collection type').selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect(admin.getByLabel('Collection name')).toHaveValue('');await admin.getByRole('button',{name:'Library settings',exact:true}).click();
+ const admin=page.locator('.settings-content');await admin.getByLabel('Collection name').fill('CD workflow fixture');await admin.getByLabel('Collection type').selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();await settingsSection(page,'Import defaults');
  const defaults=admin.getByRole('region',{name:'CD library defaults',exact:true});await defaults.getByLabel('Check CD rips with AccurateRip on import').uncheck();await defaults.getByLabel('Maximum offset (stereo sample frames)').fill('0');const savedDefaults=page.waitForResponse(r=>/\/api\/v1\/collections\/[^/]+\/cd-settings$/.test(new URL(r.url()).pathname)&&r.request().method()==='PUT');await defaults.getByRole('button',{name:'Save CD defaults',exact:true}).click();const saved=await savedDefaults;assert.equal(saved.status(),200);const savedSettings=await saved.json();assert.equal(savedSettings.check_accuraterip_on_ingest,false);assert.equal(savedSettings.maximum_offset,0);await expect(defaults.getByRole('status')).toBeVisible();await expect(defaults.getByRole('alert')).toHaveCount(0);
  // Save an older uninspected original through the real ingest API.
  const imported=await page.evaluate(async({bytes})=>{
@@ -53,21 +54,18 @@ try{
  await expect(batch.locator('.care-rows .care-row')).toHaveCount(0);
  await expect(batch.getByRole('button',{name:'More album results',exact:true})).toHaveCount(0);
  assert.equal(providerRequests,1,'excluded confirmed audio was checked again');
- await admin.getByRole('button',{name:'Close administration'}).click();await page.reload();await page.getByRole('searchbox',{name:'Search collection'}).fill('Older CD');await expect(page.locator(`[data-item-id="${imported.target_item_id}"]`)).toBeVisible();assert.deepEqual(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).accuraterip?.map(check=>check.status),imported.target_item_id),['verified']);await expect(page.getByRole('button',{name:/^AccurateRip for Older CD/})).toBeVisible();
+ await page.getByRole('button',{name:'Library',exact:true}).click();await page.reload();await page.getByRole('searchbox',{name:'Search collection'}).fill('Older CD');await expect(page.locator(`[data-item-id="${imported.target_item_id}"]`)).toBeVisible();assert.deepEqual(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).accuraterip?.map(check=>check.status),imported.target_item_id),['verified']);await expect(page.getByRole('button',{name:/^AccurateRip for Older CD/})).toBeVisible();
  // The account setting is reachable at phone width, and the desktop dock
  // reflects it. This track has no saved derivative.
  await page.setViewportSize({width:390,height:844});
- await page.getByRole('button',{name:'Menu',exact:true}).click();
- await page.getByRole('button',{name:'Account & security',exact:true}).click();
- const account=page.getByRole('dialog',{name:'Account & security'});
- await account.getByRole('button',{name:'Playback',exact:true}).click();
+ const account=await settingsSection(page,'Playback');
  await expect(account.getByLabel('Playback format')).toHaveValue('high_bandwidth');
  await account.getByLabel('Playback format').selectOption('low_bandwidth');
  await expect(account.getByLabel('Opus bitrate (kbps)')).toHaveValue('128');
  await account.getByLabel('Opus bitrate (kbps)').fill('113');
  await account.getByRole('button',{name:'Apply bitrate',exact:true}).click();
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
- await account.getByRole('button',{name:'Close account and security',exact:true}).click();
+ await page.goBack();
  await page.setViewportSize({width:1440,height:1000});
  await page.reload();
  await page.locator(`[data-item-id="${imported.target_item_id}"]`).click();
@@ -75,7 +73,7 @@ try{
  await page.setViewportSize({width:1440,height:1000});
  const tracks=page.getByRole('region',{name:'Album tracks'});
  const liveResponse=page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('/music-stream/')&&r.url().includes('bitrate=113'));
- await tracks.getByRole('button',{name:'Play album',exact:true}).click();
+ await page.locator('.detail-actions').getByRole('button',{name:'Play',exact:true}).click();
  const live=await liveResponse;
  assert.equal(live.status(),200);
  assert.match(live.headers()['content-type'],/audio\/ogg/);

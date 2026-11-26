@@ -144,6 +144,13 @@ pub trait BulkLibraryPort: Send + Sync {
         after: Option<JobId>,
         limit: u16,
     ) -> Result<Page<BulkLibrarySummary>>;
+    /// The person's batches that are still running, newest first.
+    fn active_bulk_libraries(
+        &self,
+        user: UserId,
+        collection: Option<CollectionId>,
+        limit: u16,
+    ) -> Result<Vec<BulkLibrarySummary>>;
     fn bulk_library_members(
         &self,
         user: UserId,
@@ -449,6 +456,20 @@ impl CollectionService {
         }
         self.bulk_port
             .bulk_library_page(actor.user_id, collection, after, limit)
+    }
+    /// Batches still running for this person, newest first, for the
+    /// running-work line. Finished batches are never counted.
+    pub fn active_bulk_libraries(
+        &self,
+        actor: &Principal,
+        collection: Option<CollectionId>,
+        limit: u16,
+    ) -> Result<Vec<BulkLibrarySummary>> {
+        if let Some(collection) = collection {
+            self.authorize(actor, collection, Action::Curate)?;
+        }
+        self.bulk_port
+            .active_bulk_libraries(actor.user_id, collection, limit)
     }
     pub fn bulk_library_members(
         &self,

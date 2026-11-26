@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {randomBytes,createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
+import {settingsSection} from './shell.mjs';
 const root=path.resolve(import.meta.dirname,'../..');
 const scratch=await mkdtemp(path.join(tmpdir(),'collector-game-catalog-'));
 const config=path.join(scratch,'collector.toml'),password=randomBytes(24).toString('hex');
@@ -40,8 +41,8 @@ try{
  },url);}
  async function importGame(){
   const previous=(await read(`/items?collection_id=${collection.id}&limit=50`)).items.filter(i=>i.captures?.length).length;
-  // The Library dialog hands imports to Add to library.
-  await page.goto(`${origin}/?collection=${collection.id}`);await page.getByRole('button',{name:'Add / import',exact:true}).click();const editor=page.getByRole('dialog',{name:'Add or import',exact:true});await editor.getByRole('button',{name:'Open Add to library',exact:true}).click();await editor.waitFor({state:'detached'});
+  // The Library's Add button opens the Add page.
+  await page.goto(`${origin}/?collection=${collection.id}`);await page.getByRole('main').getByRole('button',{name:'Add',exact:true}).click();
   const imports=page.getByRole('region',{name:'Imports workspace'});
   await imports.getByLabel("Choose one package's files",{exact:true}).setInputFiles([{name:'disc.cue',mimeType:'text/plain',buffer:cue},{name:'one.bin',mimeType:'application/octet-stream',buffer:one},{name:'two.bin',mimeType:'application/octet-stream',buffer:two}]);
   await imports.locator('.intake-review-row').first().waitFor();await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeEnabled();assert.equal(await imports.getByLabel('Audio preparation after import').count(),0);
@@ -51,7 +52,8 @@ try{
  }
  const items=await importGame();assert.equal(items.length,1);const item=items[0];
  assert.equal(item.title,'disc');assert.equal(item.effective_metadata.title.source.source,'provisional');
- await page.getByRole('button',{name:'Administration',exact:true}).click();const admin=page.getByRole('dialog',{name:'Administration',exact:true});await admin.getByRole('button',{name:'Game catalogs',exact:true}).click();await admin.getByRole('button',{name:/Game fixtures/}).click();
+ // Game catalogs belong to the selected games collection: Settings → This collection.
+ const admin=await settingsSection(page,'Game catalogs');
  async function upload(files){await admin.getByLabel('DAT or ZIP files',{exact:true}).setInputFiles(files);await admin.getByRole('button',{name:'Detect and review catalogs',exact:true}).click();}
  await upload({name:'broken.zip',mimeType:'application/zip',buffer:Buffer.from('PKbad')});await expect(admin.getByRole('alert')).toBeVisible();
  await upload({name:'broken.dat',mimeType:'application/octet-stream',buffer:Buffer.from('<datafile><game')});await expect(admin.getByRole('region',{name:'Detected catalogs'})).toBeVisible();await expect(admin.getByRole('button',{name:'Import recognized catalogs'})).toBeDisabled();
@@ -93,14 +95,14 @@ try{
   await admin.getByRole('button',{name:'Refresh catalogs'}).click();
   await admin.getByRole('button',{name:'More catalog versions'}).click();
   await pageRequested;
-  const search=admin.getByRole('searchbox',{name:'Game collection',exact:true});
-  await search.fill('Other games');
-  await admin.getByRole('button',{name:/^Other games/}).click();
+  // Game catalogs follow the collection chosen in the sidebar.
+  const choose=async name=>{await page.locator('.collection-scope summary').click();await page.getByRole('searchbox',{name:'Find a collection'}).fill(name);await page.getByRole('navigation',{name:'Collections'}).getByRole('button',{name,exact:true}).click();};
+  await choose('Other games');
   await expect(admin.locator('.catalog-snapshot')).toHaveCount(0);
   includeCursor=false;
-  await search.fill('Game fixtures');
-  await admin.getByRole('button',{name:/^Game fixtures/}).click();
-  await expect(admin.locator('.catalog-snapshot')).toHaveCount(2);
+  await choose('Game fixtures');
+  // Count catalog versions, not the detected-upload rows that the section keeps as a draft.
+  await expect.poll(async()=>await admin.locator('.catalog-snapshot').count()-await admin.locator('section[aria-label="Detected catalogs"] .catalog-snapshot').count()).toBe(savedCatalogs.items.length);
   await expect(admin.getByRole('button',{name:'Refresh catalogs'})).toBeEnabled();
   const delayedResponse=page.waitForResponse(response=>catalogRoute(new URL(response.url()))&&new URL(response.url()).searchParams.has('cursor'));
   allowPage();
@@ -111,7 +113,7 @@ try{
    'the delayed catalog must not appear after switching away and back');
  }finally{allowPage();await page.unroute(catalogRoute);}
  await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.setViewportSize({width:1360,height:980});
- await admin.getByRole('button',{name:'Close administration',exact:true}).click();
+ await page.getByRole('button',{name:'Library',exact:true}).click();
  await page.goto(`${origin}/library-care/metadata?collection=${collection.id}&item=${item.id}&attention=all`);const review=page.getByRole('region',{name:'Metadata review',exact:true});await review.getByLabel('Displayed title',{exact:true}).waitFor();
  await expect(review.getByLabel('Displayed title',{exact:true})).toHaveValue('Final Fantasy & Tactics (USA)');await expect(review.getByLabel('Title mode',{exact:true})).toHaveValue('automatic');await expect(review.getByRole('button',{name:'Identify game',exact:true})).toBeVisible();
  // A game entry offers game identification, not music release or track controls.

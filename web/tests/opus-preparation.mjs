@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
+import {settingsSection} from './shell.mjs';
 
 async function includeAllAlbumFiles(imports){
  await imports.locator('summary').filter({hasText:'Files and album playback'}).click();
@@ -111,20 +112,21 @@ opus = "${wrapper}"
  await page.getByLabel('Password',{exact:true}).fill(password);
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('button',{name:'Create collection',exact:true}).click();
- const admin=page.getByRole('dialog',{name:'Administration'});
+ const admin=page.locator('.settings-content');
  await admin.getByLabel('Collection name').fill('Opus fixture');
  await admin.getByLabel('Collection type').selectOption('org.junk.music');
  await admin.getByRole('button',{name:'Create collection',exact:true}).click();
  await expect.poll(async()=>(await request(page,'/collection-search?limit=50')).items.some(c=>c.name==='Opus fixture')).toBe(true);
  await expect(admin.getByRole('alert')).toHaveCount(0);
- await admin.getByRole('button',{name:'Library settings',exact:true}).click();
- await admin.getByLabel('Check CD rips with AccurateRip on import').uncheck();
- await admin.getByLabel('Automatic Opus preparation').selectOption('cd_and_digital');
- await admin.getByLabel('Default Opus bitrate').selectOption('96');
- await admin.getByRole('button',{name:'Save CD defaults',exact:true}).click();
- await expect(admin.getByRole('region',{name:'CD library defaults'}).getByRole('status')).toBeVisible();
+ // The new collection opens; its import defaults are in Settings → This collection.
+ const defaults=await settingsSection(page,'Import defaults');
+ await defaults.getByLabel('Check CD rips with AccurateRip on import').uncheck();
+ await defaults.getByLabel('Automatic Opus preparation').selectOption('cd_and_digital');
+ await defaults.getByLabel('Default Opus bitrate').selectOption('96');
+ await defaults.getByRole('button',{name:'Save CD defaults',exact:true}).click();
+ await expect(defaults.getByRole('region',{name:'CD library defaults'}).getByRole('status')).toBeVisible();
  const collection=(await request(page,'/collection-search?limit=50')).items.find(c=>c.name==='Opus fixture').id;
- await admin.getByRole('button',{name:'Close administration'}).click();
+ await page.getByRole('button',{name:'Library',exact:true}).click();
 
  let detailReads=0;
  page.on('request',request=>{

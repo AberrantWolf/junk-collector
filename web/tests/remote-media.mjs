@@ -3,6 +3,7 @@ import {stopProcess} from './support/runtime.mjs';
 // HTTPS trust exceptions are scoped to this disposable self-signed test context;
 // this is not evidence of public-CA deployment or actual iPhone behavior.
 import assert from 'node:assert/strict';
+import {settingsSection} from './shell.mjs';
 import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import {spawn,spawnSync} from './support/runtime.mjs';
 import {createServer as netServer} from 'node:net';
@@ -34,7 +35,7 @@ try{
  browser=await chromium.launch({mode:process.env.COLLECTOR_TEST_BROWSER||'chrome',headless:true});
  const context=await browser.newContext({ignoreHTTPSErrors:true});await context.addInitScript(()=>{window.mediaActions={};const session=navigator.mediaSession;const original=session.setActionHandler.bind(session);session.setActionHandler=(action,handler)=>{window.mediaActions[action]=handler;original(action,handler);};});const page=await context.newPage();page.setDefaultTimeout(20000);const errors=[];const api=url=>page.evaluate(async u=>(await fetch(u)).json(),url);page.on('pageerror',error=>errors.push(error.message));
  await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
- await page.getByRole('button',{name:'Create collection',exact:true}).click();const admin=page.getByRole('dialog',{name:'Administration'});await admin.getByLabel('Collection name').fill('Remote audio');await admin.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect.poll(async()=>(await api('/api/v1/collection-search?limit=50')).items.some(c=>c.name==='Remote audio')).toBe(true);await expect(admin.getByRole('alert')).toHaveCount(0);await admin.getByRole('button',{name:'Close administration'}).click();
+ await page.getByRole('button',{name:'Create collection',exact:true}).click();const admin=page.locator('.settings-content');await admin.getByLabel('Collection name').fill('Remote audio');await admin.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect.poll(async()=>(await api('/api/v1/collection-search?limit=50')).items.some(c=>c.name==='Remote audio')).toBe(true);await expect(admin.getByRole('alert')).toHaveCount(0);await page.getByRole('button',{name:'Library',exact:true}).click();
  const collection=await page.evaluate(async()=>{const data=await(await fetch('/api/v1/collection-search?limit=50')).json();return data.items.find(c=>c.name==='Remote audio').id;});
  await page.goto(`${origin}/imports?collection=${collection}`);const imports=page.getByRole('region',{name:'Imports workspace'});
  await imports.getByLabel("Choose one package's files").setInputFiles(['01.flac','02.mp3','cover.png'].map(name=>path.join(root,'crates/collector-store/tests/fixtures/digital-audio',name)));
@@ -48,12 +49,11 @@ try{
  await page.goto(`${origin}/?collection=${collection}&item=${item}`);await page.getByRole('region',{name:'Album tracks'}).waitFor();
  // The default uses authenticated control audio even with a separate endpoint configured.
  await page.evaluate(()=>{window.WebTransport=class {constructor(){throw Error('Normal playback must not probe private routes');}};document.querySelector('audio').loop=true;});
- await page.getByRole('region',{name:'Album tracks'}).getByRole('button',{name:'Play album',exact:true}).click();
+ await page.locator('.detail-actions').getByRole('button',{name:'Play',exact:true}).click();
  await page.waitForFunction(()=>{const a=document.querySelector('audio');return a&&!a.paused&&a.currentTime>.02&&a.currentSrc.includes('/representations/');});
  assert.equal(observed.filter(r=>r.path==='/read').length,0);
  await page.evaluate(()=>window.mediaActions.stop({action:'stop'}));
- await page.getByRole('button',{name:'Administration',exact:true}).click();
- await admin.getByRole('button',{name:'Server settings',exact:true}).click();
+ await settingsSection(page,'Network and certificate');
  const audioSettings=admin.getByRole('region',{name:'Audio connection',exact:true});
  const separate=audioSettings.getByRole('checkbox',{name:'Require a separate audio connection'});
  await expect(separate).not.toBeChecked();
@@ -65,8 +65,8 @@ try{
  await expect.poll(async()=>(await api('/api/v1/admin/audio-connection')).remote_media_allowed).toBe(false);await expect(audioSettings.getByRole('alert')).toHaveCount(0);
  await page.setViewportSize({width:1440,height:1000});
  if(process.env.COLLECTOR_SCREENSHOTS)await page.screenshot({path:path.join(process.env.COLLECTOR_SCREENSHOTS,'audio-connection-desktop.png')});
- await admin.getByRole('button',{name:'Close administration'}).click();
- await page.getByRole('button',{name:'Administration',exact:true}).click();await admin.getByRole('button',{name:'Server settings',exact:true}).click();await expect(separate).toBeChecked();await admin.getByRole('button',{name:'Close administration'}).click();
+ await page.getByRole('button',{name:'Library',exact:true}).click();
+ await settingsSection(page,'Network and certificate');await expect(separate).toBeChecked();await page.getByRole('button',{name:'Library',exact:true}).click();
  // Force the ordinary-HTTPS browser path; no WebTransport/worker is available.
  await page.evaluate(()=>{window.WebTransport=undefined;document.querySelector('audio').loop=true;});
  await page.getByRole('button',{name:/^Resume queue/}).click();

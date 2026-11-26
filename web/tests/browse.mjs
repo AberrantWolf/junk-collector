@@ -9,6 +9,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {randomBytes,randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
+import {openEntry,createCollection} from './shell.mjs';
 const root=path.resolve(import.meta.dirname,'../..');
 const scratch=await mkdtemp(path.join(tmpdir(),'collector-browse-'));
 const config=path.join(scratch,'collector.toml');
@@ -24,10 +25,11 @@ try{
  browser=await chromium.launch({headless:true});
  const context=await browser.newContext({viewport:{width:1440,height:1000}});page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(15000);
  await page.goto(origin);for(const name of ['app.js','app.css','curation.js'])assert.equal(await page.evaluate(async name=>await(await fetch('/'+name)).text(),name),await readFile(path.join(root,'web/dist',name),'utf8'),'server contains stale '+name);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
- await page.getByRole('button',{name:'Create collection',exact:true}).click();
- const admin=page.getByRole('dialog');await admin.getByLabel('Collection name').fill('Browse music');await admin.getByLabel('Collection type').selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect(admin.getByLabel('Collection name')).toHaveValue('');await expect.poll(async()=>(await page.evaluate(async()=>(await(await fetch('/api/v1/collection-search?limit=100')).json()).items.map(c=>c.name))).includes('Browse music')).toBe(true);
- await admin.getByLabel('Collection name').fill('Empty games');await admin.getByLabel('Collection type').selectOption('org.junk.games');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await admin.getByLabel('Collection name').evaluate(async input=>{for(let n=0;input.value&&n<100;n++)await new Promise(r=>setTimeout(r,30));});
- await page.getByRole('button',{name:'Close administration'}).click();await page.locator('.collection-scope summary').click();await page.getByRole('button',{name:'Browse music',exact:true}).waitFor();
+ await page.getByRole('button',{name:'Create collection',exact:true}).click();await page.getByRole('region',{name:'Collections'}).waitFor();
+ await createCollection(page,'Browse music','org.junk.music');await createCollection(page,'Empty games','org.junk.games');
+ // Creating a collection opens it; go back to all collections.
+ await page.locator('.collection-scope summary').click();await page.getByRole('button',{name:'All collections',exact:true}).click();
+ await page.getByRole('button',{name:'Library',exact:true}).click();await page.locator('.collection-scope summary').click();await page.getByRole('button',{name:'Browse music',exact:true}).waitFor();
  const seed=await page.evaluate(async()=>{
   const collections=(await(await fetch('/api/v1/collection-search?limit=100')).json()).items;const music=collections.find(c=>c.name==='Browse music');const ids=[];
   for(let n=0;n<62;n++){
@@ -96,9 +98,10 @@ while True:
  assert.equal(await page.locator('.collection-row').count(),62);await page.waitForFunction(y=>Math.abs(scrollY-y)<8,scroll);assert.equal(await page.evaluate(()=>document.activeElement?.dataset.itemId),seed.ids[55]);
  await page.goForward();await page.getByLabel('Album 055 details',{exact:true}).waitFor();await page.reload();await page.getByLabel('Album 055 details',{exact:true}).waitFor();
  // Nested work navigation must not change the explicit Library return target.
+ // Work history for an entry opens on the Activity page, filtered to that entry.
  async function openWork(){
-  await clickAction(page,'Edit / attach files');const curator=page.getByRole('dialog');await curator.getByRole('button',{name:'Advanced',exact:true}).click();await curator.getByRole('button',{name:'Open work & history',exact:true}).click();
-  const work=page.getByRole('dialog',{name:'Work & history'});await work.waitFor();await work.getByRole('button',{name:'Show work for all entries',exact:true}).click();await work.getByLabel('Search work',{exact:true}).fill('Browse return work');await work.locator(`[data-work-open="import:${seed.importId}"]`).click();await work.getByRole('region',{name:'Selected work'}).waitFor();return work;
+  await clickAction(page,'Activity for this album');const work=page.getByRole('region',{name:'Activity workspace'}).locator('.work-history');
+  await work.waitFor();await work.getByRole('button',{name:'Show work for all entries',exact:true}).click();await work.getByLabel('Search work',{exact:true}).fill('Browse return work');await work.locator(`[data-work-open="import:${seed.importId}"]`).click();await work.getByRole('region',{name:'Selected work'}).waitFor();return work;
  }
  const libraryTiming=await page.evaluate(async collection=>{
   const runs=[];
@@ -118,26 +121,24 @@ while True:
  },seed.music);
  console.log('Compact Library repeat loads:',JSON.stringify(libraryTiming));
  const work=await openWork();
- await page.goBack();await work.getByRole('button',{name:'Refresh work',exact:true}).waitFor();assert.equal(new URL(page.url()).searchParams.get('work'),'list');
- // Restore through popstate after the modal has actually unmounted, too.
- await work.getByRole('button',{name:'Close work history'}).click();await work.waitFor({state:'detached'});
+ await page.goBack();await work.getByRole('button',{name:'Refresh work',exact:true}).waitFor();assert.equal(new URL(page.url()).searchParams.has('work'),false);
  await page.goForward();await work.getByRole('region',{name:'Selected work'}).getByRole('heading',{name:'Browse return work',exact:true}).waitFor();assert.equal(new URL(page.url()).searchParams.get('work'),`import:${seed.importId}`);
  // Leaving the document and intentionally going Back must restore the work detail.
  await page.goto(origin+'/?item='+seed.ids[54]);await page.getByLabel('Album 054 details',{exact:true}).waitFor();await page.goBack();await work.getByRole('region',{name:'Selected work'}).getByRole('heading',{name:'Browse return work',exact:true}).waitFor();
- await work.getByRole('button',{name:'Close work history'}).click();
- const reopenedWork=await openWork();await reopenedWork.getByRole('button',{name:'Back to history',exact:true}).click();await reopenedWork.getByRole('button',{name:'Refresh work',exact:true}).waitFor();await reopenedWork.locator(`[data-work-open="import:${seed.importId}"]`).click();await reopenedWork.getByRole('region',{name:'Selected work'}).waitFor();await reopenedWork.getByRole('button',{name:'Close work history'}).click();
+ // Back through Activity returns to the Library entry and then to the same place in the results.
+ await page.goBack();await work.getByRole('button',{name:'Refresh work',exact:true}).waitFor();await page.goBack();await page.getByLabel('Album 055 details',{exact:true}).waitFor();
  await page.getByRole('button',{name:'Back to results',exact:true}).click();await page.waitForFunction(()=>!new URL(location.href).searchParams.has('item')&&!new URL(location.href).searchParams.has('work'));
- assert.equal(await work.count(),0,'Back to results reopened Work & history');assert.equal(await page.locator('.collection-row').count(),62);await page.waitForFunction(y=>Math.abs(scrollY-y)<8,scroll);assert.equal(await page.evaluate(()=>document.activeElement?.dataset.itemId),seed.ids[55]);
+ assert.equal(await work.count(),0,'Back to results kept Activity');await expect(page.locator('.collection-row')).toHaveCount(62);await page.waitForFunction(y=>Math.abs(scrollY-y)<8,scroll);assert.equal(await page.evaluate(()=>document.activeElement?.dataset.itemId),seed.ids[55]);
  await row.click();await page.getByLabel('Album 055 details',{exact:true}).waitFor();
- await clickAction(page,'Edit / attach files');const editor=page.getByRole('dialog');await editor.getByLabel('Title',{exact:true}).fill('Edited album 055');await editor.getByRole('button',{name:'Save details',exact:true}).click();await expect(editor.getByRole('status')).toBeVisible();await expect(editor.getByRole('alert')).toHaveCount(0);await expect.poll(()=>page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).title,seed.ids[55])).toBe('Edited album 055');await editor.getByRole('button',{name:'Artwork',exact:true}).click();
+ await openEntry(page,null,'identity');let editor=page.locator('section[aria-labelledby=entry-details-heading]');await editor.getByLabel('Title',{exact:true}).fill('Edited album 055');await editor.getByRole('button',{name:'Save details',exact:true}).click();await expect(editor.getByRole('status')).toBeVisible();await expect(editor.getByRole('alert')).toHaveCount(0);await expect.poll(()=>page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).title,seed.ids[55])).toBe('Edited album 055');await page.getByRole('navigation',{name:'Edited album 055 sections'}).getByRole('button',{name:'Attachments',exact:true}).click();editor=page.locator('.entry-tab .embedded-panel').first();
  await page.route('**/assets/*/thumbnail*',route=>route.fulfill({status:503,body:'Temporary image failure'}));
  await editor.getByLabel('Artwork image').setInputFiles({name:'cover.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')});await editor.getByRole('button',{name:'Attach image',exact:true}).click();await expect.poll(()=>page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).assets.length,seed.ids[55])).toBe(1);await expect(editor.getByRole('alert')).toHaveCount(0);
- await page.getByRole('button',{name:'Close curator'}).click();await page.getByRole('button',{name:'Retry artwork',exact:true}).waitFor();assert.equal(await page.locator('.detail .artwork').getByLabel('No artwork attached').count(),0);await page.unroute('**/assets/*/thumbnail*');await page.getByRole('button',{name:'Retry artwork',exact:true}).click();await page.locator('.detail .artwork img').waitFor();
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();await page.getByRole('button',{name:'Retry artwork',exact:true}).waitFor();assert.equal(await page.locator('.detail .artwork').getByLabel('No artwork attached').count(),0);await page.unroute('**/assets/*/thumbnail*');await page.getByRole('button',{name:'Retry artwork',exact:true}).click();await page.locator('.detail .artwork img').waitFor();
  await page.getByLabel('Edited album 055 details',{exact:true}).waitFor();
- await clickAction(page,'Remove item');await page.getByRole('dialog',{name:/^Remove /}).getByRole('button',{name:'Remove entry',exact:true}).click();
- await page.getByRole('button',{name:'Restore entry',exact:true,includeHidden:true}).waitFor({state:'attached'});assert.equal(await page.getByLabel('Show',{exact:true}).inputValue(),'removed');
- await page.locator('.collection-row').first().waitFor();assert.equal(await page.locator('.collection-row').count(),1);await page.reload();await page.getByRole('button',{name:'Restore entry',exact:true,includeHidden:true}).waitFor({state:'attached'});
- await clickAction(page,'Restore entry');await page.getByRole('button',{name:'Remove item',exact:true,includeHidden:true}).waitFor({state:'attached'});assert.equal(await page.getByLabel('Show',{exact:true}).inputValue(),'all');
+ await clickAction(page,'Remove or delete…');await page.getByRole('dialog',{name:/^Remove /}).getByRole('button',{name:'Remove entry',exact:true}).click();
+ await page.getByRole('button',{name:'Restore',exact:true,includeHidden:true}).waitFor({state:'attached'});assert.equal(await page.getByLabel('Show',{exact:true}).inputValue(),'removed');
+ await page.locator('.collection-row').first().waitFor();assert.equal(await page.locator('.collection-row').count(),1);await page.reload();await page.getByRole('button',{name:'Restore',exact:true,includeHidden:true}).waitFor({state:'attached'});
+ await clickAction(page,'Restore');await page.getByRole('button',{name:'Remove or delete…',exact:true,includeHidden:true}).waitFor({state:'attached'});assert.equal(await page.getByLabel('Show',{exact:true}).inputValue(),'all');
  await page.getByRole('button',{name:'Back to results',exact:true}).click();await page.waitForFunction(()=>!new URL(location.href).searchParams.has('item'));await page.getByRole('button',{name:'Load more',exact:true}).click();await page.locator(`[data-item-id="${seed.ids[55]}"]`).waitFor();assert.match(await page.locator(`[data-item-id="${seed.ids[55]}"]`).innerText(),/Edited album 055/);
  await page.getByLabel('Show',{exact:true}).selectOption('wishlist');await page.waitForFunction(()=>document.querySelectorAll('.collection-row').length===31);await page.reload();await page.locator('.collection-row').first().waitFor();assert.equal(await page.getByLabel('Show',{exact:true}).inputValue(),'wishlist');
  // Simulate a sparse server page with a real scoped continuation: later matches
@@ -186,7 +187,7 @@ while True:
  await page.goto(origin+'/?collection='+seed.music+'&item='+seed.ids[0]);await page.getByLabel('Album 000 details',{exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Retry entry'}).count(),0);
  await page.route('**/api/v1/items/'+seed.ids[0],route=>route.fulfill({status:403,json:{error:{code:'forbidden',message:'Access revoked'}}}));await page.goto(origin+'/?collection='+seed.music+'&item='+seed.ids[0]);await page.getByRole('button',{name:'Retry entry'}).waitFor();assert.equal(await page.locator('.detail').count(),0);await page.unroute('**/api/v1/items/'+seed.ids[0]);await page.getByRole('button',{name:'Retry entry'}).click();await page.getByLabel('Album 000 details',{exact:true}).waitFor();
  // A directly opened detail has no earlier results entry to traverse back to.
- const directWork=await openWork();await directWork.getByRole('button',{name:'Close work history'}).click();await page.getByRole('button',{name:'Back to results',exact:true}).click();await page.waitForFunction(()=>!new URL(location.href).searchParams.has('item')&&!new URL(location.href).searchParams.has('work'));assert.equal(new URL(page.url()).searchParams.get('collection'),seed.music);assert.equal(await work.count(),0);
+ await openWork();await page.goBack();await page.goBack();await page.getByLabel('Album 000 details',{exact:true}).waitFor();await page.getByRole('button',{name:'Back to results',exact:true}).click();await page.waitForFunction(()=>!new URL(location.href).searchParams.has('item')&&!new URL(location.href).searchParams.has('work'));assert.equal(new URL(page.url()).searchParams.get('collection'),seed.music);assert.equal(await work.count(),0);
  await page.goto(origin+'/?collection='+seed.music);await page.locator('.collection-row').first().waitFor();
  // A denied online scope must not keep rendering earlier authorized rows.
  await page.route('**/api/v1/library?*',route=>route.fulfill({status:403,json:{error:{code:'forbidden',message:'Library access revoked'}}}));

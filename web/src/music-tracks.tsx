@@ -1,8 +1,6 @@
 import {PreparationFormat,conversionProfile,preparationQuery,profileLabel,type PreparationPreset} from './audio-profiles';
-import AccurateRipCheck from './accuraterip-check';
-import PurchaseDetails from './purchase-details';
+import LazyManagement from './lazy-management';
 import ActionMenu from './action-menu';
-import {DeleteFilesDialog} from './remove-entry';
 import {bytes} from './work-progress';
 import InfoHelp from './info-help';
 import {presentationLabel} from './presentation-labels';
@@ -16,7 +14,9 @@ type Coverage=components['schemas']['MusicAlbumCoverage'];
 type DiscSource=components['schemas']['MusicDiscSourceCoverage'];
 type Review=components['schemas']['MetadataReviewView'];
 type Item=components['schemas']['PresentedItem'];
-type Props={preparationPreset?:PreparationPreset;onPreparationPreset?:(preset:PreparationPreset)=>void;preparationSources?:string[];onPreparationSources?:(sources:string[])=>void;item:Item;canPrepare:boolean;onSessionExpired:()=>void;onPrepared?:(item:Item)=>void;onOpenHistory?:()=>void;onOpenFiles?:()=>void;onOpenMetadata?:()=>void;onAddToList?:(source?:string,track?:number)=>void;onOpenAnalysis?:(sourceId:string,operation:'structure'|'accuraterip'|'files')=>void};
+type Props={preparationPreset?:PreparationPreset;onPreparationPreset?:(preset:PreparationPreset)=>void;preparationSources?:string[];onPreparationSources?:(sources:string[])=>void;item:Item;canPrepare:boolean;onSessionExpired:()=>void;onPrepared?:(item:Item)=>void;onOpenHistory?:()=>void;onOpenFiles?:()=>void;onOpenMetadata?:()=>void;onAddToList?:(source?:string,track?:number)=>void;onOpenAnalysis?:(sourceId:string,operation:'structure'|'accuraterip'|'files')=>void;
+ // False where the page header already offers Play and Add to queue for the whole album.
+ albumPlayback?:boolean};
 
 
 function stateLabel(row:Availability):string{
@@ -32,6 +32,31 @@ function canDecode(row:Availability):boolean{
 function preferredAvailable(group:Availability[]):Availability|undefined{
  const available=group.filter(row=>row.state.status==='available'&&canDecode(row));
  return available.find(row=>!row.profile)||available.find(row=>row.profile?.codec==='flac')||available[0];
+}
+export function playableTrack(group:Availability[]):Availability|undefined{
+ return preferredAvailable(group)||group.find(row=>row.state.status==='available')||group.find(row=>row.can_stream_original);
+}
+export function queueTrack(item:Item,row:Availability){
+ const saved=row.state.status==='available'?row.state:undefined;
+ return {itemId:item.id,collectionId:item.collection_id,album:item.title,artist:item.subtitle||undefined,title:row.title,position:row.display_position??row.track_position,representationId:saved?.representation_id||row.source_representation_id,fileIndex:saved?.file_index??0,mediaType:saved?.media_type||'',artwork:item.primary_artwork||undefined,original:saved?.representation_id===row.source_representation_id,
+  sourceId:row.source_representation_id,sourcePosition:row.track_position,seconds:row.frame_count/(row.audio_format?.sample_rate||44100)||undefined,opusBitrate:row.profile?.codec==='opus'?row.profile.bitrate_kbps:undefined,liveOnly:!saved};
+}
+// The tracks Play and "Add to queue" use for a whole album: the server's
+// album selection, in its order (discs never interleave), each in the best
+// version this browser can decode. Throws the server's own sentence when the
+// album cannot play as a whole, and when a track cannot play here, so the
+// queue never receives part of an album. Every whole-album action calls this.
+export async function albumQueueTracks(item:Item,signal:AbortSignal){
+ const [fresh,snapshot]=await Promise.all([
+  api<Availability[]>(`/items/${item.id}/music-tracks`,{signal,operation:'Check playback tracks'}),
+  api<components['schemas']['AlbumPlaybackSnapshot']>(`/items/${item.id}/client-playback`,{signal,operation:'Load album playback selection'}),
+ ]);
+ if(!snapshot.tracks.length)throw new Error('No playable tracks are ready.');
+ return snapshot.tracks.map(target=>{
+  const row=playableTrack(fresh.filter(row=>row.capture_id===target.capture_id&&row.source_representation_id===target.source_representation_id&&row.track_position===target.track_position));
+  if(!row)throw new Error(`Track ${target.track_position} can’t be played in this browser. Your queue is unchanged.`);
+  return queueTrack(item,row);
+ });
 }
 // Copies the album could play from, when it holds more than one, such as a
 // CD set and a digital purchase of the same album. Originals are alternative
@@ -87,11 +112,11 @@ function DiscCoverageSource({source,coverage,canAssign,busy,onAssign,onOpenMetad
  const issue=!['disc_id_matched','curator_assigned','single_medium'].includes(source.match_state);
  return <div className="disc-source"><div className="disc-source-heading"><strong>Original import · {source.file_count} {source.file_count===1?'file':'files'}</strong><small title={source.file_label}>{source.file_label} · Added {new Date(source.captured_at).toLocaleDateString()}</small></div><p className={issue?'disc-status issue':'disc-status'}>{discStatus(source)}</p><dl><dt>Disc details</dt><dd><details><summary>Technical details</summary>CD disc ID: {source.recorded_disc_id||'Not available'}</details></dd><dt>CD structure</dt><dd>{source.track_count==null?'Not recorded':`${source.track_count} tracks recorded`}</dd><dt>Audio check</dt><dd>{verificationStatus(source)}</dd></dl>
   {canAssign&&coverage.release_id&&(coverage.media.length>1||source.assigned_medium_position!=null)&&<label className="disc-assignment">Album disc<select aria-label={`Album disc for ${source.file_label}`} value={source.assigned_medium_position||''} disabled={busy} onChange={event=>onAssign(Number(event.target.value))}><option value="">Automatic / not assigned</option>{[...coverage.media].sort((a,b)=>a.position-b.position).map(medium=><option key={medium.position} value={medium.position}>Disc {medium.position} · {medium.track_count} tracks</option>)}</select></label>}
-  <div className="disc-next-action">{source.track_count==null&&onOpenAnalysis&&<button onClick={()=>onOpenAnalysis(source.source_representation_id,'structure')}>Inspect CD structure</button>}{['no_release','disc_id_not_listed','track_layout_mismatch'].includes(source.match_state)&&onOpenMetadata&&<button onClick={onOpenMetadata}>Review album release</button>}{canAssign&&<AccurateRipCheck itemId={itemId} sourceId={source.source_representation_id} onComplete={onChecked}/>}</div>
+  <div className="disc-next-action">{source.track_count==null&&onOpenAnalysis&&<button onClick={()=>onOpenAnalysis(source.source_representation_id,'structure')}>Inspect CD structure</button>}{['no_release','disc_id_not_listed','track_layout_mismatch'].includes(source.match_state)&&onOpenMetadata&&<button onClick={onOpenMetadata}>Review album release</button>}{canAssign&&<LazyManagement name="curation" part="AccurateRipCheck" props={{itemId,sourceId:source.source_representation_id,onComplete:onChecked}}/>}</div>
  </div>;
 }
 
-export default function MusicTracks({preparationPreset,onPreparationPreset,preparationSources,onPreparationSources,item,canPrepare:canPrepareRequested,onSessionExpired,onPrepared,onOpenHistory,onOpenFiles,onOpenMetadata,onOpenAnalysis,onAddToList}:Props){
+export default function MusicTracks({preparationPreset,onPreparationPreset,preparationSources,onPreparationSources,item,canPrepare:canPrepareRequested,albumPlayback=true,onSessionExpired,onPrepared,onOpenHistory,onOpenFiles,onOpenMetadata,onOpenAnalysis,onAddToList}:Props){
  const [localPreset,setLocalPreset]=useState<PreparationPreset>('flac');
  const preset=preparationPreset??localPreset;
  const profile=conversionProfile(preset);
@@ -101,7 +126,11 @@ export default function MusicTracks({preparationPreset,onPreparationPreset,prepa
  const canPrepare=canPrepareRequested&&(!item.digital_audio||rows.some(row=>!!row.profile));
  const [coverage,setCoverage]=useState<Coverage>();
  const [assignmentBusy,setAssignmentBusy]=useState<string>();
- const [editingTrack,setEditingTrack]=useState<{source:string;position:number;title:string;disc:string;number:string;album:'auto'|'include'|'exclude'}>();
+ type TrackEdit={source:string;position:number;title:string;disc:string;number:string;album:'auto'|'include'|'exclude'};
+ const [editingTrack,setEditingTrack]=useState<TrackEdit>();
+ // The values the track form opened with; a form that differs asks before the page is left.
+ const trackEditStart=useRef('');
+ const trackEditKey=(edit:TrackEdit)=>JSON.stringify([edit.title,edit.disc,edit.number,edit.album]);
  // Captures are independent records; publication need not revise the Item.
  const captureRevisions=item.captures.map(capture=>`${capture.id}:${capture.revision}`).join(',');
  const [loading,setLoading]=useState(true);
@@ -235,7 +264,7 @@ export default function MusicTracks({preparationPreset,onPreparationPreset,prepa
   const controller=requests.current;setError('');
   try{const review=await api<Review>(`/items/${item.id}/metadata`,{signal:controller.signal});if(controller.signal.aborted)return;
    const saved=(Array.isArray(object(review.authority.domain_overrides?.payload).track_overrides)?object(review.authority.domain_overrides?.payload).track_overrides as unknown[]:[]).map(object).find(value=>value.source_representation_id===row.source_representation_id&&value.track_position===row.track_position);
-   setEditingTrack({source:row.source_representation_id,position:row.track_position,title:row.title,disc:row.disc_position?String(row.disc_position):'',number:String(row.display_position??row.track_position),album:saved?.album_selected===true?'include':saved?.album_selected===false?'exclude':'auto'});
+   const opened:TrackEdit={source:row.source_representation_id,position:row.track_position,title:row.title,disc:row.disc_position?String(row.disc_position):'',number:String(row.display_position??row.track_position),album:saved?.album_selected===true?'include':saved?.album_selected===false?'exclude':'auto'};trackEditStart.current=trackEditKey(opened);setEditingTrack(opened);
   }catch(value){if(!controller.signal.aborted)report(value);}
  }
  async function saveTrack(){
@@ -344,14 +373,8 @@ export default function MusicTracks({preparationPreset,onPreparationPreset,prepa
   return files.length?`${files[0].name}${files.length>1?` and ${files.length-1} more`:''} · ${new Date(capture!.created_at).toLocaleString()}`:'Saved original';
  }
 
- function playableRow(group:Availability[]):Availability|undefined{
-  return preferredAvailable(group)||group.find(row=>row.state.status==='available')||group.find(row=>row.can_stream_original);
- }
- function queuedTrack(row:Availability){
-  const saved=row.state.status==='available'?row.state:undefined;
-  return {itemId:item.id,collectionId:item.collection_id,album:item.title,artist:item.subtitle||undefined,title:row.title,position:row.display_position??row.track_position,representationId:saved?.representation_id||row.source_representation_id,fileIndex:saved?.file_index??0,mediaType:saved?.media_type||'',artwork:item.primary_artwork||undefined,original:saved?.representation_id===row.source_representation_id,
-   sourceId:row.source_representation_id,sourcePosition:row.track_position,seconds:row.frame_count/(row.audio_format?.sample_rate||44100)||undefined,opusBitrate:row.profile?.codec==='opus'?row.profile.bitrate_kbps:undefined,liveOnly:!saved};
- }
+ const playableRow=playableTrack;
+ const queuedTrack=(row:Availability)=>queueTrack(item,row);
  async function play(source?:string,track?:number){
   playback.current?.abort();const controller=new AbortController();playback.current=controller;
   const signal=AbortSignal.any([controller.signal,requests.current.signal]);setPlayBusy(true);setError('');setQueueNotice('');
@@ -370,6 +393,11 @@ export default function MusicTracks({preparationPreset,onPreparationPreset,prepa
    setQueueNotice(`Playing ${selected.length===1?'one track':selected.length+' tracks'}.`);
   }catch(value){if(!signal.aborted)report(value);}finally{controller.abort();if(playback.current===controller){playback.current=null;if(!requests.current.signal.aborted)setPlayBusy(false);}}
  }
+ async function enqueueAlbum(){
+  setError('');setQueueNotice('');
+  try{const tracks=await albumQueueTracks(item,requests.current.signal);const added=addMusicTracks(tracks);setQueueNotice(added===tracks.length?`Added ${added} ${added===1?'track':'tracks'} to your queue.`:`Added ${added} tracks. The queue is full (5,000 tracks).`);}
+  catch(value){if(!requests.current.signal.aborted)report(value);}
+ }
  function enqueue(groups:Availability[][],album=false){
   if(album&&groups.some(group=>group.some(row=>row.album_selection==='needs_review'))){setError('Some tracks have more than one version. Choose one with Edit track details first.');return;}
   if(album)groups=groups.filter(group=>group.some(row=>row.album_selection==='included'));
@@ -386,7 +414,7 @@ export default function MusicTracks({preparationPreset,onPreparationPreset,prepa
    {tracks.map((group,index)=>{const first=group[0];const playable=playableRow(group);const flac=group.find(row=>row.profile?.codec==='flac'&&row.state.status==='available');
     return <div className="music-track" key={trackKey(first)} data-track-position={first.track_position} data-representation-id={playable?.state.status==='available'?playable.state.representation_id:undefined}>
      <div className="track-title"><button className="track-play" disabled={playBusy||!playable} aria-label={`Play track ${first.display_position??first.track_position}: ${first.title}`} title={playable?'Play now (replaces your queue)':'Can’t play in this browser. See formats below.'} onClick={()=>void play(first.source_representation_id,first.track_position)}>Play</button><strong title={first.title}>{first.display_position??first.track_position}. {first.title}</strong>{!first.profile&&first.disc_position&&<small>Disc {first.disc_position}</small>}{(onAddToList||!canPrepare||canPrepareRequested)&&<ActionMenu label={`Track ${first.track_position} actions`}>{canPrepareRequested&&<button onClick={()=>void editTrack(first)}>Edit track details</button>}{onAddToList&&<button onClick={()=>onAddToList(first.source_representation_id,first.track_position)}>Add track to list</button>}{!canPrepare&&<button disabled={!playable} onClick={()=>enqueue([group])}>Add to queue</button>}</ActionMenu>}</div>
-     {editingTrack?.source===first.source_representation_id&&editingTrack.position===first.track_position&&<form aria-label="Edit purchased track" onSubmit={event=>{event.preventDefault();void saveTrack();}}><label>Album playback and lists<select aria-label="Album playback and lists" value={editingTrack.album} onChange={e=>setEditingTrack({...editingTrack,album:e.target.value as 'auto'|'include'|'exclude'})}><option value="auto">Automatic{first.album_selection==='needs_review'?' (needs a choice)':''}</option><option value="include">Include this version</option><option value="exclude">Leave this version out</option></select></label><label>Track title<input maxLength={4096} value={editingTrack.title} onChange={e=>setEditingTrack({...editingTrack,title:e.target.value})}/></label><label>Disc number<input type="number" min="1" max="65535" value={editingTrack.disc} onChange={e=>setEditingTrack({...editingTrack,disc:e.target.value})}/></label><label>Track number<input type="number" min="1" max="65535" value={editingTrack.number} onChange={e=>setEditingTrack({...editingTrack,number:e.target.value})}/></label><button disabled={busy}>Save track details</button><button type="button" disabled={busy} onClick={()=>setEditingTrack(undefined)}>Cancel track edit</button></form>}
+     {editingTrack?.source===first.source_representation_id&&editingTrack.position===first.track_position&&<form aria-label="Edit purchased track" data-unsaved={trackEditKey(editingTrack)!==trackEditStart.current} onSubmit={event=>{event.preventDefault();void saveTrack();}}><label>Album playback and lists<select aria-label="Album playback and lists" value={editingTrack.album} onChange={e=>setEditingTrack({...editingTrack,album:e.target.value as 'auto'|'include'|'exclude'})}><option value="auto">Automatic{first.album_selection==='needs_review'?' (needs a choice)':''}</option><option value="include">Include this version</option><option value="exclude">Leave this version out</option></select></label><label>Track title<input maxLength={4096} value={editingTrack.title} onChange={e=>setEditingTrack({...editingTrack,title:e.target.value})}/></label><label>Disc number<input type="number" min="1" max="65535" value={editingTrack.disc} onChange={e=>setEditingTrack({...editingTrack,disc:e.target.value})}/></label><label>Track number<input type="number" min="1" max="65535" value={editingTrack.number} onChange={e=>setEditingTrack({...editingTrack,number:e.target.value})}/></label><button disabled={busy}>Save track details</button><button type="button" disabled={busy} onClick={()=>setEditingTrack(undefined)}>Cancel track edit</button></form>}
      <div className="track-formats" role="group" aria-label="Track formats">{group.map(row=>{
       const label=row.profile?profileLabel(row.profile):`${row.audio_format?.codec.toUpperCase()||'Audio'} original`;
       const compactLabel=!row.profile?(row.audio_format?.codec.toUpperCase()||'Original'):row.profile.codec==='flac'?'FLAC':`${group.find(value=>value.profile?.codec==='opus')===row?'Opus ':''}${row.profile.bitrate_kbps}k`;
@@ -425,12 +453,12 @@ export default function MusicTracks({preparationPreset,onPreparationPreset,prepa
   </section>}
   {canPrepare&&batches.length>0&&<section className="preparation-batches" aria-label="Album preparation progress"><h4>Preparation history</h4>{batches.length===50&&<p className="muted">Showing the 50 most recent. {onOpenHistory&&<button onClick={onOpenHistory}>Open older preparation work</button>}</p>}{batches.map(batch=><article key={batch.batch_id}><div className="section-heading"><div><strong>Album {profileLabel(batch.profile)} preparation</strong><small>{new Date(batch.created_at).toLocaleString()}</small><details><summary>Technical details</summary>Batch ID: {batch.batch_id}</details></div><span>{batch.succeeded}/{batch.members.length} ready</span></div><p className="muted">{batch.queued} queued · {batch.running} running · {batch.failed} failed · {batch.cancelled} cancelled · {batch.ineligible} cannot prepare{batch.cancelled_by_user?' · batch cancelled':''}</p>{batch.admission_error&&<p className="error" role="alert">Could not start preparation: {batch.admission_error}</p>}<details><summary>Track outcomes</summary>{batch.members.map(member=><p className="batch-member" key={member.member_id}><strong>{member.track_position}. {member.title}</strong><span className={`identity ${member.state}`}>{presentationLabel(member.state)}</span>{member.error&&<small>{member.error}</small>}</p>)}</details><div className="profile-actions">{batch.can_cancel&&<button disabled={busy} onClick={()=>void batchAction(batch,'cancel')}>Cancel outstanding tracks</button>}{batch.can_retry&&<button disabled={busy} onClick={()=>void batchAction(batch,'retry')}>Retry unfinished tracks</button>}</div></article>)}</section>}
   {canPrepareRequested&&item.domain.module==='org.junk.music'&&onOpenAnalysis&&item.captures.flatMap(c=>c.representations).filter(r=>r.role==='preservation_master'&&r.files.some(f=>/\.(wav|flac|mp3)$/i.test(f.name))&&!r.files.some(f=>/\.(cue|toc)$/i.test(f.name))).map(r=><button key={`analyze-${r.id}`} onClick={()=>onOpenAnalysis(r.id,'files')}>Analyze retained digital audio · {r.files[0]?.name}</button>)}
-  {canPrepareRequested&&item.digital_audio&&item.captures.map(capture=><PurchaseDetails key={`${item.id}/${capture.id}`} itemId={item.id} capture={capture} onChanged={()=>{setAvailabilityRefresh(v=>v+1);if(callbacks.current.onPrepared)void api<Item>(`/items/${item.id}`,{signal:requests.current.signal}).then(value=>callbacks.current.onPrepared?.(value)).catch(report);}}/>)}
+  {canPrepareRequested&&item.digital_audio&&item.captures.map(capture=><LazyManagement key={`${item.id}/${capture.id}`} name="curation" part="PurchaseDetails" props={{itemId:item.id,capture,onChanged:()=>{setAvailabilityRefresh(v=>v+1);if(callbacks.current.onPrepared)void api<Item>(`/items/${item.id}`,{signal:requests.current.signal}).then(value=>callbacks.current.onPrepared?.(value)).catch(report);}}}/>)}
   {rows.some(row=>row.album_selection==='needs_review')&&<p className="notice">Some tracks have more than one version. A curator can choose one with Edit track details before the album can play.</p>}{queueNotice&&<p role="status">{queueNotice}</p>}
-  <div className="album-track-toolbar"><h3>{item.domain.module==='org.junk.games'?'Soundtrack':'Tracks'}</h3>{discs.length>0&&<button className="primary" disabled={loading||playBusy} onClick={()=>void play()}>Play album</button>}{!canPrepare&&discs.some(([,tracks])=>tracks.some(playableRow))&&<button onClick={()=>enqueue(discs.flatMap(([,tracks])=>tracks),true)}>Add album to queue</button>}<ActionMenu label="Album actions">{onAddToList&&discs.length>0&&<button onClick={()=>onAddToList()}>Add album to list</button>}<button disabled={busy} onClick={()=>{setError('');setAvailabilityRefresh(value=>value+1);setRefresh(value=>value+1);}}>Refresh tracks</button></ActionMenu></div>
+  <div className="album-track-toolbar"><h3>{item.domain.module==='org.junk.games'?'Soundtrack':'Tracks'}</h3>{albumPlayback&&discs.length>0&&<button className="primary" disabled={loading||playBusy} onClick={()=>void play()}>Play album</button>}{albumPlayback&&!canPrepare&&discs.some(([,tracks])=>tracks.some(playableRow))&&<button disabled={playBusy} onClick={()=>void enqueueAlbum()}>Add album to queue</button>}<ActionMenu label="Album actions">{onAddToList&&discs.length>0&&<button onClick={()=>onAddToList()}>Add album to list</button>}<button disabled={busy} onClick={()=>{setError('');setAvailabilityRefresh(value=>value+1);setRefresh(value=>value+1);}}>Refresh tracks</button></ActionMenu></div>
   {item.content_permissions.can_edit&&copyChoices.length>0&&<div className="album-format-choice"><label>Plays from<select aria-label="Plays from" disabled={busy} value={currentCopy} onChange={event=>void chooseAlbumCopy(event.target.value)}>{!currentCopy&&<option value="">Every copy</option>}{copyChoices.map(choice=><option key={choice.key} value={choice.key}>{choice.label}</option>)}</select></label>{currentCopy&&<button type="button" disabled={busy} onClick={()=>void chooseAlbumCopy('')}>Use every copy</button>}<small className="muted">This album holds more than one copy. The others stay saved and are listed under files not part of the album.</small></div>}
   {item.content_permissions.can_edit&&formatChoices.map(choice=><div className="album-format-choice" key={choice.id}><label>{formatChoices.length>1?`Album uses (${choice.label})`:'Album uses'}<select aria-label={formatChoices.length>1?`Album uses (${choice.label})`:'Album uses'} disabled={busy} value={choice.current} onChange={event=>void chooseAlbumFormat(choice.id,event.target.value)}>{!choice.current&&<option value="">Mixed or automatic</option>}{choice.codecs.map(codec=><option key={codec} value={codec}>{codec.toUpperCase()} files</option>)}</select></label>{choice.current&&<button type="button" disabled={busy} onClick={()=>void chooseAlbumFormat(choice.id,'')}>Use best quality automatically</button>}</div>)}
-  {deleting&&<DeleteFilesDialog key={deleting.captureId} item={item} captureId={deleting.captureId} title={deleting.title} onClose={()=>setDeleting(undefined)} onSessionExpired={onSessionExpired} onDone={freed=>{setDeleting(undefined);setQueueNotice(`Deleted ${deleting.title} and freed ${bytes(freed)}.`);setAvailabilityRefresh(v=>v+1);setRefresh(v=>v+1);if(callbacks.current.onPrepared)void api<Item>(`/items/${item.id}`,{signal:requests.current.signal}).then(value=>callbacks.current.onPrepared?.(value)).catch(report);}}/>}
+  {deleting&&<LazyManagement key={deleting.captureId} name="curation" part="DeleteFilesDialog" props={{item,captureId:deleting.captureId,title:deleting.title,onClose:()=>setDeleting(undefined),onSessionExpired,onDone:(freed:number)=>{setDeleting(undefined);setQueueNotice(`Deleted ${deleting.title} and freed ${bytes(freed)}.`);setAvailabilityRefresh(v=>v+1);setRefresh(v=>v+1);if(callbacks.current.onPrepared)void api<Item>(`/items/${item.id}`,{signal:requests.current.signal}).then(value=>callbacks.current.onPrepared?.(value)).catch(report);}}}/>}
   {discs.map((disc,index)=>renderDisc(disc,index))}
   {otherCount>0&&<details className="other-tracks"><summary>{otherCount} {otherCount===1?'file':'files'} not part of the album</summary><p className="muted">Other copies saved with this album, such as an MP3 version beside lossless files. They stay saved but are left out of album playback and lists.{canPrepareRequested&&' Use Edit track details to include one.'}</p>{otherDiscs.map((disc,index)=>renderDisc(disc,index,true))}</details>}
  </section>;

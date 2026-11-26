@@ -1,65 +1,40 @@
-import React,{useEffect,useState,api,isApiRequestError,requestErrorMessage} from '@collector/runtime';
+import React,{useState} from '@collector/runtime';
+import {FeedbackNotice,failure,type Feedback} from './details-form';
 import type {components} from './generated/api';
-import InventoryEditor from './inventory-editor';
-import AssetEditor from './asset-editor';
-import ImportWorkspace from './import-workspace';
-import ProcessingWorkspace from './processing-workspace';
-import MusicTracks from './music-tracks';
-import CleanReimport from './clean-reimport';
-import {useDialogDismiss} from './dialog';
-import {CollectionChooser,useCollectionSearch} from './collection-chooser';
+import type {AnalysisTarget} from './entry-tab';
+import {overviewSections} from './curation-overview';
+import {identitySections} from './curation-identity';
+import {copiesSections} from './curation-copies';
+import {filesSections} from './curation-files';
+import {attachmentsSections} from './curation-attachments';
 
-type Collection=components['schemas']['PresentedCollection'];
+// curation.js: the entry page's editing parts, served only where curation is
+// allowed, so viewers never download them. Each tab's parts live in its own
+// file (curation-overview.tsx to curation-attachments.tsx), owned by that
+// tab's chunk; a tab adds a section or a named part there without editing
+// this file. This file only mounts a section with its feedback line. Owned by
+// chunk E6.
+export * from './curation-overview';
+export * from './curation-identity';
+export * from './curation-copies';
+export * from './curation-files';
+export * from './curation-attachments';
+export {RemoveEntryDialog} from './remove-entry';
+export {CdSettings} from './library-settings';
+
 type CollectionType=components['schemas']['ModuleDescriptor'];
-type DomainField=components['schemas']['DomainFieldDescriptor'];
 type Item=components['schemas']['PresentedItem'];
-type SaveItemEditCommand=components['schemas']['SaveItemEditCommand'];
+const sections={...overviewSections,...identitySections,...copiesSections,...filesSections,...attachmentsSections};
+export type Props={section:string;item:Item;collectionTypes:CollectionType[];analysis?:AnalysisTarget;onAnalysis?:(target:AnalysisTarget)=>void;onSaved:(item:Item)=>void;onSessionExpired:()=>void};
 
-type AnalysisTarget={sourceId?:string;operation:'structure'|'accuraterip'|'files'};
-type Props={initialAnalysis?:AnalysisTarget;initialCollectionId?:string;initialSection?:'details'|'files'|'evidence'|'reimport'|'documents';collections:Collection[];collectionTypes:CollectionType[];selected?:Item;onClose:()=>void;onSaved:(item:Item,replacedItemId?:string)=>void;onSessionExpired:()=>void};
-type Feedback={kind:'success'|'error';text:string};
-
-function scalarValues(item?:Item):Record<string,string>{const payload=item?.domain.payload;if(!payload||typeof payload!=='object'||Array.isArray(payload))return {};return Object.fromEntries(Object.entries(payload).filter(([,value])=>typeof value==='string'||typeof value==='number').map(([key,value])=>[key,String(value)]));}
-function inventoryTitle(item?:Item):string{return item?.inventory_title??item?.title??'';}
-function inventorySubtitle(item?:Item):string{return item?.inventory_subtitle??item?.subtitle??'';}
-function editableItem(item:Item):Item{return {...item,title:inventoryTitle(item),subtitle:inventorySubtitle(item)};}
-
-export default function Curation({initialAnalysis,initialCollectionId,initialSection='details',collections,collectionTypes,selected,onClose,onSaved,onSessionExpired}:Props){
- const dialog=useDialogDismiss(onClose);const [addingMode,setAddingMode]=useState<'import'|'manual'>('import');
- const [section,setSection]=useState<'details'|'copies'|'files'|'music'|'artwork'|'documents'|'evidence'|'reimport'>(initialAnalysis?'evidence':initialSection);
- const [technicalOpen,setTechnicalOpen]=useState(!!initialAnalysis);const [analysisTarget,setAnalysisTarget]=useState<AnalysisTarget|undefined>(initialAnalysis);
- const [item,setItem]=useState(selected&&editableItem(selected));const [title,setTitle]=useState(inventoryTitle(selected));const [subtitle,setSubtitle]=useState(inventorySubtitle(selected));const [collection,setCollection]=useState(selected?.collection_id||initialCollectionId||collections[0]?.id||'');const [fieldValues,setFieldValues]=useState<Record<string,string>>(()=>scalarValues(selected));const [domainPatch,setDomainPatch]=useState<Record<string,unknown>>({});const [wishlist,setWishlist]=useState(selected?.wishlist||false);const [feedback,setFeedback]=useState<Feedback>();const [busy,setBusy]=useState(false);
-
- const activeCollection=item?.collection_id||collection;
- const collectionChoices=useCollectionSearch(activeCollection,{minRole:1},collections.find(value=>value.id===activeCollection),onSessionExpired);
- useEffect(()=>{if(!item&&!collection){const first=collectionChoices.items.find(value=>value.content_permissions.can_edit);if(first)changeCollection(first.id);}},[item,collection,collectionChoices.items]);
- const selectedCollection=collectionChoices.selected;const owner=selectedCollection?.binding.state==='assigned'?selectedCollection.binding.module:'';const descriptor=collectionTypes.find(value=>value.id===owner);const canEdit=!!selectedCollection?.content_permissions.can_edit&&(!item||item.content_permissions.can_edit);
-
- function fail(error:unknown){
-  if(isApiRequestError(error)&&error.code==='unauthenticated'){onSessionExpired();return;}
-  setFeedback({kind:'error',text:requestErrorMessage(error,'You need Curator access to make this change.')});
- }
- async function save(){
-  setBusy(true);setFeedback(undefined);try{
-   if(!canEdit)throw new Error('This entry cannot be edited.');
-   for(const field of descriptor?.fields||[]){if(field.kind.type==='integer'&&domainPatch[field.key]!==undefined&&domainPatch[field.key]!==null&&!Number.isSafeInteger(domainPatch[field.key]))throw new Error(`${field.label} must be a safely representable whole number.`);}
-   if(!descriptor)throw new Error('This collection type is not supported here. Saved content is read-only.');
-   const edit:SaveItemEditCommand={collection_id:item?.collection_id||collection,title,subtitle,identity_link:item?.identity_link||{kind:'none'},domain_edit:{module:descriptor.id,fields:domainPatch as never},identity:item?.identity||'unidentified',translations:item?.translations||[],identifiers:item?.identifiers||[],wishlist};
-   const saved=await api<Item>(`/items/${item?.id||crypto.randomUUID()}`,{method:'PUT',body:JSON.stringify({edit,expected_revision:item?.revision||0})});setItem(editableItem(saved));setFieldValues(scalarValues(saved));setDomainPatch({});onSaved(saved);setFeedback({kind:'success',text:'Entry saved.'});
-  }catch(error){fail(error);}finally{setBusy(false);}
- }
- function inventorySaved(saved:Item){setItem(editableItem(saved));onSaved(saved);setFeedback({kind:'success',text:'Physical inventory updated.'});}
- function capturePublished(saved:Item){setItem(editableItem(saved));onSaved(saved);setFeedback({kind:'success',text:saved.domain.module==='org.junk.music'?'Original files saved.':'Original files saved.'});}
- function assetsSaved(saved:Item){setItem(editableItem(saved));onSaved(saved);setFeedback({kind:'success',text:section==='documents'?'Documents updated.':'Artwork and photos updated.'});}
- function metadataChanged(saved:Item){setItem(editableItem(saved));onSaved(saved);}
- function changeCollection(id:string){if(id===collection)return;if(Object.keys(domainPatch).length>0&&!window.confirm('Changing collection clears some fields. Continue?'))return;setCollection(id);setFieldValues({});setDomainPatch({});setFeedback({kind:'success',text:'Collection changed.'});}
- function changeField(field:DomainField,value:string){setFieldValues(current=>({...current,[field.key]:value}));setDomainPatch(current=>({...current,[field.key]:value===''?null:field.kind.type==='integer'?Number(value):value}));}
- return <div className="modal-backdrop"><section ref={dialog.ref} data-unsaved={title!==(item?.title||'')||subtitle!==(item?.subtitle||'')||wishlist!==(item?.wishlist||false)||Object.keys(domainPatch).some(key=>fieldValues[key]!== (scalarValues(item)[key]||''))} className="modal curation-modal" role="dialog" aria-modal="true" aria-labelledby="curation-title" aria-busy={busy}><button className="close" onClick={dialog.dismiss} aria-label="Close curator">×</button><h2 id="curation-title">{item?'Edit entry':'Add or import'}</h2>{(item?.content_permissions.message||selectedCollection?.content_permissions.message)&&<p className="notice" role="note">{item?.content_permissions.message||selectedCollection?.content_permissions.message}</p>}{feedback&&<p role={feedback.kind==='error'?'alert':'status'} className={`notice ${feedback.kind==='error'?'error':''}`}>{feedback.text}</p>}{item&&<nav className="curation-sections" aria-label="Editing tasks">{(['details','copies','files','music','artwork','documents','evidence','reimport'] as const).filter(value=>value!=='music'||item.supports_listening).map(value=><button key={value} type="button" aria-current={section===value?'page':undefined} onClick={()=>setSection(value)}>{value==='reimport'?'Replace files':value==='evidence'?'Advanced':value[0].toUpperCase()+value.slice(1)}</button>)}</nav>}{!item&&<div className="adding-mode"><button disabled={busy} aria-pressed={addingMode==='import'} onClick={()=>setAddingMode('import')}>Import original files</button><button disabled={busy} aria-pressed={addingMode==='manual'} onClick={()=>setAddingMode('manual')}>Add entry manually</button></div>}{!item&&addingMode==='import'&&<CollectionChooser label="Collection" value={collection} onChange={changeCollection} choices={collectionChoices} selectable={value=>value.content_permissions.can_edit} disabled={busy}/>}{activeCollection&&canEdit&&<div hidden={item?section!=='files':addingMode!=='import'}><section className="import-handoff" aria-label="Import original files"><h3>Import original files</h3><p>{item?'Add files to this entry in Add to library. It checks the files, uploads them and follows the import in Review, the same way as every other import.':'Imports run in Add to library: it finds the packages in a folder or the server inbox, suggests albums, uploads the originals and follows each import in Review.'}</p><button className="primary" type="button" onClick={()=>{if(dialog.dismiss())window.dispatchEvent(new CustomEvent('collector-open-imports',{detail:{collection:activeCollection,attach:item?.id||''}}));}}>{item?'Add files in Add to library':'Open Add to library'}</button>{!item&&<button type="button" onClick={()=>window.dispatchEvent(new Event('collector-open-work'))}>Open work &amp; history</button>}</section></div>} {(item||addingMode==='manual')&&<><div hidden={!!item&&section!=='details'}><h3>{item?'Entry details':'Add entry without files'}</h3><form onSubmit={event=>{event.preventDefault();void save();}}>{item?<p>Collection: {selectedCollection?.name||"Loading collection…"}</p>:<CollectionChooser label="Collection" value={collection} onChange={changeCollection} choices={collectionChoices} selectable={value=>value.content_permissions.can_edit} disabled={busy}/>}<label>Title<input required disabled={busy||!descriptor||!canEdit} value={title} onChange={event=>setTitle(event.target.value)}/></label><label>Edition / variant details<input disabled={busy||!descriptor||!canEdit} value={subtitle} onChange={event=>setSubtitle(event.target.value)}/></label>{descriptor?.fields.map(field=><DomainFieldInput key={field.key} field={field} value={fieldValues[field.key]||''} busy={busy||!canEdit} onChange={value=>changeField(field,value)}/>)}<div className="checks"><label><input type="checkbox" disabled={busy||!descriptor||!canEdit} checked={wishlist} onChange={event=>setWishlist(event.target.checked)}/> Wishlist</label></div><button className="primary" disabled={busy||!collection||!descriptor||!canEdit}>{item?'Save details':'Add entry'}</button></form></div></>}{item&&item.content_permissions.can_edit&&<><div hidden={section!=='reimport'}><CleanReimport key={item.id} item={item} busy={busy} setBusy={setBusy} onPublished={metadataChanged} onError={fail}/></div><div hidden={section!=='copies'}><InventoryEditor item={item} busy={busy} setBusy={setBusy} onSaved={inventorySaved} onError={fail}/></div><div hidden={section!=='artwork'}><AssetEditor key={`${item.id}/images`} item={item} busy={busy} setBusy={setBusy} onSaved={assetsSaved} onError={fail}/></div><div hidden={section!=='documents'}><AssetEditor key={`${item.id}/documents`} mode="documents" item={item} busy={busy} setBusy={setBusy} onSaved={assetsSaved} onError={fail} onSessionExpired={onSessionExpired}/></div><div hidden={section!=='music'}>{item.supports_listening&&<><MusicTracks key={item.id} item={item} canPrepare onPrepared={metadataChanged} onOpenFiles={()=>setSection('files')} onOpenMetadata={()=>{if(dialog.dismiss())window.dispatchEvent(new CustomEvent('collector-open-metadata',{detail:{item:item.id,collection:item.collection_id}}));}} onOpenAnalysis={(sourceId,operation)=>{setAnalysisTarget({sourceId,operation});setTechnicalOpen(true);setSection('evidence');}} onOpenHistory={()=>{if(dialog.dismiss())window.dispatchEvent(new Event('collector-open-work'));}} onSessionExpired={onSessionExpired}/><button onClick={()=>{if(dialog.dismiss())window.dispatchEvent(new CustomEvent('collector-open-metadata',{detail:{item:item.id,collection:item.collection_id}}));}}>Open Metadata workspace</button></>}</div><div hidden={section!=='evidence'}><button onClick={()=>{if(dialog.dismiss())window.dispatchEvent(new CustomEvent('collector-open-metadata',{detail:{item:item.id,collection:item.collection_id}}));}}>Review metadata</button><details open={technicalOpen} onToggle={event=>setTechnicalOpen(event.currentTarget.open)}><summary>Processing history</summary>{technicalOpen&&<ProcessingWorkspace item={item} busy={busy} setBusy={setBusy} onError={fail} onChanged={metadataChanged} focusSourceId={analysisTarget?.sourceId} focusOperation={analysisTarget?.operation}/>}</details><details><summary>Manual import review</summary><ImportWorkspace key={item.id} item={item} onPublished={capturePublished} onError={fail}/></details><button onClick={()=>{if(dialog.dismiss())window.dispatchEvent(new Event('collector-open-work'));}}>Open work &amp; history</button></div></>}</section></div>;
-}
-
-function DomainFieldInput({field,value,busy,onChange}:{field:DomainField;value:string;busy:boolean;onChange:(value:string)=>void}){
- if(field.kind.type==='choice')return <label>{field.label}<select aria-label={field.label} disabled={busy} required={field.required} value={value} onChange={event=>onChange(event.target.value)}><option value="">Automatic / unspecified</option>{value&&!field.kind.values.includes(value)&&<option value={value}>{value} (historical)</option>}{field.kind.values.map(choice=><option key={choice} value={choice}>{choice}</option>)}</select></label>;
- if(field.kind.type==='structured')return <div className="read-only-field"><strong>{field.label}</strong><span>Not editable here.</span></div>;
- if(!field.editable)return <div className="read-only-field"><strong>{field.label}</strong><span>Not editable here.</span></div>;
- return <label>{field.label}<input disabled={busy} required={field.required} type={field.kind.type==='integer'?'number':'text'} min={field.kind.type==='integer'?field.kind.minimum:undefined} max={field.kind.type==='integer'?field.kind.maximum:undefined} maxLength={field.kind.type==='text'?field.kind.maximum_bytes:undefined} value={value} onChange={event=>onChange(event.target.value)}/></label>;
+export default function EntryEditor({section,item,collectionTypes,analysis,onAnalysis,onSaved,onSessionExpired}:Props){
+ const [feedback,setFeedback]=useState<Feedback>();const [busy,setBusy]=useState(false);
+ const fail=(error:unknown)=>failure(error,onSessionExpired,setFeedback);
+ function saved(next:Item,text?:string){onSaved(next);if(text)setFeedback({kind:'success',text});}
+ const open=(name:string,detail?:unknown)=>window.dispatchEvent(new CustomEvent(name,{detail}));
+ if(!item.content_permissions.can_edit)return <p className="notice" role="note">{item.content_permissions.message||'This entry cannot be edited.'}</p>;
+ const Section=sections[section];
+ return <div className="embedded-panel" aria-busy={busy}><FeedbackNotice feedback={feedback}/>
+  {Section?<Section item={item} collectionTypes={collectionTypes} analysis={analysis} onAnalysis={onAnalysis} busy={busy} setBusy={setBusy} saved={saved} fail={fail} open={open} onSessionExpired={onSessionExpired}/>:<p role="alert" className="notice error">This part of the page is not available.</p>}
+ </div>;
 }

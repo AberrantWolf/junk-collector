@@ -6,163 +6,27 @@ import {ImportPreparation,importPreparation,type ImportPreparationChoice} from '
 import PurchaseFields from './purchase-fields';
 import IngestStatus from './ingest-status';
 import {presentationLabel} from './presentation-labels';
-import React,{useEffect,useRef,useState,api,requestErrorMessage,isApiRequestError,retainUnchanged} from '@collector/runtime';
+import React,{useEffect,useRef,useState,api,requestErrorMessage,isApiRequestError,retainUnchanged,collectionTypeOf,startUpload,updateUpload,finishUpload} from '@collector/runtime';
 import type {components} from './generated/api';
 import InboxPackageChooser from './inbox-package-chooser';
+import ManualEntry from './manual-entry';
 import DestinationChooser from './destination-chooser';
 import {uploadPackage,type UploadProgress} from './package-upload';
 import {loadDraft,saveDraft} from './intake-drafts';
 import {UploadMeter,bytes} from './work-progress';
-type PendingManifest={key:string;id?:string;packages:Package[];automatic:boolean;prepare:boolean;analysis?:'automatic'|'preserve_only';audio_preparation?:S['ImportAudioPreparation'];reviewed_opus_import?:S['OpusImportDefault']};
-type S=components['schemas'];type Session=S['IntakeSession'];type Member=S['IntakeMemberView'];type Plan=S['IngestPlanPackage'];type Package=S['IntakePackage']&{manualFileGroups?:string[]};type Item=S['PresentedItem'];
+import {name,digitalPackage,type S,type Session,type Member,type Plan,type Package,type Item,type FolderLayout,type PendingManifest} from './add-model';
+import {transfers,originalFiles,transferBatch} from './add-upload';
+import {SourceChooser} from './add-sources';
+import {CheckStep} from './add-check-step';
+import {AfterImport,SavedImports} from './add-after-import';
+
+// The Add page. It holds the page's state (useImportsPage) and composes the
+// parts: sources (A3), the check step (A1) with grouping (A2), and after the
+// import (A4). Owned by chunk A1.
 export type Props={userId:string;collection:string;itemId:string;attach?:string;collections:S['PresentedCollection'][];onQuery:(v:{item?:string;collection?:string;attach?:string})=>void;onMetadata:(item:string,collection:string)=>void;onReview:(change:{intake?:string;ingest?:string;tab?:string})=>void;onChanged:()=>void;onSessionExpired:()=>void};
-type FolderLayout='auto'|'items'|'album';
-const transfers=new Map<string,{controller:AbortController;progress?:UploadProgress;error?:string;running:boolean}>();
-const originalFiles=new Map<string,File[]>();
-window.addEventListener('collector-api-identity-changed',event=>{const user=(event as CustomEvent<{userId?:string}>).detail.userId;for(const [key,task] of transfers)if(!user||!key.startsWith(user+':'))task.controller.abort();});
-const name=(f:File)=>f.webkitRelativePath||f.name;
-const digitalPackage=(p:Package)=>p.package.files.some(f=>audioFormat(f.name))&&!p.package.files.some(f=>/\.(cue|toc)$/i.test(f.name));
-async function transferBatch(user:string,id:string,files:File[]){const key=user+':'+id;if(transfers.get(key)?.running)return;const task={controller:new AbortController(),running:true,progress:undefined as UploadProgress|undefined,error:undefined as string|undefined};transfers.set(key,task);const signal=task.controller.signal;
- try{let cursor:string|null=null;let lastPosition=-1;
-  for(;;){signal.throwIfAborted();const page:{items:Member[];next_cursor:string|null}=await api<{items:Member[];next_cursor:string|null}>(`/intakes/${id}/members?limit=32${cursor?'&cursor='+cursor:''}`,{signal});
-   let waiting=false;for(const member of page.items){if(!member.import_id&&!member.error){waiting=true;break;}lastPosition=member.position;if(!member.import_id||member.plan.source.kind!=='browser')continue;const detail=await api<S['IngestDetail']>(`/ingests/${member.import_id}`,{signal});if(detail.summary.permissions.can_resume_upload){const names=new Set(detail.import.files.map(f=>f.name));await uploadPackage(detail.import,files.filter(f=>names.has(name(f))),true,signal,p=>{task.progress=p;},()=>{});task.progress=undefined;}}
-   if(!waiting&&page.next_cursor){cursor=page.next_cursor;continue;}const session=await api<Session>(`/intakes/${id}`,{signal});if(!waiting&&lastPosition+1>=session.package_count)break;if(['cancelled','cancelling'].includes(session.state))break;
-   cursor=lastPosition>=0?String(lastPosition):null;await new Promise(resolve=>setTimeout(resolve,1000));
-  }
- }catch(e){if(!signal.aborted)task.error=requestErrorMessage(e);}finally{task.running=false;task.progress=undefined;}
-}
-type IntakePage<T>={items:T[];next_cursor:string|null};
-// Loads the next slice when it scrolls into view; the button also works alone.
-function ShowMore({onMore,label}:{onMore:()=>void;label:string}){const ref=useRef<HTMLButtonElement>(null);const latest=useRef(onMore);latest.current=onMore;useEffect(()=>{const element=ref.current;if(!element)return;const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))latest.current();},{rootMargin:'300px'});observer.observe(element);return()=>observer.disconnect();},[label]);return <button ref={ref} onClick={onMore}>{label}</button>;}
-// Only batches still saving or running are listed here; finished work and its
-// results are in Review.
-function SavedImports({collection,onOpen,onReview,onSessionExpired}:{collection:string;onOpen:(session:Session)=>void;onReview:()=>void;onSessionExpired:()=>void}){
- const [page,setPage]=useState<IntakePage<Session>>();
- const [loading,setLoading]=useState(true);
- const [error,setError]=useState('');
- const request=useRef<AbortController|null>(null);
 
- async function load(cursor?:string){
-  if(request.current)return;
-  const controller=new AbortController();request.current=controller;
-  const {signal}=controller;
-  const params=new URLSearchParams({limit:'50'});
-  if(collection)params.set('collection_id',collection);
-  if(cursor)params.set('cursor',cursor);
-  setLoading(true);setError('');
-  try{
-   const next=await api<IntakePage<Session>>(`/intakes?${params}`,{signal});
-   setPage(previous=>({items:cursor?[...(previous?.items||[]),...next.items]:next.items,next_cursor:next.next_cursor}));
-  }catch(error){
-   if(signal.aborted)return;
-   if(isApiRequestError(error)&&error.code==='unauthenticated')onSessionExpired();
-   else setError(requestErrorMessage(error));
-  }finally{
-   if(request.current===controller)request.current=null;
-   if(!signal.aborted)setLoading(false);
-  }
- }
- useEffect(()=>{
-  void load();
-  return()=>{request.current?.abort();request.current=null;};
- },[]);
- const unfinished=page?.items.filter(session=>!['completed','cancelled'].includes(session.state));
- return <section aria-label="Unfinished imports">
-  <h2>Unfinished imports</h2>
-  {page&&!unfinished?.length&&<p className="muted">{page.next_cursor?'None of the newest imports are still running; older ones may be.':'No imports are still running.'} <button onClick={onReview}>See finished imports in Review</button></p>}
-  <div className="striped-imports" aria-busy={loading}>{unfinished?.map(session=><button className="collection-row" key={session.id} onClick={()=>onOpen(session)}>
-   <span className="row-text"><strong>{new Date(session.created_at).toLocaleString()} · {session.package_count} packages</strong>
-   <small>{presentationLabel(session.state)} · {session.preserved} originals saved · {session.needs_attention} need attention</small></span>
-  </button>)}</div>
-  {error&&<p role="alert" className="notice error">{error} {!page&&<button onClick={()=>void load()}>Retry loading imports</button>}</p>}
-  {!page&&loading&&<p role="status">Loading saved imports…</p>}
-  {page?.next_cursor&&<MoreButton loading={loading} loadingText="Loading imports…" onClick={()=>void load(page.next_cursor!)}>More imports</MoreButton>}
- </section>;
-}
-
-function albumTarget(member:Member):AlbumTarget|undefined{
- const item=member.import;
- if(member.plan.music_actions_available&&item?.capture_revision!=null&&item.target_item_id){
-  return {id:item.target_item_id,title:member.plan.default_title};
- }
-}
-
-function ImportedMembers({id,members,cursor,loading,busy,onMore,onChanged,onSessionExpired,children}:{
- id:string;members:Member[];cursor:string|null;loading:boolean;busy:boolean;onMore:()=>void;onChanged:()=>void;onSessionExpired:()=>void;
- children:(member:Member)=>React.ReactNode;
-}){
- const [selection,setSelection]=useState(new Set<string>());
- const [all,setAll]=useState(false);
- const [editor,setEditor]=useState<AlbumTarget[]>();
- const [preparing,setPreparing]=useState(false);
- const [error,setError]=useState('');
- const selectAll=useRef<HTMLInputElement>(null);
- const editButton=useRef<HTMLButtonElement>(null);
- const request=useRef<AbortController|null>(null);
- useEffect(()=>()=>request.current?.abort(),[]);
- const selected=(id:string)=>all!==selection.has(id);
- const selectable=members.some(member=>albumTarget(member));
- const hasSelection=members.some(member=>{const album=albumTarget(member);return album&&selected(album.id);});
- const locked=busy||preparing||!!editor;
- useEffect(()=>{if(selectAll.current)selectAll.current.indeterminate=selection.size>0;},[selection,selectable]);
-
- async function openEditor(){
-  if(request.current)return;
-  const controller=new AbortController();request.current=controller;
-  const {signal}=controller;
-  const albums=new Map<string,AlbumTarget>();
-  const add=(rows:Member[])=>{
-   for(const member of rows){
-    const album=albumTarget(member);
-    if(album&&selected(album.id)&&!albums.has(album.id))albums.set(album.id,album);
-   }
-  };
-  setPreparing(true);setError('');
-  try{
-   add(members);
-   let next=all?cursor:null;
-   while(next){
-    const page:IntakePage<Member>=await api(`/intakes/${id}/members?limit=32&cursor=${next}`,{signal});
-    add(page.items);next=page.next_cursor;
-   }
-   if(albums.size)setEditor([...albums.values()]);
-   else setError('No albums selected.');
-  }catch(error){
-   if(signal.aborted)return;
-   if(isApiRequestError(error)&&error.code==='unauthenticated')onSessionExpired();
-   else setError(requestErrorMessage(error));
-  }finally{
-   request.current=null;
-   if(!signal.aborted)setPreparing(false);
-  }
- }
-
- return <>
-  {selectable&&<div className="intake-selection">
-   <label className="intake-select"><input ref={selectAll} type="checkbox" checked={all&&!selection.size} disabled={locked} onChange={()=>{
-    setAll(!all||selection.size>0);setSelection(new Set());
-   }}/> Select all imported albums</label>
-   <button ref={editButton} disabled={locked||(!hasSelection&&!(all&&cursor))} onClick={()=>void openEditor()}>Edit selected</button>
-   {preparing&&<span role="status">Finding selected albums…</span>}
-  </div>}
-  {error&&<p role="alert" className="notice error">{error}</p>}
-  <div className="intake-members striped-imports" aria-busy={loading}>{members.map(member=>{
-   const album=albumTarget(member);
-   return <div className="care-row" key={member.position}>
-    {album&&<label className="intake-select"><input type="checkbox" aria-label={`Select ${album.title}`} checked={selected(album.id)} disabled={locked}
-     onChange={event=>{const checked=event.target.checked;setSelection(current=>{
-      const next=new Set(current);if(checked!==all)next.add(album.id);else next.delete(album.id);return next;
-     });}}/></label>}
-    {children(member)}
-   </div>;
-  })}</div>
-  {cursor&&<MoreButton loading={loading} loadingText="Loading packages…" disabled={locked} onClick={onMore}>More packages</MoreButton>}
-  {editor&&<ImportAlbumEditor albums={editor} onClose={()=>{setEditor(undefined);requestAnimationFrame(()=>editButton.current?.focus());}} onChanged={onChanged} onSessionExpired={onSessionExpired}/>}
- </>;
-}
-
-export default function Imports({userId,collection,itemId,attach='',collections,onQuery,onReview,onChanged,onSessionExpired}:Props){
- const [session,setSession]=useState<Session>(),[admissionJob,setAdmissionJob]=useState<S['JobView']>(),[members,setMembers]=useState<Member[]>([]),[cursor,setCursor]=useState<string|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[tick,setTick]=useState(0),[files,setFiles]=useState<File[]>([]),[packages,setPackages]=useState<Package[]>([]),[plans,setPlans]=useState<Plan[]>([]),[unassigned,setUnassigned]=useState<string[]>([]),[unassignedPage,setUnassignedPage]=useState(0),[automatic,setAutomatic]=useState(true),[audioChoice,setAudioChoice]=useState<ImportPreparationChoice>('default'),[opusReview,setOpusReview]=useState<{collection:string;userId:string;plans:Plan[];settings:S['OpusImportDefault']}>(),[source,setSource]=useState<'browser'|'inbox'>('browser'),[inboxes,setInboxes]=useState<S['InboxSourceView'][]>([]),[label,setLabel]=useState(''),[selectedInbox,setSelectedInbox]=useState<string[]>([]),[pageCount,setPageCount]=useState(1),[hydrated,setHydrated]=useState(''),[pending,setPending]=useState<PendingManifest>(),[destination,setDestination]=useState<Item|null>(null),[transfer,setTransfer]=useState<{running:boolean;progress?:UploadProgress;error?:string}>();
+function useImportsPage({userId,collection,itemId,attach='',collections,onQuery,onReview,onChanged,onSessionExpired}:Props){
+ const [session,setSession]=useState<Session>(),[admissionJob,setAdmissionJob]=useState<S['JobView']>(),[members,setMembers]=useState<Member[]>([]),[cursor,setCursor]=useState<string|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[tick,setTick]=useState(0),[files,setFiles]=useState<File[]>([]),[packages,setPackages]=useState<Package[]>([]),[plans,setPlans]=useState<Plan[]>([]),[unassigned,setUnassigned]=useState<string[]>([]),[unassignedPage,setUnassignedPage]=useState(0),[automatic,setAutomatic]=useState(true),[audioChoice,setAudioChoice]=useState<ImportPreparationChoice>('default'),[opusReview,setOpusReview]=useState<{collection:string;userId:string;plans:Plan[];settings:S['OpusImportDefault']}>(),[source,setSource]=useState<'browser'|'inbox'>('browser'),[manual,setManual]=useState<boolean>(),[inboxes,setInboxes]=useState<S['InboxSourceView'][]>([]),[label,setLabel]=useState(''),[selectedInbox,setSelectedInbox]=useState<string[]>([]),[pageCount,setPageCount]=useState(1),[hydrated,setHydrated]=useState(''),[pending,setPending]=useState<PendingManifest>(),[destination,setDestination]=useState<Item|null>(null),[transfer,setTransfer]=useState<{running:boolean;progress?:UploadProgress;error?:string}>();
  const [problems,setProblems]=useState<{items:Member[];more:boolean}>({items:[],more:false});
  const [suggestions,setSuggestions]=useState<S['AlbumGroupSuggestion'][]>([]);const suggestionBox=useRef<HTMLElement>(null);const suggestionList=useRef(0);
  // Opened from an entry's Files tab: that entry is the destination.
@@ -173,7 +37,7 @@ export default function Imports({userId,collection,itemId,attach='',collections,
  const [expanded,setExpanded]=useState(new Set<number>()),[readyLimit,setReadyLimit]=useState(100),[preserveOnly,setPreserveOnly]=useState(false);
  const [reviewVersion,setReviewVersion]=useState(0);
  const [loadingMembers,setLoadingMembers]=useState(false),[loadedPages,setLoadedPages]=useState(0);
- const musicCollection=plans.length>0?plans.every(plan=>plan.music_actions_available):collections.some(c=>c.id===collection&&c.binding.state==='assigned'&&c.binding.module==='org.junk.music');
+ const musicCollection=plans.length>0?plans.every(plan=>plan.music_actions_available):collectionTypeOf(collections.find(c=>c.id===collection)).add.asksFolderLayout;
  const scope=useRef(new AbortController());const draftKey=`collector:intake-draft:${userId}:${collection}`;
  const pendingKey=draftKey+':manifest';
  const opusDefault=opusReview?.collection===collection&&opusReview.userId===userId&&opusReview.plans===plans?opusReview.settings:undefined;
@@ -349,38 +213,13 @@ export default function Imports({userId,collection,itemId,attach='',collections,
  const reviewingAudioOutsideMusic=!musicCollection&&packages.some(digitalPackage);
  const currentCollection=collections.find(c=>c.id===collection);
  const memberRow=(m:Member)=><><div className="row-text"><strong>{m.plan.default_title}</strong><small>{m.plan.files.length} files</small>{m.import?<IngestStatus summary={m.import}/>:<small>Waiting to start</small>}{m.error&&<><p role="alert">{m.error}</p><button disabled={busy} onClick={()=>void mutate(async()=>{setSession(await api<Session>(`/intakes/${session!.id}/members/${m.position}/destination`,{method:'POST',body:JSON.stringify({expected_revision:session!.revision,destination:{destination:'separate'}})}));setTick(v=>v+1);})}>Save as a separate entry</button></>}</div>{m.import_id&&<button onClick={()=>onReview({ingest:m.import_id!,tab:'progress',intake:session!.id})}>Open in Review</button>}</>;
- return <section aria-label="Imports workspace">{error&&<p className="notice error" role="alert">{error}</p>}{itemId?<><button onClick={()=>onQuery({item:''})}>Back to Add to library</button><button className="primary" onClick={()=>onReview({tab:'progress',intake:itemId})}>Follow this import in Review</button>{session?.id===itemId&&<><h2>Import · {session.package_count} of {session.expected_packages} packages saved</h2><p>{presentationLabel(session.state)} · {session.preserved} originals saved · {session.admitted} accepted · {session.needs_attention} need attention</p>{session.state==='draft'&&<><p>This draft is saved. {session.package_count<session.expected_packages?'The import list is still saving. Resume saving first.':'Review its package pages before starting.'}</p>{pending?.id===session.id&&<button disabled={busy} onClick={()=>void start()}>Resume saving and start import</button>}<button disabled={busy||!session.package_count||session.package_count!==session.expected_packages||session.file_count!==session.expected_files} onClick={()=>void mutate(async()=>{setSession(await api<Session>(`/intakes/${session.id}/start`,{method:'POST',body:JSON.stringify({expected_revision:session.revision})}));setTick(v=>v+1);})}>Start saved import</button></>}{!['completed','cancelled'].includes(session.state)&&<button disabled={busy} onClick={()=>void mutate(async()=>{setSession(await api<Session>(`/intakes/${session.id}/cancel`,{method:'POST'}));transfers.get(userId+':'+session.id)?.controller.abort();})}>Cancel remaining work</button>}{admissionJob?.state==='failed'&&<p role="alert" className="notice error">Could not start some imports: {admissionJob.error}. Accepted packages and their originals remain available. {admissionJob.retryable&&<button disabled={busy} onClick={()=>void mutate(async()=>{await api(`/jobs/${admissionJob.id}/retry`,{method:'POST'});setTick(v=>v+1);})}>Retry remaining imports</button>}</p>}{transfer?.progress&&<UploadMeter value={transfer.progress}/>}{transfer?.error&&<p role="alert" className="notice error">{transfer.error}</p>}{(transfer?.running||!['completed','cancelled','cancelling'].includes(session.state)&&members.some(m=>m.plan.source.kind==='browser'&&(!m.import_id&&!m.error||m.import?.permissions.can_resume_upload)))&&<><p className="notice">Keep this window open until the upload finishes.</p><label>Reselect folder to resume upload<input type="file" multiple {...{webkitdirectory:''}} onChange={e=>{const f=Array.from(e.target.files||[]);originalFiles.set(userId+':'+session.id,f);void transferBatch(userId,session.id,f);setTick(v=>v+1);}}/></label><label>Reselect files to resume upload<input type="file" multiple onChange={e=>{const f=Array.from(e.target.files||[]);originalFiles.set(userId+':'+session.id,f);void transferBatch(userId,session.id,f);setTick(v=>v+1);}}/></label><button disabled={transfer?.running||!originalFiles.has(userId+':'+session.id)} onClick={()=>{void transferBatch(userId,session.id,originalFiles.get(userId+':'+session.id)!);setTick(v=>v+1);}}>Resume selected files</button></>}
-{problems.items.length>0&&<section className="review-group intake-problems" aria-label="Packages that need you"><h3>Needs you</h3><div className="intake-members striped-imports">{problems.items.map(m=><div className="care-row" key={m.position}>{memberRow(m)}</div>)}</div>{problems.more&&<p><button onClick={()=>onReview({tab:'needs',intake:session.id})}>See all problems in Review</button></p>}</section>}
-<ImportedMembers key={session.id} id={session.id} members={members} cursor={cursor} loading={loadingMembers} busy={busy}
-  onMore={()=>{setError('');setLoadingMembers(true);setPageCount(loadedPages+1);setTick(value=>value+1);}}
-  onChanged={onChanged} onSessionExpired={onSessionExpired}>{memberRow}</ImportedMembers></>}</>:<><h2>Choose source</h2>{attach&&<p className="notice">{destination?.id===attach?<>Adding files to <strong>{destination.title}</strong>. One package is attached to it; with several, choose which one in the review.</>:'Loading the entry to add files to…'} <button onClick={()=>{setDestination(null);onQuery({attach:''});}}>Import as new entries instead</button></p>}{pending&&<p className="notice">A reviewed import hasn’t finished saving. <button disabled={sourceBusy} onClick={()=>void start()}>Resume reviewed import</button></p>}{!collection?<label>Collection<select value="" onChange={e=>onQuery({collection:e.target.value})}><option value="">Choose a collection</option>{choices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>:<><label>Source<select value={source} disabled={reviewLocked} onChange={e=>setSource(e.target.value as typeof source)}><option value="browser">Browser folder / files</option><option value="inbox">Server inbox</option></select></label>{source==='browser'?<>{needsReviewedFiles&&<label>{reviewedFolder?'Reselect folder for reviewed import':'Reselect files for reviewed import'}<input type="file" multiple {...(reviewedFolder?{webkitdirectory:''}:{})} disabled={sourceBusy} onChange={event=>reselectReviewedFiles(Array.from(event.target.files||[]))}/></label>}{musicCollection&&<label>Folder layout<select aria-label="Folder layout" value={folderLayout} disabled={reviewLocked} onChange={event=>{const layout=event.target.value as FolderLayout;if(files[0]?.webkitRelativePath)void chooseFiles(files,true,layout);else setFolderLayout(layout);}}><option value="auto">Best guess</option><option value="items">Separate top-level albums / discs</option><option value="album">One album in the selected folder</option></select></label>}<label>Choose folders<input type="file" multiple {...{webkitdirectory:''}} disabled={reviewLocked} onChange={e=>void chooseFiles(Array.from(e.target.files||[]),true)}/></label><label>Choose one package's files<input type="file" multiple disabled={reviewLocked} onChange={e=>void chooseFiles(Array.from(e.target.files||[]),false)}/></label></>:<><label>Inbox<select value={label} disabled={sourceBusy} onChange={e=>setLabel(e.target.value)}>{inboxes.map(i=><option key={i.label}>{i.label}</option>)}</select></label><InboxPackageChooser collectionId={collection} label={label} multiple selected={selectedInbox} onSelect={setSelectedInbox} disabled={sourceBusy}/><button disabled={reviewLocked||!selectedInbox.length} onClick={()=>void previewInbox()}>Review packages</button></>}
- {!!packages.length&&<><h2>Review packages and groups</h2>
- {reviewingAudioOutsideMusic&&<div className="notice" role="region" aria-label="Audio import destination">
-  <p><strong>{currentCollection?.name??'This collection'}</strong> is not a music collection. To import these files as playable albums, switch to a music collection.</p>
-  {musicChoices.length===1?<button disabled={reviewLocked} onClick={()=>onQuery({collection:musicChoices[0].id,item:''})}>Switch to {musicChoices[0].name}</button>:
-   musicChoices.length>1?<label>Switch to a music collection<select value="" disabled={reviewLocked} onChange={e=>onQuery({collection:e.currentTarget.value,item:''})}>
-    <option value="" disabled>Choose a music collection</option>{musicChoices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
-   </select></label>:<p>Open a music collection you can edit from the Collection picker.</p>}
- </div>}
- <p>{packages.length} packages · {packages.reduce((n,p)=>n+p.package.files.length,0)} files · {bytes(packages.reduce((n,p)=>n+p.package.files.reduce((v,f)=>v+f.bytes,0),0))} originals</p>{musicCollection&&<ul><li>Give discs of the same album the same album group.</li><li>Discs from one physical copy share a copy label; separate copies get different labels. Copy labels are not disc numbers.</li></ul>}<DestinationChooser collectionId={collection} selected={destination} onSelect={setDestination} disabled={busy}/>{suggestions.length>0&&<section ref={suggestionBox} tabIndex={-1} className="album-suggestions" aria-label="Suggested albums"><h3>{suggestions.length===1?'These packages look like discs of one album':'These packages look like discs of the same albums'}</h3>{suggestions.map(group=><div className="suggestion-row" key={group.key}><div className="row-text"><strong>{group.title}</strong><small>{group.members.map(member=>`Disc ${member.disc}: ${packages[member.index]?.package.source.package_name??''}`).join(' · ')}</small></div><button disabled={reviewLocked} onClick={()=>applySuggestion(group)}>Group as one album</button><button disabled={reviewLocked} onClick={()=>dismissSuggestion(group.key)}>Keep separate</button></div>)}</section>}{decisionPositions.length>0&&<h3>{decisionPositions.length} {decisionPositions.length===1?'package needs':'packages need'} a decision</h3>}<div className="striped-imports">{decisionPositions.map(pos=>{const p=packages[pos];const plan=plans[pos];const fileSharingOrder=()=>p.package.files.map((file,fileIndex)=>({file,fileIndex})).sort((a,b)=>compareImportFiles(a.file.name,b.file.name));const group=p.destination.destination==='album_group'?p.destination:null;return <div className="care-row intake-review-row" tabIndex={-1} key={`${reviewVersion}:${pos}`}><div className="row-text"><strong>{plan?.default_title||p.package.source.package_name}</strong><small>{p.package.files.length} files · {plan?.analysis_available?'analysis available':'save originals only'}{musicCollection&&<> · {plan?.preparation_available?'FLAC available':plan?.preparation_reason}</>}</small>{plan?.music_layout?.needs_attention&&!p.package.album_tracks&&<p className="notice">Needs attention · choose which files to play</p>}{plan?.blockers.map(b=><p key={b.message}>{b.message}</p>)}{plan?.music_layout?<ImportFileTree files={p.package.files} manualGroups={p.manualFileGroups} layout={plan.music_layout} tracks={p.package.album_tracks??plan.music_layout.tracks} reviewed={p.package.album_tracks!=null} disabled={reviewLocked}
- onFileOrder={(group,indices)=>setPackages(current=>current.map((entry,i)=>{
-  if(i!==pos)return entry;
-  const files=[...entry.package.files];
-  const slots=[...indices].sort((a,b)=>a-b);
-  slots.forEach((slot,index)=>{files[slot]=entry.package.files[indices[index]];});
-  const manualFileGroups=[...new Set([...(entry.manualFileGroups??[]),group])];
-  return {...entry,manualFileGroups,package:{...entry.package,files}};
- }))}
- onTracks={album_tracks=>setPackages(current=>current.map((entry,i)=>i===pos?{...entry,package:{...entry.package,album_tracks}}:entry))}
- onVisibility={(fileIndex,privateFile)=>setPackages(current=>current.map((entry,i)=>i===pos?{...entry,package:{...entry.package,files:entry.package.files.map((file,j)=>j===fileIndex?{...file,visibility:privateFile?'curators':'shared'}:file)}}:entry))}/>:<details><summary>Files and analysis</summary>{!!plan?.anchors.length&&<label>Main file<select aria-label={`Main file for ${p.package.source.package_name}`} disabled={reviewLocked} value={p.package.anchor_file_index??''} onChange={e=>void chooseAnchor(pos,e.target.value===''?null:Number(e.target.value))}><option value="">Choose a main file</option>{plan.anchors.map(a=><option key={a.file_index} value={a.file_index}>{a.label} · {p.package.files[a.file_index]?.name}</option>)}</select></label>}<table className="import-original-table" aria-label="Original files">
- <colgroup><col/><col className="import-size-column"/><col className="import-privacy-column"/></colgroup>
- <thead><tr><th scope="col">File</th><th scope="col">Size</th><th scope="col">Curators only</th></tr></thead>
- <tbody className="striped-rows">{fileSharingOrder().map(({file,fileIndex})=><tr key={file.name}>
-  <th scope="row">{file.name}</th><td className="import-file-size">{bytes(file.bytes)}</td>
-  <td><input type="checkbox" aria-label={`Curators only: ${file.name}`} disabled={reviewLocked} checked={file.visibility==='curators'}
-   onChange={event=>{const visibility=event.currentTarget.checked?'curators':'shared';setPackages(current=>current.map((entry,i)=>i===pos
-    ?{...entry,package:{...entry.package,files:entry.package.files.map((value,j)=>j===fileIndex?{...value,visibility}:value)}}:entry));}}/></td>
- </tr>)}</tbody>
- </table></details>}{plan?.music_layout&&<PurchaseFields value={p.package.purchase} disabled={busy||!!pending} onChange={purchase=>setPackages(v=>v.map((entry,i)=>i===pos?{...entry,package:{...entry.package,purchase}}:entry))}/>}</div>{musicCollection&&<label>Album group<input disabled={reviewLocked} value={group?.key||''} onChange={e=>{const key=e.target.value;setPackages(v=>v.map((a,i)=>{if(i!==pos)return a;const matching=v.find(other=>other.destination.destination==='album_group'&&other.destination.key===key)?.destination;return {...a,destination:key?{destination:'album_group',key,title:matching?.destination==='album_group'?matching.title:null,copy_key:group?.copy_key??(digitalPackage(p)?'Digital purchase':'')}:{destination:'separate'}};}));}}/></label>}{group&&<label>Manual album title (optional)<input disabled={reviewLocked} value={group.title||''} placeholder="Use automatic metadata" onChange={e=>groupTitle(group.key,e.target.value)}/></label>}{p.destination.destination!=='separate'&&!digitalPackage(p)&&<label>Physical copy label<input disabled={reviewLocked} placeholder="For example: purchased copy A" value={p.destination.copy_key} onChange={e=>{const copy_key=e.target.value;setPackages(v=>v.map((a,i)=>i===pos&&a.destination.destination!=='separate'?{...a,destination:{...a.destination,copy_key}}:a));}}/></label>}<button disabled={reviewLocked||!destination} onClick={()=>{if(destination)setPackages(v=>v.map((a,i)=>i===pos?{...a,destination:{destination:'existing',item_id:destination.id,expected_revision:destination.revision,copy_key:digitalPackage(p)?'Digital purchase':''}}:a));}}>Attach to selected {musicCollection?'album':'entry'}</button><small>Destination: {p.destination.destination==='existing'?destination?.title||p.destination.item_id:group?`Album group ${group.key} · ${group.title||'automatic title'}`:'Separate entry'}</small></div>;})}</div>{readyPositions.length>0&&<section className="ready-packages" aria-label="Ready packages"><h3>{readyPositions.length} {readyPositions.length===1?'package is':'packages are'} ready</h3><div className="striped-imports">{readyPositions.slice(0,readyLimit).map(pos=>{const p=packages[pos];const plan=plans[pos];return <div className="care-row ready-package" key={`${reviewVersion}:${pos}`}><span className="row-text"><strong>{plan?.default_title||p.package.source.package_name}</strong><small>{p.package.files.length} files · {p.destination.destination==='existing'?'attached to an existing entry':p.destination.destination==='album_group'?`album group ${p.destination.key}`:'new entry'}</small></span><button disabled={reviewLocked} onClick={()=>setExpanded(current=>new Set(current).add(pos))}>Change</button></div>;})}</div>{readyPositions.length>readyLimit&&<ShowMore onMore={()=>setReadyLimit(v=>v+100)} label={`Show ${Math.min(100,readyPositions.length-readyLimit)} more ready packages`}/>}</section>}{!!unassigned.length&&<details><summary>{unassigned.length} unsupported or unassigned files will remain outside this import</summary>{unassigned.slice(unassignedPage*100,unassignedPage*100+100).map(n=><p key={n}>{n}</p>)}<button disabled={!unassignedPage} onClick={()=>setUnassignedPage(v=>v-1)}>Previous files</button> Page {unassignedPage+1} of {Math.ceil(unassigned.length/100)} <button disabled={(unassignedPage+1)*100>=unassigned.length} onClick={()=>setUnassignedPage(v=>v+1)}>Next files</button></details>}<div className="care-actions intake-actions"><span role="status">{savedDraft===draft?'Import review saved':'Saving import review…'}</span><label><input type="checkbox" checked={preserveOnly} disabled={reviewLocked} onChange={e=>setPreserveOnly(e.target.checked)}/> Save originals only (no analysis, lookups or audio preparation)</label><label><input type="checkbox" checked={automatic&&!preserveOnly} disabled={preserveOnly} onChange={e=>setAutomatic(e.target.checked)}/> Automatic metadata and artwork</label>{musicCollection&&!preserveOnly&&<ImportPreparation value={audioChoice} onChange={setAudioChoice} settings={opusDefault} packages={plans} canFlac={plans.some(plan=>plan.preparation_available)} disabled={reviewLocked}/>}{missingAlbumSelection&&<p className="notice">Open the rows marked Needs attention and choose which files to play.</p>}{missingCopy&&<p className="notice">Give each grouped disc a copy label before starting.</p>}<button className="primary" disabled={busy||missingCopy||missingAlbumSelection||hydrated!==draftKey||needsReviewedFiles||!pending&&musicCollection&&audioChoice==='default'&&opusDefault===undefined} onClick={()=>void start()}>Start import</button></div></>}</>}
+ return {userId,collection,itemId,attach,collections,onQuery,onReview,onChanged,onSessionExpired,session,setSession,admissionJob,setAdmissionJob,members,setMembers,cursor,setCursor,error,setError,busy,setBusy,tick,setTick,files,setFiles,packages,setPackages,plans,setPlans,unassigned,setUnassigned,unassignedPage,setUnassignedPage,automatic,setAutomatic,audioChoice,setAudioChoice,opusReview,setOpusReview,source,setSource,manual,setManual,inboxes,setInboxes,label,setLabel,selectedInbox,setSelectedInbox,pageCount,setPageCount,hydrated,setHydrated,pending,setPending,destination,setDestination,transfer,setTransfer,problems,setProblems,suggestions,setSuggestions,suggestionBox,suggestionList,folderLayout,setFolderLayout,expanded,setExpanded,readyLimit,setReadyLimit,preserveOnly,setPreserveOnly,reviewVersion,setReviewVersion,loadingMembers,setLoadingMembers,loadedPages,setLoadedPages,musicCollection,scope,draftKey,pendingKey,opusDefault,sourceBusy,reviewLocked,fail,mutate,draft,savedDraft,setSavedDraft,reviewedPackages,needsReviewedFiles,reviewedFolder,reselectReviewedFiles,replaceReview,applySuggestion,dismissSuggestion,chooseFiles,previewInbox,chooseAnchor,groupTitle,missingAlbumSelection,missingCopy,needsDecision,decisionPositions,readyPositions,reviewedPackage,start,choices,musicChoices,reviewingAudioOutsideMusic,currentCollection,memberRow};
+}
+export type ImportsState=ReturnType<typeof useImportsPage>;
+
+export default function Imports(props:Props){
+ const state=useImportsPage(props);
+ const {userId,collection,itemId,attach,collections,onQuery,onReview,onChanged,onSessionExpired,session,setSession,admissionJob,setAdmissionJob,members,setMembers,cursor,setCursor,error,setError,busy,setBusy,tick,setTick,files,setFiles,packages,setPackages,plans,setPlans,unassigned,setUnassigned,unassignedPage,setUnassignedPage,automatic,setAutomatic,audioChoice,setAudioChoice,opusReview,setOpusReview,source,setSource,manual,setManual,inboxes,setInboxes,label,setLabel,selectedInbox,setSelectedInbox,pageCount,setPageCount,hydrated,setHydrated,pending,setPending,destination,setDestination,transfer,setTransfer,problems,setProblems,suggestions,setSuggestions,suggestionBox,suggestionList,folderLayout,setFolderLayout,expanded,setExpanded,readyLimit,setReadyLimit,preserveOnly,setPreserveOnly,reviewVersion,setReviewVersion,loadingMembers,setLoadingMembers,loadedPages,setLoadedPages,musicCollection,scope,draftKey,pendingKey,opusDefault,sourceBusy,reviewLocked,fail,mutate,draft,savedDraft,setSavedDraft,reviewedPackages,needsReviewedFiles,reviewedFolder,reselectReviewedFiles,replaceReview,applySuggestion,dismissSuggestion,chooseFiles,previewInbox,chooseAnchor,groupTitle,missingAlbumSelection,missingCopy,needsDecision,decisionPositions,readyPositions,reviewedPackage,start,choices,musicChoices,reviewingAudioOutsideMusic,currentCollection,memberRow}=state;
+ return <section aria-label="Imports workspace">{error&&<p className="notice error" role="alert">{error}</p>}{itemId?<AfterImport state={state}/>:<><SourceChooser state={state}><CheckStep state={state}/></SourceChooser>
  <SavedImports key={`${userId}:${collection}`} collection={collection} onOpen={s=>onQuery({item:s.id,collection:s.collection_id})} onReview={()=>onReview({tab:'added'})} onSessionExpired={onSessionExpired}/></>}{busy&&<p role="status">Saving import…</p>}</section>;
 }

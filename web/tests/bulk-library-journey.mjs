@@ -2,10 +2,11 @@ import {mkdir,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
+import {settingsSection,openActivity} from './shell.mjs';
 import {expect,chooseFolder} from './support/browser.mjs';
 
 export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixture}){
- const nav=page.getByRole('navigation',{name:'Collection tasks'});
+ const nav=page.getByRole('navigation',{name:'Places'});
  const folder=path.join(scratch,'Bulk library journey');
  for(const [name,sectors] of [['Disc 2 discovered first',226],['Disc 1 discovered later',225]]){
   await mkdir(path.join(folder,name,'tracks'),{recursive:true});
@@ -14,7 +15,7 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
  }
  await writeFile(path.join(folder,'notes.txt'),'Keep this unassigned file visible in review.');
  startProviderFixture();
- await nav.getByRole('button',{name:'Add to library',exact:true}).click();
+ await nav.getByRole('button',{name:'Add',exact:true}).click();
  const imports=page.getByRole('region',{name:'Imports workspace'});
  await chooseFolder(page,imports.getByLabel('Choose folders',{exact:true}),folder);
  await imports.getByRole('button',{name:'Start import',exact:true}).waitFor();
@@ -74,12 +75,13 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
  await unprepared.locator('.music-track').first().waitFor();
  const live=page.waitForResponse(response=>response.request().method()==='GET'
   &&response.url().includes('/music-stream/')&&response.url().includes('mode=high_bandwidth'));
- await unprepared.getByRole('button',{name:'Play album',exact:true}).click();
+ await page.locator('.detail-actions').getByRole('button',{name:'Play',exact:true}).click();
  assert.equal((await live).headers()['content-type'],'audio/flac');
  const livePlayer=page.getByRole('region',{name:'Music player'});
  await expect.poll(()=>livePlayer.locator('audio').evaluate(audio=>!audio.paused&&audio.currentTime>0)).toBe(true);
  if(hasFlac){
-  await nav.getByRole('button',{name:'Saved formats',exact:true}).click();
+  // Extra formats are reached from Settings → Storage.
+  const storage=await settingsSection(page,'Storage');await storage.getByRole('button',{name:'Open extra formats',exact:true}).click();
   await page.getByRole('region',{name:'Saved formats',exact:true}).getByRole('button',{name:'Add a format…',exact:true}).click();
   const preparation=page.getByRole('region',{name:'Prepare audio workspace'});
   const row=preparation.locator(`[data-item-id="${destinationId}"]`).locator('..');await row.getByRole('checkbox').check();
@@ -91,7 +93,7 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
   const batchSummary=()=>page.evaluate(async id=>{const s=await(await fetch('/api/v1/bulk-library/'+id)).json();return {selected:s.selected,tracks:s.tracks,succeeded:s.succeeded,failed:s.failed,pending:s.pending};},batchId);
   await expect.poll(async()=>(await batchSummary()).tracks).toBe(2);assert.equal((await batchSummary()).selected,1);
   const listedBatches=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/bulk-library'&&r.request().method()==='GET');
-  await nav.getByRole('button',{name:'Activity',exact:true}).click();
+  await openActivity(page);
   // Batch rows are listed first, in the server's order; open the row for this batch.
   const batchIndex=(await(await listedBatches).json()).items.findIndex(listed=>listed.id===batchId);assert.ok(batchIndex>=0);
   await page.getByRole('region',{name:'Activity workspace'}).locator('button.collection-row').nth(batchIndex).click();
@@ -103,7 +105,7 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
   await nav.getByRole('button',{name:'Library',exact:true}).click();
   await page.locator('.collection-row').filter({hasText:'Bulk resolved album'}).click();
   const album=page.getByRole('region',{name:'Album tracks'});
-  await album.getByRole('button',{name:'Play album',exact:true}).click();
+  await page.locator('.detail-actions').getByRole('button',{name:'Play',exact:true}).click();
   await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');if(audio){audio.loop=true;return !audio.paused&&audio.currentTime>.1;}return false;});
   const savedQueue=()=>page.evaluate(()=>{const key=Object.keys(localStorage).find(k=>k.startsWith('collector.music-queue.v1.'));return JSON.parse(localStorage.getItem(key));});
   const directQueue=await savedQueue();
@@ -127,7 +129,7 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
   await page.waitForFunction(expected=>{const audio=document.querySelector('.music-player audio');if(audio){audio.loop=true;return !audio.paused&&audio.currentTime>.1&&audio.dataset.representationId===expected;}return false;},availability[1].state.representation_id);
   await expect.poll(async()=>(await savedQueue()).tracks.length).toBe(1);
   await directPlayer.getByRole('button',{name:'Pause',exact:true}).click();await directPlayer.locator('audio').evaluate(audio=>audio.loop=false);
-  await album.getByRole('button',{name:'Add album to queue',exact:true}).click();
+  await page.locator('.detail-actions').getByRole('button',{name:'Add to queue',exact:true}).click();
   const player=page.getByRole('region',{name:'Music player'});if(!await player.locator('.queue-track').first().isVisible())await player.getByRole('button',{name:/Queue \(/}).click();
   await player.locator('.queue-track').filter({hasText:'Bulk resolved album'}).last().click();
   await player.locator('audio').evaluate(audio=>{audio.loop=true;});

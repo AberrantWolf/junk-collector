@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {expect} from '@playwright/test';
 import path from 'node:path';
 export async function collectionListsJourney(page,{album,hasFlac}){
- const nav=page.getByRole('navigation',{name:'Collection tasks'});const origin=new URL(page.url()).origin;
+ const nav=page.getByRole('navigation',{name:'Places'});const origin=new URL(page.url()).origin;
  const openAlbum=async()=>{await page.goto(`${origin}/?collection=${album.collection_id}&item=${album.id}`);await page.getByRole('region',{name:'Album tracks'}).getByRole('button',{name:'Album actions',exact:true}).waitFor();};
  await openAlbum();const tracks=page.getByRole('region',{name:'Album tracks'});
  await clickAction(tracks,'Add album to list');

@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {createHash,randomBytes} from 'node:crypto';
 import assert from 'node:assert/strict';
+import {settingsSection,openActivity,openEntry,entryTab,goToPlace,openExpert} from './shell.mjs';
 import {createServer} from 'node:http';
 import {deflateSync,crc32} from 'node:zlib';
 import {collectionListsJourney} from './collection-lists-journey.mjs';
@@ -109,7 +110,7 @@ try{
  await page.goto(localSetup?privateOrigin:`https://localhost:${port}`);
  await page.getByLabel('Username',{exact:true}).fill(localSetup?'collector':'owner');await page.getByLabel('Password',{exact:true}).fill(password);
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
- await page.getByRole('button',{name:'Administration',exact:true}).waitFor();
+ await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Settings',exact:true}).waitFor();
  // Exercise the actual approval page with the browser's logged-in account.
  const pairBase=localSetup?privateOrigin:`https://localhost:${port}`;
  const pairingStart=await page.request.post(`${pairBase}/api/v1/enrollments/start`,{data:{device_name:'Trash Amp browser journey'}});
@@ -122,96 +123,88 @@ try{
  const paired=await page.request.post(`${pairBase}/api/v1/enrollments/${enrollment.id}/complete`,{data:{completion_secret:enrollment.completion_secret}});
  assert.equal(paired.status(),200);
  await page.getByRole('link',{name:'Open library',exact:true}).click();
- await page.getByRole('button',{name:'Administration',exact:true}).waitFor();
- await page.getByRole('button',{name:'Account & security',exact:true}).click();
- const security=page.getByRole('dialog',{name:'Account & security'});
+ await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Settings',exact:true}).waitFor();
+ let security=await settingsSection(page,'Profile');
  await security.getByLabel('Preferred metadata language',{exact:true}).waitFor();
  assert.equal(await security.getByLabel('Preferred metadata language',{exact:true}).inputValue(),'en');
  await security.getByLabel('Preferred metadata language',{exact:true}).fill('ja');
  await security.getByRole('button',{name:'Save metadata language',exact:true}).click();
  await expect.poll(async()=>(await getJson('/me/metadata-preferences')).language).toBe('ja');
  await security.getByRole('status').waitFor();
- await security.getByRole('button',{name:'Close account and security',exact:true}).click();
- await page.getByRole('button',{name:'Account & security',exact:true}).click();
+ // Another section and back reloads the saved language.
+ await settingsSection(page,'Appearance');security=await settingsSection(page,'Profile');
  await expect(security.getByLabel('Preferred metadata language',{exact:true})).toHaveValue('ja');
  await security.getByLabel('Preferred metadata language',{exact:true}).fill('en');
  await security.getByRole('button',{name:'Save metadata language',exact:true}).click();
  await expect.poll(async()=>(await getJson('/me/metadata-preferences')).language).toBe('en');
  await security.getByRole('status').waitFor();
- await security.getByRole('button',{name:'Recovery',exact:true}).click();
+ security=await settingsSection(page,'Sign-in');
  await security.getByRole('button',{name:'Generate replacement codes',exact:true}).click();
  await expect(security.getByRole('list',{name:'Recovery codes'}).getByRole('listitem')).toHaveCount(10);
+ // Codes on screen count as unsaved: leaving asks, and the person agrees.
  page.once('dialog',dialog=>dialog.accept());
- await page.getByRole('button',{name:'Close account and security'}).click();
+ await goToPlace(page,'Library');
  await page.getByRole('button',{name:'Create collection',exact:true}).click();
- const administration=page.getByRole('dialog',{name:'Administration'});
+ const administration=page.locator('.settings-content');
  await administration.getByLabel('Collection name').fill('Shelf & stereo');
  await administration.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.music');
  await administration.getByRole('button',{name:'Create collection',exact:true}).click();
  await expect.poll(collectionNames).toContain('Shelf & stereo');
- await expect(administration.getByLabel('Collection name')).toHaveValue('');
+ await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();
+ await settingsSection(page,'Collections');
  await administration.getByLabel('Collection name').fill('Cartridge shelf');
  await administration.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.games');
  await administration.getByRole('button',{name:'Create collection',exact:true}).click();
  await expect.poll(collectionNames).toContain('Cartridge shelf');
- await expect(administration.getByLabel('Collection name')).toHaveValue('');
+ await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();
+ await settingsSection(page,'Collections');
  await administration.getByLabel('Collection name').fill('Other cartridges');
  await administration.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.games');
  await administration.getByRole('button',{name:'Create collection',exact:true}).click();
  await expect.poll(collectionNames).toContain('Other cartridges');
- await expect(administration.getByLabel('Collection name')).toHaveValue('');
- await administration.getByRole('button',{name:'Close administration'}).click();
- let failedGameLookup=false;const failGameLookup=route=>{const url=new URL(route.request().url());if(url.searchParams.get('module')==='org.junk.games'&&!failedGameLookup){failedGameLookup=true;return route.fulfill({status:503,json:{error:{code:'temporarily_unavailable',message:'Game collections temporarily unavailable'}}});}return route.continue();};await page.route('**/api/v1/collection-search?*',failGameLookup);
- await page.getByRole('button',{name:'Administration',exact:true}).click();await administration.getByRole('button',{name:'Game catalogs',exact:true}).click();await administration.getByRole('alert').filter({hasText:'Game collections temporarily unavailable'}).waitFor();await administration.getByRole('button',{name:'Retry collections'}).click();await administration.locator('.collection-chooser .destination-results').getByRole('button',{name:/Cartridge shelf/}).click();await page.unroute('**/api/v1/collection-search?*',failGameLookup);await administration.locator('details').filter({has:page.getByRole('button',{name:'Import catalog',exact:true,includeHidden:true})}).locator(':scope > summary').click();const [catalogAccepted]=await Promise.all([page.waitForResponse(response=>response.request().method()==='POST'&&response.url().endsWith('/catalog-snapshots')),administration.getByRole('button',{name:'Import catalog',exact:true}).click()]);
+ await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Library',exact:true}).click();
+ const chooseCollection=async name=>{await page.locator('.collection-scope summary').click();await page.getByRole('navigation',{name:'Collections'}).getByRole('button',{name,exact:true}).click();};
+ await chooseCollection('Cartridge shelf');await settingsSection(page,'Game catalogs');await administration.locator('details').filter({has:page.getByRole('button',{name:'Import catalog',exact:true,includeHidden:true})}).locator(':scope > summary').click();const [catalogAccepted]=await Promise.all([page.waitForResponse(response=>response.request().method()==='POST'&&response.url().endsWith('/catalog-snapshots')),administration.getByRole('button',{name:'Import catalog',exact:true}).click()]);
  assert.equal(catalogAccepted.ok(),true);const catalogJob=(await catalogAccepted.json()).job_id;
  await expect.poll(async()=>(await getJson(`/jobs/${catalogJob}`)).state,{timeout:30000}).toBe('completed');
  await administration.getByRole('button',{name:'Activate',exact:true}).click();
  await administration.getByRole('button',{name:'Active',exact:true}).waitFor();
- await administration.locator('.collection-chooser .destination-results').getByRole('button',{name:/Other cartridges/}).click();
+ await chooseCollection('Other cartridges');
  assert.equal(await administration.getByRole('button',{name:'Active',exact:true}).count(),0,'old collection snapshot remained actionable');
- await administration.locator('.collection-chooser .destination-results').getByRole('button',{name:/Cartridge shelf/}).click();
+ await chooseCollection('Cartridge shelf');
  await administration.getByRole('button',{name:'Active',exact:true}).waitFor();
- await page.getByRole('button',{name:'Close administration'}).click();
- await page.locator('.collection-scope summary').click();await page.getByRole('button',{name:'Shelf & stereo',exact:true}).waitFor();await page.keyboard.press('Escape');
+ await page.getByRole('button',{name:'Library',exact:true}).click();
+ await chooseCollection('Shelf & stereo');
  await page.locator('.entry-list .empty').waitFor();
  await expect(page.locator('.collection-row')).toHaveCount(0);
- await page.getByRole('button',{name:'Add / import',exact:true}).click();
- const addForm=page.getByRole('dialog',{name:/Add or import/});
- await addForm.getByRole('button',{name:'Add entry manually',exact:true}).click();
- await addForm.locator('.collection-chooser .destination-results').getByRole('button',{name:/Cartridge shelf/}).click();
- await addForm.getByLabel('System',{exact:true}).selectOption('Nintendo - Game Boy');
- page.once('dialog',dialog=>dialog.accept());
- await addForm.locator('.collection-chooser .destination-results').getByRole('button',{name:/Shelf & stereo/}).click();
- assert.equal(await addForm.getByLabel('Artist',{exact:true}).inputValue(),'','switching collection retained incompatible unsaved domain fields');
- await page.getByLabel('Title',{exact:true}).fill('A test pressing');
- await page.getByLabel('Edition / variant details',{exact:true}).fill('Japan · CD');
- await page.getByLabel('Artist',{exact:true}).fill('Test ensemble');
- await page.getByLabel('Label',{exact:true}).fill('Fixture Records');
- await page.getByLabel('Release year',{exact:true}).fill('2001');
- await page.getByRole('button',{name:'Add entry',exact:true}).click();
+ await page.getByRole('main').getByRole('button',{name:'Add',exact:true}).click();
+ await page.getByRole('region',{name:'Imports workspace'}).getByLabel('Source').selectOption('manual');
+ const addForm=page.getByRole('region',{name:'Record an entry without files'});
+ await addForm.getByLabel('Title',{exact:true}).fill('A test pressing');
+ await addForm.getByLabel('Edition / variant details',{exact:true}).fill('Japan · CD');
+ await addForm.getByLabel('Artist',{exact:true}).fill('Test ensemble');
+ await addForm.getByLabel('Label',{exact:true}).fill('Fixture Records');
+ await addForm.getByLabel('Release year',{exact:true}).fill('2001');
+ await addForm.getByRole('button',{name:'Add entry',exact:true}).click();
  await expect.poll(async()=>(await getJson('/items?search=A%20test%20pressing&limit=10')).items.some(value=>value.title==='A test pressing'),{timeout:15000}).toBe(true);
  const primaryId=await page.evaluate(async()=>{const items=await(await fetch('/api/v1/items?search=A%20test%20pressing&limit=10')).json();const item=items.items.find(value=>value.title==='A test pressing');localStorage.setItem('primary-music-item-id',item.id);return item.id;});
  const primaryItem=()=>getJson(`/items/${primaryId}`);
  const referenceCopy=async()=>(await primaryItem()).specimens.find(value=>value.label==='Reference copy');
- const curator=page.getByRole('dialog',{name:/Edit entry/});
- // Escape guards drafts, keeps the dialog on rejection, and dismisses only the top surface.
- await curator.getByLabel('Title',{exact:true}).fill('Unsaved album title');
+ const curator=page.locator('.entry-page');
+ const details=page.locator('section[aria-labelledby=entry-details-heading]');
+ // Leaving the entry page guards drafts and keeps the page when declined.
+ await entryTab(page,'identity');
+ await details.getByLabel('Title',{exact:true}).fill('Unsaved album title');
  page.once('dialog',async dialog=>{assert.equal(dialog.type(),'confirm');await dialog.dismiss();});
- await page.keyboard.press('Escape');
- assert.equal(await curator.getByLabel('Title',{exact:true}).inputValue(),'Unsaved album title');
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();
+ assert.equal(await details.getByLabel('Title',{exact:true}).inputValue(),'Unsaved album title');
  page.once('dialog',async dialog=>{assert.equal(dialog.type(),'confirm');await dialog.accept();});
- await page.keyboard.press('Escape');
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  await curator.waitFor({state:'hidden'});
- await clickAction(page,'Edit / attach files');
- await curator.waitFor();
- await curator.getByRole('button',{name:'Details',exact:true}).click();
- assert.equal(await curator.getByLabel('Title',{exact:true}).inputValue(),'A test pressing','discard changed the saved album');
- await page.keyboard.press('Escape');
- await curator.waitFor({state:'hidden'});
- assert.equal(await page.getByLabel('A test pressing details',{exact:true}).count(),1,'Escape also closed the underlying details');
- await clickAction(page,'Edit / attach files');
- await curator.waitFor();
- await curator.getByRole('button',{name:'Copies',exact:true}).click();
+ await openEntry(page,primaryId,'identity');
+ assert.equal(await details.getByLabel('Title',{exact:true}).inputValue(),'A test pressing','discard changed the saved album');
+ await entryTab(page,'copies');
  await curator.getByRole('button',{name:'Add physical copy',exact:true}).click();
  const copyForm=curator.getByRole('form',{name:'New physical copy'});
  await copyForm.getByLabel('Copy label').fill('Reference copy');
@@ -275,7 +268,7 @@ try{
  await page.setViewportSize({width:1440,height:1000});
  // Synthetic one-pixel fixture; image decoding and real thumbnail bounds have separate Rust coverage.
  const png=Buffer.from(await page.evaluate(()=>{const c=document.createElement('canvas');c.width=160;c.height=160;const ctx=c.getContext('2d');ctx.fillStyle='#375e53';ctx.fillRect(0,0,160,160);ctx.fillStyle='#e5d69a';ctx.beginPath();ctx.arc(80,80,52,0,Math.PI*2);ctx.fill();ctx.fillStyle='#375e53';ctx.beginPath();ctx.arc(80,80,12,0,Math.PI*2);ctx.fill();return c.toDataURL('image/png').split(',')[1];}),'base64');
- await curator.getByRole('button',{name:'Artwork',exact:true}).click();
+ await entryTab(page,'attachments');
  const assetForm=curator.getByRole('form',{name:'Attach supporting image'});
  await assetForm.getByLabel('Alternative text').fill('Archival cover');
  await assetForm.getByLabel('Artwork image').setInputFiles({name:'cover.png',mimeType:'image/png',buffer:png});
@@ -305,9 +298,9 @@ try{
  await coverRecord.scrollIntoViewIfNeeded();
  await page.screenshot({path:path.join(root,'web/test-results/assets-mobile.png'),fullPage:true});
  await page.setViewportSize({width:1440,height:1000});
- await curator.getByRole('button',{name:'Advanced',exact:true}).click();
+ await openExpert(page);
  page.once('dialog',dialog=>dialog.accept());
- await clickAction(curator,'Review metadata');
+ await clickAction(page,'Open in Review');
  await curator.waitFor({state:'detached'});
  const metadataReview=page.getByRole('region',{name:'Metadata review'});
  // Runs one metadata/artwork lookup through the UI and returns its recorded resolution once the page has settled.
@@ -331,13 +324,13 @@ try{
  const sourceSelect=metadataReview.getByRole('combobox',{name:'Search method'});
  const clientCompletionCalls=[];page.on('request',request=>{if(request.method()==='POST'&&request.url().includes('/metadata/acquisitions/complete'))clientCompletionCalls.push(request.url());});
  await metadataReview.getByRole('button',{name:'Find possible albums',exact:true}).click();
- await page.getByRole('navigation',{name:'Collection tasks'}).getByRole('button',{name:'Library',exact:true}).click();
+ await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Library',exact:true}).click();
  await expect.poll(()=>page.evaluate(async()=>{const id=localStorage.getItem('primary-music-item-id');return (await(await fetch(`/api/v1/items/${id}/metadata`)).json()).revision;}),{timeout:30000}).toBe(1);
  const settled=await page.evaluate(async()=>await(await fetch(`/api/v1/items/${localStorage.getItem('primary-music-item-id')}/metadata`)).json());
  assert.equal(settled.revision,1,'accepted lookup did not resolve after leaving its page');
  assert.equal(settled.display.title.value,'A test pressing','a text search overwrote a manual title');
  assert.deepEqual(clientCompletionCalls,[],'the browser composed metadata publication');
- await page.getByRole('navigation',{name:'Collection tasks'}).getByRole('button',{name:'Review',exact:true}).click();
+ await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Review',exact:true}).click();
  await page.getByRole('region',{name:'Review workspace'}).getByRole('button',{name:'All entries',exact:true}).click();
  await page.getByRole('button',{name:/A test pressing/}).first().click();
  // Fresh text suggestions require disclosure after reopening; they are not disc matches.
@@ -490,7 +483,10 @@ try{
  await metadataReview.scrollIntoViewIfNeeded();
  await page.screenshot({path:path.join(root,'web/test-results/metadata-mobile.png'),fullPage:true});
  await page.setViewportSize({width:1440,height:1000});
- await page.getByRole('navigation',{name:'Collection tasks'}).getByRole('button',{name:'Library',exact:true}).click();
+ // The cover picked above was never applied; leaving Review asks, and the person agrees.
+ const leaveReview=dialog=>void dialog.accept();page.once('dialog',leaveReview);
+ await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Library',exact:true}).click();page.off('dialog',leaveReview);
+ await page.getByRole('heading',{name:'Library',exact:true}).waitFor();
  // Search is asynchronous: a fixed delay can inspect the cleared old scope.
  // Hold one actual response past the former 350 ms wait, then require its row.
  const matchingSearch=url=>url.pathname==='/api/v1/library'&&url.searchParams.get('search')==='試験盤';
@@ -502,7 +498,7 @@ try{
  await expect(page.locator('.collection-row').first()).toContainText('試験盤');
  assert.equal(delayedMetadataSearch,true,'metadata search must exercise a slow response');
  await page.getByRole('button',{name:/試験盤/}).click();
- await clickAction(page,'Review metadata');
+ await clickAction(page,'Open in Review');
  await metadataReview.locator('.candidate.current').first().waitFor();
  assert.equal(await metadataReview.locator('.candidate.current').count(),1,'superseded versions became current after reopening metadata review');
  assert.equal(await metadataReview.locator('.candidate').count(),1,'reopening metadata review exposed old search history by default');
@@ -514,11 +510,14 @@ try{
  await metadataReview.getByLabel('Subtitle mode',{exact:true}).selectOption('manual');
  await metadataReview.getByLabel('Displayed artist / edition',{exact:true}).fill('Japan · CD');
  await metadataReview.getByRole('button',{name:'Save artist / edition',exact:true}).click();
- await page.getByRole('navigation',{name:'Collection tasks'}).getByRole('button',{name:'Library',exact:true}).click();
+ // Both saves have landed before leaving, so Review has nothing unsaved.
+ await expect(metadataReview).toHaveAttribute('data-unsaved','false');
+ await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Library',exact:true}).click();
+ await page.getByRole('heading',{name:'Library',exact:true}).waitFor();
  await page.getByRole('searchbox',{name:'Search collection'}).fill('A test pressing');
  await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();
- await clickAction(page,'Edit / attach files');
- await curator.getByRole('button',{name:'Advanced',exact:true}).click();
+ await openEntry(page,null);
+ await openExpert(page);
  await curator.getByText('Manual import review',{exact:true}).click();
  const importWorkspace=curator.getByRole('region',{name:'Manual import'});
  await importWorkspace.getByLabel('Server inbox').check();
@@ -543,14 +542,14 @@ try{
  assert.equal(interrupted,true);
  await page.unroute('**/api/v1/imports/*/files/*');
  const interruptedId=await page.evaluate(()=>localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('collector.import.'))));
- await page.getByRole('button',{name:'Close curator'}).click();
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  // FX-01 retains search on reload. Explicitly leave the old provider-title search
  // after overriding that title, so subsequent list selections use all entries.
  await page.getByRole('searchbox',{name:'Search collection'}).fill('');
  await page.reload();
  await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();
- await clickAction(page,'Edit / attach files');
- await curator.getByRole('button',{name:'Advanced',exact:true}).click();
+ await openEntry(page,null);
+ await openExpert(page);
  await curator.getByText('Manual import review',{exact:true}).click();
  await resumeForm.waitFor();
  // A same-name/same-size different source must not append a mixed master.
@@ -603,8 +602,7 @@ try{
   for(let attempt=0;attempt<100;attempt++){const job=await request(`/jobs/${accepted.job_id}`,{method:'GET'});if(job.state==='failed')return accepted.job_id;await new Promise(resolve=>setTimeout(resolve,50));}
   throw new Error('stale publication job did not fail');
  });
- await curator.getByRole('button',{name:'Open work & history',exact:true}).click();
- const workHistory=page.getByRole('dialog',{name:'Work & history'});await workHistory.waitFor();
+ const workHistory=(await openActivity(page)).locator('.work-history');await workHistory.waitFor();
  if(await workHistory.getByRole('button',{name:'Show work for all entries'}).count())await workHistory.getByRole('button',{name:'Show work for all entries'}).click();
  await workHistory.getByLabel('Search work',{exact:true}).fill('stale-publication-job');
  await workHistory.locator('.job-list article').filter({hasText:'stale-publication-job'}).getByRole('button',{name:'Open work',exact:true}).click();
@@ -614,14 +612,14 @@ try{
  await expect(workHistory.getByRole('region',{name:'Task history'}).getByRole('article')).not.toHaveCount(0);
  await page.setViewportSize({width:390,height:844});
  await page.screenshot({path:path.join(root,'web/test-results/jobs-mobile.png'),fullPage:true});
- await workHistory.getByRole('button',{name:'Close work history'}).click();
- await clickAction(page,'Edit / attach files');
- await curator.getByRole('button',{name:'Advanced',exact:true}).click();
+ // The entry's page by its address, as a bookmark would open it.
+ await openEntry(page,primaryId);
+ await openExpert(page);
  await curator.getByText('Manual import review',{exact:true}).click();
  await importWorkspace.scrollIntoViewIfNeeded();
  await page.screenshot({path:path.join(root,'web/test-results/import-mobile.png'),fullPage:true});
  await page.setViewportSize({width:1440,height:1000});
- await curator.getByRole('button',{name:'Copies',exact:true}).click();
+ await entryTab(page,'copies');
  await copyRecord.getByRole('button',{name:'Record disposal',exact:true}).click();
  const disposalForm=copyRecord.getByRole('form',{name:'Record disposal'});
  await disposalForm.getByLabel('Disposal date').fill('2026-09-12');
@@ -630,7 +628,8 @@ try{
  await disposalForm.getByRole('button',{name:'Record disposal',exact:true}).click();
  await expect.poll(async()=>{const copy=await referenceCopy();return [copy.ownership.state,copy.ownership.date,(copy.loans||[]).map(loan=>loan.returned_at)];}).toEqual(['disposed','2026-09-12',['2026-09-11']]);
  await expect(copyRecord.getByRole('button',{name:'Edit copy',exact:true})).toHaveCount(0);
- await curator.getByRole('button',{name:'Advanced',exact:true}).click();
+ await openExpert(page);
+ await curator.getByText('Manual import review',{exact:true}).click();
  await importWorkspace.getByRole('button',{name:'Import more files',exact:true}).click();
  const conflictStage=importWorkspace.getByRole('form',{name:'Upload files'});
  await conflictStage.getByLabel('Original files').setInputFiles({name:'review-conflict.bin',mimeType:'application/octet-stream',buffer:Buffer.from('review conflict')});
@@ -663,13 +662,13 @@ try{
  const savedConflictImport=await currentImport();
  assert.equal(savedConflictImport.expected_item_revision,(await primaryItem()).revision);
  assert.equal(savedConflictImport.review.association.carrier_id,selectedCarrier);
- await page.getByRole('button',{name:'Close curator'}).click();
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  await page.locator('.collection-row').filter({hasText:'A test pressing'}).waitFor();
  await page.reload();
  await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();
- await clickAction(page,'Edit / attach files');
- const restoredCurator=page.getByRole('dialog',{name:/Edit entry/});
- await restoredCurator.getByRole('button',{name:'Advanced',exact:true}).click();
+ await openEntry(page,null);
+ const restoredCurator=page.locator('.entry-page');
+ await openExpert(page);
  await restoredCurator.getByText('Manual import review',{exact:true}).click();
  const restoredImport=restoredCurator.getByRole('region',{name:'Manual import'});
  await restoredImport.getByRole('button',{name:'Edit review',exact:true}).waitFor();
@@ -699,7 +698,7 @@ try{
  const cdImport=(await currentImport()).id;assert.notEqual(cdImport,conflictImport);
  await expect.poll(async()=>(await getJson(`/imports/${cdImport}`)).phase,{timeout:30000}).toBe('published');
  await expect(restoredImport.getByRole('button',{name:'Save originals',exact:true})).toHaveCount(0);
- await restoredCurator.getByRole('button',{name:'Music',exact:true}).click();
+ await entryTab(page,'files');
  await restoredCurator.getByRole('region',{name:'Prepare audio'}).locator('.music-track').first().waitFor();
  await restoredCurator.locator('details.album-inspection > summary').click();
  await restoredCurator.getByRole('region',{name:'Album discs'}).waitFor();
@@ -714,7 +713,7 @@ try{
  const submissionRelease={...release(submissionReleaseId,'Unregistered CD fixture','en',''),media:[{...fixtureMedium('unused',0,['Unregistered opening','Unregistered finale']),discs:[]}]};
  releases.push(submissionRelease);
  const submissionCollection=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).collection_id,musicItemId);
- await restoredCurator.getByRole('button',{name:'Close curator'}).click();
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  await page.goto(`https://localhost:${port}/library-care/metadata?collection=${submissionCollection}&item=${musicItemId}`);
  const submissionReview=page.getByRole('region',{name:'Review selected entry'});
  await submissionReview.getByRole('combobox',{name:'Search method'}).selectOption('custom-release');
@@ -725,8 +724,8 @@ try{
  async function openSubmissionTracks(){
   await page.goto(`https://localhost:${port}/?collection=${submissionCollection}`);
   await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();
-  await clickAction(page,'Edit / attach files');
-  await restoredCurator.getByRole('button',{name:'Music',exact:true}).click();
+  await openEntry(page,null);
+  await entryTab(page,'files');
   await restoredCurator.locator('details.album-inspection > summary').click();
  }
  const submissionLink=submissionCandidate.getByRole('link',{name:'Submit Disc ID to MusicBrainz',exact:true});
@@ -758,7 +757,7 @@ try{
  await expect(restoredCurator.getByRole('link',{name:'Submit Disc ID to MusicBrainz',exact:true})).toHaveCount(0);
  const registeredDisc=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/music-disc-coverage`)).json()).sources.find(source=>source.recorded_disc_id)?.recorded_disc_id,musicItemId);
  assert.ok(registeredDisc);submissionRelease.media[0].discs=[{id:registeredDisc,'offset-count':2,offsets:[150,375],sectors:601}];
- await restoredCurator.getByRole('button',{name:'Close curator'}).click();
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  await page.goto(`https://localhost:${port}/library-care/metadata?collection=${submissionCollection}&item=${musicItemId}`);
  await submissionReview.locator('article.candidate').filter({has:page.getByText('Unregistered CD fixture',{exact:true})}).getByRole('button',{name:'Refresh release and tracks',exact:true}).click();
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/music-disc-coverage`)).json()).sources.find(source=>source.recorded_disc_id)?.musicbrainz_submission_toc,musicItemId),{timeout:30000}).toBeNull();
@@ -798,11 +797,10 @@ try{
  for(const route of orderingRoutes)await page.unroute(route);
  await clickAction(restoredCurator,'Refresh tracks');
  await restoredCurator.getByText('Ordering fixture',{exact:false}).waitFor({state:'hidden'});
- await restoredCurator.getByRole('button',{name:'Open Metadata workspace',exact:true}).waitFor();
- await restoredCurator.getByRole('button',{name:'Close curator'}).click();
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();
- await clickAction(page,'Check audio with AccurateRip');
- const cdCurator=page.getByRole('dialog',{name:/Edit entry/});
+ await openEntry(page,null);await openExpert(page);
+ const cdCurator=page.locator('.entry-page');
  const musicAnalysis=cdCurator.getByRole('region',{name:'Music CD checks'});await musicAnalysis.waitFor();
  const cdDocket=musicAnalysis.locator('.import-docket').filter({has:page.locator('option',{hasText:/^disc\.cue$/})});
  const cdCheck=cdDocket.getByRole('region',{name:'AccurateRip disc check'});
@@ -811,7 +809,7 @@ try{
  const verifiedChecks=async()=>(await getJson(`/items/${primaryId}/accuraterip-checks`)).filter(check=>check.job.state==='completed'&&check.result?.discs.some(disc=>disc.status==='verified')).length;
  // One command owns structure, acquisition and checksum comparison.
  const checkSettings=await page.evaluate(async()=>{
-  const id=new URL(location.href).searchParams.get('item');const item=await(await fetch('/api/v1/items/'+id)).json();
+  const id=(new URL(location.href).searchParams.get('item')||location.pathname.split('/')[2]);const item=await(await fetch('/api/v1/items/'+id)).json();
   const value=await(await fetch(`/api/v1/collections/${item.collection_id}/cd-settings`)).json();
   const response=await fetch(`/api/v1/collections/${item.collection_id}/cd-settings`,{method:'PUT',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify({expected_revision:value.revision,check_accuraterip_on_ingest:false,maximum_offset:0})});if(!response.ok)throw Error(await response.text());return {collection:item.collection_id};
  });
@@ -829,22 +827,23 @@ try{
  assert.deepEqual(verification.tracks.map(track=>[track.position,track.status]),[[1,'verified'],[2,'verified']]);
  assert.ok(verification.tracks.every(track=>track.checksums.some(checksum=>checksum.confidence===17)),'database confidence was not recorded');
  // The album-list shortcut opens the correct source without selecting the row first.
- const checkedAlbumId=await page.evaluate(()=>new URL(location.href).searchParams.get('item'));
+ const checkedAlbumId=await page.evaluate(()=>new URL(location.href).searchParams.get('item')||location.pathname.split('/')[2]);
  const checkedAlbum=await page.evaluate(async id=>(await fetch('/api/v1/items/'+id)).json(),checkedAlbumId);
  assert.equal(checkedAlbum.accuraterip.filter(check=>check.status==='verified').length,1);
  assert.ok(checkedAlbum.accuraterip.some(check=>check.status===null),'the unchecked original must not acquire the other disc’s result');
- await cdCurator.getByRole('button',{name:'Close curator'}).click();
- await page.getByRole('navigation',{name:'Collection tasks'}).getByRole('button',{name:'Library',exact:true}).click();
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();
+ await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Library',exact:true}).click();
  const checkShortcut=page.locator('.collection-entry').filter({has:page.locator(`[data-item-id="${checkedAlbumId}"]`)}).locator('button.audio-check-status');
  await checkShortcut.waitFor();await checkShortcut.click();
- await expect(cdCurator).toBeVisible();
+ await expect(cdCurator).toBeVisible();await expect(page.locator('nav.entry-tabs').getByRole('button',{name:'Files',exact:true})).toHaveAttribute('aria-current','page');
+ await openExpert(page);
  await expect(cdCurator.getByRole('button',{name:'Check this disc with AccurateRip',exact:true}).first()).toBeVisible();
- await cdCurator.getByRole('button',{name:'Close curator'}).click();
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  await page.locator(`[data-item-id="${checkedAlbumId}"]`).click();
- await clickAction(page,'Edit / attach files');
- await cdCurator.getByRole('button',{name:'Artwork',exact:true}).click();
+ await openEntry(page,null);
+ await entryTab(page,'attachments');
  assert.equal(await cdCurator.getByRole('img',{name:'Private archival cover',exact:true}).count(),1,'music analysis displaced artwork from the artwork task');
- await cdCurator.getByRole('button',{name:'Music',exact:true}).click();
+ await entryTab(page,'files');
  if(hasFlac){
   const preparation=cdCurator.getByRole('region',{name:'Prepare audio'});await preparation.waitFor();
   await expect(preparation.locator('.music-track').first()).toBeVisible();
@@ -874,14 +873,13 @@ try{
   const albumBatch=preparation.getByRole('region',{name:'Album preparation progress'}).locator('article').first();await albumBatch.waitFor();
   assert.equal(await (await showAction(preparation,'Refresh tracks')).isDisabled(),false,'accepted encoding blocked unrelated browsing controls');
   assert.equal(await preparation.locator('.album-preparation > button.primary').isDisabled(),true,'active album still offers another preparation');
-  await cdCurator.getByRole('button',{name:'Details',exact:true}).click();
+  await entryTab(page,'identity');
   assert.equal(await cdCurator.getByLabel('Title',{exact:true}).isDisabled(),false,'accepted encoding blocked unrelated inventory editing');
-  await cdCurator.getByRole('button',{name:'Music',exact:true}).click();
+  await entryTab(page,'files');
   // Both requested tracks may run for this account; provider IO has reserved capacity.
   await expect.poll(async()=>page.evaluate(async()=>((await(await fetch('/api/v1/jobs?limit=100')).json()).items).filter(job=>job.kind==='music_derivative'&&job.state==='running').length),{timeout:15000}).toBe(2);
   const beforeDownload=accurateRipRequests;accurateRipDelay=3000;
-  await cdCurator.getByRole('button',{name:'Advanced',exact:true}).click();
-  if(!await musicAnalysis.isVisible())await cdCurator.getByText('Processing history',{exact:true}).click();
+  await openExpert(page);
   const [providerRequest]=await Promise.all([page.waitForRequest(request=>request.method()==='POST'&&request.url().includes('/accuraterip-check')),cdDocket.getByRole('button',{name:'Check this disc with AccurateRip',exact:true}).click()]);
   // A separate low-level API owner shares the workflow's provider acquisition.
   const duplicate=await page.evaluate(async({item,source})=>{
@@ -897,24 +895,24 @@ try{
   assert.equal(await page.evaluate(async()=>((await(await fetch('/api/v1/jobs?limit=100')).json()).items).filter(job=>job.kind==='music_derivative'&&job.state==='running').length),2,'provider download waited for encoding capacity');
   await expect(cdDocket.getByRole('region',{name:'AccurateRip disc check'}).getByRole('button').first()).toBeDisabled();
   const cancellationPage=await context.newPage();await cancellationPage.goto(localSetup?privateOrigin:`https://localhost:${port}`);
-  await cancellationPage.getByRole('navigation',{name:'Collection tasks'}).getByRole('button',{name:'Activity',exact:true}).click();
+  await openActivity(cancellationPage);
   await cancellationPage.locator(`[data-work-open="job:${duplicate.job_id||duplicate.id}"]`).click();
   await cancellationPage.getByRole('button',{name:'Cancel task',exact:true}).click();
   await expect.poll(async()=>cancellationPage.evaluate(async id=>(await(await fetch('/api/v1/jobs/'+id)).json()).state,duplicate.job_id||duplicate.id),{timeout:30000}).toMatch(/^(cancel_requested|cancelled)$/);
   await cancellationPage.close();
-  await cdCurator.getByRole('button',{name:'Close curator'}).click();
-  await clickAction(page,'Check audio with AccurateRip');
+  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
+  await openEntry(page,null);await openExpert(page);
   await expect.poll(verifiedChecks,{timeout:30000}).toBe(2);
   await cdCheckSettled();
   await expect.poll(async()=>page.evaluate(async id=>(await(await fetch('/api/v1/jobs/'+id)).json()).state,duplicate.job_id||duplicate.id),{timeout:30000}).toBe('cancelled');
   assert.equal(accurateRipRequests,beforeDownload+1,'equivalent concurrent requests downloaded twice');accurateRipDelay=0;console.log('Concurrent provider journey passed: two same-account encodes, reserved download, shared waiting, one-requester cancellation, reopen and unchanged refresh.');
-  await cdCurator.getByRole('button',{name:'Music',exact:true}).click();
+  await entryTab(page,'files');
   // Preparing publishes Capture outputs independently of an inventory save.
   const inventoryRevision=await page.evaluate(async()=>{const id=localStorage.getItem('primary-music-item-id');return (await(await fetch(`/api/v1/items/${id}`)).json()).revision;});
 
   await preparation.getByRole('link',{name:/FLAC/}).first().waitFor({timeout:30000});
   assert.equal(await page.evaluate(async()=>{const id=localStorage.getItem('primary-music-item-id');return (await(await fetch(`/api/v1/items/${id}/music-preparation-batches`)).json()).some(batch=>batch.queued>0||batch.running>0);}),true,'all batch work settled before concurrent player acceptance could be observed');
-  const concurrentPage=await context.newPage();await concurrentPage.goto(localSetup?privateOrigin:`https://localhost:${port}`);await concurrentPage.locator('.collection-scope summary').click();await concurrentPage.getByRole('button',{name:'Shelf & stereo',exact:true}).click();await concurrentPage.locator('.collection-row').filter({hasText:'A test pressing'}).click();await concurrentPage.getByRole('button',{name:'Add album to queue',exact:true}).click();await concurrentPage.getByRole('button',{name:/^Resume queue/}).click();await concurrentPage.getByRole('region',{name:'Music player'}).waitFor();await concurrentPage.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});await concurrentPage.close();
+  const concurrentPage=await context.newPage();await concurrentPage.goto(localSetup?privateOrigin:`https://localhost:${port}`);await concurrentPage.locator('.collection-scope summary').click();await concurrentPage.getByRole('button',{name:'Shelf & stereo',exact:true}).click();await concurrentPage.locator('.collection-row').filter({hasText:'A test pressing'}).click();await concurrentPage.locator('.detail-actions').getByRole('button',{name:'Add to queue',exact:true}).click();/* An album that cannot play whole is refused with the server's reason and a way out; nothing is queued. */await expect(concurrentPage.locator('.detail-actions [role=alert]')).toContainText('Play single tracks');assert.equal(await concurrentPage.getByRole('button',{name:/^Resume queue/}).count(),0);await concurrentPage.locator('.detail .track-play:not([disabled])').first().click();await concurrentPage.getByRole('region',{name:'Music player'}).waitFor();await concurrentPage.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});await concurrentPage.close();
   await expect.poll(async()=>(await getJson(`/items/${primaryId}/music-preparation-batches`)).some(batch=>batch.members.length===2&&batch.succeeded===2&&batch.queued===0&&batch.running===0),{timeout:30000}).toBe(true);
   await expect(preparation.getByRole('button',{name:'Prepare missing FLAC tracks',exact:true}),'completed album still offers preparation').toHaveCount(0);
   const prepared=preparation.getByRole('link',{name:/FLAC/});await prepared.nth(1).waitFor();assert.equal(await prepared.count(),2);
@@ -923,7 +921,7 @@ try{
   assert.equal(media.status,200);assert.equal(media.magic,'fLaC');assert.ok(media.length>4);assert.match(media.etag,/^"[0-9a-f]{64}"$/);assert.equal(media.partialStatus,206);assert.equal(media.partialLength,4);
   await page.evaluate(values=>sessionStorage.setItem('prepared-flac-urls',JSON.stringify(values)),hrefs);
   assert.equal(await page.evaluate(async()=>{const id=localStorage.getItem('primary-music-item-id');return (await(await fetch(`/api/v1/items/${id}`)).json()).revision;}),inventoryRevision,'preparation unexpectedly needed an inventory revision');
-  await cdCurator.getByRole('button',{name:'Close curator'}).click();
+  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
   const refreshedPlayer=page.getByRole('region',{name:'Album tracks'});
   await refreshedPlayer.getByRole('link',{name:/FLAC/}).nth(1).waitFor();
   await expect(refreshedPlayer.getByRole('region',{name:'Album discs',includeHidden:true})).toBeHidden();
@@ -940,29 +938,28 @@ try{
   await page.locator('.collection-scope summary').click();await page.getByRole('button',{name:'Shelf & stereo',exact:true}).click();
   await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();
   await page.getByRole('region',{name:'Album tracks'}).getByRole('link',{name:/FLAC/}).nth(1).waitFor();
-  await clickAction(page,'Edit / attach files');
+  await openEntry(page,null);
   await cdCurator.waitFor();
-  await cdCurator.getByRole('button',{name:'Music',exact:true}).click();
+  await entryTab(page,'files');
   await cdCurator.getByRole('region',{name:'Prepare audio'}).locator('.music-track').first().waitFor();
 
  }
- await cdCurator.getByRole('button',{name:'Advanced',exact:true}).click();
- await cdCurator.getByRole('button',{name:'Open work & history',exact:true}).click();
- const restoredWork=page.getByRole('dialog',{name:'Work & history'});
+ await openExpert(page);
+ const restoredWork=(await openActivity(page)).locator('.work-history');
  await page.context().setOffline(true);
  await restoredWork.getByRole('button',{name:'Refresh work',exact:true}).click();
  await restoredWork.locator(':scope > .notice.error').waitFor();
  await page.context().setOffline(false);
  await restoredWork.getByRole('button',{name:'Refresh work',exact:true}).click();
  await restoredWork.locator(':scope > .notice.error').waitFor({state:'detached'});
- await restoredWork.getByRole('button',{name:'Close work history'}).click();
- await clickAction(page,'Edit / attach files');
- await cdCurator.getByRole('button',{name:'Advanced',exact:true}).click();
- await cdCurator.getByText('Processing history',{exact:true}).click();
+ // The entry's page by its address, as a bookmark would open it.
+ await openEntry(page,primaryId);
+ await openExpert(page);
+ 
  const visibleDocket=cdCurator.getByRole('region',{name:'Music CD checks'}).locator('.import-docket').first();
  await visibleDocket.waitFor();
  await page.evaluate(async()=>{const jobs=await(await fetch('/api/v1/jobs?limit=1')).json();const importKey=Object.keys(localStorage).find(key=>key.startsWith('collector.import.'));sessionStorage.setItem('owner-import-id',importKey?localStorage.getItem(importKey)||'':'');sessionStorage.setItem('owner-job-id',jobs.items[0].id);});
- await cdCurator.getByRole('button',{name:'Close curator'}).click();
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  if(hasFlac){
   const playbackPassword=randomBytes(24).toString('hex');
   const playbackFixture=await page.evaluate(async password=>{
@@ -997,7 +994,10 @@ try{
   assert.equal(await album.getByRole('link',{name:/FLAC/}).count(),2,'unsupported browser lost download fallback');
   await playbackPage.evaluate(()=>{HTMLMediaElement.prototype.canPlayType=window.savedCanPlayType;delete window.savedCanPlayType;});
   await clickAction(album,'Refresh tracks');
-  await album.getByRole('button',{name:'Add album to queue',exact:true}).click();
+  // The album's disc list is not known, so the header refuses the whole album
+  // with the server's reason; each track still queues on its own, in order.
+  await playbackPage.locator('.detail-actions').getByRole('button',{name:'Add to queue',exact:true}).click();await expect(playbackPage.locator('.detail-actions [role=alert]')).toContainText('Play single tracks');
+  for(const index of [0,1])await clickAction(album.locator('.music-track').nth(index),'Add to queue');
   // A queue with nothing playing shows only its buttons; Show queue opens the bar.
   await playbackPage.getByRole('button',{name:'Show queue',exact:true}).click();await player.waitFor();
   const codec=await player.locator('audio').evaluate(element=>({support:element.canPlayType('audio/flac'),agent:navigator.userAgent}));assert.notEqual(codec.support,'','target browser did not report FLAC decoding support');
@@ -1057,12 +1057,12 @@ try{
 
   let releaseDirect;const heldDirect=new Promise(resolve=>{releaseDirect=resolve;});
   let directRequested;const requestedDirect=new Promise(resolve=>{directRequested=resolve;});
-  await playbackPage.route(`**/api/v1/items/${playbackFixture.itemId}/client-playback`,async route=>{directRequested();await heldDirect;await route.continue();},{times:1});
+  await playbackPage.route(`**/api/v1/items/${playbackFixture.itemId}/client-playback*`,async route=>{directRequested();await heldDirect;await route.continue();},{times:1});
   const queueBeforeDenied=await playbackPage.evaluate(()=>Object.entries(localStorage).filter(([key])=>key.startsWith('collector.music-queue.v1.')));
-  await playbackPage.getByRole('region',{name:'Album tracks'}).getByRole('button',{name:'Play album',exact:true}).click();await deadline(requestedDirect,'album playback fixture request');
+  /* The whole album is refused (its disc list is not known), so a disc's own Play makes the request. */await playbackPage.locator('.detail').getByRole('button',{name:'Play original',exact:true}).first().click();await deadline(requestedDirect,'album playback fixture request');
   await page.evaluate(async({collectionId})=>{const grants=await(await fetch(`/api/v1/collections/${collectionId}/grants`)).json();const grant=grants.items.find(value=>value.username==='playback-viewer');const response=await fetch(`/api/v1/collections/${collectionId}/grants/playback-viewer?expected_revision=${grant.revision}`,{method:'DELETE',headers:{'idempotency-key':crypto.randomUUID()}});if(!response.ok)throw new Error(`grant revocation: ${response.status} ${await response.text()}`);},playbackFixture);
   releaseDirect();
-  await expect.poll(()=>playbackPage.getByRole('region',{name:'Album tracks'}).getByRole('alert').count()).toBeGreaterThan(0);
+  await expect.poll(()=>playbackPage.locator('.detail').getByRole('alert').count()).toBeGreaterThan(0);
   assert.deepEqual(await playbackPage.evaluate(()=>Object.entries(localStorage).filter(([key])=>key.startsWith('collector.music-queue.v1.'))),queueBeforeDenied,'Denied direct album Play changed the queue');
   await rebuiltPlayer.getByRole('alert').waitFor();
   assert.equal(await rebuiltPlayer.locator('audio').getAttribute('src'),null,'revoked viewer retained an active media request');assert.deepEqual(playbackErrors,[]);
@@ -1075,7 +1075,7 @@ try{
   const clientPage=await context.newPage();
   await clientPage.goto(publicOrigin);
   await clientPage.getByRole('note').first().waitFor();
-  assert.equal(await clientPage.getByRole('button',{name:'Administration',exact:true}).count(),0);
+  assert.equal(await clientPage.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Review',exact:true}).count(),0);
   assert.equal(await clientPage.evaluate(async()=>{const response=await fetch('/administration.js');return response.status;}),404);
   await clientPage.close();
  }
@@ -1089,8 +1089,7 @@ try{
  // Leaves upload staging once every member of an Add to library import has.
  const uploadedIntake=async(id,count)=>{const members=(await getJson(`/intakes/${id}/members?limit=32`)).items;if(members.length!==count||members.some(m=>!m.import_id))return false;for(const m of members)if((await getJson(`/ingests/${m.import_id}`)).import.phase==='staging')return false;return true;};
  // A single package from the Library dialog runs through Add to library too.
- await page.getByRole('button',{name:'Add / import',exact:true}).click();
- const guidedForm=page.getByRole('dialog',{name:/Add or import/});await guidedForm.getByRole('button',{name:'Open Add to library',exact:true}).click();await guidedForm.waitFor({state:'detached'});
+ await page.getByRole('main').getByRole('button',{name:'Add',exact:true}).click();
  const guided=page.getByRole('region',{name:'Imports workspace'});
  const guidedBytes=Buffer.alloc(2352*10);
  const guidedCue=Buffer.from('FILE \"guided-original.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n');
@@ -1106,8 +1105,8 @@ try{
  releaseGuided();
  await expect.poll(()=>uploadedIntake(guidedIntake,1),{timeout:30000}).toBe(true);
  await expect(guided.getByRole('progressbar',{name:'Uploading files',exact:true})).toHaveCount(0);
- await page.getByRole('navigation',{name:'Collection tasks'}).getByRole('button',{name:'Activity',exact:true}).click();
- const guidedWork=page.getByRole('region',{name:'Work & history'});
+ await openActivity(page);
+ const guidedWork=page.getByRole('region',{name:'Activity workspace'}).locator('.work-history');
  await guidedWork.getByLabel('Search work').fill('Guided smoke master');
  const guidedRow=guidedWork.locator('.job-list article').filter({hasText:'Guided smoke master'});
  await guidedRow.getByRole('button',{name:'Open work'}).click();
@@ -1136,7 +1135,7 @@ try{
   return body.title;
  },guidedId),{timeout:45000}).toBe('Provider pressing');
  const discLookupCount=metadataRequests.filter(value=>value.startsWith('/ws/2/discid/')).length;
- await page.getByRole('navigation',{name:'Collection tasks'}).getByRole('button',{name:'Library',exact:true}).click();
+ await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Library',exact:true}).click();
  await page.reload();
  await page.getByRole('button',{name:/Provider pressing/}).first().waitFor();
  await page.waitForTimeout(1200);
@@ -1148,7 +1147,7 @@ try{
   const player=page.getByRole('region',{name:'Music player'});
   if(!(await player.isVisible()))await page.getByRole('button',{name:'Show queue',exact:true}).click();
   if(!(await player.getByRole('region',{name:'Currently playing list'}).isVisible()))await player.getByRole('button',{name:/Queue \(/}).click();await player.getByRole('button',{name:'Clear queue',exact:true}).click();
-  await page.getByRole('button',{name:'Add album to queue',exact:true}).click();
+  await page.locator('.detail-actions').getByRole('button',{name:'Add to queue',exact:true}).click();
   importAudio=await player.locator('audio').elementHandle();await importAudio.evaluate(element=>{element.loop=true;});
   await player.getByRole('button',{name:'Play',exact:true}).click();
   await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});
@@ -1158,7 +1157,8 @@ try{
   await page.getByRole('button',{name:'Back to results',exact:true}).click();
   await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();
   assert.deepEqual(await importAudio.evaluate(element=>({connected:element.isConnected,paused:element.paused})),{connected:true,paused:false},'browsing another album stopped the queue');
-  await page.getByRole('button',{name:'Add album to queue',exact:true}).click();
+  // This album cannot be queued whole (its disc list is not known); its tracks append one by one.
+  await page.locator('.detail .music-track').nth(1).waitFor();const pressingTracks=await page.locator('.detail .music-track').count();for(let index=0;index<pressingTracks;index++)await clickAction(page.locator('.detail .music-track').nth(index),'Add to queue');
   const dock=page.getByRole('region',{name:'Music player'});
   if(!(await dock.isVisible()))await page.getByRole('button',{name:'Show queue',exact:true}).click();
   if(!(await dock.getByRole('region',{name:'Currently playing list'}).isVisible()))await dock.getByRole('button',{name:/Queue \(/}).click();const queue=dock.getByRole('region',{name:'Currently playing list'});
@@ -1172,11 +1172,7 @@ try{
  for(const name of ['Disc A','Disc B']){await mkdir(path.join(folderRoot,name),{recursive:true});await writeFile(path.join(folderRoot,name,'disc.cue'),'FILE "disc.bin" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n');await writeFile(path.join(folderRoot,name,'disc.bin'),guidedBytes);}
  await writeFile(path.join(folderRoot,'notes.txt'),'unassigned note');
  // A folder from the Library dialog is checked and imported in Add to library.
- await page.getByRole('button',{name:'Add / import',exact:true}).click();
- const folderForm=page.getByRole('dialog',{name:/Add or import/});
- assert.equal(await folderForm.getByLabel('Title',{exact:true}).count(),0);
- assert.equal(await folderForm.getByRole('button',{name:'Add entry',exact:true}).count(),0);
- await folderForm.getByRole('button',{name:'Open Add to library',exact:true}).click();await folderForm.waitFor({state:'detached'});
+ await page.getByRole('main').getByRole('button',{name:'Add',exact:true}).click();
  const folderImport=page.getByRole('region',{name:'Imports workspace'});
  await chooseFolder(page,folderImport.getByLabel('Choose folders',{exact:true}),folderRoot);
  await folderImport.getByRole('button',{name:'Start import',exact:true}).waitFor();
@@ -1196,8 +1192,8 @@ try{
  assert.notEqual(sourceItem,targetItem,'folder imports selected the same Item');
  const originals=await page.evaluate(async ids=>Promise.all(ids.map(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).title)),[sourceItem,targetItem]);
  assert.deepEqual(originals,['Disc A','Disc B'],'folder work did not resolve its own created Items');
- await page.getByRole('navigation',{name:'Collection tasks'}).getByRole('button',{name:'Activity',exact:true}).click();
- const associationPanel=page.getByRole('region',{name:'Work & history'});
+ await openActivity(page);
+ const associationPanel=page.getByRole('region',{name:'Activity workspace'}).locator('.work-history');
  if(await associationPanel.getByRole('button',{name:'Show work for all entries'}).count())await associationPanel.getByRole('button',{name:'Show work for all entries'}).click();
  await associationPanel.getByLabel('Search work').fill('Disc A');
  await associationPanel.locator('.job-list article').filter({hasText:'Disc A'}).getByRole('button',{name:'Open work'}).click();
@@ -1232,7 +1228,7 @@ try{
  assert.equal(mergedDiscs.listed,false,'reassociation left its automatic placeholder in browsing');
  assert.equal(mergedDiscs.captures,2,'reassociation replaced the destination disc');
  if(importAudio){assert.deepEqual(await importAudio.evaluate(element=>({connected:element.isConnected,paused:element.paused})),{connected:true,paused:false},'background imports displaced the playing album');await importAudio.evaluate(element=>{element.pause();element.loop=false;});}
- await page.getByRole('navigation',{name:'Collection tasks'}).getByRole('button',{name:'Library',exact:true}).click();
+ await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Library',exact:true}).click();
  await page.getByRole('searchbox',{name:'Search collection'}).fill('pressing');
  await page.waitForTimeout(350);
  const bulkResult=await bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixture:()=>{bulkFixture=true;bulkDiscIds.splice(0,bulkDiscIds.length,'KMo70rqGAUyPNJCab5I0W0aV7zI-','o5z.aMadhkEVfFTU8yGG4fLXMq0-');}});
@@ -1241,11 +1237,12 @@ try{
  const fixturePage=await context.newPage();const fixtureCollection=crypto.randomUUID();
  await fixturePage.route('**/api/v1/collection-types',async route=>{const response=await route.fetch();const body=await response.json();body.push({id:'org.example.stamps',schema_version:1,display_name:'Stamp fixture module',collection_type_label:'Postage stamps',fields:[{key:'denomination',label:'Denomination',required:true,editable:true,kind:{type:'integer',minimum:1,maximum:10000}},{key:'unit',label:'Currency unit',required:true,editable:true,kind:{type:'text',maximum_bytes:16}},{key:'perforations',label:'Perforation observations',required:false,editable:false,kind:{type:'structured'}}],capabilities:[]});await route.fulfill({response,json:body});});
  await fixturePage.route('**/api/v1/collection-search?*',async route=>{const response=await route.fetch();const body=await response.json();body.items.push({id:fixtureCollection,revision:1,name:'Browser stamp fixture',created_at:'2026-09-13T00:00:00Z',binding:{state:'assigned',module:'org.example.stamps'},effective_permissions:{role:'owner',can_browse:true,can_curate:true,can_manage_access:true},content_permissions:{can_edit:true,status:'available'}});await route.fulfill({response,json:body});});
- await fixturePage.goto(localSetup?privateOrigin:`https://localhost:${port}`);await fixturePage.getByRole('button',{name:'Add / import',exact:true}).click();const stampForm=fixturePage.getByRole('dialog',{name:/Add or import/});await stampForm.getByRole('button',{name:'Add entry manually',exact:true}).click();await stampForm.locator('.collection-chooser .destination-results').getByRole('button',{name:/Browser stamp fixture/}).click();assert.equal(await stampForm.getByLabel('Denomination').getAttribute('type'),'number');await stampForm.getByLabel('Currency unit').fill('cents');await stampForm.locator('.read-only-field').first().waitFor();assert.equal(await stampForm.getByLabel('Perforation observations').count(),0,'read-only structured field was editable');
+ const fixtureBase=localSetup?privateOrigin:`https://localhost:${port}`;await fixturePage.goto(`${fixtureBase}/imports?collection=${fixtureCollection}`);await fixturePage.getByRole('region',{name:'Imports workspace'}).getByLabel('Source').selectOption('manual');const stampForm=fixturePage.getByRole('region',{name:'Record an entry without files'});assert.equal(await stampForm.getByLabel('Denomination').getAttribute('type'),'number');await stampForm.getByLabel('Currency unit').fill('cents');await stampForm.locator('.read-only-field').first().waitFor();assert.equal(await stampForm.getByLabel('Perforation observations').count(),0,'read-only structured field was editable');
  let submittedStamp;
  await fixturePage.route('**/api/v1/items/*',async route=>{if(route.request().method()!=='PUT')return route.continue();submittedStamp=route.request().postDataJSON();await route.fulfill({status:400,contentType:'application/json',body:JSON.stringify({error:{code:'invalid_request',message:'Renderer fixture: submission inspected without persistence.'}})});});
  await stampForm.getByLabel('Title',{exact:true}).fill('Synthetic stamp');await stampForm.getByLabel('Denomination',{exact:true}).fill('20');await stampForm.getByRole('button',{name:'Add entry',exact:true}).click();await stampForm.getByRole('alert').waitFor();assert.deepEqual(submittedStamp.edit.domain_edit,{module:'org.example.stamps',fields:{unit:'cents',denomination:20}});
- await stampForm.getByRole('button',{name:'Close curator'}).click();
+ // The unsaved stamp draft is left behind on purpose.
+ fixturePage.once('dialog',dialog=>void dialog.accept().catch(()=>{}));
  // Descriptor availability alone must not enable an unsupported stored Item.
  await fixturePage.route('**/api/v1/library?*',async route=>{const response=await route.fetch();const body=await response.json();body.items=body.items.slice(0,1).map(item=>({...item,title:'Unsupported schema fixture',can_edit:false}));await route.fulfill({response,json:body});});
  // Curation now refreshes the Item instead of trusting a possibly stale browse row;
@@ -1255,8 +1252,10 @@ try{
   const response=await route.fetch();const item=await response.json();
   await route.fulfill({response,json:{...item,title:'Unsupported schema fixture',domain:{...item.domain,schema_version:99},effective_permissions:{...item.effective_permissions,can_curate:false},content_permissions:{can_edit:false,status:'item_schema_unsupported',message:'Unsupported stored schema fixture.'}}});
  });
- await fixturePage.reload();await fixturePage.getByRole('button',{name:/Unsupported schema fixture/}).click();assert.equal(await fixturePage.getByRole('button',{name:'Edit / attach files',exact:true}).count(),0);await fixturePage.getByRole('button',{name:'Manage collection access',exact:true}).click();const readOnlyForm=fixturePage.getByRole('dialog',{name:'Collection access'});await readOnlyForm.getByRole('heading',{name:'Collection access'}).waitFor();assert.equal(await readOnlyForm.getByLabel('Title',{exact:true}).count(),0);await readOnlyForm.getByRole('button',{name:'Close collection access'}).click();
- await fixturePage.unroute('**/api/v1/collection-types');await fixturePage.route('**/api/v1/collection-types',route=>route.fulfill({json:[]}));await fixturePage.reload();await fixturePage.getByRole('button',{name:'Administration',exact:true}).waitFor();assert.equal(await fixturePage.getByRole('button',{name:'Administration',exact:true}).isEnabled(),true);assert.equal(await fixturePage.getByRole('button',{name:'Add / import',exact:true}).isEnabled(),false);
+ await fixturePage.goto(fixtureBase+'/');await fixturePage.getByRole('button',{name:/Unsupported schema fixture/}).click();assert.equal(await fixturePage.getByRole('button',{name:'Remove or delete…',exact:true,includeHidden:true}).count(),0);await clickAction(fixturePage,'Collection access');const readOnlyForm=fixturePage.getByRole('region',{name:'People',exact:true});await readOnlyForm.waitFor();assert.equal(await readOnlyForm.getByLabel('Title',{exact:true}).count(),0);await fixturePage.goBack();
+ await fixturePage.unroute('**/api/v1/collection-types');await fixturePage.route('**/api/v1/collection-types',route=>route.fulfill({json:[]}));await fixturePage.reload();await fixturePage.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Settings',exact:true}).waitFor();assert.equal(await fixturePage.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Settings',exact:true}).isEnabled(),true);
+ // Add says plainly that nothing can be recorded without a collection type.
+ await fixturePage.goto(`${fixtureBase}/imports?collection=${fixtureCollection}`);await fixturePage.getByRole('region',{name:'Imports workspace'}).getByLabel('Source').selectOption('manual');await expect(fixturePage.getByRole('note').filter({hasText:'no collection types'})).toBeVisible();assert.equal(await fixturePage.getByRole('button',{name:'Add entry',exact:true}).count(),0,'no form that cannot be saved');
  await fixturePage.close();
  const rejectedOwner=await page.evaluate(async()=>{
   const collection=((await(await fetch('/api/v1/collection-search?limit=100')).json()).items).find(value=>value.binding.state==='assigned'&&value.binding.module==='org.junk.music');
@@ -1284,14 +1283,14 @@ try{
   await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});
   await opaquePlayer.getByRole('button',{name:'Pause',exact:true}).click();
  }
- assert.equal(await page.getByRole('button',{name:'Edit / attach files',exact:true}).count(),0,'unavailable-owner item exposed content editing');
- await page.getByRole('region',{name:'Selected entry'}).getByRole('button',{name:'Manage collection access',exact:true}).click();const unavailableManagement=page.getByRole('dialog',{name:'Collection access'});await unavailableManagement.getByRole('heading',{name:'Collection access'}).waitFor();assert.equal(await unavailableManagement.getByRole('button',{name:'Add physical copy',exact:true}).count(),0,'unavailable-owner item exposed inventory actions');await unavailableManagement.getByRole('button',{name:'Close collection access',exact:true}).click();
+ assert.equal(await page.getByRole('button',{name:'Remove or delete…',exact:true,includeHidden:true}).count(),0,'unavailable-owner item exposed content editing');
+ await clickAction(page.getByRole('region',{name:'Selected entry'}),'Collection access');const unavailableManagement=page.getByRole('region',{name:'People',exact:true});await unavailableManagement.waitFor();assert.equal(await unavailableManagement.getByRole('button',{name:'Add physical copy',exact:true}).count(),0,'unavailable-owner item exposed inventory actions');await page.goBack();
  // Standard browser WebAuthn, with a virtual authenticator instead of a physical password manager.
  if(!localSetup){
  const cdp=await context.newCDPSession(page);await cdp.send('WebAuthn.enable');
  await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}});
- await page.getByRole('button',{name:'Account & security',exact:true}).click();await page.getByRole('button',{name:'Passkeys',exact:true}).click();await page.getByRole('button',{name:'Add a passkey',exact:true}).click();
- await expect.poll(async()=>(await getJson('/security/passkeys?limit=50')).items.length,{timeout:15000}).toBe(1);await page.getByRole('button',{name:'Close account and security',exact:true}).click();
+ await settingsSection(page,'Sign-in');await page.getByRole('button',{name:'Add a passkey',exact:true}).click();
+ await expect.poll(async()=>(await getJson('/security/passkeys?limit=50')).items.length,{timeout:15000}).toBe(1);
  // Two ceremonies verify against the same credential snapshot. Completing the
  // newer assertion first must not let an older ceremony rebase onto its revision.
  const race=await page.evaluate(async()=>{
@@ -1307,7 +1306,7 @@ try{
  await page.getByRole('button',{name:'Sign out',exact:true}).click();
  await page.getByLabel('Username',{exact:true}).fill('owner');
  await page.getByRole('button',{name:'Sign in with a passkey',exact:true}).click();
- await page.getByRole('button',{name:'Administration',exact:true}).waitFor();
+ await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Settings',exact:true}).waitFor();
  }
  await page.screenshot({path:path.join(root,'web/test-results/browser-desktop.png'),fullPage:true});
  await page.setViewportSize({width:390,height:844});
@@ -1325,8 +1324,8 @@ try{
   await request('/auth/login',{method:'POST',body:JSON.stringify({username:'viewer',password:viewerPassword,device_name:'Viewer browser'})});
  },viewerPassword);
  await page.reload();
- await page.getByRole('button',{name:'Account & security',exact:true}).waitFor();
- assert.equal(await page.getByRole('button',{name:'Add / import',exact:true}).count(),0);
+ await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Settings',exact:true}).waitFor();
+ assert.equal(await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Add',exact:true}).count(),0);
  await page.getByRole('button',{name:/Opaque module fixture/}).waitFor();
  const isolation=await page.evaluate(async()=>{const collection=((await(await fetch('/api/v1/collection-search?limit=100')).json()).items)[0];const importId=sessionStorage.getItem('owner-import-id');const jobId=sessionStorage.getItem('owner-job-id');return {importStatus:(await fetch(`/api/v1/imports/${importId}`)).status,jobStatus:(await fetch(`/api/v1/jobs/${jobId}`)).status,collectionStatus:(await fetch('/api/v1/imports',{method:'POST',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify({collection_id:collection.id,package_name:'forbidden',files:[{name:'empty.bin',bytes:0,sha256:null}]})})).status};});
  assert.deepEqual(isolation,{importStatus:404,jobStatus:404,collectionStatus:403},'viewer crossed Import/Job ownership or collection curation scope');

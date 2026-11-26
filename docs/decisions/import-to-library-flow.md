@@ -223,17 +223,20 @@ accepted, only fixed or discarded.
 ### Sidebar
 
 ```
-Organize
-  Add to library        (the one importer)
-  Review            12  (count of entries that need you)
-  Purchase inbox
-  Saved formats         (music collections only; replaces Prepare audio)
-  Activity              (technical job history only)
+Library
+Lists
+Add                     (the one importer)
+Review              12  (count of entries that need you)
+Settings
+
+● 2 imports running     (only while something runs; opens Activity)
 ```
 
 **Imports** and **Metadata** go away as separate pages. **Review** replaces both.
-The Library's **Add / import** button opens **Add to library**, not a second
-importer in a dialog.
+The Library's **Add** button opens the Add page, not a second importer in a
+dialog. Purchase inbox, extra formats and Activity are reached from Settings;
+administration, collection access and account settings are sections of the
+Settings page instead of dialogs.
 
 ### Review: the queue
 

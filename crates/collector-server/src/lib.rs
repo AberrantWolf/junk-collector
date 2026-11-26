@@ -680,8 +680,19 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/", get(index))
         .route("/pair", get(index))
+        .route("/pair/", get(index))
         .route("/remote-media", get(index))
+        .route("/remote-media/", get(index))
         .route("/lists", get(index))
+        .route("/lists/", get(index))
+        // An entry's page and the Settings page; the app reads the rest of
+        // the path (tab, section) itself.
+        .route("/entry", get(index))
+        .route("/entry/", get(index))
+        .route("/entry/{*rest}", get(index))
+        .route("/settings", get(index))
+        .route("/settings/", get(index))
+        .route("/settings/{*rest}", get(index))
         .route("/app.js", get(app_js))
         .route("/playback-sw.js", get(local_playback::worker))
         .route("/app.css", get(app_css))
@@ -691,20 +702,26 @@ pub fn router(state: AppState) -> Router {
         let (curation_api, _) = curation_api_router().split_for_parts();
         router = router
             .route("/curate", get(index))
+            .route("/curate/", get(index))
             .route("/purchase-inbox", get(index))
+            .route("/purchase-inbox/", get(index))
             .route("/curation.js", get(curation_js))
             .route("/library-care/metadata", get(index))
+            .route("/library-care/metadata/", get(index))
             .route("/review", get(index))
+            .route("/review/", get(index))
             .route("/library-metadata.js", get(library_metadata_js))
             .route("/imports", get(index))
+            .route("/imports/", get(index))
             .route("/library-care/music-preparation", get(index))
+            .route("/library-care/music-preparation/", get(index))
             .route("/activity", get(index))
+            .route("/activity/", get(index))
             .route("/library-preparation.js", get(library_preparation_js))
             .route("/library-activity.js", get(library_activity_js))
             .route("/library-imports.js", get(library_imports_js))
             .route("/purchase-inbox.js", get(purchase_inbox_js))
             .route("/collection-access.js", get(collection_access_js))
-            .route("/work-history.js", get(work_history_js))
             .merge(curation_api.route_layer(middleware::from_fn_with_state(
                 state.clone(),
                 authenticated_api,
@@ -714,6 +731,7 @@ pub fn router(state: AppState) -> Router {
         let (administration_api, _) = administration_api_router().split_for_parts();
         router = router
             .route("/admin", get(index))
+            .route("/admin/", get(index))
             .route("/administration.js", get(administration_js))
             .merge(
                 administration_api.route_layer(middleware::from_fn_with_state(
@@ -3751,13 +3769,27 @@ async fn start_library_preparation(
         .await?,
     ))
 }
-#[utoipa::path(get,path="/api/v1/bulk-library",params(("collection_id"=Option<CollectionId>,Query),("cursor"=Option<String>,Query),("limit"=Option<u16>,Query)),responses((status=200,body=Page<collector_app::BulkLibrarySummary>),(status=403)))]
+#[utoipa::path(get,path="/api/v1/bulk-library",params(("collection_id"=Option<CollectionId>,Query),("cursor"=Option<String>,Query),("limit"=Option<u16>,Query),("active"=Option<bool>,Query,description="Only batches still running, newest first; no cursor")),responses((status=200,body=Page<collector_app::BulkLibrarySummary>),(status=403)))]
 async fn bulk_library_page(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(query): Query<IntakePageQuery>,
+    Query(query): Query<BulkLibraryPageQuery>,
 ) -> ApiResult<Json<Page<collector_app::BulkLibrarySummary>>> {
     let actor = principal(&state, &headers).await?;
+    if query.active == Some(true) {
+        return Ok(Json(
+            blocking(move || {
+                state
+                    .service
+                    .active_bulk_libraries(&actor, query.collection_id, query.limit.unwrap_or(50))
+                    .map(|items| Page {
+                        items,
+                        next_cursor: None,
+                    })
+            })
+            .await?,
+        ));
+    }
     let after = query
         .cursor
         .map(|v| v.parse())
@@ -3855,6 +3887,13 @@ async fn retry_bulk_library(
     ))
 }
 
+#[derive(Deserialize)]
+struct BulkLibraryPageQuery {
+    collection_id: Option<CollectionId>,
+    cursor: Option<String>,
+    limit: Option<u16>,
+    active: Option<bool>,
+}
 #[derive(Deserialize)]
 struct IntakePageQuery {
     collection_id: Option<CollectionId>,
@@ -5890,13 +5929,6 @@ async fn change_work_history(
     let context = command_context(&headers)?;
     blocking(move || state.service.change_work_history(&actor, command, &context)).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn work_history_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../../../web/dist/work-history.js"),
-    )
 }
 
 #[utoipa::path(post,path="/api/v1/work/jobs",request_body=WorkJobsQuery,responses((status=200,body=Page<WorkJobView>),(status=403),(status=404)))]

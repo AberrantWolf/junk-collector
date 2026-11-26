@@ -193,6 +193,34 @@ impl BulkLibraryPort for Store {
         };
         Ok(Page { items, next_cursor })
     }
+    fn active_bulk_libraries(
+        &self,
+        user: UserId,
+        collection: Option<CollectionId>,
+        page_limit: u16,
+    ) -> Result<Vec<BulkLibrarySummary>> {
+        let page_limit = limit(page_limit)?;
+        let db = lock(&self.db)?;
+        let mut stmt=db.prepare("SELECT record FROM private.bulk_library b WHERE user_id=? AND state IN ('accepted','cancelling') AND (? IS NULL OR EXISTS(SELECT 1 FROM private.bulk_library_members m WHERE m.batch_id=b.id AND m.collection_id=?)) ORDER BY id DESC LIMIT ?").map_err(storage)?;
+        let items = stmt
+            .query_map(
+                params![
+                    user.to_string(),
+                    collection.map(|v| v.to_string()),
+                    collection.map(|v| v.to_string()),
+                    u32::from(page_limit)
+                ],
+                |r| r.get::<_, String>(0),
+            )
+            .map_err(storage)?
+            .map(|r| {
+                serde_json::from_str::<PrivateBulkLibrary>(&r.map_err(storage)?)
+                    .map(|v| v.summary)
+                    .map_err(storage)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(items)
+    }
     fn bulk_library_members(
         &self,
         user: UserId,

@@ -43,7 +43,7 @@ export async function inboxSelectorJourney(page,{scratch}){
 }
 
 export async function intakeReviewJourney(page,{scratch,startProviderFixture,restartServer}){
- const nav=page.getByRole('navigation',{name:'Collection tasks'});
+ const nav=page.getByRole('navigation',{name:'Places'});
  const inbox=path.join(scratch,'inbox');
  const packageNames=['Review disc 1','Review disc 2'];let cleanupFixture;
  for(const [index,name] of packageNames.entries()){
@@ -59,7 +59,7 @@ export async function intakeReviewJourney(page,{scratch,startProviderFixture,res
  for(const dir of ['#recycle','@eaDir'])await mkdir(path.join(inbox,dir),{recursive:true});
  startProviderFixture();
  for(const manual of [false,true]){
-  await nav.getByRole('button',{name:'Add to library',exact:true}).click();
+  await nav.getByRole('button',{name:'Add',exact:true}).click();
   const imports=page.getByRole('region',{name:'Imports workspace'});
   await imports.getByRole('combobox',{name:/^Source/}).selectOption('inbox');
   const chooser=imports.getByRole('region',{name:'Inbox package chooser'});
