@@ -54,11 +54,13 @@ a missing or damaged one from the archive.
 1. Sign in on a management address and choose **Create collection** (games or music).
    It opens **Settings → Server → Collections**, where collections are also renamed and deleted.
 2. Open **Add** from the sidebar, select the collection, and choose **Browser folder / files** or **Server inbox**.
-3. Check the detected packages. Packages that need a decision are listed first;
-   in large imports the rest stay in a compact list until you choose **Change**.
-   Music collections show **Files and album playback**; other packages show
-   **Files and analysis**.
-4. Choose **Start import**. Browser uploads need the page open until they finish;
+3. **Check** starts with a summary of the folders found. Folders that need a
+   decision come first and are open; folders with something worth knowing (for
+   example, no audio) come next; ready folders follow, one line each. A row's
+   **⋯** menu shows its details (files, album playback, grouping) or adds it to
+   an existing entry. The number of folders never changes this.
+4. Choose **Start import**. It stays at the bottom of the window with the import
+   options. Browser uploads need the page open until they finish;
    inbox imports open **Review → In progress** for that import.
 5. Use **Review** to see what is still running, what was added and what needs you.
    Open an entry there to fix its name, match, cover or import, or accept a reason
@@ -72,8 +74,9 @@ a missing or damaged one from the archive.
 | Digital album playback | Choose tracks or a format, set the disc count and assign tracks to discs. All originals are kept. |
 | Album group | Give related discs the same label. Leave the title empty to use automatic metadata. Packages named like `Album (Disc 1)` and `Album (Disc 2)` are suggested as one album; choose **Group as one album** or **Keep separate**. |
 | Physical copy label | The same label within an album means one purchased copy; different labels mean separate copies. |
-| Prepare FLAC after import | Optional for supported CDs. FLAC/MP3 purchases play directly. |
-| Save originals only | Keep the files without analysis, lookups or audio preparation. |
+| Look up names and covers | Find each entry's name and cover online after the import. |
+| Also save as | An extra format made after the import: the collection default, nothing extra, FLAC (supported CDs and WAV) or Opus. FLAC/MP3 purchases play directly. |
+| Save originals only | Keep the files without analysis, lookups or extra formats. |
 | Interrupted upload | Reopen the unfinished import and reselect the same folder/files to resume. |
 | No files, just record it | A source on **Add** that records an entry without files. Adding files later goes through **Add** too, so every import takes the same path. |
 

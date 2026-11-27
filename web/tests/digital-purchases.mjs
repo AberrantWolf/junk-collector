@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import {settingsSection,openEntry} from './shell.mjs';
 import {randomBytes,createHash,X509Certificate} from 'node:crypto';
 import {clickAction} from './actions.mjs';
+import {showFolderDetails,showAlbumFiles} from './support/check-step.mjs';
 const root=path.resolve(import.meta.dirname,'../..');
 const scratch=await mkdtemp(path.join(tmpdir(),'collector-purchases-'));
 const config=path.join(scratch,'collector.toml');
@@ -27,7 +28,7 @@ const binary=(process.env.COLLECTOR_SERVER_BINARY||path.join(root,'target/debug/
 const setup=spawnSync(binary,['--config',config,'setup','--username','owner'],{input:password,encoding:'utf8'});assert.equal(setup.status,0,setup.stderr);
 let logs='';const server=spawn(binary,['--config',config,'serve'],{stdio:['ignore','pipe','pipe']});server.stdout.on('data',b=>logs+=b);server.stderr.on('data',b=>logs+=b);
 async function openFileTree(row){
- await row.locator('summary').filter({hasText:'Files and album playback'}).click();
+ await showAlbumFiles(row);
  await row.locator('.import-file-tree').waitFor();
  for(;;){const closed=row.locator('.import-file-tree button[aria-expanded="false"]');if(!await closed.count())break;await closed.first().click();}
 }
@@ -56,7 +57,7 @@ try{
  const imports=page.getByRole('region',{name:'Imports workspace'});
  await imports.getByLabel("Choose one package's files").setInputFiles(['01.flac','02.mp3','receipt.txt','booklet.txt','cover.png'].map(file=>path.join(fixture,file)));
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();
- await imports.getByLabel('Store',{exact:true}).fill('Private store');await imports.getByLabel('Purchase date').fill('2026-10-19');await imports.getByLabel('Order reference').fill('Private order 482');await imports.getByLabel('Price',{exact:true}).fill('1500');
+ await showFolderDetails(imports);await imports.getByLabel('Store',{exact:true}).fill('Private store');await imports.getByLabel('Purchase date').fill('2026-10-19');await imports.getByLabel('Order reference').fill('Private order 482');await imports.getByLabel('Price',{exact:true}).fill('1500');
  await openFileTree(imports);
  await imports.getByLabel('Use folder for album playback: All files',{exact:true}).check();
  await expect(imports.getByLabel(/Curators only: receipt.txt/)).toBeChecked();await expect(imports.getByLabel(/Curators only: booklet.txt/)).toBeChecked();await imports.getByLabel(/Curators only: booklet.txt/).uncheck();
@@ -271,8 +272,8 @@ try{
  await page.goto(`${origin}/imports?collection=${collection}`);
  await imports.getByLabel("Choose one package's files").setInputFiles(wavFile);
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();
- await imports.getByLabel('Store',{exact:true}).fill('WAV store');
- await imports.getByLabel('Audio preparation after import',{exact:true}).selectOption('flac');
+ await showFolderDetails(imports);await imports.getByLabel('Store',{exact:true}).fill('WAV store');
+ await imports.getByLabel('Also save as',{exact:true}).selectOption('flac');
  await expect(imports.getByLabel('Physical copy label')).toHaveCount(0);
  await imports.getByRole('button',{name:'Start import',exact:true}).click();
  await page.waitForURL(url=>url.searchParams.has('item'));
@@ -319,7 +320,7 @@ try{
  await page.setViewportSize({width:1440,height:1000});
  await page.goto(`${origin}/imports?collection=${collection}`);
  await imports.getByLabel("Choose one package's files").setInputFiles(wavFile);
- await expect(imports.getByLabel('Audio preparation after import',{exact:true})).toHaveValue('default');
+ await expect(imports.getByLabel('Also save as',{exact:true})).toHaveValue('default');
  await imports.getByRole('button',{name:'Start import',exact:true}).click();
  await page.waitForURL(url=>url.searchParams.has('item'));
  const laterIntake=new URL(page.url()).searchParams.get('item');
@@ -366,7 +367,7 @@ try{
  const taggedFile=path.join(root,'crates/collector-store/tests/fixtures/digital-audio/03-tagged.wav');
  await page.goto(`${origin}/imports?collection=${collection}`);
  await imports.getByLabel("Choose one package's files").setInputFiles(taggedFile);
- await imports.getByLabel('Audio preparation after import',{exact:true}).selectOption('flac');
+ await imports.getByLabel('Also save as',{exact:true}).selectOption('flac');
  await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
  const taggedIntake=new URL(page.url()).searchParams.get('item');
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,taggedIntake),{timeout:60000}).toBe('completed');
@@ -414,7 +415,7 @@ try{
  for(let i=0;i<1001;i++)await writeFile(path.join(large,`${String(i).padStart(4,'0')}.flac`),'review inventory only');
  await page.goto(`${origin}/imports?collection=${collection}`);
  await chooseFolder(page,steamImports.getByLabel('Choose folders',{exact:true}),large);
- await steamImports.locator('summary').filter({hasText:'Files and album playback'}).click();
+ await showAlbumFiles(steamImports);
  assert.equal(await steamImports.locator('.import-tree-file').count(),0);
  await steamImports.getByRole('button',{name:'▸ Large review',exact:true}).click();
  const fileLabels=()=>steamImports.locator('.import-tree-file input[aria-label^="Use for album playback:"]').evaluateAll(inputs=>inputs.map(input=>input.getAttribute('aria-label')));
@@ -456,13 +457,13 @@ try{
  await page.goto(`${origin}/imports?collection=${collection}`);
  await chooseFolder(page,steamImports.getByLabel('Choose folders',{exact:true}),steam);
  await expect(steamImports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();
- const packageRows=steamImports.locator('.intake-review-row');await expect(packageRows).toHaveCount(3);
+ const packageRows=steamImports.locator('.check-folder');await expect(packageRows).toHaveCount(3);
  const flacRow=packageRows.filter({has:page.getByText('Game Name OST',{exact:true})});
  const wildRow=packageRows.filter({has:page.getByText('Wild Album',{exact:true})});
  const otherRow=packageRows.filter({has:page.getByText('Other Album',{exact:true})});
  await expect(flacRow).toHaveCount(1);await expect(wildRow).toHaveCount(1);await expect(otherRow).toHaveCount(1);
  await expect(steamImports.getByRole('button',{name:'Start import',exact:true})).toBeDisabled();
- await expect(wildRow.locator('p.notice')).toBeVisible();
+  await expect(wildRow.locator('.check-folder-reason')).toBeVisible();
  await openFileTree(wildRow);
  await wildRow.getByRole('button',{name:'Select FLAC',exact:true}).click();
  await wildRow.getByLabel(/Use for album playback: .*All FLAC\/01.flac$/).uncheck();
@@ -654,7 +655,7 @@ try{
  // borrowing a physical carrier or a MusicBrainz medium assignment.
  await page.close();page=await context.newPage();page.on('pageerror',error=>errors.push(error.message));
  const discImports=page.getByRole('region',{name:'Imports workspace'});
- const discRows=discImports.locator('.intake-review-row');
+ const discRows=discImports.locator('.check-folder');
  const discs=path.join(scratch,'Two discs');
  for(const disc of [1,2]){
   const folder=path.join(discs,`Disc ${disc}`);await mkdir(folder,{recursive:true});
@@ -666,11 +667,11 @@ try{
  await chooseFolder(page,discImports.getByLabel('Choose folders',{exact:true}),discs);
  await expect(discRows).toHaveCount(2);
  for(const row of await discRows.all()){
-  await row.getByLabel('Album group',{exact:true}).fill('Two reviewed discs');
-  await row.locator('summary').filter({hasText:'Files and album playback'}).click();
+  await showFolderDetails(row);await row.getByLabel('Album group',{exact:true}).fill('Two reviewed discs');
+  await showAlbumFiles(row);
   await row.getByRole('button',{name:'Select MP3',exact:true}).click();
  }
- await discImports.getByLabel('Audio preparation after import',{exact:true}).selectOption('flac');
+ await discImports.getByLabel('Also save as',{exact:true}).selectOption('flac');
  // A failed replacement preview must leave the previously reviewed files attached.
  await page.route('**/api/v1/ingests/plan',route=>route.fulfill({status:422,json:{error:{code:'invalid',message:'Replacement review rejected'}}}),{times:1});
  await discImports.getByLabel("Choose one package's files").setInputFiles(wavFile);

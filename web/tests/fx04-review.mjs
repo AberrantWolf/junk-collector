@@ -38,8 +38,8 @@ try{
  await page.goto(`${origin}/?collection=${seeded.collectionId}&item=${seeded.id}`);await openEntry(page,null,'files');await page.getByRole('button',{name:'Add files',exact:true}).click();
  const imports=page.getByRole('region',{name:'Imports workspace'});await imports.getByText('Adding files to').waitFor();
  const cue=Buffer.from('FILE "disc.bin" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n');const pcm=Buffer.alloc(2352*10);
- await imports.getByLabel("Choose one package's files",{exact:true}).setInputFiles([{name:'disc.cue',mimeType:'text/plain',buffer:cue},{name:'disc.bin',mimeType:'application/octet-stream',buffer:pcm}]);await imports.locator('.intake-review-row').first().waitFor();
- await expect(imports.locator('.intake-review-row').first()).toContainText('Destination: Existing album');await imports.getByLabel('Physical copy label').fill('Copy 1');await imports.getByRole('checkbox',{name:/Save originals only/}).check();await imports.getByRole('button',{name:'Start import',exact:true}).click();
+ await imports.getByLabel("Choose one package's files",{exact:true}).setInputFiles([{name:'disc.cue',mimeType:'text/plain',buffer:cue},{name:'disc.bin',mimeType:'application/octet-stream',buffer:pcm}]);await imports.locator('.check-folder').first().waitFor();
+ await expect(imports.locator('.check-folder').first()).toContainText('Added to Existing album');await imports.getByLabel('Physical copy label').fill('Copy 1');await imports.getByRole('checkbox',{name:/Save originals only/}).check();await imports.getByRole('button',{name:'Start import',exact:true}).click();
  await expect.poll(()=>page.evaluate(async id=>{const response=await fetch('/api/v1/items/'+id);return response.ok?(await response.json()).captures.length:-1;},seeded.id),{timeout:60000}).toBe(1);
  await openEntry(page,seeded.id,'identity');
  assert.equal(await editor.getByLabel('Title',{exact:true}).inputValue(),'Existing album');

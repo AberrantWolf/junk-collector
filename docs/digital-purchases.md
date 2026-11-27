@@ -44,7 +44,9 @@ playback format is FLAC, then WAV, then MP3; mixed formats in one folder are tre
 as alternate copies. Unknown audio branches, different track counts per format and
 missing disc folders show **Needs attention** and need a confirmed selection.
 
-Expand **Files and album playback** to review the selection:
+Open a folder's details from its row's **⋯** menu, then expand **Files and album
+playback** to review the selection (it is already open when the folder needs a
+choice):
 
 - File and folder checkboxes choose playback files. **Select FLAC / WAV / MP3** switch
   the whole package to one format. **Curators only** restricts individual originals.
@@ -58,7 +60,7 @@ Expand **Files and album playback** to review the selection:
 
 Unchecked files have no disc or track controls but are still preserved. Manual disc
 assignments win; otherwise numbered disc folders win over embedded disc tags. Reviews
-are saved (**Import review saved**) and can be reopened; if the browser has lost its
+are saved (**Choices saved**) and can be reopened; if the browser has lost its
 file handles, use **Reselect folder for reviewed import**. A failed replacement preview
 keeps the previous review. Folder trees are paged 50 children at a time.
 

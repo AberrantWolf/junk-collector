@@ -1,20 +1,10 @@
-import ImportFileTree from './import-file-tree';
-import {audioFormat,compareImportFiles,freezeTrackOrder} from './import-file-order';
-import MoreButton from './more-button';
-import ImportAlbumEditor,{type AlbumTarget} from './import-album-editor';
-import {ImportPreparation,importPreparation,type ImportPreparationChoice} from './audio-profiles';
-import PurchaseFields from './purchase-fields';
+import {audioFormat,freezeTrackOrder} from './import-file-order';
+import {importPreparation,type ImportPreparationChoice} from './audio-profiles';
 import IngestStatus from './ingest-status';
-import {presentationLabel} from './presentation-labels';
-import React,{useEffect,useRef,useState,api,requestErrorMessage,isApiRequestError,retainUnchanged,collectionTypeOf,startUpload,updateUpload,finishUpload} from '@collector/runtime';
-import type {components} from './generated/api';
-import InboxPackageChooser from './inbox-package-chooser';
-import ManualEntry from './manual-entry';
-import DestinationChooser from './destination-chooser';
-import {uploadPackage,type UploadProgress} from './package-upload';
+import React,{useEffect,useRef,useState,api,requestErrorMessage,isApiRequestError,retainUnchanged,collectionTypeOf} from '@collector/runtime';
+import {type UploadProgress} from './package-upload';
 import {loadDraft,saveDraft} from './intake-drafts';
-import {UploadMeter,bytes} from './work-progress';
-import {name,digitalPackage,type S,type Session,type Member,type Plan,type Package,type Item,type FolderLayout,type PendingManifest} from './add-model';
+import {name,digitalPackage,checkSummary,withFolderIds,type S,type Session,type Member,type Plan,type Package,type Item,type FolderLayout,type PendingManifest} from './add-model';
 import {transfers,originalFiles,transferBatch} from './add-upload';
 import {SourceChooser} from './add-sources';
 import {CheckStep} from './add-check-step';
@@ -32,9 +22,15 @@ function useImportsPage({userId,collection,itemId,attach='',collections,onQuery,
  // Opened from an entry's Files tab: that entry is the destination.
  useEffect(()=>{if(!attach){return;}let current=true;void api<Item>(`/items/${attach}`).then(value=>{if(!current)return;if(value.collection_id===collection)setDestination(value);else{onQuery({attach:''});fail(new Error(`${value.title} is in another collection. Choose that collection to add files to it.`));}}).catch(error=>{if(current)fail(error);});return()=>{current=false;};},[attach,collection]);
  const [folderLayout,setFolderLayout]=useState<FolderLayout>('auto');
- // Packages that need a decision are shown open; the rest stay compact until
- // the curator chooses to change one.
- const [expanded,setExpanded]=useState(new Set<number>()),[readyLimit,setReadyLimit]=useState(100),[preserveOnly,setPreserveOnly]=useState(false);
+ // Both sets hold folder keys (`folderKey`), never list positions, and start
+ // empty for each check and each collection.
+ // Folders that have needed a decision since this check began. They stay in
+ // the decision list once settled, so a row does not jump away while the
+ // person is working on it.
+ const [raised,setRaised]=useState(new Set<string>());
+ // Folders whose details the person opened from the row's menu. Folders that
+ // need a decision are always open; this set never changes what needs one.
+ const [expanded,setExpanded]=useState(new Set<string>()),[readyLimit,setReadyLimit]=useState(100),[preserveOnly,setPreserveOnly]=useState(false);
  const [reviewVersion,setReviewVersion]=useState(0);
  const [loadingMembers,setLoadingMembers]=useState(false),[loadedPages,setLoadedPages]=useState(0);
  const musicCollection=plans.length>0?plans.every(plan=>plan.music_actions_available):collectionTypeOf(collections.find(c=>c.id===collection)).add.asksFolderLayout;
@@ -54,8 +50,8 @@ function useImportsPage({userId,collection,itemId,attach='',collections,onQuery,
  const reviewLocked=sourceBusy||!!pending;
  function fail(e:unknown){if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setError(requestErrorMessage(e));}
  async function mutate(action:()=>Promise<void>){const signal=scope.current.signal;setBusy(true);setError('');try{await action();}catch(e){if(!signal.aborted)fail(e);}finally{if(!signal.aborted)setBusy(false);}}
- useEffect(()=>{scope.current=new AbortController();setSession(undefined);setBusy(false);setAdmissionJob(undefined);setMembers([]);setError('');setHydrated('');setFolderLayout('auto');setPackages([]);setPlans([]);setPending(undefined);setFiles(originalFiles.get(draftKey)||[]);
- const draftSignal=scope.current.signal;void Promise.all([loadDraft<{packages:Package[];plans:Plan[];unassigned:string[];source:'browser'|'inbox';automatic:boolean;prepare?:boolean;audioChoice?:ImportPreparationChoice;folderLayout?:FolderLayout}>(draftKey),loadDraft<PendingManifest>(pendingKey)]).then(([d,p])=>{if(draftSignal.aborted)return;setPackages(d?.packages||[]);setPlans(d?.plans||[]);setUnassigned(d?.unassigned||[]);setSource(d?.source||'browser');setFolderLayout(d?.folderLayout??'auto');setAutomatic(d?.automatic??true);setAudioChoice(d?.audioChoice??(d?.prepare?'flac':'default'));setPending(p);setHydrated(draftKey);}).catch(e=>{if(!draftSignal.aborted)fail(e);});
+ useEffect(()=>{scope.current=new AbortController();setSession(undefined);setBusy(false);setAdmissionJob(undefined);setMembers([]);setError('');setHydrated('');setFolderLayout('auto');setPackages([]);setRaised(new Set());setExpanded(new Set());setReadyLimit(100);setPlans([]);setPending(undefined);setFiles(originalFiles.get(draftKey)||[]);
+ const draftSignal=scope.current.signal;void Promise.all([loadDraft<{packages:Package[];plans:Plan[];unassigned:string[];source:'browser'|'inbox';automatic:boolean;prepare?:boolean;audioChoice?:ImportPreparationChoice;folderLayout?:FolderLayout}>(draftKey),loadDraft<PendingManifest>(pendingKey)]).then(([d,p])=>{if(draftSignal.aborted)return;setPackages(withFolderIds(d?.packages||[]));setPlans(d?.plans||[]);setUnassigned(d?.unassigned||[]);setSource(d?.source||'browser');setFolderLayout(d?.folderLayout??'auto');setAutomatic(d?.automatic??true);setAudioChoice(d?.audioChoice??(d?.prepare?'flac':'default'));setPending(p);setHydrated(draftKey);}).catch(e=>{if(!draftSignal.aborted)fail(e);});
  const signal=scope.current.signal;if(collection)api<S['InboxSourceView'][]>(`/collections/${collection}/inboxes?packages=false`,{signal}).then(p=>{if(!signal.aborted){setInboxes(p);setLabel(p[0]?.label||'');}}).catch(e=>{if(!signal.aborted)fail(e);});return()=>scope.current.abort();},[userId,collection]);
  const draft=React.useMemo(()=>({packages,plans,unassigned,source,automatic,audioChoice,folderLayout}),[packages,plans,unassigned,source,automatic,audioChoice,folderLayout]);
  const [savedDraft,setSavedDraft]=useState<typeof draft>();
@@ -87,7 +83,7 @@ function useImportsPage({userId,collection,itemId,attach='',collections,onQuery,
   const attachTarget=attach&&destination?.id===attach?destination:null;
   setReviewVersion(version=>version+1);
   setPlans(found);
-  setPackages(found.map(plan=>({
+  setPackages(withFolderIds(found.map(plan=>({
    package:{
     album_tracks:plan.album_tracks,
     source:plan.source,
@@ -95,10 +91,11 @@ function useImportsPage({userId,collection,itemId,attach='',collections,onQuery,
     anchor_file_index:plan.anchors.find(anchor=>anchor.selected)?.file_index??null,
    },
    destination:attachTarget&&found.length===1?{destination:'existing',item_id:attachTarget.id,expected_revision:attachTarget.revision,copy_key:plan.files.some(f=>audioFormat(f.name))&&!plan.files.some(f=>/\.(cue|toc)$/i.test(f.name))?'Digital purchase':''}:{destination:'separate'},
-  })));
+   ...(attachTarget&&found.length===1?{destinationItem:attachTarget}:{}),
+  }))));
   setUnassigned(unused);
   setUnassignedPage(0);
-  setExpanded(new Set());setReadyLimit(100);
+  setExpanded(new Set());setRaised(new Set());setReadyLimit(100);
   setFiles(selected);
   originalFiles.set(draftKey,selected);
   setSuggestions([]);
@@ -114,7 +111,7 @@ function useImportsPage({userId,collection,itemId,attach='',collections,onQuery,
   dismissSuggestion(group.key);
  }
  // The pressed button goes away with its suggestion; keep focus in the review.
- function dismissSuggestion(key:string){setSuggestions(current=>current.filter(value=>value.key!==key));requestAnimationFrame(()=>(suggestionBox.current??document.querySelector<HTMLElement>('.intake-review-row'))?.focus());}
+ function dismissSuggestion(key:string){setSuggestions(current=>current.filter(value=>value.key!==key));requestAnimationFrame(()=>(suggestionBox.current??document.querySelector<HTMLElement>('.check-folder'))?.focus());}
 
 
  async function chooseFiles(selected:File[],folder:boolean,layout:FolderLayout=folderLayout){
@@ -184,13 +181,14 @@ function useImportsPage({userId,collection,itemId,attach='',collections,onQuery,
   setPackages(current=>current.map((p,i)=>i===position?{...p,package:{...p.package,files:plan.files,anchor_file_index:plan.anchors.find(a=>a.selected)?.file_index??null}}:p));
  });}
  function groupTitle(key:string,title:string){setPackages(current=>current.map(p=>p.destination.destination==='album_group'&&p.destination.key===key?{...p,destination:{...p.destination,title:title.trim()?title:null}}:p));}
+ // What each folder needs, from its own plan only. The number of folders does
+ // not change it (it used to open every folder when there were ten or fewer).
+ const checked=React.useMemo(()=>checkSummary(packages,plans),[packages,plans]);
  const missingAlbumSelection=packages.some((entry,index)=>entry.package.album_tracks?!entry.package.album_tracks.length:plans[index]?.music_layout?.needs_attention);
  const missingCopy=packages.some(p=>p.destination.destination!=='separate'&&!p.destination.copy_key.trim());
- // Small imports show every package open; larger ones list the packages that
- // need a decision first and keep the rest compact.
- const needsDecision=(index:number)=>{const entry=packages[index];const plan=plans[index];return packages.length<=10||expanded.has(index)||!!plan?.blockers.length||(entry.package.album_tracks?!entry.package.album_tracks.length:!!plan?.music_layout?.needs_attention)||entry.destination.destination!=='separate'&&!entry.destination.copy_key.trim();};
- const decisionPositions=packages.map((_,index)=>index).filter(needsDecision);
- const readyPositions=packages.map((_,index)=>index).filter(index=>!needsDecision(index));
+ const needsDecision=(index:number)=>checked.decide.includes(index);
+ const decisionPositions=checked.decide;
+ const readyPositions=checked.ready;
  function reviewedPackage(entry:Package,index:number):S['IntakePackage']{
   const {package:selection,destination,manualFileGroups}=entry;
   const tracks=selection.album_tracks??plans[index]?.music_layout?.tracks;
@@ -213,13 +211,13 @@ function useImportsPage({userId,collection,itemId,attach='',collections,onQuery,
  const reviewingAudioOutsideMusic=!musicCollection&&packages.some(digitalPackage);
  const currentCollection=collections.find(c=>c.id===collection);
  const memberRow=(m:Member)=><><div className="row-text"><strong>{m.plan.default_title}</strong><small>{m.plan.files.length} files</small>{m.import?<IngestStatus summary={m.import}/>:<small>Waiting to start</small>}{m.error&&<><p role="alert">{m.error}</p><button disabled={busy} onClick={()=>void mutate(async()=>{setSession(await api<Session>(`/intakes/${session!.id}/members/${m.position}/destination`,{method:'POST',body:JSON.stringify({expected_revision:session!.revision,destination:{destination:'separate'}})}));setTick(v=>v+1);})}>Save as a separate entry</button></>}</div>{m.import_id&&<button onClick={()=>onReview({ingest:m.import_id!,tab:'progress',intake:session!.id})}>Open in Review</button>}</>;
- return {userId,collection,itemId,attach,collections,onQuery,onReview,onChanged,onSessionExpired,session,setSession,admissionJob,setAdmissionJob,members,setMembers,cursor,setCursor,error,setError,busy,setBusy,tick,setTick,files,setFiles,packages,setPackages,plans,setPlans,unassigned,setUnassigned,unassignedPage,setUnassignedPage,automatic,setAutomatic,audioChoice,setAudioChoice,opusReview,setOpusReview,source,setSource,manual,setManual,inboxes,setInboxes,label,setLabel,selectedInbox,setSelectedInbox,pageCount,setPageCount,hydrated,setHydrated,pending,setPending,destination,setDestination,transfer,setTransfer,problems,setProblems,suggestions,setSuggestions,suggestionBox,suggestionList,folderLayout,setFolderLayout,expanded,setExpanded,readyLimit,setReadyLimit,preserveOnly,setPreserveOnly,reviewVersion,setReviewVersion,loadingMembers,setLoadingMembers,loadedPages,setLoadedPages,musicCollection,scope,draftKey,pendingKey,opusDefault,sourceBusy,reviewLocked,fail,mutate,draft,savedDraft,setSavedDraft,reviewedPackages,needsReviewedFiles,reviewedFolder,reselectReviewedFiles,replaceReview,applySuggestion,dismissSuggestion,chooseFiles,previewInbox,chooseAnchor,groupTitle,missingAlbumSelection,missingCopy,needsDecision,decisionPositions,readyPositions,reviewedPackage,start,choices,musicChoices,reviewingAudioOutsideMusic,currentCollection,memberRow};
+ return {userId,collection,itemId,attach,collections,onQuery,onReview,onChanged,onSessionExpired,session,setSession,admissionJob,setAdmissionJob,members,setMembers,cursor,setCursor,error,setError,busy,setBusy,tick,setTick,files,setFiles,packages,setPackages,plans,setPlans,unassigned,setUnassigned,unassignedPage,setUnassignedPage,automatic,setAutomatic,audioChoice,setAudioChoice,opusReview,setOpusReview,source,setSource,manual,setManual,inboxes,setInboxes,label,setLabel,selectedInbox,setSelectedInbox,pageCount,setPageCount,hydrated,setHydrated,pending,setPending,destination,setDestination,transfer,setTransfer,problems,setProblems,suggestions,setSuggestions,suggestionBox,suggestionList,folderLayout,setFolderLayout,expanded,setExpanded,raised,setRaised,readyLimit,setReadyLimit,preserveOnly,setPreserveOnly,reviewVersion,setReviewVersion,loadingMembers,setLoadingMembers,loadedPages,setLoadedPages,musicCollection,scope,draftKey,pendingKey,opusDefault,sourceBusy,reviewLocked,fail,mutate,draft,savedDraft,setSavedDraft,reviewedPackages,needsReviewedFiles,reviewedFolder,reselectReviewedFiles,replaceReview,applySuggestion,dismissSuggestion,chooseFiles,previewInbox,chooseAnchor,groupTitle,missingAlbumSelection,missingCopy,needsDecision,decisionPositions,readyPositions,checked,reviewedPackage,start,choices,musicChoices,reviewingAudioOutsideMusic,currentCollection,memberRow};
 }
 export type ImportsState=ReturnType<typeof useImportsPage>;
 
 export default function Imports(props:Props){
  const state=useImportsPage(props);
- const {userId,collection,itemId,attach,collections,onQuery,onReview,onChanged,onSessionExpired,session,setSession,admissionJob,setAdmissionJob,members,setMembers,cursor,setCursor,error,setError,busy,setBusy,tick,setTick,files,setFiles,packages,setPackages,plans,setPlans,unassigned,setUnassigned,unassignedPage,setUnassignedPage,automatic,setAutomatic,audioChoice,setAudioChoice,opusReview,setOpusReview,source,setSource,manual,setManual,inboxes,setInboxes,label,setLabel,selectedInbox,setSelectedInbox,pageCount,setPageCount,hydrated,setHydrated,pending,setPending,destination,setDestination,transfer,setTransfer,problems,setProblems,suggestions,setSuggestions,suggestionBox,suggestionList,folderLayout,setFolderLayout,expanded,setExpanded,readyLimit,setReadyLimit,preserveOnly,setPreserveOnly,reviewVersion,setReviewVersion,loadingMembers,setLoadingMembers,loadedPages,setLoadedPages,musicCollection,scope,draftKey,pendingKey,opusDefault,sourceBusy,reviewLocked,fail,mutate,draft,savedDraft,setSavedDraft,reviewedPackages,needsReviewedFiles,reviewedFolder,reselectReviewedFiles,replaceReview,applySuggestion,dismissSuggestion,chooseFiles,previewInbox,chooseAnchor,groupTitle,missingAlbumSelection,missingCopy,needsDecision,decisionPositions,readyPositions,reviewedPackage,start,choices,musicChoices,reviewingAudioOutsideMusic,currentCollection,memberRow}=state;
+ const {userId,collection,itemId,onQuery,onReview,onSessionExpired,error,busy}=state;
  return <section aria-label="Imports workspace">{error&&<p className="notice error" role="alert">{error}</p>}{itemId?<AfterImport state={state}/>:<><SourceChooser state={state}><CheckStep state={state}/></SourceChooser>
  <SavedImports key={`${userId}:${collection}`} collection={collection} onOpen={s=>onQuery({item:s.id,collection:s.collection_id})} onReview={()=>onReview({tab:'added'})} onSessionExpired={onSessionExpired}/></>}{busy&&<p role="status">Saving import…</p>}</section>;
 }

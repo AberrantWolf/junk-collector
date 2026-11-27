@@ -36,5 +36,6 @@
   "labels": "presentation-labels",
   "review-list": "review-list",
   "shell-model": "shell-model",
-  "build-guard": "build-guard"
+  "build-guard": "build-guard",
+  "check-step-model": "check-step-model"
 }

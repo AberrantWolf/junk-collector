@@ -7,9 +7,10 @@ import path from 'node:path';
 import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {settingsSection} from './shell.mjs';
+import {showAlbumFiles} from './support/check-step.mjs';
 
 async function includeAllAlbumFiles(imports){
- await imports.locator('summary').filter({hasText:'Files and album playback'}).click();
+ await showAlbumFiles(imports);
  await imports.getByLabel('Use folder for album playback: All files',{exact:true}).check();
 }
 const opus=process.env.COLLECTOR_OPUS||spawnSync('which',['opusenc'],{encoding:'utf8'}).stdout?.trim();
@@ -42,8 +43,8 @@ async function setDefaultBitrate(page,collection,bitrate_kbps,scope='cd_and_digi
 async function reviewImport(imports,files){
  await imports.getByLabel("Choose one package's files").setInputFiles(files);
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();
- await imports.getByLabel('Automatic metadata and artwork').uncheck();
- return imports.getByLabel('Audio preparation after import');
+ await imports.getByLabel('Look up names and covers').uncheck();
+ return imports.getByLabel('Also save as');
 }
 async function bulk(page,id){
  const summary=await request(page,`/bulk-library/${id}`);

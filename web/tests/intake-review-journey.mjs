@@ -2,6 +2,7 @@ import {mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import {expect} from '@playwright/test';
+import {showFolderDetails} from './support/check-step.mjs';
 
 export async function inboxSelectorJourney(page,{scratch}){
  const names=Array.from({length:52},(_,i)=>`Chooser ${String(i).padStart(2,'0')}${i===0?' '+ 'LongFolderName'.repeat(12):''}`);
@@ -70,11 +71,10 @@ export async function intakeReviewJourney(page,{scratch,startProviderFixture,res
   await imports.getByRole('button',{name:'Review packages',exact:true}).click();
   await imports.getByRole('button',{name:'Start import',exact:true}).waitFor();
   for(const [index,name] of packageNames.entries()){
-   const row=imports.locator('.care-row').filter({has:page.getByText(name,{exact:true})});
+   const row=imports.locator('.check-folder').filter({has:page.getByText(name,{exact:true})});
    const anchor=row.getByRole('combobox',{name:`Main file for ${name}`});
-   await row.locator('details').filter({has:page.getByLabel(`Main file for ${name}`,{exact:true})}).locator(':scope > summary').click();
-   assert.equal(await anchor.locator('option').count(),3,'Both CUE and Redumper anchors must remain selectable');
-   await row.getByLabel(/Curators only: .unknown/).check();
+    assert.equal(await anchor.locator('option').count(),3,'Both CUE and Redumper anchors must remain selectable');
+   await row.locator('summary').filter({hasText:/^Files/}).click();await row.getByLabel(/Curators only: .unknown/).check();
    await row.getByLabel('Album group',{exact:true}).fill('Shared review group');
    await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeDisabled();
    if(manual)await row.getByLabel('Manual album title (optional)',{exact:true}).fill('My explicit review title');
@@ -94,6 +94,7 @@ export async function intakeReviewJourney(page,{scratch,startProviderFixture,res
   // Draft choices survive a real page reload before submission.
   await page.reload({waitUntil:'domcontentloaded'});
   await imports.getByRole('button',{name:'Start import',exact:true}).waitFor();
+  await showFolderDetails(imports.locator('.check-folder').first());
   await expect(imports.getByLabel('Album group',{exact:true}).first()).toHaveValue('Shared review group');
   await page.screenshot({path:path.join(scratch,`review-${manual?'manual':'automatic'}-desktop.png`),fullPage:true});
   await page.setViewportSize({width:390,height:844});

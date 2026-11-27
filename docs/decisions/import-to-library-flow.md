@@ -327,9 +327,12 @@ Name    Harbour Lights (from the release)  [Change]
 
 - One importer, used everywhere. It has the options from both of today's
   importers.
-- **Check** shows a summary, and opens only the packages that need a decision
-  (choose which files to play, confirm a guessed album group, label physical
-  copies). The other 36 stay collapsed in one table without paging.
+- **Check** shows a summary first at every size, and opens only the folders
+  that need a decision (choose which files to play, label physical copies,
+  choose which .cue or .toc describes a disc). The other 36 are one line each,
+  with their details behind the row's menu. Start import and its options stay
+  pinned to the bottom of the window, and warn only about what was asked for
+  (which folders get no FLAC copy is said only once FLAC is chosen).
 - The server already proposes album groups (`automatic_album_grouping`), so
   the check step suggests "these 2 folders look like discs of one album"
   instead of asking you to type matching "album group" keys into text boxes.

@@ -19,9 +19,9 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
  const imports=page.getByRole('region',{name:'Imports workspace'});
  await chooseFolder(page,imports.getByLabel('Choose folders',{exact:true}),folder);
  await imports.getByRole('button',{name:'Start import',exact:true}).waitFor();
- assert.equal(await imports.getByLabel('Automatic metadata and artwork').isChecked(),true);
- assert.equal(await imports.getByLabel('Audio preparation after import').inputValue(),'default');
- assert.equal(await imports.locator('.care-row').count(),2,'Nested tracks became separate or unassigned packages');
+ assert.equal(await imports.getByLabel('Look up names and covers').isChecked(),true);
+ assert.equal(await imports.getByLabel('Also save as').inputValue(),'default');
+ assert.equal(await imports.locator('.check-folder').count(),2,'Nested tracks became separate or unassigned packages');
  // The unassigned file is listed for review, outside the two packages.
  const unassigned=imports.locator('details').filter({hasText:'notes.txt'});await expect(unassigned).toHaveCount(1);
  await unassigned.locator(':scope > summary').click();

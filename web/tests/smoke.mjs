@@ -1094,9 +1094,9 @@ try{
  const guidedBytes=Buffer.alloc(2352*10);
  const guidedCue=Buffer.from('FILE \"guided-original.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n');
  await guided.getByLabel("Choose one package's files",{exact:true}).setInputFiles([{name:'Guided smoke master.cue',mimeType:'text/plain',buffer:guidedCue},{name:'guided-original.bin',mimeType:'application/octet-stream',buffer:guidedBytes}]);
- await guided.locator('.intake-review-row').first().waitFor();
- assert.equal(await guided.getByLabel('Automatic metadata and artwork').isChecked(),true);
- if(hasFlac){assert.equal(await guided.getByLabel('Audio preparation after import').locator('option[value=flac]').isDisabled(),false);await guided.getByLabel('Audio preparation after import').selectOption('flac');}
+ await guided.locator('.check-folder').first().waitFor();
+ assert.equal(await guided.getByLabel('Look up names and covers').isChecked(),true);
+ if(hasFlac){assert.equal(await guided.getByLabel('Also save as').locator('option[value=flac]').isDisabled(),false);await guided.getByLabel('Also save as').selectOption('flac');}
  let releaseGuided;const guidedHeld=new Promise(resolve=>{releaseGuided=resolve;});
  await page.route('**/api/v1/imports/*/files/*',async route=>{await guidedHeld;await route.continue();},{times:1});
  await guided.getByRole('button',{name:'Start import',exact:true}).click();
@@ -1176,9 +1176,9 @@ try{
  const folderImport=page.getByRole('region',{name:'Imports workspace'});
  await chooseFolder(page,folderImport.getByLabel('Choose folders',{exact:true}),folderRoot);
  await folderImport.getByRole('button',{name:'Start import',exact:true}).waitFor();
- await expect(folderImport.locator('.intake-review-row')).toHaveCount(2);
+ await expect(folderImport.locator('.check-folder')).toHaveCount(2);
  await expect(folderImport.locator('details').filter({hasText:'notes.txt'})).toHaveCount(1);
- await folderImport.getByLabel('Automatic metadata and artwork').uncheck();
+ await folderImport.getByLabel('Look up names and covers').uncheck();
  await page.screenshot({path:path.join(root,'web/test-results/folder-import.png'),fullPage:true});
  await folderImport.getByRole('button',{name:'Start import',exact:true}).click();
  await folderImport.getByRole('button',{name:'Follow this import in Review',exact:true}).waitFor();

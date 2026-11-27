@@ -64,8 +64,11 @@ counts only its known tracks.
 In **Administration → Library settings**, select the music collection. Under
 **Opus on import**, choose a scope and bitrate and save. **CD and digital album
 imports** includes digital-only FLAC, MP3 and supported WAV albums. Before
-submitting an import, **Audio preparation after import** lets you keep that
-default, choose another preset or skip preparation.
+submitting an import, **Also save as** lets you keep that default, choose
+another extra format or save nothing extra. With FLAC chosen, folders that
+cannot get a copy, or need none because they already play as they are, are
+imported without one; the check step says how many folders get a copy and
+names the others.
 
 Imports save the originals first and report preparation separately. A missing
 encoder, unsupported source or failed conversion leaves the originals saved and

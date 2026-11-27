@@ -11,6 +11,7 @@ import {createServer as tlsServer} from 'node:https';
 import {request as httpRequest} from 'node:http';
 import path from 'node:path';
 import {chromium,expect} from './support/browser.mjs';
+import {showAlbumFiles} from './support/check-step.mjs';
 async function port(){const server=netServer();await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const value=server.address().port;await new Promise(resolve=>server.close(resolve));return value;}
 const root=path.resolve(import.meta.dirname,'../..');const scratch=await mkdtemp('/tmp/jc-media-');
 const ports=await Promise.all([port(),port(),port(),port()]);const single=process.env.COLLECTOR_TEST_SINGLE_ORIGIN==='1';const upstream=`http://localhost:${ports[0]}`;const origin=single?`https://localhost:${ports[3]}`:upstream;const remote=`https://localhost:${ports[3]}/${single?'media/':''}`;
@@ -41,7 +42,7 @@ try{
  await imports.getByLabel("Choose one package's files").setInputFiles(['01.flac','02.mp3','cover.png'].map(name=>path.join(root,'crates/collector-store/tests/fixtures/digital-audio',name)));
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeEnabled();
  // These two encodings contain distinct songs. Include both in the test album.
- await imports.locator('summary').filter({hasText:'Files and album playback'}).click();
+ await showAlbumFiles(imports);
  await imports.getByRole('checkbox',{name:'Use folder for album playback: All files',exact:true}).check();
  await imports.getByRole('button',{name:'Start import',exact:true}).click();
  await page.waitForURL(url=>url.searchParams.has('item'));const intake=new URL(page.url()).searchParams.get('item');let item;

@@ -7,8 +7,9 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import {randomBytes,createHash,X509Certificate} from 'node:crypto';
+import {showAlbumFiles} from './support/check-step.mjs';
 async function includeAllAlbumFiles(imports){
- await imports.locator('summary').filter({hasText:'Files and album playback'}).click();
+ await showAlbumFiles(imports);
  await imports.getByLabel('Use folder for album playback: All files',{exact:true}).check();
 }
 const root=path.resolve(import.meta.dirname,'../..');const scratch=await mkdtemp(path.join(tmpdir(),'collector-digital-matching-'));const origin='https://localhost:19893';const password=randomBytes(24).toString('hex');

@@ -45,7 +45,7 @@ try{
   await page.goto(`${origin}/?collection=${collection.id}`);await page.getByRole('main').getByRole('button',{name:'Add',exact:true}).click();
   const imports=page.getByRole('region',{name:'Imports workspace'});
   await imports.getByLabel("Choose one package's files",{exact:true}).setInputFiles([{name:'disc.cue',mimeType:'text/plain',buffer:cue},{name:'one.bin',mimeType:'application/octet-stream',buffer:one},{name:'two.bin',mimeType:'application/octet-stream',buffer:two}]);
-  await imports.locator('.intake-review-row').first().waitFor();await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeEnabled();assert.equal(await imports.getByLabel('Audio preparation after import').count(),0);
+  await imports.locator('.check-folder').first().waitFor();await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeEnabled();assert.equal(await imports.getByLabel('Also save as').count(),0);
   await imports.getByRole('button',{name:'Start import',exact:true}).click();
   await expect.poll(async()=>{const items=(await read(`/items?collection_id=${collection.id}&limit=50`)).items;return items.filter(i=>i.captures?.length).length;},{timeout:45000}).toBe(previous+1);
   return (await read(`/items?collection_id=${collection.id}&limit=50`)).items.filter(i=>i.captures?.length);
