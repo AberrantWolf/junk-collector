@@ -83,6 +83,8 @@ pub struct AppState {
     pub allowed_origins: Arc<Vec<String>>,
     pub passkeys: passkeys::Configuration,
     pub rate_limits: Arc<RateLimits>,
+    /// What the configuration file sets, shown read-only to administrators.
+    pub file_settings: Arc<ServerFileSettings>,
     artwork_preview_slots: Arc<tokio::sync::Semaphore>,
     catalog_upload_slots: Arc<tokio::sync::Semaphore>,
     music_export_slots: Arc<tokio::sync::Semaphore>,
@@ -115,6 +117,7 @@ impl AppState {
             catalog_sources: Arc::new(Vec::new()),
             allowed_origins: Arc::new(vec![]),
             rate_limits: Arc::new(RateLimits::default()),
+            file_settings: Arc::default(),
             artwork_preview_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             catalog_upload_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             music_export_slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -965,6 +968,7 @@ fn administration_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(create_user))
         .routes(routes!(list_users))
         .routes(routes!(update_user))
+        .routes(routes!(reset_user_password))
         .routes(routes!(reassign_default_user))
         .routes(routes!(create_collection))
         .routes(routes!(grant))
@@ -5218,6 +5222,87 @@ async fn retry_job(
     let view = blocking(move || state.service.job(&actor, id)).await?;
     Ok((StatusCode::ACCEPTED, Json(view)).into_response())
 }
+/// What the server's configuration file sets, for the read-only "Server
+/// file settings" block in Settings. Built once at start from the file, so
+/// it shows what the running server uses; editing the file needs a restart.
+/// It never holds a secret: the AcoustID key and the MusicBrainz contact
+/// address are reported only as set or not set.
+#[derive(Clone, Debug, Default, serde::Serialize, utoipa::ToSchema)]
+pub struct ServerFileSettings {
+    /// The configuration file the server started from.
+    pub path: String,
+    pub archive: String,
+    pub state: String,
+    pub multi_user: bool,
+    pub listeners: Vec<ListenerSetting>,
+    pub allowed_origins: Vec<String>,
+    /// Addresses given to apps when they connect.
+    pub endpoints: Vec<String>,
+    /// Names put in the certificate when `setup` made it.
+    pub tls_names: Vec<String>,
+    pub authentication_origin: Option<String>,
+    pub exposure: Exposure,
+    /// The file's starting value; Settings → Network can override it.
+    pub remote_media_allowed: bool,
+    /// The separate HTTPS audio address, when one is set.
+    pub remote_media_address: Option<String>,
+    pub encoders: Vec<EncoderSetting>,
+    /// The file's worker limits; Settings → Performance can override them.
+    pub jobs: collector_app::JobSettings,
+    pub backup_reminder: Option<BackupReminderFileSetting>,
+    pub inboxes: Vec<InboxSetting>,
+    pub musicbrainz_contact_set: bool,
+    pub acoustid_key_set: bool,
+    /// Game catalog files named in `[dat_sources]`.
+    pub catalog_files: usize,
+}
+#[derive(Clone, Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct ListenerSetting {
+    /// The option's name in the file, such as `private_bind`.
+    pub option: String,
+    pub address: String,
+    /// What the listener serves. Private and public come from the listener
+    /// itself, never from the address a request came from.
+    pub access: ListenerAccess,
+}
+#[derive(Clone, Copy, Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ListenerAccess {
+    Private,
+    Public,
+    Playback,
+}
+#[derive(Clone, Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct EncoderSetting {
+    /// `flac`, `opus` or `ffmpeg`.
+    pub tool: String,
+    pub path: Option<String>,
+    pub state: EncoderState,
+    pub version: Option<String>,
+}
+#[derive(Clone, Copy, Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EncoderState {
+    /// Not in the file.
+    NotSet,
+    /// Checked at start and working.
+    Found,
+    /// In the file, but it did not run at start.
+    Unavailable,
+    /// Used as named, without a check at start.
+    NotChecked,
+}
+#[derive(Clone, Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct BackupReminderFileSetting {
+    pub after_days: u16,
+    pub externally_managed: bool,
+}
+#[derive(Clone, Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct InboxSetting {
+    pub name: String,
+    pub path: String,
+}
+
 #[derive(serde::Serialize, utoipa::ToSchema)]
 struct ServerSettingsView {
     default_user_id: UserId,
@@ -5225,8 +5310,13 @@ struct ServerSettingsView {
     exposure: Exposure,
     multi_user: bool,
     server_id: ServerId,
+    /// Which listener this request came in on: `Private` or `Public`.
     ingress: String,
     backup_reminder: Option<collector_app::BackupReminder>,
+    /// Enabled accounts that are server administrators. The last one can
+    /// be neither disabled nor demoted.
+    enabled_administrators: u64,
+    file: ServerFileSettings,
 }
 #[utoipa::path(get, path = "/api/v1/admin/settings", responses((status = 200, body = ServerSettingsView), (status = 403)))]
 async fn settings(
@@ -5235,6 +5325,11 @@ async fn settings(
 ) -> ApiResult<Json<ServerSettingsView>> {
     let actor = principal(&state, &headers).await?;
     let default_user_id = state.service.default_user_id(&actor)?;
+    let enabled_administrators = {
+        let service = state.service.clone();
+        let actor = actor.clone();
+        blocking(move || service.enabled_administrators(&actor)).await?
+    };
     let reminder = if let Some(settings) = &state.backup_reminder {
         let settings = settings.clone();
         let service = state.service.clone();
@@ -5252,6 +5347,8 @@ async fn settings(
         server_id: state.pairing.server_id,
         ingress: format!("{:?}", state.ingress),
         backup_reminder: reminder,
+        enabled_administrators,
+        file: state.file_settings.as_ref().clone(),
     }))
 }
 
@@ -5593,6 +5690,38 @@ async fn update_user(
                     enabled: input.enabled,
                     administrator: input.administrator,
                 },
+                &context,
+            )
+        })
+        .await?,
+    ))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+struct PasswordReset {
+    expected_revision: Revision,
+    password: String,
+}
+
+/// An administrator sets another account's password. That account is
+/// signed out of every browser and app; its passkeys and recovery codes keep
+/// working. Your own password is changed under /security/password instead.
+#[utoipa::path(put, path = "/api/v1/admin/users/{id}/password", params(("id" = UserId, Path), ("Idempotency-Key" = String, Header)), request_body = PasswordReset, responses((status = 200, body = AccountView), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)))]
+async fn reset_user_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<UserId>,
+    Json(input): Json<PasswordReset>,
+) -> ApiResult<Json<AccountView>> {
+    let actor = authenticated(&state, &headers).await?;
+    let context = command_context(&headers)?;
+    Ok(Json(
+        blocking(move || {
+            state.service.reset_account_password(
+                &actor,
+                id,
+                input.expected_revision,
+                &input.password,
                 &context,
             )
         })

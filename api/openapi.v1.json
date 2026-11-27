@@ -820,6 +820,68 @@
         }
       }
     },
+    "/api/v1/admin/users/{id}/password": {
+      "put": {
+        "summary": "An administrator sets another account's password. That account is\nsigned out of every browser and app; its passkeys and recovery codes keep\nworking. Your own password is changed under /security/password instead.",
+        "operationId": "reset_user_password",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UserId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordReset"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
     "/api/v1/admin/workers": {
       "get": {
         "operationId": "worker_settings",
@@ -11461,6 +11523,23 @@
           }
         }
       },
+      "BackupReminderFileSetting": {
+        "type": "object",
+        "required": [
+          "after_days",
+          "externally_managed"
+        ],
+        "properties": {
+          "after_days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "externally_managed": {
+            "type": "boolean"
+          }
+        }
+      },
       "BackupReminderStatus": {
         "type": "string",
         "enum": [
@@ -14242,6 +14321,43 @@
           }
         }
       },
+      "EncoderSetting": {
+        "type": "object",
+        "required": [
+          "tool",
+          "state"
+        ],
+        "properties": {
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/EncoderState"
+          },
+          "tool": {
+            "type": "string",
+            "description": "`flac`, `opus` or `ffmpeg`."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "EncoderState": {
+        "type": "string",
+        "enum": [
+          "not_set",
+          "found",
+          "unavailable",
+          "not_checked"
+        ]
+      },
       "Endpoint": {
         "type": "object",
         "required": [
@@ -15466,6 +15582,21 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "InboxSetting": {
+        "type": "object",
+        "required": [
+          "name",
+          "path"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
           }
         }
       },
@@ -17455,6 +17586,35 @@
             }
           }
         ]
+      },
+      "ListenerAccess": {
+        "type": "string",
+        "enum": [
+          "private",
+          "public",
+          "playback"
+        ]
+      },
+      "ListenerSetting": {
+        "type": "object",
+        "required": [
+          "option",
+          "address",
+          "access"
+        ],
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/ListenerAccess",
+            "description": "What the listener serves. Private and public come from the listener\nitself, never from the address a request came from."
+          },
+          "address": {
+            "type": "string"
+          },
+          "option": {
+            "type": "string",
+            "description": "The option's name in the file, such as `private_bind`."
+          }
+        }
       },
       "Loan": {
         "type": "object",
@@ -22667,6 +22827,21 @@
           }
         }
       },
+      "PasswordReset": {
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "password"
+        ],
+        "properties": {
+          "expected_revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "password": {
+            "type": "string"
+          }
+        }
+      },
       "PcmFrame": {
         "type": "integer",
         "format": "int64",
@@ -25177,6 +25352,126 @@
           "changed"
         ]
       },
+      "ServerFileSettings": {
+        "type": "object",
+        "description": "What the server's configuration file sets, for the read-only \"Server\nfile settings\" block in Settings. Built once at start from the file, so\nit shows what the running server uses; editing the file needs a restart.\nIt never holds a secret: the AcoustID key and the MusicBrainz contact\naddress are reported only as set or not set.",
+        "required": [
+          "path",
+          "archive",
+          "state",
+          "multi_user",
+          "listeners",
+          "allowed_origins",
+          "endpoints",
+          "tls_names",
+          "exposure",
+          "remote_media_allowed",
+          "encoders",
+          "jobs",
+          "inboxes",
+          "musicbrainz_contact_set",
+          "acoustid_key_set",
+          "catalog_files"
+        ],
+        "properties": {
+          "acoustid_key_set": {
+            "type": "boolean"
+          },
+          "allowed_origins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "archive": {
+            "type": "string"
+          },
+          "authentication_origin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "backup_reminder": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BackupReminderFileSetting"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "catalog_files": {
+            "type": "integer",
+            "description": "Game catalog files named in `[dat_sources]`.",
+            "minimum": 0
+          },
+          "encoders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EncoderSetting"
+            }
+          },
+          "endpoints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Addresses given to apps when they connect."
+          },
+          "exposure": {
+            "$ref": "#/components/schemas/Exposure"
+          },
+          "inboxes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InboxSetting"
+            }
+          },
+          "jobs": {
+            "$ref": "#/components/schemas/JobSettings",
+            "description": "The file's worker limits; Settings → Performance can override them."
+          },
+          "listeners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListenerSetting"
+            }
+          },
+          "multi_user": {
+            "type": "boolean"
+          },
+          "musicbrainz_contact_set": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string",
+            "description": "The configuration file the server started from."
+          },
+          "remote_media_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The separate HTTPS audio address, when one is set."
+          },
+          "remote_media_allowed": {
+            "type": "boolean",
+            "description": "The file's starting value; Settings → Network can override it."
+          },
+          "state": {
+            "type": "string"
+          },
+          "tls_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names put in the certificate when `setup` made it."
+          }
+        }
+      },
       "ServerId": {
         "type": "string",
         "format": "uuid"
@@ -25189,7 +25484,9 @@
           "exposure",
           "multi_user",
           "server_id",
-          "ingress"
+          "ingress",
+          "enabled_administrators",
+          "file"
         ],
         "properties": {
           "backup_reminder": {
@@ -25208,11 +25505,21 @@
           "default_user_id": {
             "$ref": "#/components/schemas/UserId"
           },
+          "enabled_administrators": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Enabled accounts that are server administrators. The last one can\nbe neither disabled nor demoted.",
+            "minimum": 0
+          },
           "exposure": {
             "$ref": "#/components/schemas/Exposure"
           },
+          "file": {
+            "$ref": "#/components/schemas/ServerFileSettings"
+          },
           "ingress": {
-            "type": "string"
+            "type": "string",
+            "description": "Which listener this request came in on: `Private` or `Public`."
           },
           "multi_user": {
             "type": "boolean"

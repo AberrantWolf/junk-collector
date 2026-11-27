@@ -369,7 +369,7 @@ and the status heading it replaces from `collection-types.ts`.
 | S1 Collections | `settings-collections.tsx`, `settings-collections-page.tsx` | The page loads from `curation.js`. |
 | S2 This collection | `settings-collection.tsx`, `type-settings-parts.tsx`, `collection-access.tsx`, `collection-general.tsx`, `collection-storage.tsx`, `people-changes.ts`, `game-catalogs.tsx`, `library-settings.tsx`, `purchase-inbox.tsx`, `mail-connection.tsx` | The forms load from `collection-access.js`; Game catalogs from `administration.js`, Import defaults from `curation.js`. |
 | S3 You | `settings-you.tsx`, `security.tsx`, `passkeys.ts`, `pair-device.tsx`, `remote-media-test.tsx`, `appearance.ts`, `playback-preference.ts` | |
-| S4 Server | `settings-server.tsx`, `administration.tsx`, `server-settings.tsx` | |
+| S4 Server | `settings-server.tsx`, `administration.tsx`, `server-settings.tsx`, `server-accounts.tsx`, `account-actions.ts` | The sections load from `administration.js`; `administration.tsx` is only that bundle's list of exports. |
 | A1 Check step | `library-imports.tsx`, `add-check-step.tsx`, `add-model.tsx`, `import-file-tree.tsx`, `import-file-order.ts`, `ingest-status.tsx` | `library-imports.tsx` holds the page's state and composes the A parts. |
 | A2 Grouping | `add-grouping.tsx`, `add-grouping-model.ts`, `import-album-editor.tsx` | |
 | A3 Sources | `add-sources.tsx`, `inbox-package-chooser.tsx`, `package-upload.ts`, `destination-chooser.tsx`, `manual-entry.tsx`, `intake-drafts.ts` | |

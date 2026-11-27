@@ -1007,6 +1007,85 @@ impl Store {
         Ok(result)
     }
 
+    pub fn enabled_administrators(&self) -> Result<u64> {
+        let db = lock(&self.db)?;
+        db.query_row(
+            "SELECT COUNT(*) FROM private.users WHERE enabled=1 AND administrator=1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(storage)
+    }
+
+    /// An administrator sets someone else's password. Every browser session
+    /// and app of that account is signed out in the same transaction, so
+    /// whoever knew the old password loses access with it.
+    pub fn reset_password(
+        &self,
+        by: UserId,
+        user: UserId,
+        expected: Revision,
+        password: &str,
+    ) -> Result<AccountView> {
+        if !(12..=1024).contains(&password.len()) {
+            return Err(Error::Invalid("password must be 12–1024 bytes".into()));
+        }
+        let hash = Argon2::default()
+            .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
+            .map_err(storage)?
+            .to_string();
+        let now = self.clock.now().timestamp();
+        let mut db = lock(&self.db)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        let current: Option<(String, String, bool, bool, u64)> = tx
+            .query_row(
+                "SELECT username,display_name,administrator,enabled,revision FROM private.users WHERE id=?",
+                [user.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .optional()
+            .map_err(storage)?;
+        let (username, display_name, administrator, enabled, revision) =
+            current.ok_or(Error::NotFound)?;
+        if revision != expected.0 {
+            return Err(Error::Conflict);
+        }
+        let next = Revision(expected.0 + 1);
+        tx.execute(
+            "UPDATE private.users SET password_hash=?,revision=? WHERE id=? AND revision=?",
+            params![hash, next.0, user.to_string(), expected.0],
+        )
+        .map_err(storage)?;
+        apply_credential_effects(
+            &tx,
+            user,
+            now,
+            collector_app::security::credential_effects(
+                collector_app::security::CredentialChange::AdministratorReset,
+            ),
+        )?;
+        insert_security_audit(
+            &tx,
+            Some(user),
+            "password_reset_by_administrator",
+            serde_json::json!({"signed_out_everywhere":true,"by":by.to_string()}),
+            now,
+        )?;
+        let result = AccountView {
+            id: user,
+            username,
+            display_name,
+            administrator,
+            enabled,
+            revision: next,
+        };
+        self.record_command(&tx, &result)?;
+        tx.commit().map_err(storage)?;
+        Ok(result)
+    }
+
     pub fn reassign_default(&self, user: UserId) -> Result<()> {
         let mut db = lock(&self.db)?;
         let tx = db

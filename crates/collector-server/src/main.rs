@@ -329,6 +329,116 @@ fn instructions(config: &Config, path: &std::path::Path) {
     println!();
 }
 
+/// What the configuration file sets, as shown in Settings → Server → Server
+/// file settings. `flac` and `opus` are the versions of the encoders that ran
+/// at start. Secrets never enter it: only whether they are set.
+fn file_settings(
+    config: &Config,
+    path: &std::path::Path,
+    flac: Option<&str>,
+    opus: Option<&str>,
+) -> collector_server::ServerFileSettings {
+    use collector_server::{
+        BackupReminderFileSetting, EncoderSetting, EncoderState, InboxSetting, ListenerAccess,
+        ListenerSetting,
+    };
+    let shown = |path: &std::path::Path| {
+        std::path::absolute(path)
+            .unwrap_or_else(|_| path.to_path_buf())
+            .display()
+            .to_string()
+    };
+    let listener = |option: &str, address: SocketAddr, access| ListenerSetting {
+        option: option.into(),
+        address: address.to_string(),
+        access,
+    };
+    let mut listeners = vec![
+        listener("private_bind", config.private_bind, ListenerAccess::Private),
+        listener("public_bind", config.public_bind, ListenerAccess::Public),
+        listener("lan_bind", config.lan_bind, ListenerAccess::Public),
+    ];
+    if let Some(address) = config.private_tls_bind {
+        listeners.push(listener(
+            "private_tls_bind",
+            address,
+            ListenerAccess::Private,
+        ));
+    }
+    if let Some(address) = config
+        .local_playback_bind
+        .filter(|_| config.local_playback_enabled)
+    {
+        listeners.push(listener(
+            "local_playback_bind",
+            address,
+            ListenerAccess::Playback,
+        ));
+    }
+    let encoder =
+        |tool: &str, configured: Option<&PathBuf>, version: Option<&str>| EncoderSetting {
+            tool: tool.into(),
+            path: configured.map(|value| value.display().to_string()),
+            state: match (configured, version) {
+                (None, _) => EncoderState::NotSet,
+                (Some(_), Some(_)) => EncoderState::Found,
+                (Some(_), None) => EncoderState::Unavailable,
+            },
+            version: version.map(str::to_owned),
+        };
+    collector_server::ServerFileSettings {
+        path: shown(path),
+        archive: shown(&config.archive),
+        state: shown(&config.state),
+        multi_user: config.multi_user,
+        listeners,
+        allowed_origins: config.allowed_origins.clone(),
+        endpoints: config.endpoints.clone(),
+        tls_names: config.tls_names.clone(),
+        authentication_origin: config.authentication_origin.clone(),
+        exposure: config.exposure,
+        remote_media_allowed: config.remote_media_allowed,
+        remote_media_address: config
+            .remote_media
+            .as_ref()
+            .map(|remote| remote.base_url.clone()),
+        encoders: vec![
+            encoder("flac", config.encoders.flac.as_ref(), flac),
+            encoder("opus", config.encoders.opus.as_ref(), opus),
+            EncoderSetting {
+                tool: "ffmpeg".into(),
+                path: Some(
+                    config
+                        .encoders
+                        .ffmpeg
+                        .as_ref()
+                        .map_or_else(|| "ffmpeg".into(), |value| value.display().to_string()),
+                ),
+                state: EncoderState::NotChecked,
+                version: None,
+            },
+        ],
+        jobs: config.jobs,
+        backup_reminder: config.backup_reminder.as_ref().map(|reminder| {
+            BackupReminderFileSetting {
+                after_days: reminder.after_days,
+                externally_managed: reminder.externally_managed,
+            }
+        }),
+        inboxes: config
+            .inboxes
+            .iter()
+            .map(|(name, path)| InboxSetting {
+                name: name.clone(),
+                path: shown(path),
+            })
+            .collect(),
+        musicbrainz_contact_set: config.providers.musicbrainz_user_agent.is_some(),
+        acoustid_key_set: config.providers.acoustid_api_key.is_some(),
+        catalog_files: config.dat_sources.len(),
+    }
+}
+
 fn probe_optional_encoder(
     kind: EncoderKind,
     configured: Option<&PathBuf>,
@@ -949,6 +1059,12 @@ async fn main() -> Result<()> {
             state.inboxes = Arc::new(config.inboxes.clone());
             let flac = probe_optional_encoder(EncoderKind::Flac, config.encoders.flac.as_ref());
             let opus = probe_optional_encoder(EncoderKind::Opus, config.encoders.opus.as_ref());
+            state.file_settings = Arc::new(file_settings(
+                &config,
+                &cli.config,
+                flac.as_ref().map(ConfiguredEncoder::version),
+                opus.as_ref().map(ConfiguredEncoder::version),
+            ));
             state.service = state
                 .service
                 .clone()
@@ -1180,4 +1296,52 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_file_settings_say_whether_secrets_are_set_without_showing_them() {
+        let mut config = Config::default();
+        config.providers.acoustid_api_key = Some("secret-acoustid-key".into());
+        config.providers.musicbrainz_user_agent =
+            Some("JunkCollector/0.1 (private-contact@example.com)".into());
+        config.encoders.flac = Some("/usr/bin/flac".into());
+        config.encoders.opus = Some("/usr/bin/opusenc".into());
+        config.inboxes.insert("rips".into(), "/srv/incoming".into());
+        let settings = file_settings(
+            &config,
+            std::path::Path::new("/etc/collector.toml"),
+            Some("flac 1.4.3"),
+            None,
+        );
+        let shown = serde_json::to_string(&settings).unwrap();
+        assert!(!shown.contains("secret-acoustid-key"));
+        assert!(!shown.contains("private-contact@example.com"));
+        assert!(settings.acoustid_key_set && settings.musicbrainz_contact_set);
+        let states: Vec<_> = settings
+            .encoders
+            .iter()
+            .map(|encoder| serde_json::to_value(encoder.state).unwrap())
+            .collect();
+        assert_eq!(states, ["found", "unavailable", "not_checked"]);
+        assert_eq!(settings.inboxes[0].name, "rips");
+        // The private management listener is private; the proxy upstream and
+        // the direct LAN listener follow public rules.
+        let access: Vec<_> = settings
+            .listeners
+            .iter()
+            .map(|listener| {
+                (
+                    listener.option.as_str(),
+                    serde_json::to_value(listener.access).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(access[0], ("private_bind", "private".into()));
+        assert_eq!(access[1], ("public_bind", "public".into()));
+        assert_eq!(access[2], ("lan_bind", "public".into()));
+    }
 }

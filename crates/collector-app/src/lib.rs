@@ -1474,6 +1474,17 @@ pub trait AdministrationPort: Send + Sync {
         administrator: bool,
     ) -> Result<AccountView>;
     fn reassign_default(&self, user: UserId) -> Result<()>;
+    /// Enabled accounts that are server administrators.
+    fn enabled_administrators(&self) -> Result<u64>;
+    /// Sets another account's password and signs that account out of every
+    /// browser and app (`security::CredentialChange::AdministratorReset`).
+    fn reset_password(
+        &self,
+        by: UserId,
+        user: UserId,
+        expected: Revision,
+        password: &str,
+    ) -> Result<AccountView>;
     fn activate_catalog_snapshot(
         &self,
         collection: CollectionId,
@@ -6294,6 +6305,35 @@ impl CollectionService {
                 )
             },
         )
+    }
+    /// An administrator sets another account's password. The receipt holds
+    /// a slow hash of the password, never the password itself.
+    pub fn reset_account_password(
+        &self,
+        authenticated: &AuthenticatedPrincipal,
+        user: UserId,
+        expected: Revision,
+        password: &str,
+        context: &CommandContext,
+    ) -> Result<AccountView> {
+        self.require_recent_authentication(authenticated)?;
+        let actor = &authenticated.principal;
+        self.require_administrator(actor)?;
+        security::administrator_password_reset(actor.user_id, user, password)?;
+        let binding = self
+            .authentication
+            .password_change_binding(user, context.key(), password)?;
+        self.execute_command(
+            actor,
+            context,
+            "account.password.reset",
+            &(user, expected, binding),
+            |effects| effects.reset_password(actor.user_id, user, expected, password),
+        )
+    }
+    pub fn enabled_administrators(&self, actor: &Principal) -> Result<u64> {
+        self.require_administrator(actor)?;
+        self.administration.enabled_administrators()
     }
     pub fn update_profile(
         &self,

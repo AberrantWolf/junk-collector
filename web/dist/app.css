@@ -141,7 +141,6 @@ button.audio-check-status:hover{text-decoration-color:currentColor}
 .album-playback-status,.album-playback-notice{color:var(--warning);font-size:.85rem;white-space:normal;overflow-wrap:anywhere}.album-playback-notice{display:block;padding:.75rem;border:1px solid currentColor;border-radius:.5rem;margin:.75rem 0}.album-playback-notice>span:last-child{display:block;margin-top:.3rem}
 .album-import-status{display:inline-flex;align-items:center;gap:.35rem;color:var(--muted);font-size:.85rem;white-space:normal;overflow-wrap:anywhere}.album-import-status svg{width:1rem;height:1rem;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 
-.administration-tasks{flex-wrap:wrap;overflow-x:visible}
 
 .page-spinner {
   display: inline-block;
@@ -275,6 +274,38 @@ button.audio-check-status:hover{text-decoration-color:currentColor}
 .settings-collections-removing small{font-size:12px;color:var(--muted)}
 .settings-collections-removing pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
 .settings-collections-create{max-width:480px}
+/* Settings → Server */
+.server-accounts>p,.server-settings p{max-width:70ch}
+/* Room below the last control for the floating "Resume queue" button. */
+.server-settings,.server-accounts{padding-bottom:64px}
+.server-settings code{overflow-wrap:anywhere}
+.server-settings .server-certificate{border-bottom:0;margin-bottom:0}
+.server-settings fieldset{border:0;padding:0;margin:0;min-width:0}
+.server-settings .settings-facts{grid-template-columns:minmax(0,220px) minmax(0,1fr)}
+.server-settings .settings-facts dd{text-align:left}
+.account-create{max-width:640px;margin-bottom:8px}
+.account-list{list-style:none;margin:0 0 16px;padding:0;border-top:1px solid var(--line);max-width:720px}
+.account-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:12px 0;border-bottom:1px solid var(--line)}
+.account-text{display:grid;gap:3px;flex:1 1 200px;min-width:0;overflow-wrap:anywhere}
+.account-text strong{font-weight:650}
+.account-text small{font-size:12px;color:var(--muted)}
+.account-row>.row-actions{flex:none;align-items:center}
+.account-confirm{flex:1 1 100%;border:1px solid var(--line);border-left:3px solid var(--success-line);background:var(--surface-soft);padding:14px 16px;display:grid;gap:8px;min-width:0}
+.account-confirm-danger{border-left-color:var(--danger)}
+.account-confirm h4{margin:0;outline:none}
+.account-confirm ul{margin:0;padding-left:20px;display:grid;gap:4px;font-size:14px}
+.account-confirm .notice{margin:0}
+.account-confirm label{margin-bottom:6px}
+.account-confirm .row-actions{justify-content:flex-start}
+.server-settings>section+section,.server-settings>section+p+section{border-top:1px solid var(--line);margin-top:24px}
+.server-facts{list-style:none;margin:0 0 12px;padding:0;border-top:1px solid var(--line);max-width:640px}
+.server-facts li{display:flex;flex-wrap:wrap;gap:4px 16px;padding:9px 0;border-bottom:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}
+.server-facts li>:first-child{flex:0 1 220px;min-width:0}
+.server-facts li>span{flex:1 1 220px;color:var(--muted)}
+.server-file-facts{grid-template-columns:minmax(0,220px) minmax(0,1fr);max-width:720px;font-size:13px;gap:8px 16px}
+.server-file-facts dd{text-align:left;overflow-wrap:anywhere}
+.server-command{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;background:var(--surface-soft);padding:12px;border-radius:4px;max-width:720px}
+@media(max-width:700px){.server-file-facts{grid-template-columns:1fr;gap:2px}.server-file-facts dd{margin-bottom:8px}.account-row>.row-actions{width:auto}}
 .delete-collection h2{overflow-wrap:anywhere;padding-right:28px}
 .delete-collection-warning{padding:14px 15px;margin:16px 0;border-left:3px solid var(--danger);background:var(--surface-warm);color:var(--danger);font-size:14px}
 .delete-collection-losses{margin:0 0 18px;padding-left:20px;font-size:14px;display:grid;gap:4px}

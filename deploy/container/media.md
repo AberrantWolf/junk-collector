@@ -4,7 +4,7 @@ Normal playback uses the website's authenticated connection, including through
 proxies and tunnels. This optional setup serves audio from its own directly hosted
 HTTPS hostname, for example when your tunnel provider restricts media traffic.
 To make clients use it, enable **Require a separate audio connection** in
-Administration → Server settings, or set `remote_media_allowed = false` when no
+Settings → Server → Network and certificate, or set `remote_media_allowed = false` when no
 saved override exists. The endpoint can stay configured while normal playback is on.
 
 ## How it is isolated

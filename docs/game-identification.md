@@ -61,8 +61,8 @@ automatic title or system.
   and nested archives are rejected.
 - Uploading requires server administration plus write access to the Games
   collection. The route only exists on management listeners.
-- An accepted upload survives browser closure and restart; Administration resumes
-  showing its progress. Repeating the same upload returns the same job; different
+- An accepted upload survives browser closure and restart; Settings → This
+  collection → Game catalogs resumes showing its progress. Repeating the same upload returns the same job; different
   bytes under the same request conflict.
 - Malformed input fails the job and saves no catalog.
 

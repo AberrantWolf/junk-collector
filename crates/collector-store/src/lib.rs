@@ -2136,6 +2136,20 @@ impl AdministrationPort for Store {
         Store::update_account(self, user, expected, display_name, enabled, administrator)
     }
 
+    fn enabled_administrators(&self) -> Result<u64> {
+        Store::enabled_administrators(self)
+    }
+
+    fn reset_password(
+        &self,
+        by: UserId,
+        user: UserId,
+        expected: Revision,
+        password: &str,
+    ) -> Result<AccountView> {
+        Store::reset_password(self, by, user, expected, password)
+    }
+
     fn reassign_default(&self, user: UserId) -> Result<()> {
         Store::reassign_default(self, user)
     }

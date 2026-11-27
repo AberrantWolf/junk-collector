@@ -260,6 +260,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/users/{id}/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * An administrator sets another account's password. That account is
+         *     signed out of every browser and app; its passkeys and recovery codes keep
+         *     working. Your own password is changed under /security/password instead.
+         */
+        put: operations["reset_user_password"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/workers": {
         parameters: {
             query?: never;
@@ -3413,6 +3434,11 @@ export interface components {
             last_completed_at?: string | null;
             status: components["schemas"]["BackupReminderStatus"];
         };
+        BackupReminderFileSetting: {
+            /** Format: int32 */
+            after_days: number;
+            externally_managed: boolean;
+        };
         /** @enum {string} */
         BackupReminderStatus: "unknown" | "recent" | "due" | "failed" | "unconfirmed";
         /** @enum {string} */
@@ -4148,6 +4174,15 @@ export interface components {
             can_manage_access: boolean;
             role: components["schemas"]["Role"];
         };
+        EncoderSetting: {
+            path?: string | null;
+            state: components["schemas"]["EncoderState"];
+            /** @description `flac`, `opus` or `ffmpeg`. */
+            tool: string;
+            version?: string | null;
+        };
+        /** @enum {string} */
+        EncoderState: "not_set" | "found" | "unavailable" | "not_checked";
         Endpoint: {
             healthy: boolean;
             /** Format: int32 */
@@ -4445,6 +4480,10 @@ export interface components {
         InboxPackagePage: {
             items: string[];
             next_cursor?: string | null;
+        };
+        InboxSetting: {
+            name: string;
+            path: string;
         };
         InboxSourceView: {
             label: string;
@@ -4944,6 +4983,18 @@ export interface components {
             source_representation_id: components["schemas"]["RepresentationId"];
             /** Format: int32 */
             track_position: number;
+        };
+        /** @enum {string} */
+        ListenerAccess: "private" | "public" | "playback";
+        ListenerSetting: {
+            /**
+             * @description What the listener serves. Private and public come from the listener
+             *     itself, never from the address a request came from.
+             */
+            access: components["schemas"]["ListenerAccess"];
+            address: string;
+            /** @description The option's name in the file, such as `private_bind`. */
+            option: string;
         };
         Loan: {
             contact: string;
@@ -6223,6 +6274,10 @@ export interface components {
             label: string;
             revision: components["schemas"]["Revision"];
         };
+        PasswordReset: {
+            expected_revision: components["schemas"]["Revision"];
+            password: string;
+        };
         /** Format: int64 */
         PcmFrame: number;
         PhysicalSetAssembly: {
@@ -6868,13 +6923,56 @@ export interface components {
         };
         /** @enum {string} */
         ScanState: "ready" | "blocked" | "running" | "cancelling" | "completed" | "failed" | "changed";
+        /**
+         * @description What the server's configuration file sets, for the read-only "Server
+         *     file settings" block in Settings. Built once at start from the file, so
+         *     it shows what the running server uses; editing the file needs a restart.
+         *     It never holds a secret: the AcoustID key and the MusicBrainz contact
+         *     address are reported only as set or not set.
+         */
+        ServerFileSettings: {
+            acoustid_key_set: boolean;
+            allowed_origins: string[];
+            archive: string;
+            authentication_origin?: string | null;
+            backup_reminder?: components["schemas"]["BackupReminderFileSetting"] | null;
+            /** @description Game catalog files named in `[dat_sources]`. */
+            catalog_files: number;
+            encoders: components["schemas"]["EncoderSetting"][];
+            /** @description Addresses given to apps when they connect. */
+            endpoints: string[];
+            exposure: components["schemas"]["Exposure"];
+            inboxes: components["schemas"]["InboxSetting"][];
+            /** @description The file's worker limits; Settings → Performance can override them. */
+            jobs: components["schemas"]["JobSettings"];
+            listeners: components["schemas"]["ListenerSetting"][];
+            multi_user: boolean;
+            musicbrainz_contact_set: boolean;
+            /** @description The configuration file the server started from. */
+            path: string;
+            /** @description The separate HTTPS audio address, when one is set. */
+            remote_media_address?: string | null;
+            /** @description The file's starting value; Settings → Network can override it. */
+            remote_media_allowed: boolean;
+            state: string;
+            /** @description Names put in the certificate when `setup` made it. */
+            tls_names: string[];
+        };
         /** Format: uuid */
         ServerId: string;
         ServerSettingsView: {
             backup_reminder?: components["schemas"]["BackupReminder"] | null;
             current_user_id: components["schemas"]["UserId"];
             default_user_id: components["schemas"]["UserId"];
+            /**
+             * Format: int64
+             * @description Enabled accounts that are server administrators. The last one can
+             *     be neither disabled nor demoted.
+             */
+            enabled_administrators: number;
             exposure: components["schemas"]["Exposure"];
+            file: components["schemas"]["ServerFileSettings"];
+            /** @description Which listener this request came in on: `Private` or `Public`. */
             ingress: string;
             multi_user: boolean;
             server_id: components["schemas"]["ServerId"];
@@ -7926,6 +8024,69 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    reset_user_password: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordReset"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -353,7 +353,7 @@ export default function MusicTracks({preparationPreset,onPreparationPreset,prepa
   {loading&&<p role="status">Checking tracks…</p>}
   {!loading&&!rows.length&&!error&&<p className="notice">{item.digital_audio?(item.content_permissions.can_edit?'Purchased files are saved but not ready to play yet. Activity shows how far they are.':'No purchased tracks are ready yet.') : item.files_only?`Files only, nothing to play (${item.files_only}).`:item.captures.length?(item.content_permissions.can_edit?'No playable audio tracks found. Check that the full CD was imported.':'No playable audio tracks found.'):'No files attached yet.'}{!item.captures.length&&item.content_permissions.can_edit&&onOpenFiles&&<> <button type="button" onClick={onOpenFiles}>Add files</button></>}</p>}
   {item.domain.module==='org.junk.games'&&<>{canPrepareRequested&&onOpenAnalysis&&item.captures.flatMap(c=>c.representations).filter(r=>r.role==='preservation_master').map(r=><button key={r.id} disabled={busy} onClick={()=>onOpenAnalysis(r.id,'structure')}>Inspect game CD audio</button>)}</>}
-  {canPrepare&&<InfoHelp label="audio preparation">FLAC is lossless. Opus makes smaller files. Set up encoders in Administration → Audio encoders.</InfoHelp>}
+  {canPrepare&&<InfoHelp label="audio preparation">FLAC is lossless. Opus makes smaller files. Encoders are listed in Settings → Server → Performance.</InfoHelp>}
   {error&&<p role="alert" className="error">{error}</p>}
   {canPrepare&&<PreparationFormat value={preset} onChange={onPreparationPreset??setLocalPreset} disabled={busy}/>}
   {canPrepare&&plan&&allReady&&<p className="notice" role="status">All album tracks are ready as {formatLabel}.</p>}

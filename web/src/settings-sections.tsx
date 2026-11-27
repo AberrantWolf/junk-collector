@@ -1,6 +1,5 @@
 import React,{type SettingsRequirement} from './runtime';
 import type {components} from './generated/api';
-import LazyManagement from './lazy-management';
 
 // What every Settings section shares: its shape, the role it needs and the
 // context it receives. The sections themselves live in one file per group:
@@ -22,16 +21,14 @@ export type SectionContext={
  userId:string;collection?:Collection;collections:Collection[];collectionTypes:CollectionType[];canAdminister:boolean;
  onPage:(page:SettingsLink)=>void;onCollectionCreated:(collection:Collection)=>void;onChanged:()=>void;
  onRecoveryCodesIssued:()=>void;onProfile:(account:Account)=>void;onSessionExpired:()=>void;
+ // Opens another Settings section by id.
+ onSection:(section:string)=>void;
 };
 // `requires` absent means anyone signed in. Collection sections need the
 // collection chosen; `collection` is then set.
 export type Section={id:string;label:string;requires?:SettingsRequirement;Component:React.ComponentType<SectionContext>};
 export type Group={id:'you'|'collection'|'server';label:string;sections:Section[]};
 
-// A section that mounts one page of administration.js.
-export function administration(page:string){
- return ({collections,onSessionExpired}:SectionContext)=><LazyManagement name="administration" props={{page,collections,onSessionExpired}}/>;
-}
 // A section that is a sentence and a button to another page.
 export function link(page:SettingsLink,label:string,text:string){return ({onPage}:{onPage:(page:SettingsLink)=>void})=><p>{text} <button type="button" onClick={()=>onPage(page)}>{label}</button></p>;}
 export const ActivityLink=link('activity','Open Activity','Imports and background work, with their history.');

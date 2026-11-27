@@ -2165,6 +2165,180 @@ async fn account_revisions_and_last_admin_default_guards_surface_stable_errors()
     );
 }
 
+#[tokio::test]
+async fn administrators_reset_other_passwords_and_sign_them_out_but_not_their_own() {
+    let (_root, mut state) = state();
+    state.exposure.public_administration = true;
+    let administrator = state
+        .store
+        .create_user("owner", "a sufficiently long password", true)
+        .unwrap();
+    let member = state
+        .store
+        .create_user("member", "the member's old password", false)
+        .unwrap();
+    let (token, _) = state
+        .store
+        .issue_session(administrator, "administrator browser")
+        .unwrap();
+    let (member_token, _) = state.store.issue_session(member, "member browser").unwrap();
+    let store = state.store.clone();
+    let app = router(state);
+    let reset = |user: UserId, body: serde_json::Value, key: &str, bearer: &str| {
+        Request::builder()
+            .method("PUT")
+            .uri(format!("/api/v1/admin/users/{user}/password"))
+            .header("origin", "https://collector.example")
+            .header("authorization", format!("Bearer {bearer}"))
+            .header("idempotency-key", key)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let error_code = |response: axum::response::Response| async move {
+        let body = axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"]["code"].clone()
+    };
+
+    // A member cannot reset anyone's password.
+    let refused = app
+        .clone()
+        .oneshot(reset(
+            administrator,
+            serde_json::json!({"expected_revision":1,"password":"a takeover password"}),
+            "member-resets-owner",
+            &member_token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+    // Too short, a stale revision and your own account are all refused and
+    // change nothing.
+    let short = app
+        .clone()
+        .oneshot(reset(
+            member,
+            serde_json::json!({"expected_revision":1,"password":"short"}),
+            "reset-short",
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(short.status(), StatusCode::BAD_REQUEST);
+    let stale = app
+        .clone()
+        .oneshot(reset(
+            member,
+            serde_json::json!({"expected_revision":7,"password":"the member's new password"}),
+            "reset-stale",
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let own = app
+        .clone()
+        .oneshot(reset(
+            administrator,
+            serde_json::json!({"expected_revision":1,"password":"the owner's new password"}),
+            "reset-own",
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(own.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        store
+            .login("owner", "a sufficiently long password", "check")
+            .is_ok()
+    );
+    assert!(store.authenticate(&member_token).is_ok());
+
+    let done = app
+        .clone()
+        .oneshot(reset(
+            member,
+            serde_json::json!({"expected_revision":1,"password":"the member's new password"}),
+            "reset-member",
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(done.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(done.into_body(), 8192).await.unwrap();
+    let account: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(account["revision"], 2);
+    assert_eq!(account["enabled"], true);
+    // The member is signed out everywhere and only the new password works.
+    assert!(store.authenticate(&member_token).is_err());
+    assert!(
+        store
+            .login("member", "the member's old password", "check")
+            .is_err()
+    );
+    assert!(
+        store
+            .login("member", "the member's new password", "check")
+            .is_ok()
+    );
+    // The administrator's own session is untouched.
+    assert!(store.authenticate(&token).is_ok());
+
+    // Sending the same request again replays the answer without changing
+    // the password a second time.
+    let replay = app
+        .clone()
+        .oneshot(reset(
+            member,
+            serde_json::json!({"expected_revision":1,"password":"the member's new password"}),
+            "reset-member",
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(replay.status(), StatusCode::OK);
+    let reused = app
+        .clone()
+        .oneshot(reset(
+            member,
+            serde_json::json!({"expected_revision":1,"password":"a different new password"}),
+            "reset-member",
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(reused.status(), StatusCode::CONFLICT);
+    assert_eq!(error_code(reused).await, "idempotency_conflict");
+    assert!(
+        store
+            .login("member", "the member's new password", "check")
+            .is_ok()
+    );
+
+    // Settings report how many enabled administrators there are, so the
+    // page can say the last one cannot be disabled or demoted.
+    let settings = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/admin/settings")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(settings.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(settings.into_body(), 65536)
+        .await
+        .unwrap();
+    let settings: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(settings["enabled_administrators"], 1);
+    assert!(settings["file"].is_object());
+}
+
 #[test]
 fn range_boundaries() {
     assert_eq!(parse_range("bytes=0-0", 10), Some((0, 0)));

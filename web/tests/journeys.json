@@ -40,5 +40,6 @@
   "check-step-model": "check-step-model",
   "track-edits": "track-edits",
   "people": "people-model",
-  "grouping-model": "grouping-model"
+  "grouping-model": "grouping-model",
+  "account-actions": "account-actions-model"
 }

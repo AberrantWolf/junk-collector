@@ -3,7 +3,9 @@
 [← README](../README.md) · [First setup](getting-started.md) · [Operations](server-operations.md)
 
 Edit `collector.toml` and restart the server to apply changes. Unknown keys are
-rejected. Relative paths are relative to the process's working directory, so use
+rejected. **Settings → Server → Server file settings** shows, read-only, what the
+running server started with; secrets such as the AcoustID key are shown only as set
+or not set. Relative paths are relative to the process's working directory, so use
 absolute paths for a permanent installation.
 
 ## Storage and accounts
@@ -56,8 +58,8 @@ and forwarded headers cannot make a public request private.
 | `remote_media_allowed` | `true` | Audio uses the normal signed-in connection, including through proxies. `false` requires a private or separate HTTPS audio route on public listeners. |
 | `local_playback_enabled` | `true` | Starts the optional private media listeners. `false` disables them. |
 
-**Administration → Server settings → Audio connection → Require a separate audio
-connection** overrides `remote_media_allowed` and persists across restarts. New
+**Settings → Server → Network and certificate → Audio connection → Require a separate
+audio connection** overrides `remote_media_allowed` and persists across restarts. New
 requests see the change; active transfers continue.
 
 For separate HTTPS streaming, set `[remote_media]` with `base_url` (an HTTPS URL ending
@@ -124,8 +126,8 @@ processing_workers = 4   # copying, analysis, publication, audio preparation
 copy_workers = 1         # 1..processing_workers; concurrent inbox copies
 ```
 
-Provider lookups have four extra slots, one per provider. **Administration → Server
-settings → Background workers** saves an override that survives restart; lowering it
+Provider lookups have four extra slots, one per provider. **Settings → Server →
+Performance → Background workers** saves an override that survives restart; lowering it
 lets running jobs finish. More workers mean more CPU, memory and disk contention.
 
 The scheduler favours finishing a disc that is already copied before starting the next
@@ -202,13 +204,15 @@ byte_domain_version = 1   # default
 | SNES headerless payload | `org.junk.game.snes.headerless-payload` |
 | PC Engine HuCard payload | `org.junk.game.pce.hucard-payload` |
 
-Import the DAT in Administration and choose the active snapshot. Results keep the
+Import the DAT in **Settings → This collection → Game catalogs** and choose the active
+snapshot. Results keep the
 snapshot they were matched against. The server never downloads DATs itself;
 `python3 scripts/cache_game_dats.py --help` is an optional manual download helper.
 
 ## Users and roles
 
-Create accounts in **Administration → Accounts** and grant collection roles:
+Create accounts in **Settings → Server → Accounts** and grant collection roles there
+or under **Settings → This collection → People**:
 
 | Role | Access |
 |---|---|
@@ -218,6 +222,20 @@ Create accounts in **Administration → Accounts** and grant collection roles:
 
 Server administration is separate: an administrator cannot read a collection without a
 role on it.
+
+In **Accounts**, every change to an existing account asks first and says what
+happens:
+
+- **Reset password…** sets someone else's password and signs them out of every
+  browser and app; their passkeys and recovery codes keep working. Your own password
+  is changed under **Settings → You → Sign-in**.
+- **Disable…** stops an account signing in, signs it out everywhere and cancels its
+  recovery codes. Collection access, lists and imports are kept.
+- **Make administrator…** / **Remove administrator…** change who manages the server.
+- **Make default account…** chooses who single-user mode signs in as.
+
+The last enabled administrator can be neither disabled nor demoted, the default
+account cannot be disabled, and the only Owner of a collection cannot be disabled.
 
 **Account & security** covers profile, password, passkeys, recovery codes, browser
 sessions and apps. **Sign out other sessions and apps** keeps this browser, passkeys
@@ -267,6 +285,6 @@ after_days = 30
 # external_failed_at = "2026-01-02T00:00:00Z"
 ```
 
-Administration → Server settings and `doctor` then show when the last full backup
+**Settings → Server → Backups** and `doctor` then show when the last full backup
 completed and whether it is due. Only a successful `backup` run counts; the reminder
 never runs backups or checks that they still exist.
