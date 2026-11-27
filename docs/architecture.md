@@ -88,8 +88,9 @@ The archive is a readable directory tree of TOML manifests, immutable revisions,
 original files, assets and JSON evidence. It holds no credentials or grants:
 
 ```
-collections/<name>--<collection-id>/
+collections/<name at creation>--<collection-id>/
   collection.toml
+  collection_names/<collection-id>/revisions/<n>/...   (after a rename)
   works/<id>/revisions/<n>/...
   editions/<id>/revisions/<n>/...
   items/<title>--<id>/revisions/<n>/...
@@ -118,11 +119,48 @@ Schema version constants live in `collector-store`.
   immutable revision directory is the commit point.
 - On startup, interrupted publications are settled before any new write is
   accepted. Unknown staging is kept, not deleted.
-- A permanent deletion saves its plan in `state/item-purges/` first. Step one
-  retires combine records, moves folders into `archive/.purge/`, drops their
-  rows and deletes the moved folders; startup repeats it for any saved plan
-  before checking the catalog. Step two saves the surviving entry, if any, once
-  the store is open. Until then a rebuild treats the plan's evidence as gone.
+- Each permanent deletion of an entry, or of chosen files of one, has one
+  row in `private.item_purge_runs` holding its plan and its phase. The row is
+  the only record of where it stands, and every caller decides from it. Each
+  phase is written right after the step that completes it; "rows deleted" is
+  written in the transaction that deletes the rows. The row goes when the
+  deletion is done.
+
+  | Phase | What is true | Startup | Restore | Retry | Rebuild | Export |
+  |---|---|---|---|---|---|---|
+  | planned | Some folders may be in `archive/.purge/<entry>`; nothing retired or deleted | undo | undo | undo, then start again | leaves the plan's folders out | undo first, or refuse |
+  | moved | All folders moved aside and combine records copied there; some records may be retired | undo | undo | undo, then start again | leaves the plan's folders out | undo first, or refuse |
+  | rows deleted | Point of no return: rows gone, folders still aside | finish | not possible | finish | leaves the plan's folders out | finish first, or refuse |
+  | files removed | Moved folders and scratch gone; an entry that stays isn't saved yet | finish | not possible for a whole entry | finish | leaves the plan's folders out | finish first, or refuse |
+
+  Undo moves folders back (last moved, first back), restores each combine
+  record byte for byte, removes the deletion's `.purge` folder and forgets the
+  row. A deletion the person was told failed, or that a restore cancelled, is
+  never finished. Finish only goes forward. A step that fails again is logged
+  and noted on the row and tried at the next start or request; startup never
+  refuses to start because of one. Meanwhile a rebuild leaves every folder of
+  a saved deletion out, and if one it left out can still be undone, it doesn't
+  mark the catalog current, so the start after the undo rebuilds again. Plan
+  files an older release saved in `state/item-purges/` are finished at
+  startup, never undone: that release retired combine records first without
+  keeping a copy, and promised to finish every saved plan. Startup moves the
+  plan's folders aside, retires its records and deletes its rows, writing the
+  row as "rows deleted" in that transaction, then removes the file. A plan
+  that can't be finished yet, or can't be read, stays as a file and is
+  logged; a rebuild leaves its folders out meanwhile. An export tries to
+  finish such plans first and refuses, naming them, while any is left.
+- Deleting a whole collection drops its catalog rows and the private rows
+  that make it visible or let work start, and saves a small plan in
+  `private.collection_purges`, in one transaction checked against the caller's
+  current role inside it. Background work then moves its folder into
+  `archive/.purge/` under the writer and deletes it with no lock held, and
+  removes its job history and stored answers a page at a time, retrying on
+  failure; those jobs are hidden meanwhile. Rebuilds skip deleted collections' folders, startup repeats the
+  first step for any saved plan before checking the catalog, and triggers on
+  the write connection refuse new imports, jobs, grants and suggestions for a
+  collection that no longer exists.
+- Both kinds of permanent deletion mark the catalog checkpoint current again
+  only if it was current before, so a rebuild a start needs is never skipped.
 - Expected revisions reject stale edits.
 - Archive identity is bound to the local state and remote-mount guards fail
   closed. Running two servers against one archive is not supported and is not

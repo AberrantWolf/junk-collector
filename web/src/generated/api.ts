@@ -932,6 +932,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/collections/{id}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["delete_collection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/collections/{id}/deletion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["collection_deletion_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/collections/{id}/grants": {
         parameters: {
             query?: never;
@@ -996,6 +1028,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/collections/{id}/name": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["rename_collection"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/collections/{id}/purchase-inbox": {
         parameters: {
             query?: never;
@@ -1006,6 +1054,22 @@ export interface paths {
         get: operations["purchase_inbox"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/collections/{id}/work/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancel_collection_work"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2500,6 +2564,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/managed-collections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["managed_collections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me": {
         parameters: {
             query?: never;
@@ -3353,6 +3433,10 @@ export interface components {
         BulkMemberState: "ready" | "excluded" | "queued" | "running" | "succeeded" | "failed" | "review" | "cancelled";
         /** Format: int64 */
         ByteLength: number;
+        CancelCollectionWorkCommand: {
+            id: string;
+            kind: components["schemas"]["CollectionWorkKind"];
+        };
         Capability: {
             availability: components["schemas"]["Availability"];
             display_name: string;
@@ -3545,6 +3629,30 @@ export interface components {
             name: string;
             revision: components["schemas"]["Revision"];
         };
+        /** @description A deleted collection whose folder the server is still removing. */
+        CollectionBeingRemoved: {
+            collection_id: components["schemas"]["CollectionId"];
+            /** Format: date-time */
+            deleted_at: string;
+            /**
+             * Format: date-time
+             * @description When the server last tried to remove the files.
+             */
+            last_tried_at?: string | null;
+            name: string;
+            /**
+             * @description Set when the last attempt failed: what went wrong, in a sentence.
+             *     The server keeps trying.
+             */
+            problem?: string | null;
+            /** @description The error itself, for administrators only. */
+            problem_details?: string | null;
+            /**
+             * Format: date-time
+             * @description When the current problem began.
+             */
+            problem_since?: string | null;
+        };
         /**
          * @description Durable collection ownership. `LegacyUnassigned` is a recovery/read state for
          *     archives created before collection ownership was recorded; typed creation
@@ -3557,6 +3665,70 @@ export interface components {
         } | {
             /** @enum {string} */
             state: "legacy_unassigned";
+        };
+        /** @description Unfinished work, as the person deleting a collection sees it. */
+        CollectionBlocker: {
+            can_cancel: boolean;
+            /** @description Why it can't be cancelled from here, when `can_cancel` is false. */
+            cancel_unavailable?: string | null;
+            /** @description What it is, in a sentence. */
+            description: string;
+            /** @description Pass back with `kind` to cancel it. */
+            id: string;
+            kind: components["schemas"]["CollectionWorkKind"];
+            /** Format: date-time */
+            started_at: string;
+            /** @description Username of the account that started it. */
+            started_by?: string | null;
+            /**
+             * @description Folder or entry name. Left out for an administrator without a role
+             *     in the collection.
+             */
+            title?: string | null;
+        };
+        /** @description Everything the delete confirmation needs. */
+        CollectionDeletionPreview: {
+            /** Format: int64 */
+            attachment_count: number;
+            /** @description Unfinished work; deletion is refused until this is empty. */
+            blockers: components["schemas"]["CollectionBlocker"][];
+            collection_id: components["schemas"]["CollectionId"];
+            /**
+             * Format: int64
+             * @description The count to send back as `confirm_entry_count`.
+             */
+            entry_count: number;
+            /** Format: int64 */
+            extra_format_count: number;
+            /** Format: int64 */
+            import_count: number;
+            /** Format: int64 */
+            list_count: number;
+            /** Format: int64 */
+            member_count: number;
+            /** @description The name to type, exactly. */
+            name: string;
+            /** @description Set by a cancel request when the work had already finished or stopped. */
+            notice?: string | null;
+            /** Format: int64 */
+            removed_entry_count: number;
+            /** @description What deleting removes, in a sentence built from the counts above. */
+            summary: string;
+        };
+        /** @description What a permanent deletion did. */
+        CollectionDeletionResult: {
+            collection_id: components["schemas"]["CollectionId"];
+            /**
+             * Format: int64
+             * @description Entries deleted, including removed ones.
+             */
+            deleted_entries: number;
+            /**
+             * @description The collection is gone from every list and can't come back. Its
+             *     folder is still being removed in the background.
+             */
+            files_pending: boolean;
+            name: string;
         };
         /** Format: uuid */
         CollectionId: string;
@@ -3602,6 +3774,11 @@ export interface components {
             entries: components["schemas"]["Page_PresentedListEntry"];
             list: components["schemas"]["CollectionListSummary"];
         };
+        /**
+         * @description What kind of unfinished work blocks a deletion.
+         * @enum {string}
+         */
+        CollectionWorkKind: "import" | "folder_import" | "batch" | "task";
         CompleteEnrollment: {
             completion_secret: string;
         };
@@ -3725,6 +3902,19 @@ export interface components {
             cddb_id: number;
             /** Format: int32 */
             track_count: number;
+        };
+        /**
+         * @description The caller repeats what they were shown, so a stale or mistaken request
+         *     deletes nothing.
+         */
+        DeleteCollectionCommand: {
+            /**
+             * Format: int64
+             * @description The `entry_count` the person was shown.
+             */
+            confirm_entry_count: number;
+            /** @description The collection's current name, typed by the person. */
+            confirm_name: string;
         };
         /** Format: uuid */
         DeviceId: string;
@@ -4692,6 +4882,71 @@ export interface components {
             uid: number;
             /** Format: int64 */
             uid_validity: number;
+        };
+        /** @description One collection as the Settings page shows it. */
+        ManagedCollection: {
+            binding: components["schemas"]["CollectionBinding"];
+            /**
+             * Format: int64
+             * @description Pieces of unfinished work that block deleting it. Managers only.
+             */
+            blocking_work?: number | null;
+            /**
+             * @description A delete would be accepted now, given the right name and entry count
+             *     and a recent sign-in: the caller may manage it and nothing is
+             *     unfinished.
+             */
+            can_delete: boolean;
+            /**
+             * @description The caller may rename and delete this collection (an Owner, or an
+             *     administrator where administration is reachable).
+             */
+            can_manage: boolean;
+            can_rename: boolean;
+            /** Format: date-time */
+            created_at: string;
+            /** @description Why deleting is not possible right now, when `can_delete` is false. */
+            delete_unavailable?: string | null;
+            /**
+             * Format: int64
+             * @description Entries shown in the library.
+             */
+            entry_count: number;
+            id: components["schemas"]["CollectionId"];
+            /** Format: int64 */
+            list_count: number;
+            /**
+             * Format: int64
+             * @description Accounts with any role in this collection. Only for people who may
+             *     manage it.
+             */
+            member_count?: number | null;
+            name: string;
+            /**
+             * Format: int64
+             * @description Removed entries, which deletion also deletes.
+             */
+            removed_entry_count: number;
+            /** @description Why renaming is not possible, when `can_rename` is false. */
+            rename_unavailable?: string | null;
+            /** @description Send this back as `expected_revision` when renaming. */
+            revision: components["schemas"]["Revision"];
+            /**
+             * @description The collection type's name for people, such as "Music". `None` when
+             *     no type is assigned or its module is not installed.
+             */
+            type_label?: string | null;
+            your_role?: components["schemas"]["Role"] | null;
+        };
+        ManagedCollections: {
+            /**
+             * @description Collections the caller deleted (or, as an administrator where
+             *     administration is reachable, any) whose files are still being removed.
+             */
+            being_removed: components["schemas"]["CollectionBeingRemoved"][];
+            collections: components["schemas"]["ManagedCollection"][];
+            /** @description More collections exist than were listed. */
+            truncated: boolean;
         };
         /** @enum {string} */
         MatchStrength: "name" | "identifier" | "disc_layout" | "complete_hashes";
@@ -6070,6 +6325,10 @@ export interface components {
             capture_id: components["schemas"]["CaptureId"];
             expected_revision: components["schemas"]["Revision"];
             profile: components["schemas"]["ConversionProfile"];
+        };
+        RenameCollectionCommand: {
+            expected_revision: components["schemas"]["Revision"];
+            name: string;
         };
         ReopenPurchase: {
             accepted_item: components["schemas"]["ItemId"];
@@ -9268,6 +9527,110 @@ export interface operations {
             };
         };
     };
+    delete_collection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["CollectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteCollectionCommand"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CollectionDeletionResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    collection_deletion_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["CollectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CollectionDeletionPreview"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     collection_grants: {
         parameters: {
             query?: never;
@@ -9518,6 +9881,69 @@ export interface operations {
             };
         };
     };
+    rename_collection: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["CollectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameCollectionCommand"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedCollection"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     purchase_inbox: {
         parameters: {
             query?: {
@@ -9543,6 +9969,69 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    cancel_collection_work: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["CollectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CancelCollectionWorkCommand"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CollectionDeletionPreview"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14083,6 +14572,33 @@ export interface operations {
             };
             /** @description Service Unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    managed_collections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedCollections"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

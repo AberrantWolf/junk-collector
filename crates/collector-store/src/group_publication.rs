@@ -121,6 +121,10 @@ pub(crate) fn visible_revision(path: &Path) -> Result<bool> {
             ));
         }
         let member_path = archive.join(&member.path);
+        // Part of a saved deletion a rebuild leaves out.
+        if item_purge::hidden(&member_path) {
+            continue;
+        }
         if !fs::canonicalize(&member_path)
             .map_err(storage)?
             .starts_with(fs::canonicalize(archive.join(collection_prefix)).map_err(storage)?)

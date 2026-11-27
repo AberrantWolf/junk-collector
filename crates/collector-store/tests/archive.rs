@@ -7237,6 +7237,26 @@ fn successful_command_replay_is_not_revalidated_against_later_revisions() {
     );
 }
 
+/// A collection that exists, for import records; the store refuses imports
+/// into a collection that doesn't.
+fn existing_collection(store: &Store) -> CollectionId {
+    Catalog::create_collection(
+        store,
+        UserId::new(),
+        Collection {
+            id: CollectionId::new(),
+            revision: Revision(1),
+            name: "Imports".into(),
+            created_at: chrono::Utc::now(),
+            binding: CollectionBinding::Assigned {
+                module: ModuleId("org.junk.music".into()),
+            },
+        },
+    )
+    .unwrap()
+    .id
+}
+
 fn provisional_import(user_id: UserId, collection_id: CollectionId) -> ImportRecord {
     let timestamp = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
     ImportRecord {
@@ -7281,7 +7301,7 @@ fn durable_import_records_survive_reopen() {
     let archive = root.path().join("archive");
     let state = root.path().join("state");
     let store = Store::open(&archive, &state).unwrap();
-    let record = provisional_import(UserId::new(), CollectionId::new());
+    let record = provisional_import(UserId::new(), existing_collection(&store));
     let expected = serde_json::to_value(store.create_import(record).unwrap()).unwrap();
     drop(store);
 
@@ -9398,7 +9418,10 @@ fn durable_import_updates_preserve_identity_and_raw_review_observations() {
     )
     .unwrap();
     let mut record = store
-        .create_import(provisional_import(UserId::new(), CollectionId::new()))
+        .create_import(provisional_import(
+            UserId::new(),
+            existing_collection(&store),
+        ))
         .unwrap();
     let capture_id = record.view.capture_id;
     let representation_id = record.view.representation_id;
@@ -9503,7 +9526,7 @@ fn import_validation_rejects_unsafe_or_incoherent_staging_state() {
 fn durable_import_allows_published_unidentified_unattached_capture_identity() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
-    let mut record = provisional_import(UserId::new(), CollectionId::new());
+    let mut record = provisional_import(UserId::new(), existing_collection(&store));
     record.view.files[0].received_bytes = ByteLength(4);
     record.view.files[0].digest = Some(Digest::sha256(b"data"));
     record.view.review = Some(ImportReviewDecision {
@@ -25718,13 +25741,7 @@ fn a_removed_entry_can_be_deleted_permanently_with_everything_it_owns() {
             .join(item.to_string())
             .exists()
     );
-    assert!(
-        !root
-            .path()
-            .join("state/item-purges")
-            .join(format!("{item}.json"))
-            .exists()
-    );
+    assert!(!deletion_saved(&root, item));
     assert!(store.item(kept).unwrap().captures.len() == 1);
     // A replayed command can't bring the deleted entry back.
     let mut revived = self::item(collection.id);
@@ -26038,13 +26055,7 @@ fn one_disc_can_be_deleted_from_an_album_with_or_without_its_copy_record() {
         rows_mentioning_outside_lookup_history(root.path(), &copy.to_string()),
         Vec::<String>::new()
     );
-    assert!(
-        !root
-            .path()
-            .join("state/item-purges")
-            .join(format!("{album}.json"))
-            .exists()
-    );
+    assert!(!deletion_saved(&root, album));
     drop(service);
     drop(store);
     let store = reopen_and_rebuild(&root);
@@ -26122,24 +26133,13 @@ fn a_rebuild_between_the_two_steps_of_deleting_a_disc_still_loads() {
             )
             .is_err()
     );
-    assert!(
-        root.path()
-            .join("state/item-purges")
-            .join(format!("{album}.json"))
-            .exists()
-    );
+    assert!(deletion_saved(&root, album));
     drop(service);
     drop(faulty);
     // A full rebuild must load although the album's last revision lists the deleted evidence.
     std::fs::remove_file(root.path().join("state/catalog.sqlite")).unwrap();
     let store = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
-    assert!(
-        !root
-            .path()
-            .join("state/item-purges")
-            .join(format!("{album}.json"))
-            .exists()
-    );
+    assert!(!deletion_saved(&root, album));
     let item = Catalog::item(&store, album).unwrap();
     assert!(item.captures.is_empty());
     assert!(Catalog::evidence(&store, album).unwrap().is_empty());
@@ -26179,15 +26179,11 @@ fn a_later_deletion_finishes_an_earlier_one_that_stopped_part_way() {
         )
     };
     assert!(delete(current.revision).is_err());
-    let journal = root
-        .path()
-        .join("state/item-purges")
-        .join(format!("{album}.json"));
-    assert!(journal.exists());
+    assert!(deletion_saved(&root, album));
     // The next deletion on this entry saves the earlier one's new revision
     // first, so its plan is never replaced while it still has work left.
     assert!(matches!(delete(current.revision), Err(Error::Conflict)));
-    assert!(!journal.exists());
+    assert!(!deletion_saved(&root, album));
     let saved = Catalog::item(faulty.as_ref(), album).unwrap();
     assert!(saved.revision > current.revision);
     assert!(saved.captures.is_empty());
@@ -33770,4 +33766,16 @@ fn album_groups_are_suggested_from_package_names_for_music_only() {
             .groups
             .is_empty()
     );
+}
+
+/// Whether a permanent deletion of this entry is saved, part way.
+fn deletion_saved(root: &tempfile::TempDir, item: ItemId) -> bool {
+    rusqlite::Connection::open(root.path().join("state/private.sqlite"))
+        .unwrap()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM item_purge_runs WHERE item_id=?)",
+            [item.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap()
 }

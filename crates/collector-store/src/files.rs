@@ -89,6 +89,24 @@ impl Store {
                 continue;
             }
             let mut upload = self.upload_record(id)?;
+            if !self.upload_entry_exists(&upload)? {
+                // The entry was deleted for good, so the upload can never
+                // finish; its scratch files go. An entry that is merely
+                // missing keeps its upload for inspection, and startup goes on.
+                if item_purge::was_purged(&*lock(&self.db)?, upload.item_id)? {
+                    tracing::info!(upload = %id, "removing the upload folder of a deleted entry");
+                    if let Err(error) = fs::remove_dir_all(&path)
+                        .map_err(storage)
+                        .and_then(|()| sync_directory(&self.state.join("uploads")))
+                    {
+                        // Tried again at the next start; never a reason not to start.
+                        tracing::warn!(upload = %id, %error, "could not remove the upload folder of a deleted entry");
+                    }
+                } else {
+                    tracing::warn!(upload = %id, item = %upload.item_id, "keeping an upload folder whose entry is not in the catalog");
+                }
+                continue;
+            }
             if self
                 .evidence(upload.item_id)?
                 .iter()
@@ -135,6 +153,15 @@ impl Store {
             }
         }
         Ok(())
+    }
+    fn upload_entry_exists(&self, upload: &Upload) -> Result<bool> {
+        lock(&self.db)?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM items WHERE id=?)",
+                [upload.item_id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(storage)
     }
     fn persist_upload(&self, upload: &Upload) -> Result<()> {
         let dir = self.upload_directory(upload.id);

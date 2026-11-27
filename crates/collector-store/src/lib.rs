@@ -13,8 +13,10 @@ mod browse;
 mod bulk_intake;
 mod bulk_library;
 mod collection_lists;
+mod collection_management;
 mod commands;
 mod derivatives;
+mod faults;
 mod files;
 mod group_publication;
 mod index_checkpoint;
@@ -68,7 +70,16 @@ pub use storage_guard::{ArchiveMount, validate_remote_archive_target};
 pub(crate) const PRIVATE_SCHEMA: u32 = 23;
 
 pub(crate) fn storage(e: impl std::fmt::Display) -> Error {
-    Error::Storage(e.to_string())
+    let message = e.to_string();
+    if message.contains(collection_management::DELETED_COLLECTION) {
+        return Error::Invalid(
+            "This collection was deleted, so nothing more can be added to it.".into(),
+        );
+    }
+    if message.contains(collection_management::MISSING_COLLECTION) {
+        return Error::NotFound;
+    }
+    Error::Storage(message)
 }
 // All Store mutex admission shares the archive guard. Private-only account
 // recovery uses its separate existing-state opener and remains available offline.
@@ -532,7 +543,9 @@ impl Store {
             }
         }
         migrate_databases(&mut db)?;
-        item_purge::finish_interrupted(&mut db, &archive, &state)?;
+        collection_management::install_indexes(&db)?;
+        collection_management::finish_interrupted(&mut db, &archive)?;
+        item_purge::settle_at_startup(&mut db, &archive, &state)?;
         if !recovery_report.unknown_staging.is_empty() {
             let mut statement = db.prepare(
                 "SELECT directory FROM private.import_publication_stages WHERE directory IS NOT NULL
@@ -555,6 +568,8 @@ impl Store {
             && recovery_report.committed.is_empty()
             && recovery_report.completed.is_empty();
         if !reusable {
+            // A deletion that couldn't be settled above is left out.
+            let _hidden = item_purge::HideRuns::new(&db, &archive, &state)?;
             migration::migrate_schema_one(&archive)?;
             migration_v3::migrate_schema_two(&archive)?;
         }
@@ -595,6 +610,8 @@ impl Store {
         if !store.catalog_reused {
             store.reindex_catalog(false)?;
         }
+        // From here on, nothing new may be admitted for a deleted collection.
+        store.guard_collection_admission()?;
         store.finish_interrupted_kept_entries()?;
         tracing::info!(
             reused = store.catalog_reused,
@@ -692,8 +709,15 @@ impl Store {
         let mut capture_locators = Vec::new();
         let mut assets_v3 = Vec::new();
         let mut evidence_v3 = Vec::new();
-        let pending_evidence = item_purge::pending_evidence(&self.state)?;
+        // Saved deletions that couldn't be settled are left out whole.
+        let hidden = item_purge::HideRuns::new(&*lock(&self.db)?, &self.archive, &self.state)?;
+        let pending_evidence = &hidden.evidence;
+        let purged = collection_management::purged_ids(&*lock(&self.db)?)?;
         for dir in directories(&self.archive.join("collections"))? {
+            // A deleted collection's folder may still be waiting for removal.
+            if collection_management::is_purged_folder(&dir, &purged) {
+                continue;
+            }
             let path = dir.join("collection.toml");
             if !path.try_exists().map_err(storage)? {
                 continue;
@@ -722,12 +746,17 @@ impl Store {
                 collection.revision = binding.revision;
                 collection.binding = binding.binding;
             }
+            collection_management::apply_latest_name(&dir, &mut collection)?;
             collections.push((collection.clone(), dir.clone()));
             for list in read_latest_records::<CollectionList>(&dir.join("lists"), collection.id)? {
                 list.validate()?;
                 lists.push(list);
             }
-            assets_v3.extend(migration_v3::read_assets(&dir, collection.id)?);
+            assets_v3.extend(
+                migration_v3::read_assets(&dir, collection.id)?
+                    .into_iter()
+                    .filter(|asset| !hidden.assets.contains(&asset.asset.id.to_string())),
+            );
             // Evidence a saved deletion plan is removing counts as gone, even
             // where the surviving entry's last revision still lists it.
             evidence_v3.extend(
@@ -1066,6 +1095,12 @@ impl Store {
         }
         self.record_command(&tx, &())?;
         index_checkpoint::rebuilt(&tx, &self.archive)?;
+        if hidden.undoable {
+            // Once that deletion is undone its folders are back, and the
+            // next start must rebuild to show them.
+            tx.execute("DELETE FROM catalog_checkpoint", [])
+                .map_err(storage)?;
+        }
         self.archive_guard.check()?;
         tx.commit().map_err(storage)?;
         Ok(())
@@ -2962,6 +2997,7 @@ fn migrate_databases(db: &mut Connection) -> Result<()> {
     db.execute_batch("CREATE INDEX IF NOT EXISTS private.guided_ingest_item_activity ON guided_ingest_intents(target_item_id,settled,cancelled);
         CREATE TABLE IF NOT EXISTS private.item_job_generations(job_id TEXT PRIMARY KEY, generation INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS private.item_import_generations(import_id TEXT PRIMARY KEY, generation INTEGER NOT NULL)").map_err(storage)?;
     item_purge::install(db)?;
+    collection_management::install(db)?;
     let cleanup_complete_column: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('import_cleanup','private') WHERE name='completed')", [], |row| row.get(0)).map_err(storage)?;
     if !cleanup_complete_column {
         db.execute_batch(
@@ -3624,6 +3660,12 @@ impl Catalog for Store {
             return Err(Error::Invalid("invalid collection creation effect".into()));
         }
         requested.binding.validate()?;
+        // A deleted collection's id is never published again, even by a
+        // retried request that first created it.
+        if collection_management::purged_ids(&*lock(&self.db)?)?.contains(&requested.id.to_string())
+        {
+            return Err(Error::Conflict);
+        }
         let existing: Option<String> = lock(&self.db)?
             .query_row(
                 "SELECT record FROM collections WHERE id=?",
@@ -5194,6 +5236,29 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
 pub(crate) fn sync_directory(path: &Path) -> Result<()> {
     File::open(path).and_then(|f| f.sync_all()).map_err(storage)
 }
+
+/// A filesystem step's error, naming what was being done and to which path,
+/// so the log and the message say what to fix.
+pub(crate) fn fs_error(operation: &str, path: &Path, error: std::io::Error) -> Error {
+    // EXDEV: the two paths are on different filesystems.
+    if error.raw_os_error() == Some(18) {
+        return Error::Storage(format!(
+            "can't {operation} {}: it is on a different filesystem from the rest of the archive. The archive must be one filesystem; a separate disk or mount inside it isn't supported",
+            path.display()
+        ));
+    }
+    Error::Storage(format!("can't {operation} {}: {error}", path.display()))
+}
+
+/// Rename within the archive, with an error that names both paths.
+pub(crate) fn move_path(from: &Path, to: &Path) -> Result<()> {
+    fs::rename(from, to)
+        .map_err(|error| fs_error(&format!("move to {} the folder", to.display()), from, error))?;
+    if let Some(parent) = from.parent() {
+        sync_directory(parent)?;
+    }
+    Ok(())
+}
 pub(crate) fn ensure_restore_complete(root: &Path) -> Result<()> {
     match fs::symlink_metadata(root.join(".restore-in-progress")) {
         Ok(_) => Err(Error::Unavailable("incomplete restore: retain these roots for inspection and restore into newly empty roots".into())),
@@ -5221,6 +5286,7 @@ fn directories(path: &Path) -> Result<Vec<PathBuf>> {
         .map_err(storage)?
         .filter_map(|entry| match entry {
             Ok(e) => match e.file_type() {
+                Ok(t) if t.is_dir() && item_purge::hidden(&e.path()) => None,
                 Ok(t) if t.is_dir() => match group_publication::visible_revision(&e.path()) {
                     Ok(true) => Some(Ok(e.path())),
                     Ok(false) => None,

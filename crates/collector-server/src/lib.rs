@@ -125,15 +125,26 @@ impl AppState {
     }
 }
 
-pub struct JobRuntime(Vec<tokio::task::JoinHandle<()>>);
+pub struct JobRuntime {
+    workers: Vec<tokio::task::JoinHandle<()>>,
+    /// Asks blocking background work that checks it to stop early.
+    stopping: Arc<std::sync::atomic::AtomicBool>,
+}
 
 impl Drop for JobRuntime {
     fn drop(&mut self) {
-        for worker in &self.0 {
+        self.stopping
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        for worker in &self.workers {
             worker.abort();
         }
     }
 }
+
+/// How often the worker looks for deleted collections' folders to remove. A
+/// new deletion is picked up within this; a failing one waits out its own
+/// retry delay in the store, so it never holds up another.
+const CLEANUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub fn start_job_workers(state: AppState) -> collector_core::Result<JobRuntime> {
     state.service.job_settings()?.validate()?;
@@ -181,6 +192,39 @@ pub fn start_job_workers(state: AppState) -> collector_core::Result<JobRuntime> 
                 Err(error) => tracing::error!(%error, "workflow recovery panicked"),
             }
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    }));
+    // Removes the folders of deleted collections, a little at a time. It
+    // stops between files when the runtime shuts down and resumes later.
+    let cleanup = state.service.clone();
+    let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cleanup_stop = stopping.clone();
+    workers.push(tokio::spawn(async move {
+        let mut last_error = None::<String>;
+        loop {
+            let service = cleanup.clone();
+            let stop = cleanup_stop.clone();
+            let outcome = tokio::task::spawn_blocking(move || {
+                service.finish_collection_deletions(
+                    &|| stop.load(std::sync::atomic::Ordering::Relaxed),
+                    false,
+                )
+            })
+            .await;
+            match outcome {
+                Ok(Ok(_)) => last_error = None,
+                Ok(Err(error)) => {
+                    // Logged once per distinct error; the store logs each
+                    // collection's own failures the same way.
+                    let message = error.to_string();
+                    if last_error.as_deref() != Some(message.as_str()) {
+                        tracing::warn!(%error, "deleted collection cleanup failed; will retry");
+                    }
+                    last_error = Some(message);
+                }
+                Err(error) => tracing::error!(%error, "deleted collection cleanup panicked"),
+            }
+            tokio::time::sleep(CLEANUP_INTERVAL).await;
         }
     }));
     let summaries = state.service.clone();
@@ -233,7 +277,7 @@ pub fn start_job_workers(state: AppState) -> collector_core::Result<JobRuntime> 
             }
         }));
     }
-    Ok(JobRuntime(workers))
+    Ok(JobRuntime { workers, stopping })
 }
 
 pub trait RateLimitClock: Send + Sync {
@@ -427,7 +471,7 @@ impl IntoResponse for ApiError {
             Error::RecentAuthenticationRequired => (
                 StatusCode::FORBIDDEN,
                 "recent_authentication_required",
-                "Sign in again to change this setting".into(),
+                "For your safety, sign in again to do this".into(),
             ),
             Error::LastAdministrator => (
                 StatusCode::CONFLICT,
@@ -496,6 +540,7 @@ impl IntoResponse for ApiError {
                 self.0.to_string(),
             ),
             Error::Unavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, "unavailable", m.clone()),
+            Error::Busy(m) => (StatusCode::CONFLICT, "busy", m.clone()),
             Error::Storage(_) => {
                 tracing::error!(error=%self.0,"storage operation failed");
                 (
@@ -662,10 +707,7 @@ pub fn router(state: AppState) -> Router {
                 authenticated_api,
             )));
     }
-    if state
-        .exposure
-        .allows(state.ingress, Surface::Administration)
-    {
+    if administration_reachable(&state) {
         let (administration_api, _) = administration_api_router().split_for_parts();
         router = router
             .route("/admin", get(index))
@@ -753,6 +795,11 @@ fn curation_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(create_collection_list))
         .routes(routes!(update_collection_list))
         .routes(routes!(collection_grants))
+        .routes(routes!(managed_collections))
+        .routes(routes!(rename_collection))
+        .routes(routes!(delete_collection))
+        .routes(routes!(collection_deletion_preview))
+        .routes(routes!(cancel_collection_work))
         .routes(routes!(
             get_collection_grant,
             set_collection_grant,
@@ -1205,9 +1252,7 @@ async fn features(State(state): State<AppState>) -> ApiResult<Json<FeaturesRespo
         },
         multi_user: state.multi_user,
         curation: state.exposure.allows(state.ingress, Surface::Curation),
-        administration: state
-            .exposure
-            .allows(state.ingress, Surface::Administration),
+        administration: administration_reachable(&state),
         passkeys: state.passkeys.get().is_some(),
         passkeys_unavailable_reason: state.passkeys.unavailable_reason(),
     }))
@@ -5423,6 +5468,104 @@ async fn create_collection(
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || state.service.create_collection(&actor, input, &context)).await?,
+    ))
+}
+
+/// Whether administration pages and APIs are served on the listener this
+/// request arrived on. Administrators may also manage collections they hold
+/// no role in only there.
+fn administration_reachable(state: &AppState) -> bool {
+    state
+        .exposure
+        .allows(state.ingress, Surface::Administration)
+}
+
+#[utoipa::path(get, path = "/api/v1/managed-collections", responses((status = 200, body = collector_app::ManagedCollections), (status = 401)))]
+async fn managed_collections(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<collector_app::ManagedCollections>> {
+    let actor = principal(&state, &headers).await?;
+    let administration = administration_reachable(&state);
+    Ok(Json(
+        blocking(move || state.service.managed_collections(&actor, administration)).await?,
+    ))
+}
+
+#[utoipa::path(put, path = "/api/v1/collections/{id}/name", params(("id" = CollectionId, Path), ("Idempotency-Key" = String, Header)), request_body = collector_app::RenameCollectionCommand, responses((status = 200, body = collector_app::ManagedCollection), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)))]
+async fn rename_collection(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<CollectionId>,
+    Json(input): Json<collector_app::RenameCollectionCommand>,
+) -> ApiResult<Json<collector_app::ManagedCollection>> {
+    let actor = principal(&state, &headers).await?;
+    let context = command_context(&headers)?;
+    let administration = administration_reachable(&state);
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .rename_collection(&actor, id, input, administration, &context)
+        })
+        .await?,
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/collections/{id}/delete", params(("id" = CollectionId, Path)), request_body = collector_app::DeleteCollectionCommand, responses((status = 200, body = collector_app::CollectionDeletionResult), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)))]
+async fn delete_collection(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<CollectionId>,
+    Json(input): Json<collector_app::DeleteCollectionCommand>,
+) -> ApiResult<Json<collector_app::CollectionDeletionResult>> {
+    let actor = authenticated(&state, &headers).await?;
+    let administration = administration_reachable(&state);
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .delete_collection(&actor, id, input, administration)
+        })
+        .await?,
+    ))
+}
+
+#[utoipa::path(get, path = "/api/v1/collections/{id}/deletion", params(("id" = CollectionId, Path)), responses((status = 200, body = collector_app::CollectionDeletionPreview), (status = 401), (status = 403), (status = 404)))]
+async fn collection_deletion_preview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<CollectionId>,
+) -> ApiResult<Json<collector_app::CollectionDeletionPreview>> {
+    let actor = principal(&state, &headers).await?;
+    let administration = administration_reachable(&state);
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .collection_deletion_preview(&actor, id, administration)
+        })
+        .await?,
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/collections/{id}/work/cancel", params(("id" = CollectionId, Path), ("Idempotency-Key" = String, Header)), request_body = collector_app::CancelCollectionWorkCommand, responses((status = 200, body = collector_app::CollectionDeletionPreview), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)))]
+async fn cancel_collection_work(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<CollectionId>,
+    Json(input): Json<collector_app::CancelCollectionWorkCommand>,
+) -> ApiResult<Json<collector_app::CollectionDeletionPreview>> {
+    let actor = principal(&state, &headers).await?;
+    let context = command_context(&headers)?;
+    let administration = administration_reachable(&state);
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .cancel_collection_work(&actor, id, input, administration, &context)
+        })
+        .await?,
     ))
 }
 #[derive(Deserialize, utoipa::ToSchema)]

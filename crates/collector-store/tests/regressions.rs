@@ -81,7 +81,22 @@ fn review_removed_grant_revision_must_not_repeat() {
     let user = store
         .create_user("admin", "long enough password", true)
         .unwrap();
-    let collection = CollectionId::new();
+    // Grants need a collection that exists.
+    let collection = collector_app::Catalog::create_collection(
+        &store,
+        UserId::new(),
+        Collection {
+            id: CollectionId::new(),
+            revision: Revision(1),
+            name: "Grants".into(),
+            created_at: chrono::Utc::now(),
+            binding: CollectionBinding::Assigned {
+                module: ModuleId("org.junk.music".into()),
+            },
+        },
+    )
+    .unwrap()
+    .id;
     store
         .set_grant(collection, user, Revision(0), Some(Role::Viewer))
         .unwrap();

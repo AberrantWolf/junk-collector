@@ -1164,7 +1164,10 @@ fn album_plan_from_rows(
     }
 }
 
-fn preparation_member_id(
+/// The id a batch's member for one track must have; `validate` checks it.
+/// Public only so store tests can build a valid batch.
+#[doc(hidden)]
+pub fn preparation_member_id(
     batch: JobId,
     capture: CaptureId,
     source: RepresentationId,

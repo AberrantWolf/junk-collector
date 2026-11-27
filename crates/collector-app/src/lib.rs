@@ -33,6 +33,8 @@ mod music_search;
 pub use music_search::*;
 mod collection_lists;
 pub use collection_lists::*;
+mod collection_management;
+pub use collection_management::*;
 mod bulk_library;
 pub use bulk_library::*;
 mod bulk_intake;
@@ -1677,6 +1679,7 @@ pub trait CommandEffects:
     + BulkIntakePort
     + BulkLibraryPort
     + CollectionListPort
+    + CollectionManagementPort
 {
 }
 impl<T> CommandEffects for T where
@@ -1695,6 +1698,7 @@ impl<T> CommandEffects for T where
         + BulkIntakePort
         + BulkLibraryPort
         + CollectionListPort
+        + CollectionManagementPort
 {
 }
 
@@ -1801,6 +1805,7 @@ pub struct CollectionService {
     intake_port: Arc<dyn BulkIntakePort>,
     bulk_port: Arc<dyn BulkLibraryPort>,
     lists: Arc<dyn CollectionListPort>,
+    management: Arc<dyn CollectionManagementPort>,
     audio_converter: Option<Arc<dyn AudioConversionPort>>,
     artwork_source: Option<Arc<dyn ArtworkSourcePort>>,
     catalog_uploads: Option<Arc<dyn UploadedCatalogPort>>,
@@ -2112,9 +2117,7 @@ pub struct CreateCollectionCommand {
 
 impl CreateCollectionCommand {
     pub fn validate(&self) -> Result<()> {
-        if self.name.trim().is_empty() || self.name.len() > 256 {
-            return Err(Error::Invalid("collection name must be 1–256 bytes".into()));
-        }
+        validate_collection_name(&self.name)?;
         self.module.validate()
     }
 }
@@ -2541,6 +2544,7 @@ impl CollectionService {
             + BulkIntakePort
             + BulkLibraryPort
             + CollectionListPort
+            + CollectionManagementPort
             + 'static,
     {
         let reader: Arc<dyn CollectionReadPort> = catalog.clone();
@@ -2560,6 +2564,7 @@ impl CollectionService {
         let intake_port: Arc<dyn BulkIntakePort> = catalog.clone();
         let bulk_port: Arc<dyn BulkLibraryPort> = catalog.clone();
         let lists: Arc<dyn CollectionListPort> = catalog.clone();
+        let management: Arc<dyn CollectionManagementPort> = catalog.clone();
         Self {
             reader,
             browser_media_grants: Arc::new(Default::default()),
@@ -2582,6 +2587,7 @@ impl CollectionService {
             intake_port,
             bulk_port,
             lists,
+            management,
             audio_converter: None,
             artwork_source: None,
             catalog_uploads: None,
@@ -2787,7 +2793,7 @@ impl CollectionService {
                 command.module.0
             )));
         }
-        let name = command.name.trim().to_owned();
+        let name = validate_collection_name(&command.name)?;
         let collection = Collection {
             id: deterministic_collection_id(actor.user_id, context.key()),
             revision: Revision(1),
@@ -2802,6 +2808,8 @@ impl CollectionService {
             module: command.module,
         };
         self.execute_command(actor, context, "collection.create", &command, |effects| {
+            // The store refuses an id that belonged to a deleted collection.
+            self.require_distinct_collection_name(actor, &collection.name, collection.id, true)?;
             effects.create_collection(actor.user_id, collection.clone())
         })
     }

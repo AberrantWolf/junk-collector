@@ -83,7 +83,7 @@ impl Store {
             collector_app::WorkTarget::Job(id) => ("job", id.to_string()),
         };
         let db = self.read_db()?;
-        let mut stmt=db.prepare("SELECT id,user_id,collection_id,item_id,kind,state,phase,completed_units,total_units,attempt,created_at,updated_at,error,limitation,result FROM private.jobs WHERE user_id=?1 AND ((?2='import' AND (json_extract(request,'$.import_id')=?3 OR id IN (SELECT job_id FROM private.scan_requests WHERE kind='import' AND owner=?3))) OR (?2='job' AND (id=?3 OR id IN (SELECT job_id FROM private.preparation_members WHERE batch_id=?3) OR id IN (SELECT job_id FROM private.game_scan_members WHERE parent=?3) OR id IN (SELECT child FROM private.digital_children WHERE parent=?3)))) AND (?4 IS NULL OR id>?4) ORDER BY id LIMIT ?5").map_err(storage)?;
+        let mut stmt=db.prepare("SELECT id,user_id,collection_id,item_id,kind,state,phase,completed_units,total_units,attempt,created_at,updated_at,error,limitation,result FROM private.jobs j WHERE user_id=?1 AND NOT EXISTS(SELECT 1 FROM private.purged_collections pc WHERE pc.collection_id=j.collection_id) AND ((?2='import' AND (json_extract(request,'$.import_id')=?3 OR id IN (SELECT job_id FROM private.scan_requests WHERE kind='import' AND owner=?3))) OR (?2='job' AND (id=?3 OR id IN (SELECT job_id FROM private.preparation_members WHERE batch_id=?3) OR id IN (SELECT job_id FROM private.game_scan_members WHERE parent=?3) OR id IN (SELECT child FROM private.digital_children WHERE parent=?3)))) AND (?4 IS NULL OR id>?4) ORDER BY id LIMIT ?5").map_err(storage)?;
         let mut items = stmt
             .query_map(
                 params![
@@ -1616,7 +1616,8 @@ impl Store {
             .query_row(
                 "SELECT id,user_id,collection_id,item_id,kind,state,phase,
                    completed_units,total_units,attempt,created_at,updated_at,error,limitation,result
-                 FROM private.jobs WHERE id=? AND user_id=?",
+                 FROM private.jobs j WHERE id=? AND user_id=?
+                   AND NOT EXISTS(SELECT 1 FROM private.purged_collections pc WHERE pc.collection_id=j.collection_id)",
                 params![id.to_string(), user.to_string()],
                 read_job_record,
             )
@@ -1652,8 +1653,11 @@ impl Store {
             .prepare(
                 "SELECT id,user_id,collection_id,item_id,kind,state,phase,
                    completed_units,total_units,attempt,created_at,updated_at,error,limitation,result
-                 FROM private.jobs
+                 FROM private.jobs j
                  WHERE user_id=? AND (? IS NULL OR created_at<? OR (created_at=? AND id<?))
+                   -- A deleted collection's job history is hidden while it is removed.
+                   AND NOT EXISTS(SELECT 1 FROM private.purged_collections pc WHERE pc.collection_id=j.collection_id)
+                   AND (j.item_id IS NULL OR NOT EXISTS(SELECT 1 FROM private.purged_items pi WHERE pi.item_id=j.item_id))
                  ORDER BY created_at DESC,id DESC LIMIT ?",
             )
             .map_err(storage)?;

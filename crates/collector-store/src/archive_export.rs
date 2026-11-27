@@ -15,6 +15,38 @@ const INVENTORY_LIMIT: u64 = 64 * 1024 * 1024;
 impl Store {
     /// The caller owns an offline Store without workers, as for full backup.
     pub fn export_archive(&self, destination: &Path) -> Result<()> {
+        // An export carries no private state, so a deleted collection's
+        // folder still waiting for removal would come back on import.
+        use collector_app::CollectionManagementPort as _;
+        if self.finish_collection_purges(&|| false, true)? {
+            let pending = self
+                .collections_being_removed()?
+                .into_iter()
+                .map(|removal| {
+                    format!(
+                        "“{}” in archive/{}{}",
+                        removal.name,
+                        removal.location,
+                        removal
+                            .failure
+                            .map(|failure| format!(" ({failure})"))
+                            .unwrap_or_default()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(Error::Unavailable(format!(
+                "The files of a deleted collection could not all be removed yet: {pending}. Fix what stops them being removed (often permissions or a full or unavailable disk), then run the export again, which removes them first; or, with the server stopped, remove that folder by hand."
+            )));
+        }
+        // Nor does it carry a deletion still part way: settle each first.
+        let unsettled = self.settle_saved_purges()?;
+        if !unsettled.is_empty() {
+            return Err(Error::Unavailable(format!(
+                "A permanent deletion of an entry stopped part way and couldn't be settled yet: {}. Fix what stops it (often permissions or a full or unavailable disk), then run the export again.",
+                unsettled.join("; ")
+            )));
+        }
         let _writer = lock(&self.writer)?;
         let _gate = lock(&self.job_publication_gate)?;
         let destination = prospective_path(&std::path::absolute(destination).map_err(storage)?)?;

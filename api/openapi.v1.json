@@ -2971,6 +2971,95 @@
         }
       }
     },
+    "/api/v1/collections/{id}/delete": {
+      "post": {
+        "operationId": "delete_collection",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteCollectionCommand"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionDeletionResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v1/collections/{id}/deletion": {
+      "get": {
+        "operationId": "collection_deletion_preview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionDeletionPreview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        }
+      }
+    },
     "/api/v1/collections/{id}/grants": {
       "get": {
         "operationId": "collection_grants",
@@ -3310,6 +3399,67 @@
         }
       }
     },
+    "/api/v1/collections/{id}/name": {
+      "put": {
+        "operationId": "rename_collection",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameCollectionCommand"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedCollection"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
     "/api/v1/collections/{id}/purchase-inbox": {
       "get": {
         "operationId": "purchase_inbox",
@@ -3352,6 +3502,67 @@
           },
           "403": {
             "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/collections/{id}/work/cancel": {
+      "post": {
+        "operationId": "cancel_collection_work",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelCollectionWorkCommand"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionDeletionPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
           }
         }
       }
@@ -8519,6 +8730,26 @@
         }
       }
     },
+    "/api/v1/managed-collections": {
+      "get": {
+        "operationId": "managed_collections",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedCollections"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      }
+    },
     "/api/v1/me": {
       "get": {
         "operationId": "me",
@@ -11361,6 +11592,22 @@
         "format": "int64",
         "minimum": 0
       },
+      "CancelCollectionWorkCommand": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CollectionWorkKind"
+          }
+        },
+        "additionalProperties": false
+      },
       "Capability": {
         "type": "object",
         "required": [
@@ -12199,6 +12446,57 @@
           }
         }
       },
+      "CollectionBeingRemoved": {
+        "type": "object",
+        "description": "A deleted collection whose folder the server is still removing.",
+        "required": [
+          "collection_id",
+          "name",
+          "deleted_at"
+        ],
+        "properties": {
+          "collection_id": {
+            "$ref": "#/components/schemas/CollectionId"
+          },
+          "deleted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_tried_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the server last tried to remove the files."
+          },
+          "name": {
+            "type": "string"
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when the last attempt failed: what went wrong, in a sentence.\nThe server keeps trying."
+          },
+          "problem_details": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The error itself, for administrators only."
+          },
+          "problem_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the current problem began."
+          }
+        }
+      },
       "CollectionBinding": {
         "oneOf": [
           {
@@ -12235,6 +12533,166 @@
           }
         ],
         "description": "Durable collection ownership. `LegacyUnassigned` is a recovery/read state for\narchives created before collection ownership was recorded; typed creation\naccepts an assigned module separately and can never request this variant."
+      },
+      "CollectionBlocker": {
+        "type": "object",
+        "description": "Unfinished work, as the person deleting a collection sees it.",
+        "required": [
+          "kind",
+          "id",
+          "description",
+          "started_at",
+          "can_cancel"
+        ],
+        "properties": {
+          "can_cancel": {
+            "type": "boolean"
+          },
+          "cancel_unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it can't be cancelled from here, when `can_cancel` is false."
+          },
+          "description": {
+            "type": "string",
+            "description": "What it is, in a sentence."
+          },
+          "id": {
+            "type": "string",
+            "description": "Pass back with `kind` to cancel it."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CollectionWorkKind"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Username of the account that started it."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Folder or entry name. Left out for an administrator without a role\nin the collection."
+          }
+        }
+      },
+      "CollectionDeletionPreview": {
+        "type": "object",
+        "description": "Everything the delete confirmation needs.",
+        "required": [
+          "collection_id",
+          "name",
+          "entry_count",
+          "removed_entry_count",
+          "list_count",
+          "member_count",
+          "import_count",
+          "extra_format_count",
+          "attachment_count",
+          "blockers",
+          "summary"
+        ],
+        "properties": {
+          "attachment_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionBlocker"
+            },
+            "description": "Unfinished work; deletion is refused until this is empty."
+          },
+          "collection_id": {
+            "$ref": "#/components/schemas/CollectionId"
+          },
+          "entry_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The count to send back as `confirm_entry_count`.",
+            "minimum": 0
+          },
+          "extra_format_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "import_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "list_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "member_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "The name to type, exactly."
+          },
+          "notice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set by a cancel request when the work had already finished or stopped."
+          },
+          "removed_entry_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "summary": {
+            "type": "string",
+            "description": "What deleting removes, in a sentence built from the counts above."
+          }
+        }
+      },
+      "CollectionDeletionResult": {
+        "type": "object",
+        "description": "What a permanent deletion did.",
+        "required": [
+          "collection_id",
+          "name",
+          "deleted_entries",
+          "files_pending"
+        ],
+        "properties": {
+          "collection_id": {
+            "$ref": "#/components/schemas/CollectionId"
+          },
+          "deleted_entries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Entries deleted, including removed ones.",
+            "minimum": 0
+          },
+          "files_pending": {
+            "type": "boolean",
+            "description": "The collection is gone from every list and can't come back. Its\nfolder is still being removed in the background."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
       },
       "CollectionId": {
         "type": "string",
@@ -12420,6 +12878,16 @@
             "$ref": "#/components/schemas/CollectionListSummary"
           }
         }
+      },
+      "CollectionWorkKind": {
+        "type": "string",
+        "description": "What kind of unfinished work blocks a deletion.",
+        "enum": [
+          "import",
+          "folder_import",
+          "batch",
+          "task"
+        ]
       },
       "CompleteEnrollment": {
         "type": "object",
@@ -12953,6 +13421,27 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeleteCollectionCommand": {
+        "type": "object",
+        "description": "The caller repeats what they were shown, so a stale or mistaken request\ndeletes nothing.",
+        "required": [
+          "confirm_name",
+          "confirm_entry_count"
+        ],
+        "properties": {
+          "confirm_entry_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The `entry_count` the person was shown.",
+            "minimum": 0
+          },
+          "confirm_name": {
+            "type": "string",
+            "description": "The collection's current name, typed by the person."
           }
         },
         "additionalProperties": false
@@ -16941,6 +17430,147 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "ManagedCollection": {
+        "type": "object",
+        "description": "One collection as the Settings page shows it.",
+        "required": [
+          "id",
+          "revision",
+          "name",
+          "created_at",
+          "binding",
+          "entry_count",
+          "removed_entry_count",
+          "list_count",
+          "can_manage",
+          "can_rename",
+          "can_delete"
+        ],
+        "properties": {
+          "binding": {
+            "$ref": "#/components/schemas/CollectionBinding"
+          },
+          "blocking_work": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Pieces of unfinished work that block deleting it. Managers only.",
+            "minimum": 0
+          },
+          "can_delete": {
+            "type": "boolean",
+            "description": "A delete would be accepted now, given the right name and entry count\nand a recent sign-in: the caller may manage it and nothing is\nunfinished."
+          },
+          "can_manage": {
+            "type": "boolean",
+            "description": "The caller may rename and delete this collection (an Owner, or an\nadministrator where administration is reachable)."
+          },
+          "can_rename": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "delete_unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why deleting is not possible right now, when `can_delete` is false."
+          },
+          "entry_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Entries shown in the library.",
+            "minimum": 0
+          },
+          "id": {
+            "$ref": "#/components/schemas/CollectionId"
+          },
+          "list_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "member_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Accounts with any role in this collection. Only for people who may\nmanage it.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "removed_entry_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Removed entries, which deletion also deletes.",
+            "minimum": 0
+          },
+          "rename_unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why renaming is not possible, when `can_rename` is false."
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision",
+            "description": "Send this back as `expected_revision` when renaming."
+          },
+          "type_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The collection type's name for people, such as \"Music\". `None` when\nno type is assigned or its module is not installed."
+          },
+          "your_role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Role",
+                "description": "The caller's own role, or `None` for an administrator without one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ManagedCollections": {
+        "type": "object",
+        "required": [
+          "collections",
+          "being_removed",
+          "truncated"
+        ],
+        "properties": {
+          "being_removed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionBeingRemoved"
+            },
+            "description": "Collections the caller deleted (or, as an administrator where\nadministration is reachable, any) whose files are still being removed."
+          },
+          "collections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagedCollection"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "More collections exist than were listed."
           }
         }
       },
@@ -22897,6 +23527,22 @@
           },
           "profile": {
             "$ref": "#/components/schemas/ConversionProfile"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RenameCollectionCommand": {
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "name"
+        ],
+        "properties": {
+          "expected_revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "name": {
+            "type": "string"
           }
         },
         "additionalProperties": false

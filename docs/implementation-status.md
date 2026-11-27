@@ -4,6 +4,7 @@ What the server currently does. Planned work is in [remaining work](remaining-wo
 
 | Area | Implemented | Limits |
 | --- | --- | --- |
+| Collections | Create, list with entry and member counts, rename, permanently delete after a confirmation that lists what goes and any unfinished work (which an Owner can cancel); [operations](server-operations.md#renaming-and-deleting-a-collection) | Deletion is permanent, with no removed-but-restorable state; stored size and freed space are not shown |
 | Preservation and inventory | Exact originals, physical and digital inventory, manual metadata authority, unknown-data retention, removal/restoration, reindex | No generic history pruning |
 | Intake | Resumable browser uploads, configured inboxes, grouped package review, durable progress and recovery, explicit [inbox cleanup](inbox-cleanup.md) | |
 | Games | DAT upload and activation, automatic identification | Finite [system/format list](game-identification.md) |

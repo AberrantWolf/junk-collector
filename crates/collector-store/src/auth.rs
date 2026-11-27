@@ -1693,7 +1693,7 @@ impl Store {
     }
 }
 
-fn insert_security_audit(
+pub(crate) fn insert_security_audit(
     tx: &rusqlite::Transaction<'_>,
     user: Option<UserId>,
     event: &str,

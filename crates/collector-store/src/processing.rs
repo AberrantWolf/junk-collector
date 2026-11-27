@@ -521,7 +521,11 @@ impl Store {
             ),
             collector_core::MetadataCandidateObservation,
         >::new();
+        let purged = crate::collection_management::purged_ids(tx)?;
         for collection_dir in directories(&self.archive.join("collections"))? {
+            if crate::collection_management::is_purged_folder(&collection_dir, &purged) {
+                continue;
+            }
             let collection: Collection = toml::from_str(
                 &fs::read_to_string(collection_dir.join("collection.toml")).map_err(storage)?,
             )

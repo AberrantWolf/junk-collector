@@ -5573,3 +5573,328 @@ async fn dat_upload_is_administration_only_and_binds_exact_bytes_and_metadata() 
         StatusCode::CONFLICT
     );
 }
+
+#[tokio::test]
+async fn collection_rename_and_delete_follow_roles_listener_and_confirmation() {
+    let (_root, mut state) = state();
+    state.ingress = Ingress::Private;
+    let owner = state
+        .store
+        .create_user("shelf-owner", "a long test password", true)
+        .unwrap();
+    let curator = state
+        .store
+        .create_user("shelf-curator", "a long test password", false)
+        .unwrap();
+    let admin = state
+        .store
+        .create_user("other-admin", "a long test password", true)
+        .unwrap();
+    let token = |user| state.store.issue_session(user, "browser").unwrap().0;
+    let (owner_token, curator_token, admin_token) = (token(owner), token(curator), token(admin));
+    async fn call(
+        app: &axum::Router,
+        method: &str,
+        uri: &str,
+        token: &str,
+        key: Option<&str>,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"))
+            .header("origin", "https://collector.example")
+            .header("content-type", "application/json");
+        if let Some(key) = key {
+            request = request.header("idempotency-key", key);
+        }
+        let body = if method == "GET" {
+            Body::empty()
+        } else {
+            Body::from(body.to_string())
+        };
+        let response = app
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+    let app = router(state.clone());
+    let null = serde_json::Value::Null;
+
+    // Creating a collection answers with what the page needs to open it.
+    let (status, created) = call(
+        &app,
+        "POST",
+        "/api/v1/admin/collections",
+        &owner_token,
+        Some("create-shelf"),
+        serde_json::json!({"name": "Shelf", "module": "org.junk.music"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["name"], "Shelf");
+    let id = created["id"].as_str().unwrap().to_owned();
+    Catalog::grant(
+        state.store.as_ref(),
+        id.parse().unwrap(),
+        curator,
+        Role::Curator,
+    )
+    .unwrap();
+
+    let (status, listed) = call(
+        &app,
+        "GET",
+        "/api/v1/managed-collections",
+        &owner_token,
+        None,
+        null.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let shelf = &listed["collections"][0];
+    assert_eq!(
+        (shelf["name"].as_str(), shelf["entry_count"].as_u64()),
+        (Some("Shelf"), Some(0))
+    );
+    assert_eq!(shelf["member_count"], 2);
+    assert_eq!(shelf["can_delete"], true);
+    let revision = shelf["revision"].clone();
+    let (_, listed) = call(
+        &app,
+        "GET",
+        "/api/v1/managed-collections",
+        &curator_token,
+        None,
+        null.clone(),
+    )
+    .await;
+    // A curator sees the collection, and why they can't manage it.
+    let seen = &listed["collections"][0];
+    assert_eq!(
+        (seen["can_rename"].as_bool(), seen["can_delete"].as_bool()),
+        (Some(false), Some(false))
+    );
+    assert!(
+        seen["delete_unavailable"]
+            .as_str()
+            .unwrap()
+            .contains("Owner")
+    );
+    assert_eq!(seen.get("member_count"), None);
+
+    // The delete confirmation shows what goes and what is still running.
+    let deletion = format!("/api/v1/collections/{id}/deletion");
+    let (status, preview) = call(&app, "GET", &deletion, &owner_token, None, null.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (preview["name"].as_str(), preview["entry_count"].as_u64()),
+        (Some("Shelf"), Some(0))
+    );
+    assert_eq!(preview["blockers"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        call(&app, "GET", &deletion, &curator_token, None, null.clone())
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    // Work that is already gone: the refreshed confirmation, with a note.
+    let (status, refreshed) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/collections/{id}/work/cancel"),
+        &owner_token,
+        Some("cancel-nothing"),
+        serde_json::json!({"kind": "task", "id": JobId::new().to_string()}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(refreshed["notice"].is_string());
+    assert_eq!(refreshed["blockers"].as_array().unwrap().len(), 0);
+
+    let rename = format!("/api/v1/collections/{id}/name");
+    let body = serde_json::json!({"expected_revision": revision, "name": "Records"});
+    assert_eq!(
+        call(&app, "PUT", &rename, &owner_token, None, body.clone())
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            &rename,
+            &curator_token,
+            Some("curator-rename"),
+            body.clone()
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, renamed) = call(
+        &app,
+        "PUT",
+        &rename,
+        &owner_token,
+        Some("rename"),
+        body.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (renamed["id"].as_str(), renamed["name"].as_str()),
+        (Some(id.as_str()), Some("Records"))
+    );
+
+    // An administrator without a role may act only where administration is
+    // reachable on the listener.
+    let mut public = state.clone();
+    public.ingress = Ingress::Public;
+    public.exposure = Exposure {
+        public_curation: true,
+        public_administration: false,
+    };
+    let public_app = router(public);
+    let body = serde_json::json!({"expected_revision": renamed["revision"], "name": "Vinyl"});
+    assert_eq!(
+        call(
+            &public_app,
+            "PUT",
+            &rename,
+            &admin_token,
+            Some("admin-public"),
+            body.clone()
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, listed) = call(
+        &public_app,
+        "GET",
+        "/api/v1/managed-collections",
+        &admin_token,
+        None,
+        null.clone(),
+    )
+    .await;
+    assert_eq!(listed["collections"].as_array().unwrap().len(), 0);
+    let (status, renamed) = call(
+        &app,
+        "PUT",
+        &rename,
+        &admin_token,
+        Some("admin-private"),
+        body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(renamed["your_role"], null);
+
+    // Deletion repeats the name and entry count the person was shown.
+    let delete = format!("/api/v1/collections/{id}/delete");
+    for (confirmation, expected, code) in [
+        (
+            serde_json::json!({"confirm_name": "vinyl", "confirm_entry_count": 0}),
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        ),
+        (
+            serde_json::json!({"confirm_name": "Vinyl", "confirm_entry_count": 3}),
+            StatusCode::CONFLICT,
+            "revision_conflict",
+        ),
+    ] {
+        let (status, error) = call(&app, "POST", &delete, &owner_token, None, confirmation).await;
+        assert_eq!(status, expected);
+        assert_eq!(error["error"]["code"], code);
+    }
+    let confirmation = serde_json::json!({"confirm_name": "Vinyl", "confirm_entry_count": 0});
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &delete,
+            &curator_token,
+            None,
+            confirmation.clone()
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, deleted) = call(
+        &app,
+        "POST",
+        &delete,
+        &owner_token,
+        None,
+        confirmation.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (
+            deleted["name"].as_str(),
+            deleted["deleted_entries"].as_u64()
+        ),
+        (Some("Vinyl"), Some(0))
+    );
+    // The web client resends once after a network error: the same answer
+    // for people who could delete it, nothing for anyone else.
+    for token in [&owner_token, &admin_token] {
+        let (status, again) = call(&app, "POST", &delete, token, None, confirmation.clone()).await;
+        assert_eq!(
+            (status, again["collection_id"].as_str()),
+            (StatusCode::OK, Some(id.as_str()))
+        );
+    }
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &delete,
+            &curator_token,
+            None,
+            confirmation.clone()
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, listed) = call(
+        &app,
+        "GET",
+        "/api/v1/managed-collections",
+        &owner_token,
+        None,
+        null.clone(),
+    )
+    .await;
+    assert_eq!(listed["collections"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &format!("/api/v1/collections/{id}"),
+            &owner_token,
+            None,
+            null
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+}
