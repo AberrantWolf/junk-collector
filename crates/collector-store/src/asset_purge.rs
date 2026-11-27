@@ -1,0 +1,741 @@
+//! Deleting one attachment for good: its catalog row, its saved revisions
+//! and its stored files, so the space comes back.
+//!
+//! The order keeps one crash at any step safe:
+//!
+//! 1. One transaction deletes the attachment's catalog row and saves a run
+//!    row naming the folders to remove (`private.asset_purges`). From then on
+//!    nothing in the catalog points at the files.
+//! 2. The files are removed. Removing them again is harmless.
+//! 3. The run row is marked done. It stays, so a retried request can answer
+//!    with what the first one freed.
+//!
+//! A crash after step 1 leaves a run that is not done; the next start
+//! finishes it before the catalog is checked ([`settle_at_startup`]), and a
+//! rebuild until then leaves its folders out (see `item_purge::HideRuns`),
+//! so the attachment never comes back half there. A crash before step 1
+//! changes nothing.
+//!
+//! Bytes another record still names (another attachment's stored file, an
+//! older import's payload) are kept: only files nothing else refers to are
+//! removed.
+use super::*;
+use std::collections::BTreeSet;
+
+pub(crate) fn install(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS private.asset_purges(asset_id TEXT PRIMARY KEY, collection_id TEXT NOT NULL,
+           plan TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, freed INTEGER NOT NULL, updated_at INTEGER NOT NULL);",
+    )
+    .map_err(storage)
+}
+
+/// What one deletion removes. Paths are relative to the archive.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct AssetPurgePlan {
+    /// Folders that belong to this attachment alone.
+    pub(crate) folders: Vec<String>,
+    /// Files inside those folders that another record still names; they and
+    /// the folders holding them stay.
+    pub(crate) kept: Vec<String>,
+}
+
+struct Run {
+    collection: String,
+    plan: AssetPurgePlan,
+    done: bool,
+    freed: u64,
+}
+
+fn run(db: &Connection, asset: AssetId) -> Result<Option<Run>> {
+    db.query_row(
+        "SELECT collection_id,plan,done,freed FROM private.asset_purges WHERE asset_id=?",
+        [asset.to_string()],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, bool>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        },
+    )
+    .optional()
+    .map_err(storage)?
+    .map(|(collection, plan, done, freed)| {
+        Ok(Run {
+            collection,
+            plan: serde_json::from_str(&plan).map_err(storage)?,
+            done,
+            freed: u64::try_from(freed).unwrap_or(0),
+        })
+    })
+    .transpose()
+}
+
+/// Folders of deletions not finished yet, which a rebuild must leave out.
+pub(crate) fn unfinished_folders(db: &Connection) -> Result<Vec<String>> {
+    let mut statement = db
+        .prepare("SELECT plan FROM private.asset_purges WHERE done=0")
+        .map_err(storage)?;
+    let plans = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(storage)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(storage)?;
+    let mut folders = Vec::new();
+    for plan in plans {
+        let plan: AssetPurgePlan = serde_json::from_str(&plan).map_err(storage)?;
+        folders.extend(plan.folders);
+    }
+    Ok(folders)
+}
+
+fn inside(path: &str, folder: &str) -> bool {
+    Path::new(path).starts_with(Path::new(folder))
+}
+
+/// The folders an attachment's files live in: its own folder in the
+/// collection, and for an older cover, the folder named by it inside its
+/// entry's folder. A stored file anywhere else is left alone.
+fn folders_of(
+    archive: &Path,
+    collection: &Path,
+    record: &archive_v3::AssetRecordV3,
+) -> Result<Vec<String>> {
+    let id = record.asset.id.to_string();
+    let own = relative(archive, &collection.join("assets").join(&id))?;
+    let mut folders = vec![own.clone()];
+    for payload in &record.legacy_payloads {
+        publication::validate_relative_path(&payload.relative_path)?;
+        if inside(&payload.relative_path, &own) {
+            continue;
+        }
+        let mut parent = Path::new(&payload.relative_path).parent();
+        while let Some(folder) = parent {
+            if folder.file_name().is_some_and(|name| name == id.as_str()) {
+                let folder = folder.to_string_lossy().into_owned();
+                if !folders.contains(&folder) {
+                    folders.push(folder);
+                }
+                break;
+            }
+            parent = folder.parent();
+        }
+    }
+    Ok(folders)
+}
+
+/// Stored paths inside `folder` that other records name: another
+/// attachment's files, in any collection, or an import's older payload
+/// location. SQLite does the matching, so nothing is parsed per record.
+fn named_elsewhere(db: &Connection, asset: AssetId, folder: &str) -> Result<BTreeSet<String>> {
+    let mut named = BTreeSet::new();
+    for sql in [
+        "SELECT json_extract(p.value,'$.relative_path') FROM assets a, json_each(a.record,'$.legacy_payloads') p
+         WHERE a.id<>?2 AND substr(json_extract(p.value,'$.relative_path'),1,length(?1)+1)=?1||'/'",
+        "SELECT relative_path FROM legacy_payload_locators WHERE ?2=?2 AND substr(relative_path,1,length(?1)+1)=?1||'/'",
+    ] {
+        let mut statement = db.prepare(sql).map_err(storage)?;
+        for path in statement
+            .query_map(params![folder, asset.to_string()], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(storage)?
+        {
+            named.insert(path.map_err(storage)?);
+        }
+    }
+    Ok(named)
+}
+
+fn plan(
+    db: &Connection,
+    archive: &Path,
+    record: &archive_v3::AssetRecordV3,
+) -> Result<AssetPurgePlan> {
+    let collection = collection_path(db, archive, record.collection_id)?;
+    let folders = folders_of(archive, &collection, record)?;
+    let mut kept = BTreeSet::new();
+    for folder in &folders {
+        kept.extend(named_elsewhere(db, record.asset.id, folder)?);
+    }
+    Ok(AssetPurgePlan {
+        folders,
+        kept: kept.into_iter().collect(),
+    })
+}
+
+/// Every file under `path`, relative to the archive.
+fn files_under(archive: &Path, path: &Path, files: &mut Vec<String>) -> Result<()> {
+    if !path.try_exists().map_err(storage)? {
+        return Ok(());
+    }
+    if !path.is_dir() {
+        files.push(relative(archive, path)?);
+        return Ok(());
+    }
+    for entry in fs::read_dir(path).map_err(|error| fs_error("read", path, error))? {
+        let entry = entry.map_err(storage)?;
+        files_under(archive, &entry.path(), files)?;
+    }
+    Ok(())
+}
+
+/// The files a plan removes, and their size.
+fn removed_files(archive: &Path, plan: &AssetPurgePlan) -> Result<(Vec<String>, u64)> {
+    let mut files = Vec::new();
+    for folder in &plan.folders {
+        files_under(archive, &archive.join(folder), &mut files)?;
+    }
+    files.retain(|file| !plan.kept.contains(file));
+    let mut bytes = 0;
+    for file in &files {
+        bytes += fs::symlink_metadata(archive.join(file))
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+    }
+    Ok((files, bytes))
+}
+
+/// Remove what the plan removes. Safe to repeat.
+fn remove(archive: &Path, plan: &AssetPurgePlan) -> Result<()> {
+    for folder in &plan.folders {
+        publication::validate_relative_path(folder)?;
+        let path = archive.join(folder);
+        if !path.try_exists().map_err(storage)? {
+            continue;
+        }
+        faults::point("asset.remove")?;
+        if !plan.kept.iter().any(|file| inside(file, folder)) {
+            fs::remove_dir_all(&path).map_err(|error| fs_error("remove", &path, error))?;
+        } else {
+            let (files, _) = removed_files(
+                archive,
+                &AssetPurgePlan {
+                    folders: vec![folder.clone()],
+                    kept: plan.kept.clone(),
+                },
+            )?;
+            for file in files {
+                let file = archive.join(file);
+                fs::remove_file(&file).map_err(|error| fs_error("remove", &file, error))?;
+            }
+            prune_empty(&path)?;
+        }
+        if let Some(parent) = path.parent() {
+            sync_directory(parent)?;
+        }
+    }
+    Ok(())
+}
+
+/// Remove empty folders under `path`, and `path` itself when it ends up empty.
+fn prune_empty(path: &Path) -> Result<bool> {
+    if !path.is_dir() {
+        return Ok(false);
+    }
+    let mut empty = true;
+    for entry in fs::read_dir(path).map_err(|error| fs_error("read", path, error))? {
+        let entry = entry.map_err(storage)?;
+        if !prune_empty(&entry.path())? {
+            empty = false;
+        }
+    }
+    if empty {
+        fs::remove_dir(path).map_err(|error| fs_error("remove", path, error))?;
+    }
+    Ok(empty)
+}
+
+/// Finish a deletion whose rows are gone: remove its files and mark it done.
+/// A rebuild may have put the row back from files still on disk; it goes
+/// again.
+fn finish(db: &Connection, archive: &Path, asset: AssetId, plan: &AssetPurgePlan) -> Result<()> {
+    db.execute("DELETE FROM assets WHERE id=?", [asset.to_string()])
+        .map_err(storage)?;
+    remove(archive, plan)?;
+    faults::point("asset.done")?;
+    db.execute(
+        "UPDATE private.asset_purges SET done=1,updated_at=? WHERE asset_id=?",
+        params![Utc::now().timestamp(), asset.to_string()],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
+/// Finish, at startup and before the catalog is checked, every deletion a
+/// crash interrupted after its rows went. Never fails: one that fails again
+/// is logged and tried at the next start or the next request for it.
+pub(crate) fn settle_at_startup(db: &mut Connection, archive: &Path) -> Result<()> {
+    let mut statement = db
+        .prepare("SELECT asset_id,plan FROM private.asset_purges WHERE done=0")
+        .map_err(storage)?;
+    let runs = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(storage)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(storage)?;
+    drop(statement);
+    for (asset, plan) in runs {
+        tracing::info!(%asset, "finishing an attachment deletion that stopped after deleting its row");
+        let result = (|| -> Result<()> {
+            let plan: AssetPurgePlan = serde_json::from_str(&plan).map_err(storage)?;
+            finish(db, archive, asset.parse().map_err(storage)?, &plan)
+        })();
+        if let Err(error) = result {
+            tracing::warn!(%asset, %error, "could not finish an attachment deletion yet; will retry");
+        }
+    }
+    Ok(())
+}
+
+impl Store {
+    /// The bytes deleting this attachment now would free, from the same plan
+    /// the delete uses: file sizes only, and files another record still names
+    /// are not counted.
+    pub(crate) fn asset_purge_bytes(&self, asset: AssetId) -> Result<u64> {
+        let record = self.asset_record_v3(asset)?;
+        let db = lock(&self.db)?;
+        let plan = plan(&db, &self.archive, &record)?;
+        Ok(removed_files(&self.archive, &plan)?.1)
+    }
+
+    /// Delete one attachment for good and return the bytes freed. Refuses an
+    /// attachment of another collection (as not found) or another version
+    /// than `expected` (as a conflict). Asking again after it is deleted
+    /// returns what the first request freed. The caller has checked the
+    /// actor may curate the collection.
+    pub(crate) fn purge_asset_record(
+        &self,
+        collection_id: CollectionId,
+        asset: AssetId,
+        expected: Revision,
+    ) -> Result<u64> {
+        let _writer = lock(&self.writer)?;
+        self.archive_guard.check()?;
+        {
+            let db = lock(&self.db)?;
+            if let Some(run) = run(&db, asset)? {
+                let again: bool = db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM assets WHERE id=?)",
+                        [asset.to_string()],
+                        |row| row.get(0),
+                    )
+                    .map_err(storage)?;
+                if run.done && again {
+                    // Some ids are worked out from their inputs (a fetched
+                    // cover's is), so a deleted attachment can be added again
+                    // under the same id. The old run answers for nothing now.
+                    db.execute(
+                        "DELETE FROM private.asset_purges WHERE asset_id=?",
+                        [asset.to_string()],
+                    )
+                    .map_err(storage)?;
+                } else {
+                    if run.collection != collection_id.to_string() {
+                        return Err(Error::NotFound);
+                    }
+                    if !run.done {
+                        finish(&db, &self.archive, asset, &run.plan)?;
+                    }
+                    return Ok(run.freed);
+                }
+            }
+        }
+        let record = self.asset_record_v3(asset)?;
+        if record.collection_id != collection_id {
+            return Err(Error::NotFound);
+        }
+        if record.revision != expected {
+            return Err(Error::Conflict);
+        }
+        let mut db = lock(&self.db)?;
+        let plan = plan(&db, &self.archive, &record)?;
+        let (files, freed) = removed_files(&self.archive, &plan)?;
+        faults::point("asset.unlist")?;
+        let archive_name = self
+            .archive
+            .canonicalize()
+            .map_err(storage)?
+            .to_string_lossy()
+            .into_owned();
+        let was_current = index_checkpoint::current(&db, &archive_name)?;
+        let tx = db.transaction().map_err(storage)?;
+        tx.execute("DELETE FROM assets WHERE id=?", [asset.to_string()])
+            .map_err(storage)?;
+        for file in &files {
+            tx.execute("DELETE FROM archive_index_files WHERE path=?", [file])
+                .map_err(storage)?;
+        }
+        tx.execute(
+            "INSERT INTO private.asset_purges(asset_id,collection_id,plan,done,freed,updated_at) VALUES(?,?,?,0,?,?)",
+            params![
+                asset.to_string(),
+                collection_id.to_string(),
+                serde_json::to_string(&plan).map_err(storage)?,
+                i64::try_from(freed).unwrap_or(i64::MAX),
+                Utc::now().timestamp()
+            ],
+        )
+        .map_err(storage)?;
+        index_checkpoint::reseal_if_current(&tx, &archive_name, was_current)?;
+        tx.commit().map_err(storage)?;
+        finish(&db, &self.archive, asset, &plan).inspect_err(|error| {
+            tracing::warn!(%asset, %error, "an attachment is deleted but its files couldn't all be removed yet; it will be finished later");
+        })?;
+        Ok(freed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use collector_app::{CollectionService, CommandContext, CreateCollectionCommand};
+
+    fn context() -> CommandContext {
+        CommandContext::new(TransactionId::new().to_string()).unwrap()
+    }
+
+    struct Fixture {
+        _root: tempfile::TempDir,
+        archive: PathBuf,
+        state: PathBuf,
+        collection: CollectionId,
+        asset: AssetId,
+        revision: Revision,
+        item: ItemId,
+    }
+
+    /// A collection with one entry and one attached document.
+    fn fixture(bytes: &[u8]) -> Fixture {
+        let root = tempfile::tempdir().unwrap();
+        let (archive, state) = (root.path().join("archive"), root.path().join("state"));
+        let store = Arc::new(Store::open(&archive, &state).unwrap());
+        store
+            .create_user("owner", "a long test password", true)
+            .unwrap();
+        let actor = store
+            .login("owner", "a long test password", "setup")
+            .unwrap()
+            .1;
+        let service = CollectionService::new(
+            store.clone(),
+            Arc::new(collector_modules::Registry::builtins()),
+        );
+        let collection = service
+            .create_collection(
+                &actor,
+                CreateCollectionCommand {
+                    name: "Shelf".into(),
+                    module: ModuleId("org.junk.music".into()),
+                },
+                &context(),
+            )
+            .unwrap();
+        let item = Catalog::save(
+            store.as_ref(),
+            Item {
+                purchase_orders: vec![],
+                lifecycle: Default::default(),
+                id: ItemId::new(),
+                collection_id: collection.id,
+                revision: Revision(0),
+                title: "Album".into(),
+                subtitle: String::new(),
+                identity_link: ItemIdentityLink::None,
+                domain: ModuleData {
+                    module: ModuleId("org.junk.music".into()),
+                    schema_version: 1,
+                    payload: RawJson::from_value(serde_json::json!({})),
+                },
+                identity: IdentityState::Unidentified,
+                translations: vec![],
+                identifiers: vec![],
+                specimens: vec![],
+                wishlist: true,
+                captures: vec![],
+                assets: vec![],
+                metadata: MetadataState::default(),
+                deleted: false,
+                updated_at: Utc::now(),
+            },
+            Revision(0),
+        )
+        .unwrap();
+        let asset = service
+            .create_asset(
+                &actor.principal,
+                collector_app::CreateAssetCommand {
+                    collection_id: collection.id,
+                    subject: AssetSubject::Item { item_id: item.id },
+                    kind: AssetKind::Document,
+                    visibility: Visibility::Curators,
+                    alt_text: "Receipt".into(),
+                },
+                bytes,
+                &context(),
+            )
+            .unwrap();
+        Fixture {
+            _root: root,
+            archive,
+            state,
+            collection: collection.id,
+            asset: asset.id,
+            revision: asset.revision,
+            item: item.id,
+        }
+    }
+
+    impl Fixture {
+        fn open(&self) -> Store {
+            Store::open(&self.archive, &self.state).unwrap()
+        }
+        fn folder(&self) -> PathBuf {
+            let mut found = None;
+            for entry in walk(&self.archive) {
+                if entry.is_dir()
+                    && entry
+                        .file_name()
+                        .is_some_and(|name| name == self.asset.to_string().as_str())
+                {
+                    found = Some(entry);
+                }
+            }
+            found.expect("the attachment's folder")
+        }
+        fn purge(&self, store: &Store) -> Result<u64> {
+            store.purge_asset_record(self.collection, self.asset, self.revision)
+        }
+        /// The attachment is gone: no row, no files, nothing left to finish.
+        fn gone(&self, store: &Store, bytes: &[u8]) {
+            assert!(matches!(
+                store.asset_state(self.asset),
+                Err(Error::NotFound)
+            ));
+            assert!(!stored(&self.archive, bytes), "the file is still on disk");
+            let unfinished: i64 = lock(&store.db)
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM private.asset_purges WHERE done=0",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(unfinished, 0, "a deletion was left unfinished");
+        }
+        /// The attachment is whole: its row and its file.
+        fn whole(&self, store: &Store, bytes: &[u8]) -> bool {
+            store
+                .asset_state(self.asset)
+                .is_ok_and(|state| !state.deleted)
+                && stored(&self.archive, bytes)
+        }
+    }
+
+    fn walk(path: &Path) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        if let Ok(entries) = fs::read_dir(path) {
+            for entry in entries {
+                let path = entry.unwrap().path();
+                paths.push(path.clone());
+                if path.is_dir() {
+                    paths.extend(walk(&path));
+                }
+            }
+        }
+        paths
+    }
+
+    fn stored(archive: &Path, bytes: &[u8]) -> bool {
+        walk(archive)
+            .into_iter()
+            .any(|path| path.is_file() && fs::read(&path).unwrap() == bytes)
+    }
+
+    const RECEIPT: &[u8] = b"Receipt for the asset purge test: one record player, paid in full.\n";
+
+    #[test]
+    fn deleting_an_attachment_removes_its_file_from_disk() {
+        let fixture = fixture(RECEIPT);
+        let store = fixture.open();
+        assert!(fixture.whole(&store, RECEIPT));
+        let folder = fixture.folder();
+        let freed = fixture.purge(&store).unwrap();
+        assert!(freed >= RECEIPT.len() as u64, "freed {freed}");
+        fixture.gone(&store, RECEIPT);
+        assert!(!folder.exists(), "the attachment's folder is still there");
+        // Asking again answers the same, and a rebuild doesn't bring it back.
+        assert_eq!(fixture.purge(&store).unwrap(), freed);
+        store.reindex().unwrap();
+        fixture.gone(&store, RECEIPT);
+        drop(store);
+        fixture.gone(&fixture.open(), RECEIPT);
+    }
+
+    #[test]
+    fn an_attachment_added_again_under_a_deleted_id_is_deleted_again() {
+        let fixture = fixture(RECEIPT);
+        let store = fixture.open();
+        let freed = fixture.purge(&store).unwrap();
+        // The same id comes back, as a fetched cover's worked-out id can.
+        let again = b"Second receipt under the same id, a little longer than the first.\n";
+        let state = store
+            .create_asset(
+                fixture.asset,
+                collector_app::CreateAssetCommand {
+                    collection_id: fixture.collection,
+                    subject: AssetSubject::Item {
+                        item_id: fixture.item,
+                    },
+                    kind: AssetKind::Document,
+                    visibility: Visibility::Curators,
+                    alt_text: "Receipt again".into(),
+                },
+                again,
+                collector_app::AssetWriteContext::Manual,
+            )
+            .unwrap();
+        assert!(stored(&fixture.archive, again));
+        let freed_again = store
+            .purge_asset_record(fixture.collection, fixture.asset, state.revision)
+            .unwrap();
+        assert!(freed_again >= again.len() as u64);
+        assert_ne!(freed_again, freed, "the old answer was given");
+        fixture.gone(&store, again);
+    }
+
+    #[test]
+    fn deleting_refuses_another_version_or_collection() {
+        let fixture = fixture(RECEIPT);
+        let store = fixture.open();
+        assert!(matches!(
+            store.purge_asset_record(
+                fixture.collection,
+                fixture.asset,
+                Revision(fixture.revision.0 + 1)
+            ),
+            Err(Error::Conflict)
+        ));
+        assert!(matches!(
+            store.purge_asset_record(CollectionId::new(), fixture.asset, fixture.revision),
+            Err(Error::NotFound)
+        ));
+        assert!(fixture.whole(&store, RECEIPT));
+    }
+
+    #[test]
+    fn a_file_another_record_still_names_stays_on_disk() {
+        let fixture = fixture(RECEIPT);
+        let store = fixture.open();
+        // Another attachment names this one's stored file, as an older
+        // release's records could.
+        let own = fixture.folder();
+        let shared = walk(&own)
+            .into_iter()
+            .find(|path| path.is_file() && fs::read(path).unwrap() == RECEIPT)
+            .unwrap();
+        let shared_relative = relative(&fixture.archive, &shared).unwrap();
+        {
+            let db = lock(&store.db).unwrap();
+            let record: String = db
+                .query_row(
+                    "SELECT record FROM assets WHERE id=?",
+                    [fixture.asset.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let mut other: archive_v3::AssetRecordV3 = serde_json::from_str(&record).unwrap();
+            other.asset.id = AssetId::new();
+            other
+                .legacy_payloads
+                .retain(|payload| payload.role == "original");
+            other.legacy_payloads[0].relative_path = shared_relative.clone();
+            db.execute(
+                "INSERT INTO assets(id,collection_id,revision,record,deleted) VALUES(?,?,?,?,0)",
+                params![
+                    other.asset.id.to_string(),
+                    fixture.collection.to_string(),
+                    other.revision.0,
+                    serde_json::to_string(&other).unwrap()
+                ],
+            )
+            .unwrap();
+        }
+        fixture.purge(&store).unwrap();
+        assert!(matches!(
+            store.asset_state(fixture.asset),
+            Err(Error::NotFound)
+        ));
+        assert_eq!(
+            fs::read(&shared).unwrap(),
+            RECEIPT,
+            "a shared file was removed"
+        );
+        // The rest of the attachment's folder (its saved revisions) is gone.
+        assert!(
+            walk(&own)
+                .iter()
+                .all(|path| path.is_dir() || *path == shared)
+        );
+    }
+
+    /// Step boundaries of a deletion, in order.
+    const BOUNDARIES: &[&str] = &["asset.unlist", "asset.remove", "asset.done"];
+
+    #[test]
+    fn a_fault_at_each_step_leaves_the_attachment_whole_or_gone_after_a_restart() {
+        for point in BOUNDARIES {
+            for mode in [faults::Mode::Fail, faults::Mode::Crash] {
+                eprintln!("fault case {point} {mode:?}");
+                let fixture = fixture(RECEIPT);
+                let store = fixture.open();
+                faults::arm(&[(point, 1, mode)]);
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    fixture.purge(&store)
+                }));
+                assert!(faults::disarm().contains(point), "{point} was not reached");
+                assert!(
+                    !matches!(outcome, Ok(Ok(_))),
+                    "{point}: the fault didn't stop it"
+                );
+                // Before the row goes, nothing changes; after, the deletion is
+                // finished, never undone.
+                let before_rows = *point == "asset.unlist";
+                drop(store);
+                let store = fixture.open();
+                if before_rows {
+                    assert!(
+                        fixture.whole(&store, RECEIPT),
+                        "{point}: changed before the row went"
+                    );
+                    fixture.purge(&store).unwrap();
+                }
+                fixture.gone(&store, RECEIPT);
+                store.reindex().unwrap();
+                fixture.gone(&store, RECEIPT);
+            }
+        }
+    }
+
+    #[test]
+    fn a_rebuild_before_an_interrupted_deletion_is_finished_leaves_it_out() {
+        let fixture = fixture(RECEIPT);
+        let store = fixture.open();
+        faults::arm(&[("asset.remove", 1, faults::Mode::Fail)]);
+        assert!(fixture.purge(&store).is_err());
+        faults::disarm();
+        store.reindex().unwrap();
+        assert!(matches!(
+            store.asset_state(fixture.asset),
+            Err(Error::NotFound)
+        ));
+        // The next request finishes it.
+        fixture.purge(&store).unwrap();
+        fixture.gone(&store, RECEIPT);
+    }
+}

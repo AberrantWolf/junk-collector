@@ -268,31 +268,34 @@ try{
  // Synthetic one-pixel fixture; image decoding and real thumbnail bounds have separate Rust coverage.
  const png=Buffer.from(await page.evaluate(()=>{const c=document.createElement('canvas');c.width=160;c.height=160;const ctx=c.getContext('2d');ctx.fillStyle='#375e53';ctx.fillRect(0,0,160,160);ctx.fillStyle='#e5d69a';ctx.beginPath();ctx.arc(80,80,52,0,Math.PI*2);ctx.fill();ctx.fillStyle='#375e53';ctx.beginPath();ctx.arc(80,80,12,0,Math.PI*2);ctx.fill();return c.toDataURL('image/png').split(',')[1];}),'base64');
  await entryTab(page,'attachments');
- const assetForm=curator.getByRole('form',{name:'Attach supporting image'});
- await assetForm.getByLabel('Alternative text').fill('Archival cover');
- await assetForm.getByLabel('Artwork image').setInputFiles({name:'cover.png',mimeType:'image/png',buffer:png});
- await assetForm.getByRole('img',{name:'Selected image preview'}).waitFor();
- await assetForm.getByRole('button',{name:'Attach image',exact:true}).click();
- await expect.poll(async()=>(await primaryItem()).assets.map(asset=>asset.alt_text)).toEqual(['Archival cover']);
- const coverRecord=curator.getByRole('article',{name:/cover attached to Item/});
- await coverRecord.getByRole('img',{name:'Archival cover'}).waitFor();
- await coverRecord.getByRole('button',{name:'Edit metadata',exact:true}).click();
- const metadataForm=coverRecord.getByRole('form',{name:'Edit cover metadata'});
- await metadataForm.getByLabel('Alternative text').fill('Private archival cover');
- await metadataForm.getByLabel('Visibility').selectOption('curators');
- await metadataForm.getByRole('button',{name:'Save image details',exact:true}).click();
- await coverRecord.getByRole('img',{name:'Private archival cover'}).waitFor();
- await expect.poll(async()=>(await primaryItem()).assets.filter(asset=>asset.kind==='cover').map(asset=>[asset.alt_text,asset.visibility,asset.revision])).toEqual([['Private archival cover','curators',2]]);
- await assetForm.getByLabel('Image role').selectOption('photo');
- await assetForm.getByLabel('Alternative text').fill('Temporary handling photo');
- await assetForm.getByLabel('Artwork image').setInputFiles({name:'handling.png',mimeType:'image/png',buffer:png});
- await assetForm.getByRole('button',{name:'Attach image',exact:true}).click();
- const photoRecord=curator.getByRole('article',{name:/photo attached to Item/});
- await photoRecord.waitFor();
- page.once('dialog',dialog=>dialog.accept());
- await photoRecord.getByRole('button',{name:'Archive image',exact:true}).click();
- await photoRecord.waitFor({state:'detached'});
- await expect(assetForm.getByLabel('Artwork image'),'focus was not restored after archiving an image').toBeFocused();
+ // Two pictures added in one go, each named and set up before it is sent.
+ const adding=curator.getByRole('region',{name:'Add attachments'});
+ await adding.locator('input[type=file]').setInputFiles([{name:'archival.png',mimeType:'image/png',buffer:png},{name:'handling.png',mimeType:'image/png',buffer:png}]);
+ const staged=adding.locator('.upload-row');
+ await staged.nth(0).getByLabel('Description').fill('Archival cover');
+ await staged.nth(0).getByLabel('Kind').selectOption('scan');
+ await staged.nth(1).getByLabel('Description').fill('Temporary handling photo');
+ await adding.getByRole('button',{name:'Add 2 files',exact:true}).click();
+ await expect(staged).toHaveCount(0);
+ await expect.poll(async()=>(await primaryItem()).assets.map(asset=>[asset.alt_text,asset.kind,asset.visibility]).sort()).toEqual([['Archival cover','scan','shared'],['Temporary handling photo','photo','shared']]);
+ const pictures=curator.getByRole('region',{name:'Photos and scans'});
+ const coverRecord=pictures.locator('.picture-card').filter({hasText:'Archival cover'});
+ await coverRecord.getByRole('link',{name:'Open Archival cover full size'}).locator('img').waitFor();
+ await coverRecord.getByRole('button',{name:'Edit Archival cover',exact:true}).click();
+ const metadataForm=coverRecord.getByRole('form',{name:'Edit Archival cover'});
+ await metadataForm.getByLabel('Description').fill('Private archival cover');
+ await metadataForm.getByLabel('Who can see it').selectOption('curators');
+ await metadataForm.getByRole('button',{name:'Save',exact:true}).click();
+ await coverRecord.getByText('Curators only').waitFor();
+ await expect.poll(async()=>(await primaryItem()).assets.filter(asset=>asset.kind==='scan').map(asset=>[asset.alt_text,asset.visibility,asset.revision])).toEqual([['Private archival cover','curators',2]]);
+ // Deleting asks first, names the picture, and deletes only that one.
+ await pictures.getByRole('button',{name:'Delete Temporary handling photo',exact:true}).click();
+ const confirmDelete=page.getByRole('dialog',{name:'Delete “Temporary handling photo”?'});
+ await confirmDelete.getByRole('button',{name:'Delete',exact:true}).click();
+ await confirmDelete.waitFor({state:'detached'});
+ await expect(pictures.locator('.picture-card')).toHaveCount(1);
+ await expect.poll(async()=>(await primaryItem()).assets.map(asset=>asset.alt_text)).toEqual(['Private archival cover']);
+ await expect(pictures.getByRole('heading',{name:'Photos and scans'}),'focus was not moved after deleting a picture').toBeFocused();
  await page.setViewportSize({width:390,height:844});
  await coverRecord.scrollIntoViewIfNeeded();
  await page.screenshot({path:path.join(root,'web/test-results/assets-mobile.png'),fullPage:true});
@@ -842,7 +845,7 @@ try{
  await page.locator(`[data-item-id="${checkedAlbumId}"]`).click();
  await openEntry(page,null);
  await entryTab(page,'attachments');
- assert.equal(await cdCurator.getByRole('img',{name:'Private archival cover',exact:true}).count(),1,'music analysis displaced artwork from the artwork task');
+ assert.equal(await cdCurator.getByRole('link',{name:'Open Private archival cover full size',exact:true}).count(),1,'music analysis displaced a picture from the Attachments tab');
  await entryTab(page,'files');
  if(hasFlac){
   const preparation=cdCurator.getByRole('region',{name:'Prepare audio'});await preparation.waitFor();

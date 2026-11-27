@@ -1359,6 +1359,8 @@ const COLLECTION_ROWS: &[&str] = &[
     "DELETE FROM library_entry_basics WHERE item_id IN (SELECT id FROM temp.purge_items)",
     "DELETE FROM library_track_entries WHERE item_id IN (SELECT id FROM temp.purge_items)",
     "DELETE FROM library_entry_versions WHERE item_id IN (SELECT id FROM temp.purge_items)",
+    // Attachment deletions: their folders go with the collection's.
+    "DELETE FROM private.asset_purges WHERE collection_id=?1",
     // Private rows: imports, their work and history.
     "DELETE FROM private.guided_ingest_intents WHERE target_item_id IN (SELECT id FROM temp.purge_items) OR import_id IN (SELECT id FROM temp.purge_imports)",
     "DELETE FROM private.item_import_generations WHERE import_id IN (SELECT id FROM temp.purge_imports)",
@@ -1956,6 +1958,10 @@ mod tests {
     /// entry deletion leaves them.
     const COLLECTION_ONLY: &[(&str, &str)] = &[
         ("collections", "the collection itself"),
+        (
+            "asset_purges",
+            "a deleted attachment's own row; an entry deletion leaves it, as the attachment is already gone",
+        ),
         (
             "collection_lists",
             "lists stay; deleted entries show as removed in them",

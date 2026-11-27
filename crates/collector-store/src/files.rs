@@ -1536,7 +1536,7 @@ impl Store {
         self.publish_asset_state(record, &collection, false)
     }
 
-    fn asset_record_v3(&self, asset_id: AssetId) -> Result<archive_v3::AssetRecordV3> {
+    pub(crate) fn asset_record_v3(&self, asset_id: AssetId) -> Result<archive_v3::AssetRecordV3> {
         let record: String = self
             .read_db()?
             .query_row(

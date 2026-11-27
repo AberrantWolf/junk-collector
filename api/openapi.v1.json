@@ -2428,6 +2428,65 @@
         }
       }
     },
+    "/api/v1/collections/{collection}/assets/{asset}/purge": {
+      "post": {
+        "summary": "Delete one attachment for good, with its stored files. Answers what was\nfreed; asking again after it is done gives the same answer.",
+        "operationId": "purge_asset",
+        "parameters": [
+          {
+            "name": "collection",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          },
+          {
+            "name": "asset",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/AssetId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssetPurgeCommand"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetPurgeResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "422": {
+            "description": "Unprocessable Entity"
+          }
+        }
+      }
+    },
     "/api/v1/collections/{collection}/assets/{asset}/text-preview": {
       "get": {
         "operationId": "asset_text_preview",
@@ -5933,6 +5992,43 @@
           },
           "422": {
             "description": "Unprocessable Entity"
+          }
+        }
+      }
+    },
+    "/api/v1/items/{id}/hidden-attachments": {
+      "get": {
+        "summary": "An entry's photos, scans and documents hidden with the older archive\naction, still taking space. Curators only.",
+        "operationId": "hidden_attachments",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HiddenAttachment"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
           }
         }
       }
@@ -11387,6 +11483,34 @@
           "other"
         ]
       },
+      "AssetPurgeCommand": {
+        "type": "object",
+        "required": [
+          "expected_revision"
+        ],
+        "properties": {
+          "expected_revision": {
+            "$ref": "#/components/schemas/Revision",
+            "description": "The attachment's version the person saw."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AssetPurgeResult": {
+        "type": "object",
+        "description": "What deleting an attachment did.",
+        "required": [
+          "freed_bytes"
+        ],
+        "properties": {
+          "freed_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Disk space given back by removing the attachment's stored files.",
+            "minimum": 0
+          }
+        }
+      },
       "AssetSubject": {
         "oneOf": [
           {
@@ -15271,6 +15395,25 @@
           "accurate_rip_v1",
           "accurate_rip_v2"
         ]
+      },
+      "HiddenAttachment": {
+        "type": "object",
+        "description": "An attachment hidden with the older archive action, and the space\ndeleting it now would free.",
+        "required": [
+          "asset",
+          "frees_bytes"
+        ],
+        "properties": {
+          "asset": {
+            "$ref": "#/components/schemas/PresentedAsset"
+          },
+          "frees_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Measured the same way the delete measures what it frees; files\nanother record still uses are not counted.",
+            "minimum": 0
+          }
+        }
       },
       "IdentityResponse": {
         "type": "object",

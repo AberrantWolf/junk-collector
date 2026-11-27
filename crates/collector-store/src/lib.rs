@@ -3,6 +3,7 @@ mod acquisitions;
 mod album_grouping;
 mod archive_export;
 mod archive_v3;
+mod asset_purge;
 mod auth;
 mod backup;
 mod digital_pipeline;
@@ -546,6 +547,7 @@ impl Store {
         collection_management::install_indexes(&db)?;
         collection_management::finish_interrupted(&mut db, &archive)?;
         item_purge::settle_at_startup(&mut db, &archive, &state)?;
+        asset_purge::settle_at_startup(&mut db, &archive)?;
         if !recovery_report.unknown_staging.is_empty() {
             let mut statement = db.prepare(
                 "SELECT directory FROM private.import_publication_stages WHERE directory IS NOT NULL
@@ -1720,6 +1722,19 @@ impl ContentPort for Store {
 
     fn tombstone_asset(&self, asset: AssetId, expected: Revision) -> Result<AssetState> {
         self.tombstone_asset_record(asset, expected)
+    }
+
+    fn purge_asset(
+        &self,
+        collection: CollectionId,
+        asset: AssetId,
+        expected: Revision,
+    ) -> Result<u64> {
+        self.purge_asset_record(collection, asset, expected)
+    }
+
+    fn asset_purge_bytes(&self, asset: AssetId) -> Result<u64> {
+        Store::asset_purge_bytes(self, asset)
     }
 }
 
@@ -3012,6 +3027,7 @@ fn migrate_databases(db: &mut Connection) -> Result<()> {
     db.execute_batch("CREATE INDEX IF NOT EXISTS private.guided_ingest_item_activity ON guided_ingest_intents(target_item_id,settled,cancelled);
         CREATE TABLE IF NOT EXISTS private.item_job_generations(job_id TEXT PRIMARY KEY, generation INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS private.item_import_generations(import_id TEXT PRIMARY KEY, generation INTEGER NOT NULL)").map_err(storage)?;
     item_purge::install(db)?;
+    asset_purge::install(db)?;
     collection_management::install(db)?;
     let cleanup_complete_column: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('import_cleanup','private') WHERE name='completed')", [], |row| row.get(0)).map_err(storage)?;
     if !cleanup_complete_column {

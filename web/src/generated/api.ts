@@ -809,6 +809,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/collections/{collection}/assets/{asset}/purge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delete one attachment for good, with its stored files. Answers what was
+         *     freed; asking again after it is done gives the same answer.
+         */
+        post: operations["purge_asset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/collections/{collection}/assets/{asset}/text-preview": {
         parameters: {
             query?: never;
@@ -1812,6 +1832,26 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["purge_item_files"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/items/{id}/hidden-attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An entry's photos, scans and documents hidden with the older archive
+         *     action, still taking space. Curators only.
+         */
+        get: operations["hidden_attachments"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3400,6 +3440,18 @@ export interface components {
         AssetId: string;
         /** @enum {string} */
         AssetKind: "cover" | "photo" | "scan" | "document" | "other";
+        AssetPurgeCommand: {
+            /** @description The attachment's version the person saw. */
+            expected_revision: components["schemas"]["Revision"];
+        };
+        /** @description What deleting an attachment did. */
+        AssetPurgeResult: {
+            /**
+             * Format: int64
+             * @description Disk space given back by removing the attachment's stored files.
+             */
+            freed_bytes: number;
+        };
         AssetSubject: {
             item_id: components["schemas"]["ItemId"];
             /** @enum {string} */
@@ -4416,6 +4468,19 @@ export interface components {
         };
         /** @enum {string} */
         HashAlgorithm: "sha256" | "sha1" | "md5" | "crc32" | "accurate_rip_v1" | "accurate_rip_v2";
+        /**
+         * @description An attachment hidden with the older archive action, and the space
+         *     deleting it now would free.
+         */
+        HiddenAttachment: {
+            asset: components["schemas"]["PresentedAsset"];
+            /**
+             * Format: int64
+             * @description Measured the same way the delete measures what it frees; files
+             *     another record still uses are not counted.
+             */
+            frees_bytes: number;
+        };
         IdentityResponse: {
             /** Format: int32 */
             protocol_version: number;
@@ -9518,6 +9583,61 @@ export interface operations {
             };
         };
     };
+    purge_asset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                collection: components["schemas"]["CollectionId"];
+                asset: components["schemas"]["AssetId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssetPurgeCommand"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetPurgeResult"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     asset_text_preview: {
         parameters: {
             query?: never;
@@ -12567,6 +12687,42 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    hidden_attachments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["ItemId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HiddenAttachment"][];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

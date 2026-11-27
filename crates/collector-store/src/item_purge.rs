@@ -463,6 +463,8 @@ impl HideRuns {
             hidden.evidence.extend(plan.evidence.iter().cloned());
             hidden.assets.extend(plan.assets.iter().cloned());
         }
+        // An attachment deletion whose files are not removed yet.
+        folders.extend(crate::asset_purge::unfinished_folders(db)?);
         HIDDEN.with(|cell| *cell.borrow_mut() = Some((archive.to_path_buf(), folders)));
         Ok(hidden)
     }

@@ -4508,6 +4508,161 @@ async fn asset_routes_filter_metadata_and_bytes_before_role_aware_artwork_select
         .await
         .unwrap();
     assert_eq!(bytes.as_ref(), "日本語".as_bytes());
+
+    // Deleting the document for good: a viewer, a stranger and another
+    // collection's address are refused; the owner's delete frees its bytes,
+    // after which the file is gone, and asking again answers the same.
+    let purge = |scope: CollectionId, token: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/collections/{scope}/assets/{doc}/purge"))
+            .header("authorization", format!("Bearer {token}"))
+            .header("origin", "https://collector.example")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"expected_revision":1}"#))
+            .unwrap()
+    };
+    for (scope, token, expected) in [
+        (collection.id, &viewer_token, StatusCode::FORBIDDEN),
+        (collection.id, &stranger_token, StatusCode::FORBIDDEN),
+        (other_collection.id, &owner_token, StatusCode::NOT_FOUND),
+    ] {
+        let response = app.clone().oneshot(purge(scope, token)).await.unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    let mut freed = Vec::new();
+    for _ in 0..2 {
+        let response = app
+            .clone()
+            .oneshot(purge(collection.id, &owner_token))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        freed.push(result["freed_bytes"].as_u64().unwrap());
+    }
+    assert!(freed[0] >= "日本語 <b>plain text</b>".len() as u64);
+    assert_eq!(freed[0], freed[1]);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/collections/{}/assets/{doc}/original",
+                    collection.id
+                ))
+                .header("authorization", format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // A document hidden with the older archive action is listed for curators
+    // only, and can then be deleted for good like any other.
+    let send = |method: &str, uri: String, token: &str, key: &str, body: Body| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"))
+            .header("origin", "https://collector.example")
+            .header("idempotency-key", key)
+            .header("content-type", "application/json")
+            .body(body)
+            .unwrap()
+    };
+    let response = app
+        .clone()
+        .oneshot(send(
+            "POST",
+            format!(
+                "/api/v1/collections/{}/assets?subject_kind=item&subject_id={}&kind=document&visibility=shared",
+                collection.id, item.id
+            ),
+            &owner_token,
+            "http-hidden-document",
+            Body::from("hidden earlier"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let hidden: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let hidden = hidden["id"].as_str().unwrap().to_owned();
+    let response = app
+        .clone()
+        .oneshot(send(
+            "POST",
+            format!(
+                "/api/v1/collections/{}/assets/{hidden}/archive?expected_revision=1",
+                collection.id
+            ),
+            &owner_token,
+            "http-hide-document",
+            Body::empty(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let list = |token: &str| {
+        Request::builder()
+            .uri(format!("/api/v1/items/{}/hidden-attachments", item.id))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let response = app.clone().oneshot(list(&viewer_token)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = app.clone().oneshot(list(&owner_token)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let listed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["asset"]["id"], hidden.as_str());
+    assert_eq!(listed[0]["asset"]["archived"], true);
+    let frees = listed[0]["frees_bytes"].as_u64().unwrap();
+    assert!(frees >= "hidden earlier".len() as u64);
+    let response = app
+        .clone()
+        .oneshot(send(
+            "POST",
+            format!(
+                "/api/v1/collections/{}/assets/{hidden}/purge",
+                collection.id
+            ),
+            &owner_token,
+            "http-purge-hidden",
+            Body::from(r#"{"expected_revision":2}"#),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        result["freed_bytes"].as_u64().unwrap(),
+        frees,
+        "the list promised a different size than the delete freed"
+    );
+    let response = app.clone().oneshot(list(&owner_token)).await.unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        serde_json::json!([])
+    );
 }
 
 #[tokio::test]

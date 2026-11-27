@@ -43,5 +43,6 @@
   "grouping-model": "grouping-model",
   "account-actions": "account-actions-model",
   "sources-model": "sources-model",
-  "copies-model": "copies-model"
+  "copies-model": "copies-model",
+  "attachments-model": "attachments-model"
 }

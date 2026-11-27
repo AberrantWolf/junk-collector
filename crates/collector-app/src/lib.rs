@@ -336,6 +336,23 @@ pub struct AssetState {
     pub updated_at: DateTime<Utc>,
 }
 
+/// An attachment hidden with the older archive action, and the space
+/// deleting it now would free.
+#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
+pub struct HiddenAttachment {
+    pub asset: PresentedAsset,
+    /// Measured the same way the delete measures what it frees; files
+    /// another record still uses are not counted.
+    pub frees_bytes: u64,
+}
+
+/// What deleting an attachment did.
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AssetPurgeResult {
+    /// Disk space given back by removing the attachment's stored files.
+    pub freed_bytes: u64,
+}
+
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
 pub struct PresentedAsset {
     pub id: AssetId,
@@ -479,6 +496,26 @@ pub trait ContentPort: Send + Sync {
         alt_text: String,
     ) -> Result<AssetState>;
     fn tombstone_asset(&self, asset: AssetId, expected: Revision) -> Result<AssetState>;
+    /// Delete one attachment of `collection` for good, with its stored files
+    /// unless another record still names them; returns the bytes freed.
+    /// Asking again after it is done returns the same answer.
+    fn purge_asset(
+        &self,
+        _collection: CollectionId,
+        _asset: AssetId,
+        _expected: Revision,
+    ) -> Result<u64> {
+        Err(Error::Unavailable(
+            "Deleting attachments is unavailable".into(),
+        ))
+    }
+    /// The bytes [`ContentPort::purge_asset`] would free now, from file sizes
+    /// alone.
+    fn asset_purge_bytes(&self, _asset: AssetId) -> Result<u64> {
+        Err(Error::Unavailable(
+            "Deleting attachments is unavailable".into(),
+        ))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -4337,6 +4374,51 @@ impl CollectionService {
                 effects.tombstone_asset(asset_id, expected)
             })?;
         Ok(PresentedAsset::from_state(state, role))
+    }
+    /// Photos, scans and documents of an entry that were hidden with the older
+    /// archive action. Their files still take space, so curators can find and
+    /// delete them. Hidden covers are left out: Find cover art can still bring
+    /// them back.
+    pub fn hidden_attachments(
+        &self,
+        actor: &Principal,
+        item_id: ItemId,
+    ) -> Result<Vec<HiddenAttachment>> {
+        let item = self.reader.item(item_id)?;
+        let role = self.authorize(actor, item.collection_id, Action::Curate)?;
+        self.content
+            .asset_states_for_item(item_id)?
+            .into_iter()
+            .filter(|state| {
+                state.deleted
+                    && state.collection_id == item.collection_id
+                    && state.asset.kind != AssetKind::Cover
+            })
+            .map(|state| {
+                let frees_bytes = self.content.asset_purge_bytes(state.asset.id)?;
+                Ok(HiddenAttachment {
+                    asset: PresentedAsset::from_state(state, role),
+                    frees_bytes,
+                })
+            })
+            .collect()
+    }
+    /// Delete one attachment for good: its record and its stored files, so
+    /// the space comes back. This can't be undone. Curators only, the same as
+    /// changing or hiding an attachment.
+    pub fn purge_asset(
+        &self,
+        actor: &Principal,
+        collection_id: CollectionId,
+        asset_id: AssetId,
+        expected: Revision,
+    ) -> Result<AssetPurgeResult> {
+        self.authorize(actor, collection_id, Action::Curate)?;
+        self.content_write_eligibility(actor, collection_id)?;
+        let freed_bytes = self
+            .content
+            .purge_asset(collection_id, asset_id, expected)?;
+        Ok(AssetPurgeResult { freed_bytes })
     }
     pub fn publish_cover(
         &self,

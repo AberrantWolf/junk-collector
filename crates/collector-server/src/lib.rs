@@ -949,6 +949,8 @@ fn curation_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(publish_metadata_artwork))
         .routes(routes!(create_asset).layer(DefaultBodyLimit::max(20 * 1024 * 1024)))
         .routes(routes!(update_asset, tombstone_asset))
+        .routes(routes!(purge_asset))
+        .routes(routes!(hidden_attachments))
         .routes(routes!(chunk).layer(DefaultBodyLimit::max(8 * 1024 * 1024)))
         .routes(routes!(cover).layer(DefaultBodyLimit::max(20 * 1024 * 1024)))
 }
@@ -3107,6 +3109,47 @@ async fn tombstone_asset(
         .await?,
     ))
 }
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+struct AssetPurgeCommand {
+    /// The attachment's version the person saw.
+    expected_revision: Revision,
+}
+
+/// Delete one attachment for good, with its stored files. Answers what was
+/// freed; asking again after it is done gives the same answer.
+#[utoipa::path(post, path = "/api/v1/collections/{collection}/assets/{asset}/purge", params(("collection" = CollectionId, Path), ("asset" = AssetId, Path)), request_body = AssetPurgeCommand, responses((status = 200, body = collector_app::AssetPurgeResult), (status = 403), (status = 404), (status = 409), (status = 422)))]
+async fn purge_asset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((collection, asset)): Path<(CollectionId, AssetId)>,
+    Json(input): Json<AssetPurgeCommand>,
+) -> ApiResult<Json<collector_app::AssetPurgeResult>> {
+    let actor = principal(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .purge_asset(&actor, collection, asset, input.expected_revision)
+        })
+        .await?,
+    ))
+}
+
+/// An entry's photos, scans and documents hidden with the older archive
+/// action, still taking space. Curators only.
+#[utoipa::path(get, path = "/api/v1/items/{id}/hidden-attachments", params(("id" = ItemId, Path)), responses((status = 200, body = Vec<collector_app::HiddenAttachment>), (status = 403), (status = 404)))]
+async fn hidden_attachments(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<ItemId>,
+) -> ApiResult<Json<Vec<collector_app::HiddenAttachment>>> {
+    let actor = principal(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || state.service.hidden_attachments(&actor, id)).await?,
+    ))
+}
+
 #[utoipa::path(get, path = "/api/v1/items/{id}/representations/{representation}/{index}", params(("id" = ItemId, Path), ("representation" = RepresentationId, Path), ("index" = usize, Path)), responses((status = 200, content_type = "application/octet-stream"), (status = 206, content_type = "application/octet-stream"), (status = 403), (status = 404), (status = 416)))]
 async fn media(
     State(state): State<AppState>,

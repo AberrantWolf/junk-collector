@@ -230,7 +230,7 @@ function App(){
   <Sidebar place={placeOf(route)} curate={canCurate} reviewCount={canCurate?reviewCounts?.needs_you??0:0} running={running} accountName={accountName} menuOpen={menuOpen} onMenu={setMenuOpen} onPlace={goToPlace} onCollection={chooseCollection} onRunning={()=>navigate({page:'activity'})} onSignOut={()=>void signOut()} choices={{collections,selected:selectedCollection,selectedId:collection,search:collectionSearch,onSearch:setCollectionSearch,loading:collectionLoading,ready:collectionsReady,error:collectionError,more:!!collectionCursor,onRetry:()=>setCollectionRevision(value=>value+1),onMore:()=>void moreCollections()}}/>
   <main id="workspace" tabIndex={-1}>
    {route.page!=='entry'&&<header className="page-heading"><div><h1>{pageTitles[route.page]}</h1></div>{route.page==='library'&&libraryCount&&<span className="collection-count">{libraryCount}</span>}</header>}
-   <UploadBar onShow={importId=>navigate({page:'imports',item:importId})}/>
+   <UploadBar onShow={importId=>navigate({page:'imports',item:importId})} onShowEntry={item=>openEntry(item,'attachments')}/>
    {recovered&&<p role="status" className="notice">Account recovered. Save new recovery codes before signing out. <button onClick={()=>openSettings('sign-in')}>Save new recovery codes</button></p>}
    {clientOnly&&<div className="notice" role="note"><strong>Browse and play only at this address.</strong> To make changes, use the private management address printed by the server. Never expose that address publicly.</div>}
    {collectionUnavailable&&route.page!=='settings'&&<p className="notice" role="note">The collection in this address is unavailable or you no longer have access. Showing all collections.</p>}
