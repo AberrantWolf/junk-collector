@@ -21,6 +21,7 @@ export * from './curation-files';
 export * from './curation-attachments';
 export {RemoveEntryDialog} from './remove-entry';
 export {CdSettings} from './library-settings';
+export {CollectionsSettings} from './settings-collections-page';
 
 type CollectionType=components['schemas']['ModuleDescriptor'];
 type Item=components['schemas']['PresentedItem'];

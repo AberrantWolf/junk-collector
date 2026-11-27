@@ -56,6 +56,15 @@ A collection's Owner can rename or delete it. A server administrator can too,
 even without a role in it, but only through a listener where administration is
 reachable.
 
+Both are in **Settings → Server → Collections**, which lists every collection you
+have a role in (every collection, for an administrator there) with its type,
+entry count and your role. Owners who are not administrators see that one
+section of the Server group. **Delete…** opens a confirmation that names the
+collection, lists what goes, says it can't be undone, lists unfinished work with
+a way to cancel each piece, and enables **Delete permanently** only once the
+collection's name is typed exactly. Collections whose files are still being
+removed are listed under **Being deleted** until that is done.
+
 Renaming changes the name people see. The collection keeps its id, entries,
 lists, access and files. Its folder in the archive keeps the name it was created
 with; ids, not folder names, identify everything, and the new name is stored

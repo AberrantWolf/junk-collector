@@ -4,6 +4,7 @@ import {allowed,type Group,type Section,type SectionContext} from './settings-se
 import {youSections} from './settings-you';
 import {collectionSections} from './settings-collection';
 import {serverSections} from './settings-server';
+import {collectionsSection,useCollectionsSectionShown} from './settings-collections';
 
 // The Settings page: the list of sections and the chosen one beside it (on
 // a phone, one or the other). The sections themselves, and the role each
@@ -21,18 +22,24 @@ export type Props=SectionContext&{
  // Whether the person curates or owns any collection (else no collection
  // section is ever offered).
  curateAnywhere:boolean;
+ // Whether the person owns any collection: an Owner who is not a server
+ // administrator still gets Server → Collections, to rename or delete theirs.
+ manageAnywhere:boolean;
  // True when the person can see no collection at all.
  noCollections:boolean;
  section:string;onSection:(section:string)=>void;onChooseCollection:(collection:string)=>void;
 };
 
 export default function SettingsPage(props:Props){
- const {collection,collections,curation,canAdminister,ready,section,onSection}=props;
+ const {collection,collections,curation,canAdminister,section,onSection}=props;
+ const collectionsAccess=useCollectionsSectionShown({canAdminister,curation,manageAnywhere:props.manageAnywhere,section});
+ const ready=props.ready&&!collectionsAccess.checking;
  const access={curation,canAdminister,collection};
  const groups:Group[]=[{id:'you',label:'You',sections:youSections}];
  const ownSections=collectionSections(collection).filter(value=>!(canAdminister&&value.id==='activity'));
  if(collection)groups.push({id:'collection',label:'This collection',sections:ownSections.filter(value=>allowed(value,access))});
- if(canAdminister)groups.push({id:'server',label:'Server',sections:serverSections});
+ const server=canAdminister?serverSections:collectionsAccess.shown?[collectionsSection]:[];
+ if(server.length)groups.push({id:'server',label:'Server',sections:server});
  const shown=groups.filter(group=>group.sections.length);
  const all=shown.flatMap(group=>group.sections);
  const chosen=all.find(value=>value.id===section);

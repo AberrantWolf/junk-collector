@@ -236,6 +236,31 @@ button.audio-check-status:hover{text-decoration-color:currentColor}
 .settings-choose-collection{list-style:none;padding:0;display:grid;gap:6px;max-width:420px}
 .settings-choose-collection button{width:100%;text-align:left}
 .embedded-panel{display:grid;gap:12px;min-width:0}
+/* Settings → Collections */
+.settings-collection-list{list-style:none;margin:0 0 28px;padding:0;border-top:1px solid var(--line)}
+.settings-collection{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:14px 0;border-bottom:1px solid var(--line)}
+.settings-collection-text{display:grid;gap:4px;flex:1 1 240px;min-width:0;overflow-wrap:anywhere}
+.settings-collection-text strong{font-size:16px;font-weight:650}
+.settings-collection-text small,.settings-collection-note{font-size:12px;color:var(--muted)}
+.settings-collection-note{flex:1 1 100%}
+.settings-collection .row-actions{flex:none}
+.settings-collection-delete{color:var(--danger);border-color:var(--danger-line)}
+.settings-collection-rename{flex:1 1 100%;display:grid;gap:8px;max-width:480px}
+.settings-collection-rename label{margin:0}
+.settings-collections-removing ul{list-style:none;margin:0 0 28px;padding:0}
+.settings-collections-removing li{display:grid;gap:4px;padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.settings-collections-removing small{font-size:12px;color:var(--muted)}
+.settings-collections-removing pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+.settings-collections-create{max-width:480px}
+.delete-collection h2{overflow-wrap:anywhere;padding-right:28px}
+.delete-collection-warning{padding:14px 15px;margin:16px 0;border-left:3px solid var(--danger);background:var(--surface-warm);color:var(--danger);font-size:14px}
+.delete-collection-losses{margin:0 0 18px;padding-left:20px;font-size:14px;display:grid;gap:4px}
+.delete-collection-blockers ul{list-style:none;margin:0 0 12px;padding:0}
+.delete-collection-blockers li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 0;border-top:1px dotted var(--line);font-size:13px}
+.delete-collection-blockers li>span{display:grid;gap:3px;flex:1 1 260px;min-width:0;overflow-wrap:anywhere}
+.delete-collection-blockers small{color:var(--muted)}
+.delete-collection-name{overflow-wrap:anywhere;user-select:all}
+.delete-collection .button-row{flex-wrap:wrap;margin-top:6px}
 /* Entry page */
 .entry-page{display:grid;gap:20px;min-width:0}
 .entry-return{display:flex;align-items:center;gap:12px;margin:0}

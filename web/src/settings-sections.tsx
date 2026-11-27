@@ -30,7 +30,7 @@ export type Group={id:'you'|'collection'|'server';label:string;sections:Section[
 
 // A section that mounts one page of administration.js.
 export function administration(page:string){
- return ({collections,collectionTypes,onSessionExpired,onCollectionCreated}:SectionContext)=><LazyManagement name="administration" props={{page,collections,collectionTypes,onSessionExpired,onCreated:onCollectionCreated}}/>;
+ return ({collections,onSessionExpired}:SectionContext)=><LazyManagement name="administration" props={{page,collections,onSessionExpired}}/>;
 }
 // A section that is a sentence and a button to another page.
 export function link(page:SettingsLink,label:string,text:string){return ({onPage}:{onPage:(page:SettingsLink)=>void})=><p>{text} <button type="button" onClick={()=>onPage(page)}>{label}</button></p>;}

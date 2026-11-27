@@ -364,7 +364,7 @@ and the status heading it replaces from `collection-types.ts`.
 | E4 Files | `entry-files.tsx`, `curation-files.tsx`, `type-files-parts.tsx`, `processing-workspace.tsx`, `import-workspace.tsx`, `clean-reimport.tsx`, `accuraterip-check.tsx`, `audio-check-status.tsx`, `saved-formats.tsx`, `library-preparation.tsx` | Removes "Manual import review" from Expert checks and moves the smoke journey's import steps onto the Files tab. |
 | E5 Attachments | `entry-attachments.tsx`, `curation-attachments.tsx`, `asset-editor.tsx`, `asset-upload.tsx`, `document-attachments.tsx`, `assets.css` | |
 | E6 Clean-up | `curation.tsx`, `curation-part.ts`, `remove-entry.tsx` | |
-| S1 Collections | `settings-collections.tsx` | |
+| S1 Collections | `settings-collections.tsx`, `settings-collections-page.tsx` | The page loads from `curation.js`. |
 | S2 This collection | `settings-collection.tsx`, `type-settings-parts.tsx`, `collection-access.tsx`, `library-settings.tsx`, `purchase-inbox.tsx`, `mail-connection.tsx` | |
 | S3 You | `settings-you.tsx`, `security.tsx`, `passkeys.ts`, `pair-device.tsx`, `remote-media-test.tsx`, `appearance.ts`, `playback-preference.ts` | |
 | S4 Server | `settings-server.tsx`, `administration.tsx`, `server-settings.tsx` | |

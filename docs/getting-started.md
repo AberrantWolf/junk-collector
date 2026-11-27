@@ -52,7 +52,7 @@ a missing or damaged one from the archive.
 ## Add your first collection
 
 1. Sign in on a management address and choose **Create collection** (games or music).
-   It opens **Settings → Collections**.
+   It opens **Settings → Server → Collections**, where collections are also renamed and deleted.
 2. Open **Add** from the sidebar, select the collection, and choose **Browser folder / files** or **Server inbox**.
 3. Check the detected packages. Packages that need a decision are listed first;
    in large imports the rest stay in a compact list until you choose **Change**.

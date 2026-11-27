@@ -12,6 +12,8 @@ const result=await build({stdin:{contents:`
  export {allowed} from './settings-sections';
  export {collectionSections} from './settings-collection';
  export {serverSections} from './settings-server';
+ export {collectionsSection,collectionsSectionShown} from './settings-collections';
+ export {sameName,deletionLosses} from './settings-collections-page';
  export {headerPlayback} from './album-playback';
  import './type-settings-parts';
 `,resolveDir:source,loader:'ts'},bundle:true,write:false,format:'esm',platform:'neutral',mainFields:['module','main'],define:{'process.env.NODE_ENV':'"production"'},alias:{'@collector/runtime':source+'runtime.ts'}});
@@ -106,7 +108,39 @@ assert.deepEqual(visible(collection(true,true),false),[],'without curation at th
 const games={...collection(true,true),binding:{state:'assigned',module:'org.junk.games'}};
 assert.ok(!visible(games).includes('games/catalogs'),'game catalogs need a server administrator');
 assert.ok(visible(games,true,true).includes('games/catalogs'));
-assert.ok(shell.serverSections.every(section=>!shell.allowed(section,{curation:true,canAdminister:false,collection:collection(true,true)})),'server sections need a server administrator');
+assert.ok(shell.serverSections.filter(section=>section!==shell.collectionsSection).every(section=>!shell.allowed(section,{curation:true,canAdminister:false,collection:collection(true,true)})),'server sections other than Collections need a server administrator');
+// Server → Collections: administrators, and Owners where collections can be
+// changed; nobody else.
+assert.ok(shell.serverSections.includes(shell.collectionsSection));
+assert.equal(shell.collectionsSectionShown({canAdminister:true,curation:true,manageAnywhere:false}),true,'an administrator gets Collections');
+assert.equal(shell.collectionsSectionShown({canAdminister:false,curation:true,manageAnywhere:true}),true,'an Owner who is not an administrator gets Collections');
+assert.equal(shell.collectionsSectionShown({canAdminister:false,curation:true,manageAnywhere:false}),false,'a curator or viewer who owns nothing does not');
+assert.equal(shell.collectionsSectionShown({canAdminister:false,curation:false,manageAnywhere:true}),false,'not at an address where collections cannot be changed');
+// An Owner who deletes their last collection keeps the section: while it is
+// open, and while anything of theirs is still being deleted.
+assert.equal(shell.collectionsSectionShown({canAdminister:false,curation:true,manageAnywhere:false,open:true}),true,'the open section stays after deleting the last owned collection');
+assert.equal(shell.collectionsSectionShown({canAdminister:false,curation:true,manageAnywhere:false,removing:true}),true,'a former Owner reaches Being deleted');
+assert.equal(shell.collectionsSectionShown({canAdminister:false,curation:false,manageAnywhere:false,removing:true,open:true}),false,'never where collections cannot be changed');
+// The delete confirmation: the typed name must be the collection's name;
+// letter case matters, surrounding spaces, accent encoding and invisible
+// characters do not.
+assert.ok(shell.sameName('Music','Music'));
+assert.ok(shell.sameName('  Music ','Music'));
+assert.ok(!shell.sameName('music','Music'),'letter case matters');
+assert.ok(!shell.sameName('Musi','Music'),'a prefix is not the name');
+assert.ok(!shell.sameName('','')&&!shell.sameName('\u200b',''),'nothing typed never confirms');
+assert.ok(!shell.sameName('Music','Mu\u00ADsic'),'a soft hyphen counts, as on the server');
+assert.ok(shell.sameName('Cafe\u0301','Café'),'accent encoding does not matter');
+assert.ok(shell.sameName('Mu\u200bsic\u202e','Music'),'zero-width and direction characters are ignored');
+// What deleting removes: every kind with something in it, and always the
+// entries, so an empty collection says it has none.
+const preview=(extra={})=>({entry_count:0,removed_entry_count:0,import_count:0,extra_format_count:0,attachment_count:0,list_count:0,member_count:0,...extra});
+assert.equal(shell.deletionLosses(preview()).length,1,'an empty collection lists only its zero entries');
+assert.match(shell.deletionLosses(preview())[0],/^0 entries/);
+const full=shell.deletionLosses(preview({entry_count:1,removed_entry_count:2,import_count:3,extra_format_count:4,attachment_count:5,list_count:6,member_count:7}));
+assert.equal(full.length,7,'every kind that has something is listed');
+for(const [index,number] of [1,2,3,4,5,6,7].entries())assert.ok(full[index].includes(String(number)),`line ${index} carries its count`);
+assert.match(full[0],/^1 entry /,'one entry is singular');
 // Header Play and Add to queue.
 const album=(extra={})=>({deleted:false,supports_listening:true,album_playback:{status:'ready'},...extra});
 assert.deepEqual(shell.headerPlayback(album(),0),{show:false},'nothing playable shows no Play');
