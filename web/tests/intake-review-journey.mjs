@@ -2,7 +2,6 @@ import {mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import {expect} from '@playwright/test';
-import {showFolderDetails} from './support/check-step.mjs';
 
 export async function inboxSelectorJourney(page,{scratch}){
  const names=Array.from({length:52},(_,i)=>`Chooser ${String(i).padStart(2,'0')}${i===0?' '+ 'LongFolderName'.repeat(12):''}`);
@@ -75,10 +74,6 @@ export async function intakeReviewJourney(page,{scratch,startProviderFixture,res
    const anchor=row.getByRole('combobox',{name:`Main file for ${name}`});
     assert.equal(await anchor.locator('option').count(),3,'Both CUE and Redumper anchors must remain selectable');
    await row.locator('summary').filter({hasText:/^Files/}).click();await row.getByLabel(/Curators only: .unknown/).check();
-   await row.getByLabel('Album group',{exact:true}).fill('Shared review group');
-   await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeDisabled();
-   if(manual)await row.getByLabel('Manual album title (optional)',{exact:true}).fill('My explicit review title');
-   await row.getByLabel('Physical copy label',{exact:true}).fill(manual?`Purchased copy ${index+1}`:'Purchased copy A');
    const cue=await anchor.locator('option').filter({hasText:'disc.cue'}).getAttribute('value');
    const replanned=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/v1/ingests/plan'&&response.request().method()==='POST');
    await anchor.selectOption(cue);
@@ -87,15 +82,28 @@ export async function intakeReviewJourney(page,{scratch,startProviderFixture,res
    assert.equal(plan.anchors.find(choice=>choice.selected)?.file_index,Number(cue));
    await expect(anchor).toHaveValue(cue);await expect(anchor).toBeEnabled();
    assert.equal(await row.getByLabel(/Curators only: .unknown/).isChecked(),true,'Replanning lost reviewed file privacy');
-   assert.equal(await row.getByLabel('Physical copy label',{exact:true}).inputValue(),manual?`Purchased copy ${index+1}`:'Purchased copy A');
-   assert.equal(await row.getByLabel('Manual album title (optional)',{exact:true}).inputValue(),manual?'My explicit review title':'');
    assert.equal(await row.getByText(/SYNO@EAStream|unused\.cue|\.DS_Store/).count(),0);
+  }
+  // Group the two discs: through the server's suggestion, or by ticking both
+  // rows. Either way the group shows as one row.
+  if(manual){
+   for(const name of packageNames)await imports.getByRole('checkbox',{name:`Tick ${name}`,exact:true}).check();
+   await page.getByRole('group',{name:'Ticked folders'}).getByRole('button',{name:'Group as one album',exact:true}).click();
+  }else await imports.getByRole('region',{name:'Suggested albums'}).getByRole('button',{name:'Group',exact:true}).click();
+  const group=imports.locator('.check-album-group');
+  await expect(group).toHaveCount(1);
+  if(!await group.locator('.check-folder-details').count())await group.getByRole('button',{name:/^More for /}).click(),await page.getByRole('button',{name:'Show folders',exact:true}).click();
+  if(manual)await group.getByLabel('Album title (optional)',{exact:true}).fill('My explicit review title');
+  for(const [index,name] of packageNames.entries()){
+   const row=group.locator('.check-folder').filter({has:page.getByText(name,{exact:true})});
+   await row.getByLabel('Copy label',{exact:true}).fill(manual?`Purchased copy ${index+1}`:'Purchased copy A');
+   assert.equal(await row.getByLabel(/Curators only: .unknown/).isChecked(),true,'Grouping lost reviewed file privacy');
   }
   // Draft choices survive a real page reload before submission.
   await page.reload({waitUntil:'domcontentloaded'});
   await imports.getByRole('button',{name:'Start import',exact:true}).waitFor();
-  await showFolderDetails(imports.locator('.check-folder').first());
-  await expect(imports.getByLabel('Album group',{exact:true}).first()).toHaveValue('Shared review group');
+  await expect(group).toHaveCount(1);
+  if(manual){await group.getByRole('button',{name:/^More for /}).click();await page.getByRole('button',{name:'Show folders',exact:true}).click();await expect(group.getByLabel('Album title (optional)',{exact:true})).toHaveValue('My explicit review title');}
   await page.screenshot({path:path.join(scratch,`review-${manual?'manual':'automatic'}-desktop.png`),fullPage:true});
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Import review overflows on mobile');

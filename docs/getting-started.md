@@ -57,8 +57,8 @@ a missing or damaged one from the archive.
 3. **Check** starts with a summary of the folders found. Folders that need a
    decision come first and are open; folders with something worth knowing (for
    example, no audio) come next; ready folders follow, one line each. A row's
-   **⋯** menu shows its details (files, album playback, grouping) or adds it to
-   an existing entry. The number of folders never changes this.
+   **⋯** menu shows its details (files, album playback, copy label), adds it to
+   an existing entry, or skips it. The number of folders never changes this.
 4. Choose **Start import**. It stays at the bottom of the window with the import
    options. Browser uploads need the page open until they finish;
    inbox imports open **Review → In progress** for that import.
@@ -72,8 +72,10 @@ a missing or damaged one from the archive.
 | Individual files | Assemble one package. Unassigned files are listed separately. |
 | Analysis anchor | Pick the intended CUE or Redumper file when there are several. |
 | Digital album playback | Choose tracks or a format, set the disc count and assign tracks to discs. All originals are kept. |
-| Album group | Give related discs the same label. Leave the title empty to use automatic metadata. Packages named like `Album (Disc 1)` and `Album (Disc 2)` are suggested as one album; choose **Group as one album** or **Keep separate**. |
-| Physical copy label | The same label within an album means one purchased copy; different labels mean separate copies. |
+| Grouping | Folders named like `Album (Disc 1)` and `Album (Disc 2)` are suggested as one album; choose **Group** or **Keep separate**. To group other folders, tick their rows and choose **Group as one album**. A group shows as one row; **Ungroup** puts each folder back where it was going. Discs are numbered from their tags, then their folder names, then the order shown. |
+| Copy label | For a folder that is grouped or added to an existing entry and is not a download. The same label within an album means one copy; different labels mean separate copies. Downloads are "Digital purchase". |
+| Skip | Leaves a folder out of this import: nothing of it is uploaded or imported, and its files stay where they are. **Bring back** returns it until the import starts. A skipped folder leaves its group. |
+| Add purchase details to all | One store, date, URL, order reference and price for every download in the check. Change one album's details later on its Copies tab. |
 | Look up names and covers | Find each entry's name and cover online after the import. |
 | Also save as | An extra format made after the import: the collection default, nothing extra, FLAC (supported CDs and WAV) or Opus. FLAC/MP3 purchases play directly. |
 | Save originals only | Keep the files without analysis, lookups or extra formats. |

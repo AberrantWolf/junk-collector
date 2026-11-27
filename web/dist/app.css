@@ -856,6 +856,24 @@ label.intake-select {
  .check-folder{padding-inline:.25rem}
  .check-folder-details{padding-left:.6rem}
 }
+/* A2 grouping: ticks, the ticked-rows bar, group rows, skipped folders and
+   purchase details for all. */
+.check-folder-line>.check-tick{width:auto;flex:none;margin:0}
+.check-folder-actions{display:flex;align-items:center;gap:.5rem;flex:none;margin-left:auto}
+.check-tick-bar{display:flex;align-items:center;gap:.5rem 1rem;flex-wrap:wrap;flex-basis:100%;padding-bottom:.6rem;border-bottom:1px solid var(--line)}
+.check-tick-bar>span{font-size:13px;margin-right:auto}
+.check-album-group>.check-folder-details{gap:.6rem}
+.check-group-members{border-top:1px solid var(--line)}
+.check-group-members>.check-folder{padding-left:0}
+.check-skipped{scroll-margin-bottom:9rem}
+.check-skipped:focus{outline:none}
+.check-purchase{display:grid;gap:.6rem;justify-items:start}
+.check-purchase>fieldset{justify-self:stretch;min-width:0}
+.album-suggestions .suggestion-row+.suggestion-row{margin-top:.6rem;padding-top:.6rem;border-top:1px solid var(--line)}
+@media(max-width:700px){
+ .check-folder-line{flex-wrap:wrap;gap:.5rem .75rem}
+ .check-folder-line>.row-text{flex:1 1 12rem}
+}
 
 .job-ledger {
   border-top: 1px solid var(--line);

@@ -1,5 +1,5 @@
 // Opens the details of folder rows on the Add page's check step. Ready folders
-// are one line each; their files, grouping and purchase details sit behind the
+// are one line each; their files, copy label and existing-entry choice sit behind the
 // row's menu. `scope` is one row, or anything that contains rows.
 export async function showFolderDetails(scope){
  const single=await scope.evaluate(element=>element.matches('.check-folder'));

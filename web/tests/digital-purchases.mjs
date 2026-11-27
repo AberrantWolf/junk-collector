@@ -57,7 +57,7 @@ try{
  const imports=page.getByRole('region',{name:'Imports workspace'});
  await imports.getByLabel("Choose one package's files").setInputFiles(['01.flac','02.mp3','receipt.txt','booklet.txt','cover.png'].map(file=>path.join(fixture,file)));
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();
- await showFolderDetails(imports);await imports.getByLabel('Store',{exact:true}).fill('Private store');await imports.getByLabel('Purchase date').fill('2026-10-19');await imports.getByLabel('Order reference').fill('Private order 482');await imports.getByLabel('Price',{exact:true}).fill('1500');
+ await imports.getByRole('button',{name:'Add purchase details to all',exact:true}).click();await imports.getByLabel('Store',{exact:true}).fill('Private store');await imports.getByLabel('Purchase date').fill('2026-10-19');await imports.getByLabel('Order reference').fill('Private order 482');await imports.getByLabel('Price',{exact:true}).fill('1500');
  await openFileTree(imports);
  await imports.getByLabel('Use folder for album playback: All files',{exact:true}).check();
  await expect(imports.getByLabel(/Curators only: receipt.txt/)).toBeChecked();await expect(imports.getByLabel(/Curators only: booklet.txt/)).toBeChecked();await imports.getByLabel(/Curators only: booklet.txt/).uncheck();
@@ -202,7 +202,7 @@ try{
   await page.setViewportSize({width,height:1000});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Mixed import review overflows');
  }
- await imports.getByLabel('Store',{exact:true}).fill('Separate inbox purchase');
+ await imports.getByRole('button',{name:'Add purchase details to all',exact:true}).click();await imports.getByLabel('Store',{exact:true}).fill('Separate inbox purchase');
  await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
  const inboxId=new URL(page.url()).searchParams.get('item');
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,inboxId),{timeout:60000}).toBe('completed');
@@ -275,9 +275,9 @@ try{
  await page.goto(`${origin}/imports?collection=${collection}`);
  await imports.getByLabel("Choose one package's files").setInputFiles(wavFile);
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();
- await showFolderDetails(imports);await imports.getByLabel('Store',{exact:true}).fill('WAV store');
+ await imports.getByRole('button',{name:'Add purchase details to all',exact:true}).click();await imports.getByLabel('Store',{exact:true}).fill('WAV store');
  await imports.getByLabel('Also save as',{exact:true}).selectOption('flac');
- await expect(imports.getByLabel('Physical copy label')).toHaveCount(0);
+ await showFolderDetails(imports);await expect(imports.getByLabel('Copy label')).toHaveCount(0);
  await imports.getByRole('button',{name:'Start import',exact:true}).click();
  await page.waitForURL(url=>url.searchParams.has('item'));
  const wavIntake=new URL(page.url()).searchParams.get('item');
@@ -679,10 +679,13 @@ try{
  await chooseFolder(page,discImports.getByLabel('Choose folders',{exact:true}),discs);
  await expect(discRows).toHaveCount(2);
  for(const row of await discRows.all()){
-  await showFolderDetails(row);await row.getByLabel('Album group',{exact:true}).fill('Two reviewed discs');
   await showAlbumFiles(row);
   await row.getByRole('button',{name:'Select MP3',exact:true}).click();
  }
+ // Tick both discs and group them; the group shows as one row.
+ for(const tick of await discImports.locator('.check-tick').all())await tick.check();
+ await page.getByRole('group',{name:'Ticked folders'}).getByRole('button',{name:'Group as one album',exact:true}).click();
+ await expect(discImports.locator('.check-album-group')).toHaveCount(1);
  await discImports.getByLabel('Also save as',{exact:true}).selectOption('flac');
  // A failed replacement preview must leave the previously reviewed files attached.
  await page.route('**/api/v1/ingests/plan',route=>route.fulfill({status:422,json:{error:{code:'invalid',message:'Replacement review rejected'}}}),{times:1});

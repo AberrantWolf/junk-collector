@@ -39,5 +39,6 @@
   "build-guard": "build-guard",
   "check-step-model": "check-step-model",
   "track-edits": "track-edits",
-  "people": "people-model"
+  "people": "people-model",
+  "grouping-model": "grouping-model"
 }

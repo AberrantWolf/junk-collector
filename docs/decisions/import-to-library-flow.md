@@ -333,9 +333,13 @@ Name    Harbour Lights (from the release)  [Change]
   with their details behind the row's menu. Start import and its options stay
   pinned to the bottom of the window, and warn only about what was asked for
   (which folders get no FLAC copy is said only once FLAC is chosen).
-- The server already proposes album groups (`automatic_album_grouping`), so
-  the check step suggests "these 2 folders look like discs of one album"
-  instead of asking you to type matching "album group" keys into text boxes.
+- The check step suggests "these 2 folders look like discs of one album"
+  with **Group** and **Keep separate**, instead of asking you to type
+  matching "album group" keys into text boxes. Other folders are grouped by
+  ticking their rows and choosing **Group as one album**. A group shows as
+  one row and is undone with **Ungroup**. A folder can be skipped (left out
+  of the import, its files untouched), and purchase details are given once
+  for all downloads instead of on each folder.
 - After **Start**, the page goes straight to **Review → In progress**, filtered
   to this import, and the import continues on the server if you leave (except
   for browser uploads, which still need the tab open; the page says so

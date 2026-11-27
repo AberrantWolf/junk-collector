@@ -114,7 +114,8 @@ sources, and they get no CD preparation or AccurateRip prompts.
 ## Purchase details and privacy
 
 An item can carry an optional purchase record: store, URL, date, cost/currency and
-order reference. Digital imports create no physical copy; attaching a purchase keeps
+order reference. On **Add**, **Add purchase details to all** gives every download in
+the check the same record. Digital imports create no physical copy; attaching a purchase keeps
 existing physical inventory. Purchase fields are curator-only.
 
 New imports share audio and `cover`/`folder`/`front` images by default; other

@@ -7,15 +7,17 @@ import DestinationChooser from './destination-chooser';
 import {bytes} from './work-progress';
 import {digitalPackage,ShowMore,checkFolder,folderFacts,folderDestination,flacOutcome,folderKey,type S,type Item,type Plan} from './add-model';
 import type {ImportsState} from './library-imports';
-import {GroupingSuggestions,AlbumGroupFields,PackagePurchase} from './add-grouping';
+import {GroupingSuggestions,GroupRow,TickBox,TickBar,CopyLabelField,SkippedFolders,PurchaseForAll,skipAndFocus} from './add-grouping';
+import {checkUnits,unitKey,type Unit} from './add-grouping-model';
 
 // Add page check step. Owned by chunk A1.
 // Order on screen, the same for any number of folders: the summary; folders
 // that need a decision (open); folders with a note; ready folders, one line
 // each with their details behind the row's menu; then the options and Start
 // import, pinned to the bottom of the window.
-// Grouping (A2) fills the suggestion slot and the group fields in a folder's
-// details; sources (A3) sit above this step; after the import (A4) replaces it.
+// Grouping (A2) fills the suggestion slot, the ticks, group rows, skipped
+// folders and purchase details for all; sources (A3) sit above this step;
+// after the import (A4) replaces it.
 
 const plural=(count:number,one:string,many:string)=>`${count} ${count===1?one:many}`;
 // "A, B and 3 more": a few names, then a count.
@@ -31,16 +33,18 @@ function useWide(){
 }
 
 export function CheckStep({state}:{state:ImportsState}){
- const {packages,plans,checked,raised,setRaised,readyLimit,setReadyLimit,unassigned,unassignedPage,setUnassignedPage,reviewingAudioOutsideMusic,currentCollection,musicChoices,reviewLocked,onQuery}=state;
+ const {packages,checked,raised,setRaised,readyLimit,setReadyLimit,unassigned,unassignedPage,setUnassignedPage,reviewingAudioOutsideMusic,currentCollection,musicChoices,reviewLocked,onQuery}=state;
  const deciding=checked.decide.map(pos=>folderKey(packages[pos]));
  useEffect(()=>{if(deciding.some(key=>!raised.has(key)))setRaised(current=>new Set([...current,...deciding]));},[deciding.join('\n'),raised]);
  if(!packages.length)return null;
- const decisionRows=packages.map((_,pos)=>pos).filter(pos=>checked.decide.includes(pos)||raised.has(folderKey(packages[pos])));
- const inDecisions=new Set(decisionRows);
- const noted=checked.noted.filter(pos=>!inDecisions.has(pos)),ready=checked.ready.filter(pos=>!inDecisions.has(pos));
+ // A group is one row, placed with its most pressing folder.
+ const units=checkUnits(packages,checked,raised);
+ const decisionRows=units.decide,noted=units.noted,ready=units.ready;
+ const unitRow=(unit:Unit)=><UnitRow key={`${state.reviewVersion}:${unitKey(unit,packages)}`} state={state} unit={unit}/>;
+ const included=packages.length-checked.skipped.length;
  return <section className="check-step" aria-labelledby="check-step-heading">
   <h2 id="check-step-heading">Check</h2>
-  <p className="check-summary">{plural(packages.length,'folder','folders')} found · {plural(checked.files,'file','files')} · {bytes(checked.bytes)}</p>
+  <p className="check-summary">{plural(packages.length,'folder','folders')} found{checked.skipped.length?`, ${checked.skipped.length} skipped`:''} · {plural(checked.files,'file','files')} · {bytes(checked.bytes)}{checked.skipped.length&&included?' to import':''}</p>
   {reviewingAudioOutsideMusic&&<div className="notice" role="region" aria-label="Audio import destination">
    <p><strong>{currentCollection?.name??'This collection'}</strong> is not a music collection. To import these files as playable albums, switch to a music collection.</p>
    {musicChoices.length===1?<button disabled={reviewLocked} onClick={()=>onQuery({collection:musicChoices[0].id,item:''})}>Switch to {musicChoices[0].name}</button>:
@@ -51,24 +55,33 @@ export function CheckStep({state}:{state:ImportsState}){
   <GroupingSuggestions state={state}/>
   {decisionRows.length>0&&<section className="check-group" aria-label="Folders that need a decision">
    <h3>{checked.decide.length?`${checked.decide.length} ${checked.decide.length===1?'needs':'need'} a decision`:'Decisions made'}</h3>
-   <div className="striped-imports">{decisionRows.map(pos=><FolderRow key={`${state.reviewVersion}:${pos}`} state={state} pos={pos} plan={plans[pos]}/>)}</div>
+   <div className="striped-imports">{decisionRows.map(unitRow)}</div>
   </section>}
   {noted.length>0&&<section className="check-group" aria-label="Folders to look at">
    <h3>{plural(noted.length,'folder','folders')} to look at</h3>
-   <div className="striped-imports">{noted.map(pos=><FolderRow key={`${state.reviewVersion}:${pos}`} state={state} pos={pos} plan={plans[pos]}/>)}</div>
+   <div className="striped-imports">{noted.map(unitRow)}</div>
   </section>}
   {ready.length>0&&<section className="check-group" aria-label="Ready folders">
    <h3>{ready.length} ready</h3>
-   <div className="striped-imports">{ready.slice(0,readyLimit).map(pos=><FolderRow key={`${state.reviewVersion}:${pos}`} state={state} pos={pos} plan={plans[pos]}/>)}</div>
+   <div className="striped-imports">{ready.slice(0,readyLimit).map(unitRow)}</div>
    {ready.length>readyLimit&&<ShowMore onMore={()=>setReadyLimit(v=>v+100)} label={`Show ${Math.min(100,ready.length-readyLimit)} more ready folders`}/>}
   </section>}
+  <SkippedFolders state={state}/>
+  <PurchaseForAll state={state}/>
   {!!unassigned.length&&<details className="check-group"><summary>{plural(unassigned.length,'file is','files are')} not in any folder and stay out of this import</summary>{unassigned.slice(unassignedPage*100,unassignedPage*100+100).map(n=><p key={n}>{n}</p>)}<button disabled={!unassignedPage} onClick={()=>setUnassignedPage(v=>v-1)}>Previous files</button> Page {unassignedPage+1} of {Math.ceil(unassigned.length/100)} <button disabled={(unassignedPage+1)*100>=unassigned.length} onClick={()=>setUnassignedPage(v=>v+1)}>Next files</button></details>}
   <StartBar state={state}/>
  </section>;
 }
 
-function FolderRow({state,pos,plan}:{state:ImportsState;pos:number;plan:Plan|undefined}){
- const {packages,expanded,setExpanded,attach,destination,reviewLocked,musicCollection}=state;
+function UnitRow({state,unit}:{state:ImportsState;unit:Unit}){
+ if(unit.kind==='folder')return <FolderRow state={state} pos={unit.pos} plan={state.plans[unit.pos]}/>;
+ return <GroupRow state={state} unit={unit}>{unit.positions.map(pos=><FolderRow key={folderKey(state.packages[pos])} state={state} pos={pos} plan={state.plans[pos]} inGroup/>)}</GroupRow>;
+}
+
+// One folder. Inside a group (`inGroup`) it has no tick of its own and is
+// not added to an existing entry; it can be taken out of the group instead.
+function FolderRow({state,pos,plan,inGroup=false}:{state:ImportsState;pos:number;plan:Plan|undefined;inGroup?:boolean}){
+ const {packages,expanded,setExpanded,attach,destination,reviewLocked,musicCollection,takeOut}=state;
  const p=packages[pos];
  const key=folderKey(p);
  const check=checkFolder(p,plan);
@@ -78,7 +91,8 @@ function FolderRow({state,pos,plan}:{state:ImportsState;pos:number;plan:Plan|und
  const open=!!check.decision||expanded.has(key);
  useEffect(()=>{if(check.decision)setExpanded(current=>current.has(key)?current:new Set(current).add(key));},[!!check.decision,key]);
  const toggle=()=>setExpanded(current=>{const next=new Set(current);if(next.has(key))next.delete(key);else next.add(key);return next;});
- const where=folderDestination(p);
+ // Inside a group the group row already says where the folder goes.
+ const where=inGroup?'':folderDestination(p);
  const attachedId=p.destination.destination==='existing'?p.destination.item_id:undefined;
  const attached=attachedId!==undefined;
  // Opened from an entry's Files tab, that entry is offered on every row.
@@ -94,17 +108,21 @@ function FolderRow({state,pos,plan}:{state:ImportsState;pos:number;plan:Plan|und
  const needsPlayback=!!plan?.music_layout&&(tracks?!tracks.length:plan.music_layout.needs_attention);
  return <div ref={row} className={`check-folder${open?' open':''}`} tabIndex={-1}>
   <div className="check-folder-line">
+   {!inGroup&&<TickBox state={state} unit={{kind:'folder',pos}} title={title}/>}
    <span className="row-text"><strong>{title}</strong><small>{[folderFacts(p,plan),where].filter(Boolean).join(' · ')}</small>
     {check.decision?<small className="check-folder-reason">{check.decision}</small>:state.raised.has(key)&&<small className="check-folder-settled">✓ Decided</small>}
     {check.note&&<small className="check-folder-note">{check.note}</small>}</span>
+   <span className="check-folder-actions">{check.note&&!inGroup&&<button type="button" disabled={reviewLocked} onClick={()=>skipAndFocus(state,pos)}>Skip</button>}
    <ActionMenu label={`More for ${title}`}>
     {!check.decision&&<button type="button" onClick={toggle}>{open?'Hide details':'Show details'}</button>}
-    {offerDestination&&<button type="button" disabled={reviewLocked} onClick={()=>attachTo(state,pos,offerDestination)}>Add to {offerDestination.title}</button>}
-    <button type="button" disabled={reviewLocked} onClick={chooseExisting}>Add to {attached?'a different':'an existing'} {musicCollection?'album':'entry'}…</button>
+    {!inGroup&&offerDestination&&<button type="button" disabled={reviewLocked} onClick={()=>attachTo(state,pos,offerDestination)}>Add to {offerDestination.title}</button>}
+    {!inGroup&&<button type="button" disabled={reviewLocked} onClick={chooseExisting}>Add to {attached?'a different':'an existing'} {musicCollection?'album':'entry'}…</button>}
     {attached&&<button type="button" disabled={reviewLocked} onClick={()=>attachTo(state,pos,null)}>Make it a new entry instead</button>}
-   </ActionMenu>
+    {inGroup&&<button type="button" disabled={reviewLocked} onClick={()=>takeOut(pos)}>Take out of group</button>}
+    <button type="button" disabled={reviewLocked} onClick={()=>skipAndFocus(state,pos)}>Skip this folder</button>
+   </ActionMenu></span>
   </div>
-  {open&&<FolderDetails state={state} pos={pos} plan={plan} needsPlayback={needsPlayback}/>}
+  {open&&<FolderDetails state={state} pos={pos} plan={plan} needsPlayback={needsPlayback} inGroup={inGroup}/>}
  </div>;
 }
 
@@ -116,9 +134,9 @@ function attachTo(state:ImportsState,pos:number,item:Item|null){
  }));
 }
 
-// What used to be open on every folder: files, playback, grouping, purchase
-// details and the existing entry to add to.
-function FolderDetails({state,pos,plan,needsPlayback}:{state:ImportsState;pos:number;plan:Plan|undefined;needsPlayback:boolean}){
+// A folder's files, playback, copy label and the existing entry to add to.
+// Grouping and purchase details are set for many folders at once instead.
+function FolderDetails({state,pos,plan,needsPlayback,inGroup}:{state:ImportsState;pos:number;plan:Plan|undefined;needsPlayback:boolean;inGroup:boolean}){
  const {packages,setPackages,reviewLocked,chooseAnchor,collection,busy}=state;
  const p=packages[pos];
  const fileSharingOrder=()=>p.package.files.map((file,fileIndex)=>({file,fileIndex})).sort((a,b)=>compareImportFiles(a.file.name,b.file.name));
@@ -148,9 +166,8 @@ function FolderDetails({state,pos,plan,needsPlayback}:{state:ImportsState;pos:nu
        ?{...entry,package:{...entry.package,files:entry.package.files.map((value,j)=>j===fileIndex?{...value,visibility}:value)}}:entry));}}/></td>
     </tr>)}</tbody>
    </table></details></>}
-  <AlbumGroupFields state={state} entry={p} position={pos}/>
-  <PackagePurchase state={state} entry={p} position={pos} plan={plan}/>
-  <DestinationChooser collectionId={collection} selected={attachedHere} emptyMode="create" disabled={busy||reviewLocked} onSelect={item=>attachTo(state,pos,item)}/>
+  <CopyLabelField state={state} entry={p} position={pos}/>
+  {!inGroup&&<DestinationChooser collectionId={collection} selected={attachedHere} emptyMode="create" disabled={busy||reviewLocked} onSelect={item=>attachTo(state,pos,item)}/>}
  </div>;
 }
 
@@ -168,14 +185,17 @@ function ExtraFormat({value,onChange,settings,plans,disabled}:{value:ImportPrepa
 }
 
 function StartBar({state}:{state:ImportsState}){
- const {checked,plans,audioChoice,setAudioChoice,automatic,setAutomatic,preserveOnly,setPreserveOnly,musicCollection,opusDefault,reviewLocked,busy,hydrated,draftKey,needsReviewedFiles,pending,savedDraft,draft,start}=state;
+ const {checked,packages,audioChoice,setAudioChoice,automatic,setAutomatic,preserveOnly,setPreserveOnly,musicCollection,opusDefault,reviewLocked,busy,hydrated,draftKey,needsReviewedFiles,pending,savedDraft,draft,start}=state;
  const wide=useWide();
+ // Skipped folders get no extra format and hold nothing up.
+ const plans=state.plans.filter((_,pos)=>!packages[pos]?.skipped);
+ const allSkipped=!packages.some(entry=>!entry.skipped);
  // Only what the person asked for: said once FLAC is chosen. It never holds
  // Start: folders without a copy are imported without one.
  const flac=musicCollection&&!preserveOnly&&!pending?flacOutcome(audioChoice,plans):undefined;
- const waiting=checked.decide.filter(pos=>checkFolder(state.packages[pos],plans[pos]).blocksStart).length;
- const blocked=busy||checked.blocked||hydrated!==draftKey||needsReviewedFiles||!pending&&musicCollection&&!preserveOnly&&audioChoice==='default'&&opusDefault===undefined;
- const why=waiting?`${plural(waiting,'folder needs','folders need')} a decision above.`
+ const waiting=checked.decide.filter(pos=>checkFolder(packages[pos],state.plans[pos]).blocksStart).length;
+ const blocked=busy||allSkipped||checked.blocked||hydrated!==draftKey||needsReviewedFiles||!pending&&musicCollection&&!preserveOnly&&audioChoice==='default'&&opusDefault===undefined;
+ const why=allSkipped?'Every folder is skipped. Bring one back to import it.':waiting?`${plural(waiting,'folder needs','folders need')} a decision above.`
   :flac?`${flac.copies?`FLAC copies for ${flac.copies} of ${flac.total} folders.`:'No folder here gets a FLAC copy.'} No copy for ${names(flac.without)}${flac.unexplained?': they need none, or have nothing to play':''}.${flac.reasons.length?' '+flac.reasons.join(' '):''}`
   :needsReviewedFiles?'Reselect the same files above to continue.'
   :savedDraft===draft?'Choices saved':'Saving choices…';
@@ -186,6 +206,7 @@ function StartBar({state}:{state:ImportsState}){
  </>;
  const chosen=preserveOnly?'originals only':[automatic?'look up names and covers':'no lookups',musicCollection?audioChoice==='default'?'collection default':audioChoice==='none'?'nothing extra':audioChoice==='flac'?'also FLAC':`also Opus ${audioChoice} kbps`:''].filter(Boolean).join(' · ');
  return <div className="check-start-bar" role="region" aria-label="Start import">
+  <TickBar state={state}/>
   {wide?<div className="check-options">{options}</div>:<details className="check-options"><summary>Options · {chosen}</summary>{options}</details>}
   <div className="check-start">
    <span role="status" className={waiting?'check-start-why':'muted'}>{why}</span>

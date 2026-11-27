@@ -6,9 +6,11 @@ import type {components} from './generated/api';
 // Shared types and small helpers for the Add page's parts. Owned by chunk A1.
 export type PendingManifest={key:string;id?:string;packages:Package[];automatic:boolean;prepare:boolean;analysis?:'automatic'|'preserve_only';audio_preparation?:S['ImportAudioPreparation'];reviewed_opus_import?:S['OpusImportDefault']};
 // `destinationItem` is the existing entry a folder is added to, and
-// `folderId` names the folder for the length of a check. Both are kept only
-// in the browser and never sent.
-export type S=components['schemas'];export type Session=S['IntakeSession'];export type Member=S['IntakeMemberView'];export type Plan=S['IngestPlanPackage'];export type Package=S['IntakePackage']&{manualFileGroups?:string[];destinationItem?:Item;folderId?:string};export type Item=S['PresentedItem'];
+// `folderId` names the folder for the length of a check. `skipped` leaves the
+// folder out of the import, and `beforeGroup` is where a grouped folder goes
+// back to when it leaves its group (see add-grouping-model.ts). All are kept
+// only in the browser and never sent.
+export type S=components['schemas'];export type Session=S['IntakeSession'];export type Member=S['IntakeMemberView'];export type Plan=S['IngestPlanPackage'];export type Package=S['IntakePackage']&{manualFileGroups?:string[];destinationItem?:Item;folderId?:string;skipped?:boolean;beforeGroup?:{destination:S['IntakeDestination'];destinationItem?:Item}};export type Item=S['PresentedItem'];
 export type FolderLayout='auto'|'items'|'album';
 export const name=(f:File)=>f.webkitRelativePath||f.name;
 // Names one folder for the length of a check, whatever its place in the
@@ -44,10 +46,12 @@ export function checkFolder(entry:Package,plan:Plan|undefined):FolderCheck{
  return note?{note,blocksStart:false}:{blocksStart:false};
 }
 
-export type CheckSummary={decide:number[];noted:number[];ready:number[];files:number;bytes:number;blocked:boolean};
+// Skipped folders are listed apart; they never count or hold Start.
+export type CheckSummary={decide:number[];noted:number[];ready:number[];skipped:number[];files:number;bytes:number;blocked:boolean};
 export function checkSummary(packages:readonly Package[],plans:readonly (Plan|undefined)[]):CheckSummary{
- const summary:CheckSummary={decide:[],noted:[],ready:[],files:0,bytes:0,blocked:false};
+ const summary:CheckSummary={decide:[],noted:[],ready:[],skipped:[],files:0,bytes:0,blocked:false};
  packages.forEach((entry,index)=>{
+  if(entry.skipped){summary.skipped.push(index);return;}
   const check=checkFolder(entry,plans[index]);
   (check.decision?summary.decide:check.note?summary.noted:summary.ready).push(index);
   summary.blocked||=check.blocksStart;
