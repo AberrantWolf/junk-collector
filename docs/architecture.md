@@ -372,7 +372,7 @@ and the status heading it replaces from `collection-types.ts`.
 | S4 Server | `settings-server.tsx`, `administration.tsx`, `server-settings.tsx`, `server-accounts.tsx`, `account-actions.ts` | The sections load from `administration.js`; `administration.tsx` is only that bundle's list of exports. |
 | A1 Check step | `library-imports.tsx`, `add-check-step.tsx`, `add-model.tsx`, `import-file-tree.tsx`, `import-file-order.ts`, `ingest-status.tsx` | `library-imports.tsx` holds the page's state and composes the A parts. |
 | A2 Grouping | `add-grouping.tsx`, `add-grouping-model.ts`, `import-album-editor.tsx` | |
-| A3 Sources | `add-sources.tsx`, `inbox-package-chooser.tsx`, `package-upload.ts`, `destination-chooser.tsx`, `manual-entry.tsx`, `intake-drafts.ts` | |
+| A3 Sources | `add-sources.tsx`, `add-sources-model.ts`, `inbox-package-chooser.tsx`, `package-upload.ts`, `destination-chooser.tsx`, `manual-entry.tsx`, `intake-drafts.ts` | Email receipts (`purchase-inbox.tsx`) is a source on Add and still loads from `purchase-inbox.js`. |
 | A4 After import | `add-after-import.tsx`, `add-upload.ts`, `upload-bar.tsx` | |
 | R1 Lists | `library-metadata.tsx`, `review-list.ts`, `review-reasons.ts`, `bulk-library-review.tsx` | |
 | R2 Row actions | `album-grouping.tsx`, `guided-ingest.tsx` | |

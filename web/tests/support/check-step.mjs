@@ -3,7 +3,7 @@
 // row's menu. `scope` is one row, or anything that contains rows.
 export async function showFolderDetails(scope){
  const single=await scope.evaluate(element=>element.matches('.check-folder'));
- // The check step may still be on its way after Review packages.
+ // The check step may still be on its way after Check folders.
  if(!single)await scope.locator('.check-folder').first().waitFor();
  const rows=single?[scope]:await scope.locator('.check-folder').all();
  for(const row of rows){

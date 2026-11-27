@@ -53,7 +53,10 @@ a missing or damaged one from the archive.
 
 1. Sign in on a management address and choose **Create collection** (games or music).
    It opens **Settings → Server → Collections**, where collections are also renamed and deleted.
-2. Open **Add** from the sidebar, select the collection, and choose **Browser folder / files** or **Server inbox**.
+2. Open **Add** from the sidebar, select the collection, and choose where to add from:
+   **This computer** (drop folders or files on the drop area, or use **Choose folders** /
+   **Choose files**), **Server folder** (tick folders, then **Check folders**),
+   **Email receipts**, or **No files, just record it**.
 3. **Check** starts with a summary of the folders found. Folders that need a
    decision come first and are open; folders with something worth knowing (for
    example, no audio) come next; ready folders follow, one line each. A row's
@@ -68,8 +71,8 @@ a missing or damaged one from the archive.
 
 | Option | Use |
 | --- | --- |
-| Folders | Review discovered packages. Set **Folder layout** for a browser selection; inbox entries use **Review packages**. |
-| Individual files | Assemble one package. Unassigned files are listed separately. |
+| Folders | A dropped or chosen folder can hold one entry or many. Set **Folder layout** when the guess is wrong. In a server folder, tick folders and choose **Check folders**. |
+| Loose files | Dropped loose files, or **Choose files**, make one entry. Unassigned files are listed separately. |
 | Analysis anchor | Pick the intended CUE or Redumper file when there are several. |
 | Digital album playback | Choose tracks or a format, set the disc count and assign tracks to discs. All originals are kept. |
 | Grouping | Folders named like `Album (Disc 1)` and `Album (Disc 2)` are suggested as one album; choose **Group** or **Keep separate**. To group other folders, tick their rows and choose **Group as one album**. A group shows as one row; **Ungroup** puts each folder back where it was going. Discs are numbered from their tags, then their folder names, then the order shown. |
@@ -79,8 +82,9 @@ a missing or damaged one from the archive.
 | Look up names and covers | Find each entry's name and cover online after the import. |
 | Also save as | An extra format made after the import: the collection default, nothing extra, FLAC (supported CDs and WAV) or Opus. FLAC/MP3 purchases play directly. |
 | Save originals only | Keep the files without analysis, lookups or extra formats. |
-| Interrupted upload | Reopen the unfinished import and reselect the same folder/files to resume. |
+| Interrupted upload | Reopen the unfinished import and choose or drop the same folder or files to resume. |
 | No files, just record it | A source on **Add** that records an entry without files. Adding files later goes through **Add** too, so every import takes the same path. |
+| Email receipts | A source on **Add** listing receipts found in your mail ([email receipts](email-purchases.md)). **Record purchase** saves it on an entry, then offers **Add files to it**. **Add its files** goes to the files first and fills in a download's purchase details. |
 
 Keep dump packages complete: BIN/CUE sets need their BIN files, and Redumper CDs need
 the TOC, SCRAM, STATE and SUBCODE files. Files are preserved even when identification

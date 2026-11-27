@@ -598,5 +598,5 @@ None of this changes how files or originals are stored.
   exported archive, like manual names) or as private state on this server?
 - Should games and music share one Review queue when you're viewing all
   collections, or should Review always be per collection?
-- Is **Purchase inbox** another source in **Add to library**, or does it stay its
-  own page and only send its results into **Review**?
+- Decided: **Email receipts** is a source on **Add**. Recording a receipt leads on
+  to adding the entry's files, and **Add its files** goes to the files first.

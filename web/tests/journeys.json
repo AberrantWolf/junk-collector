@@ -41,5 +41,6 @@
   "track-edits": "track-edits",
   "people": "people-model",
   "grouping-model": "grouping-model",
-  "account-actions": "account-actions-model"
+  "account-actions": "account-actions-model",
+  "sources-model": "sources-model"
 }

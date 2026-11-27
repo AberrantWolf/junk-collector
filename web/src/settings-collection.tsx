@@ -19,12 +19,11 @@ function General({collection,canAdminister,onChanged,onSessionExpired,onSection}
  </div>;
 }
 function People({collection,onChanged,onSessionExpired}:SectionContext){return <LazyManagement key={collection!.id} name="collection-access" props={{collection,onChanged,onSessionExpired}}/>;}
-// The mail connection, then the receipts it found, waiting for review.
-function EmailReceipts({userId,collection,canAdminister,onChanged,onSessionExpired}:SectionContext){
+// The mail connection. The receipts it finds wait on Add → Email receipts.
+function EmailReceipts({userId,collection,canAdminister,onSessionExpired}:SectionContext){
  return <>
   <LazyManagement key={collection!.id} name="collection-access" part="MailConnection" props={{userId,collection:collection!.id,canAdminister,onSessionExpired}}/>
-  <h3>Receipts to review</h3>
-  <LazyManagement key={`receipts:${collection!.id}`} name="purchase-inbox" props={{userId,collection:collection!.id,canCurate:true,canCreate:collectionTypeOf(collection).purchasesCreateEntries,onSessionExpired,onChanged}}/>
+  <p className="muted">The receipts it finds wait on Add, under Email receipts.</p>
  </>;
 }
 function Storage({collection,onPage,onSessionExpired}:SectionContext){return <LazyManagement key={collection!.id} name="collection-access" part="CollectionStorage" props={{collection,onPage,onSessionExpired}}/>;}

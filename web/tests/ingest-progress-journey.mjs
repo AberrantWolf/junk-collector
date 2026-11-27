@@ -12,11 +12,11 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
   await writeFile(path.join(folder,'disc.bin'),Buffer.alloc((10+(index%2?index:0))*2352,1));
  }
  await page.goto(new URL(`/imports?collection=${collectionId}`,page.url()).href);
- await imports.getByRole('combobox',{name:/^Source/}).selectOption('inbox');
- const chooser=imports.getByRole('region',{name:'Inbox package chooser'});
+ await imports.getByRole('radio',{name:'Server folder'}).check();
+ const chooser=imports.getByRole('region',{name:'Folders in the server folder'});
  await chooser.getByRole('searchbox').fill('Activity album');
  for(const name of names)await chooser.getByLabel(name,{exact:true}).check();
- await imports.getByRole('button',{name:'Review packages',exact:true}).click();
+ await imports.getByRole('button',{name:'Check folders',exact:true}).click();
  await imports.getByRole('button',{name:'Start import',exact:true}).waitFor();
  const release=holdProvider();
  try{

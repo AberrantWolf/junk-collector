@@ -42,7 +42,7 @@ try{
  await admin.getByLabel('Collection name').fill('Game shelf');await admin.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.games');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect.poll(async()=>(await api('/api/v1/collection-search?limit=50')).items.some(c=>c.name==='Game shelf')).toBe(true);await expect(admin.getByRole('alert')).toHaveCount(0);await page.getByRole('button',{name:'Library',exact:true}).click();
  const collection=await page.evaluate(async()=>{const data=await(await fetch('/api/v1/collection-search?limit=50')).json();return data.items.find(c=>c.name==='Game shelf').id;});
  await page.goto(`${origin}/imports?collection=${collection}`);const imports=page.getByRole('region',{name:'Imports workspace'});
- await imports.getByLabel("Choose one package's files").setInputFiles(files);
+ await imports.getByLabel('Choose files',{exact:true}).setInputFiles(files);
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeEnabled();await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
  const intake=new URL(page.url()).searchParams.get('item');let item;
  await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,intake);item=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:process.env.COLLECTOR_GAME_CUE?600000:60000}).toBe('succeeded');

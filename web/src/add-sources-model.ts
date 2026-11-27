@@ -1,0 +1,104 @@
+import type {components} from './generated/api';
+
+// Plain rules for the sources on the Add page, kept apart from React so they
+// can be tested: which source is showing, reading a drop of folders or files,
+// and the purchase details a receipt fills in. Owned by chunk A3.
+
+type DigitalPurchase=components['schemas']['DigitalPurchase'];
+type PurchaseOrder=components['schemas']['PurchaseOrder'];
+
+// Where Add takes things from. The address keeps the choice in `?tab=`, so
+// Back and a shared link land on the same source.
+export type SourceChoice='computer'|'server'|'receipts'|'record';
+export const sourceChoices:readonly SourceChoice[]=['computer','server','receipts','record'];
+// With no choice in the address, a saved check from a server folder reopens
+// on Server folder; anything else opens on This computer. Adding files to one
+// entry offers only the two file sources.
+export function sourceChoice(tab:string,draftSource:'browser'|'inbox',attaching=false):SourceChoice{
+ const fallback=draftSource==='inbox'?'server':'computer';
+ if(!(sourceChoices as readonly string[]).includes(tab))return fallback;
+ return attaching&&(tab==='receipts'||tab==='record')?fallback:tab as SourceChoice;
+}
+
+// A receipt whose files the person is adding. `purchase` is what it fills in
+// as the purchase details of the folders in the check, or null when the
+// receipt is not for a download.
+export type ReceiptFiles={id:string;title:string;store:string;purchase:DigitalPurchase|null};
+
+const pad=(value:number)=>String(value).padStart(2,'0');
+// A download's receipt gives the store, the day the email arrived (in the
+// person's own time zone) and the order reference. A receipt carries no price
+// or store link, so those stay empty. Receipts for physical things give
+// nothing: their purchase belongs to the physical copy, not to the files.
+// A cancelled or refunded order fills in nothing either: its date is the
+// cancellation's, and there may be nothing bought.
+export function receiptPurchase(order:Pick<PurchaseOrder,'format'|'status'|'order_reference'|'observed_at'>,store:string):DigitalPurchase|null{
+ if(order.format!=='digital'||order.status==='cancelled'||order.status==='refunded')return null;
+ const seen=new Date(order.observed_at);
+ const date=Number.isNaN(seen.getTime())?null:`${seen.getFullYear()}-${pad(seen.getMonth()+1)}-${pad(seen.getDate())}`;
+ return {store:store.trim()||null,date,order_reference:order.order_reference.trim()||null,source_url:null,cost:null};
+}
+
+// The parts of the browser's dropped-file entries that reading a drop uses,
+// so tests can stand in for them.
+export type DropFile={isFile:true;isDirectory:false;fullPath:string;file(done:(file:File)=>void,fail:(error:unknown)=>void):void};
+export type DropFolder={isFile:false;isDirectory:true;fullPath:string;createReader():{readEntries(done:(entries:DropEntry[])=>void,fail:(error:unknown)=>void):void}};
+export type DropEntry=DropFile|DropFolder;
+export type Dropped={files:File[];folder:boolean}|{error:string};
+
+export const fileLimit=100000;
+const tooMany=`Too many files (limit ${fileLimit.toLocaleString('en')}). Split the folder into several imports.`;
+
+// Reads everything dropped on the drop area. Dropped folders are walked to the
+// bottom and each file gets its path from the dropped folder down, the same
+// path the folder picker gives, so a dropped folder and a chosen folder make
+// the same check. Loose files are one folder's files, as with "Choose files".
+// A drop holding both folders and loose files is refused rather than guessed.
+// When the browser gives no entries at all (a drop made by a script, or a
+// browser without folder support), the dropped files are taken as loose files.
+export async function readDrop(entries:readonly (DropEntry|null)[],limit=fileLimit,loose:readonly File[]=[]):Promise<Dropped>{
+ if(entries.length&&entries.every(entry=>!entry)&&loose.length)return loose.length>limit?{error:tooMany}:{files:[...loose],folder:false};
+ if(entries.some(entry=>!entry))return {error:'This browser could not read what was dropped. Use Choose folders or Choose files instead.'};
+ const list=entries as DropEntry[];
+ if(!list.length)return {error:'Nothing was dropped. Drop folders or files from your computer.'};
+ const folders=list.some(entry=>entry.isDirectory);
+ if(folders&&list.some(entry=>entry.isFile))return {error:'Drop folders, or the files of one folder, but not both at once.'};
+ // Each file's path starts at its dropped folder's name, so two dropped
+ // folders with one name (say two "Disc 1" folders from a search) would merge
+ // into one. Refuse instead; case is ignored, as on most computers' disks.
+ const seen=new Map<string,string>();
+ for(const entry of list){
+  const name=entry.fullPath.replace(/\/+$/,'').split('/').pop()||entry.fullPath;
+  const key=name.toLocaleLowerCase();
+  if(seen.has(key))return {error:`Two dropped folders are both called “${name}”. Drop them one at a time, or rename one first.`};
+  seen.set(key,name);
+ }
+ const files:File[]=[];
+ async function walk(entry:DropEntry):Promise<void>{
+  if(entry.isFile){
+   const file=await new Promise<File>((done,fail)=>entry.file(done,fail));
+   if(files.length>=limit)throw new RangeError(tooMany);
+   files.push(folders?withPath(file,entry.fullPath.replace(/^\/+/,'')):file);
+   return;
+  }
+  // A folder's reader hands out its contents a batch at a time (Chrome gives
+  // 100), and an empty batch means the end.
+  const reader=entry.createReader();
+  for(;;){
+   const batch=await new Promise<DropEntry[]>((done,fail)=>reader.readEntries(done,fail));
+   if(!batch.length)return;
+   for(const child of batch)await walk(child);
+  }
+ }
+ try{for(const entry of list)await walk(entry);}
+ catch(error){if(error instanceof RangeError)return {error:error.message};throw error;}
+ if(!files.length)return {error:folders?'The dropped folders hold no files.':'Nothing was dropped. Drop folders or files from your computer.'};
+ return {files,folder:folders};
+}
+
+// The folder picker sets `webkitRelativePath`; a dropped file has none, so
+// give it the same path.
+function withPath(file:File,path:string):File{
+ Object.defineProperty(file,'webkitRelativePath',{value:path,configurable:true});
+ return file;
+}

@@ -1,26 +1,104 @@
-import ImportFileTree from './import-file-tree';
-import {audioFormat,compareImportFiles,freezeTrackOrder} from './import-file-order';
-import MoreButton from './more-button';
-import ImportAlbumEditor,{type AlbumTarget} from './import-album-editor';
-import {ImportPreparation,importPreparation,type ImportPreparationChoice} from './audio-profiles';
-import PurchaseFields from './purchase-fields';
-import IngestStatus from './ingest-status';
-import {presentationLabel} from './presentation-labels';
-import React,{useEffect,useRef,useState,api,requestErrorMessage,isApiRequestError,retainUnchanged,collectionTypeOf,startUpload,updateUpload,finishUpload} from '@collector/runtime';
-import type {components} from './generated/api';
+import React,{useEffect,useState,collectionTypeOf} from '@collector/runtime';
 import InboxPackageChooser from './inbox-package-chooser';
 import ManualEntry from './manual-entry';
-import DestinationChooser from './destination-chooser';
-import {uploadPackage,type UploadProgress} from './package-upload';
-import {loadDraft,saveDraft} from './intake-drafts';
-import {UploadMeter,bytes} from './work-progress';
-import {name,digitalPackage,ShowMore,type S,type Session,type Member,type Plan,type Package,type Item,type FolderLayout,type PendingManifest} from './add-model';
+import LazyManagement from './lazy-management';
+import type {FolderLayout} from './add-model';
 import type {ImportsState} from './library-imports';
-import {transfers,originalFiles,transferBatch} from './add-upload';
+import {readDrop,type DropEntry,type ReceiptFiles,type SourceChoice} from './add-sources-model';
 
-// Add page: choose a source (browser folder or files, server inbox, or no files) and pick what to import. Owned by chunk A3.
+// Add page, step one: where things come from. This computer (one drop area
+// with two pickers), a server folder, email receipts, or no files at all.
+// The check step (A1, A2) follows for the first two. Owned by chunk A3.
 export function SourceChooser({state,children}:{state:ImportsState;children:React.ReactNode}){
- const {userId,collection,itemId,attach,collections,onQuery,onReview,onChanged,onSessionExpired,session,setSession,admissionJob,setAdmissionJob,members,setMembers,cursor,setCursor,error,setError,busy,setBusy,tick,setTick,files,setFiles,packages,setPackages,plans,setPlans,unassigned,setUnassigned,unassignedPage,setUnassignedPage,automatic,setAutomatic,audioChoice,setAudioChoice,opusReview,setOpusReview,source,setSource,manual,setManual,inboxes,setInboxes,label,setLabel,selectedInbox,setSelectedInbox,pageCount,setPageCount,hydrated,setHydrated,pending,setPending,destination,setDestination,transfer,setTransfer,problems,setProblems,suggestions,setSuggestions,suggestionBox,suggestionList,folderLayout,setFolderLayout,expanded,setExpanded,readyLimit,setReadyLimit,preserveOnly,setPreserveOnly,reviewVersion,setReviewVersion,loadingMembers,setLoadingMembers,loadedPages,setLoadedPages,musicCollection,scope,draftKey,pendingKey,opusDefault,sourceBusy,reviewLocked,fail,mutate,draft,savedDraft,setSavedDraft,reviewedPackages,needsReviewedFiles,reviewedFolder,reselectReviewedFiles,replaceReview,applySuggestion,dismissSuggestion,chooseFiles,previewInbox,chooseAnchor,groupTitle,missingAlbumSelection,missingCopy,needsDecision,decisionPositions,readyPositions,reviewedPackage,start,choices,musicChoices,reviewingAudioOutsideMusic,currentCollection,memberRow}=state;
- return <><h2>Choose source</h2>{attach&&<p className="notice">{destination?.id===attach?<>Adding files to <strong>{destination.title}</strong>. One package is attached to it; with several, choose which one in the review.</>:'Loading the entry to add files to…'} <button onClick={()=>{setDestination(null);onQuery({attach:''});}}>Import as new entries instead</button></p>}{pending&&<p className="notice">A reviewed import hasn’t finished saving. <button disabled={sourceBusy} onClick={()=>void start()}>Resume reviewed import</button></p>}{!collection?<label>Collection<select value="" onChange={e=>onQuery({collection:e.target.value})}><option value="">Choose a collection</option>{choices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>:<><label>Source<select value={manual?'manual':source} disabled={reviewLocked} onChange={e=>{const value=e.target.value;setManual(manual===undefined&&value!=='manual'?undefined:value==='manual');if(value!=='manual')setSource(value as typeof source);}}><option value="browser">Browser folder / files</option><option value="inbox">Server inbox</option><option value="manual">No files, just record it</option></select></label>{manual!==undefined&&<div hidden={!manual}>{collections.some(c=>c.id===collection)?<ManualEntry collection={collections.find(c=>c.id===collection)!} onSessionExpired={onSessionExpired}/>:<p role="status">Loading the collection…</p>}</div>}<div hidden={!!manual}>{source==='browser'?<>{needsReviewedFiles&&<label>{reviewedFolder?'Reselect folder for reviewed import':'Reselect files for reviewed import'}<input type="file" multiple {...(reviewedFolder?{webkitdirectory:''}:{})} disabled={sourceBusy} onChange={event=>reselectReviewedFiles(Array.from(event.target.files||[]))}/></label>}{musicCollection&&<label>Folder layout<select aria-label="Folder layout" value={folderLayout} disabled={reviewLocked} onChange={event=>{const layout=event.target.value as FolderLayout;if(files[0]?.webkitRelativePath)void chooseFiles(files,true,layout);else setFolderLayout(layout);}}><option value="auto">Best guess</option><option value="items">Separate top-level albums / discs</option><option value="album">One album in the selected folder</option></select></label>}<label>Choose folders<input type="file" multiple {...{webkitdirectory:''}} disabled={reviewLocked} onChange={e=>void chooseFiles(Array.from(e.target.files||[]),true)}/></label><label>Choose one package's files<input type="file" multiple disabled={reviewLocked} onChange={e=>void chooseFiles(Array.from(e.target.files||[]),false)}/></label></>:<><label>Inbox<select value={label} disabled={sourceBusy} onChange={e=>setLabel(e.target.value)}>{inboxes.map(i=><option key={i.label}>{i.label}</option>)}</select></label><InboxPackageChooser collectionId={collection} label={label} multiple selected={selectedInbox} onSelect={setSelectedInbox} disabled={sourceBusy}/><button disabled={reviewLocked||!selectedInbox.length} onClick={()=>void previewInbox()}>Review packages</button></>}</div>
- {children}</>}</>;
+ const {collection,attach,onQuery,destination,setDestination,pending,sourceBusy,reviewLocked,start,choices,collections,currentCollection,onSessionExpired,choice,chooseSource,manual,receipt,setReceipt,musicCollection,packages}=state;
+ const noun=collectionTypeOf(currentCollection).nouns.entry;
+ // Adding files to one entry: receipts and "no files" don't apply.
+ const offered:{id:SourceChoice;label:string}[]=[{id:'computer',label:'This computer'},{id:'server',label:'Server folder'},...(attach?[]:[{id:'receipts' as const,label:'Email receipts'},{id:'record' as const,label:'No files, just record it'}])];
+ const files=choice==='computer'||choice==='server';
+ return <><h2>Choose</h2>
+  {attach&&<p className="notice">{destination?.id===attach?<>Adding files to <strong>{destination.title}</strong>. One folder is added to it; with several, choose in the check which one.</>:`Loading the ${noun.one} to add files to…`} <button onClick={()=>{setDestination(null);onQuery({attach:''});}}>Add as new {noun.many} instead</button></p>}
+  {pending&&<p className="notice">An import you started hasn’t finished saving. <button disabled={sourceBusy} onClick={()=>void start()}>Finish starting it</button></p>}
+  {!collection?<label>Collection<select value="" onChange={e=>onQuery({collection:e.target.value})}><option value="">Choose a collection</option>{choices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>:<>
+   <fieldset className="add-source-choice" disabled={reviewLocked}><legend>Add from</legend>
+    {offered.map(option=><label key={option.id}><input type="radio" name="add-source" value={option.id} checked={choice===option.id} onChange={()=>chooseSource(option.id)}/> {option.label}</label>)}
+   </fieldset>
+   {receipt&&files&&<p className="notice add-receipt-note" role="status">Choose the files for <strong>{receipt.title}</strong> ({receipt.store}).{receipt.purchase&&musicCollection?' The receipt’s store, date and order reference fill in the purchase details of downloaded music folders.':''}{packages.length?' The check below was made before; choosing files starts a new one for this receipt.':''} Once they are imported, record the receipt on the new {noun.one} from Email receipts. <button type="button" onClick={()=>setReceipt(undefined)}>Not for this receipt</button></p>}
+   {choice==='computer'&&<ComputerSource state={state}/>}
+   {choice==='server'&&<ServerFolderSource state={state}/>}
+   {choice==='receipts'&&<ReceiptsSource state={state}/>}
+   {/* Kept mounted once opened, so typed details survive a look at another source. */}
+   {manual&&<div hidden={choice!=='record'}>{collections.some(c=>c.id===collection)?<ManualEntry collection={collections.find(c=>c.id===collection)!} onSessionExpired={onSessionExpired}/>:<p role="status">Loading the collection…</p>}</div>}
+   {files&&children}
+  </>}
+ </>;
+}
+
+// One labelled drop area for folders and files, with a picker for each. When
+// a saved check is waiting for its files again (after a reload), the same area
+// takes them back; "Start a new check instead" throws that check away so other
+// files can be chosen. A check whose import already started (`pending`) is
+// never thrown away here.
+function ComputerSource({state}:{state:ImportsState}){
+ const {musicCollection,folderLayout,setFolderLayout,files,chooseFiles,reviewLocked,sourceBusy,needsReviewedFiles,reviewedFolder,reselectReviewedFiles,discardCheck,pending,setError,fail,currentCollection}=state;
+ const [over,setOver]=useState(false);
+ const noun=collectionTypeOf(currentCollection).nouns.entry;
+ const again=needsReviewedFiles;
+ const locked=again?sourceBusy:reviewLocked;
+ function take(selected:File[],folder:boolean){
+  if(!selected.length)return;
+  if(again)reselectReviewedFiles(selected);else void chooseFiles(selected,folder);
+ }
+ // A drop that misses the area would make the browser open the file in
+ // place of the app, so the whole window refuses drops while this shows.
+ useEffect(()=>{const refuse=(event:DragEvent)=>{if(!event.defaultPrevented){event.preventDefault();if(event.dataTransfer)event.dataTransfer.dropEffect='none';}};window.addEventListener('dragover',refuse);window.addEventListener('drop',refuse);return()=>{window.removeEventListener('dragover',refuse);window.removeEventListener('drop',refuse);};},[]);
+ function drop(event:React.DragEvent){
+  // Always take the drop, or the browser opens the file in place of the app.
+  event.preventDefault();setOver(false);
+  if(locked){setError('Wait until the current step finishes, then drop the files again.');return;}
+  // The entries must be read while the drop event lasts.
+  const entries=Array.from(event.dataTransfer.items).filter(item=>item.kind==='file').map(item=>item.webkitGetAsEntry() as unknown as DropEntry|null);
+  const loose=Array.from(event.dataTransfer.files);
+  void readDrop(entries,undefined,loose).then(result=>{if('error' in result)setError(result.error);else{setError('');take(result.files,result.folder);}}).catch(fail);
+ }
+ function hover(event:React.DragEvent){event.preventDefault();event.dataTransfer.dropEffect=locked?'none':'copy';setOver(!locked);}
+ return <section className="add-computer" aria-label="Files from this computer">
+  <div className={`add-drop${over?' over':''}${locked?' locked':''}`} onDragEnter={hover} onDragOver={hover} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))setOver(false);}} onDrop={drop}>
+   <p className="add-drop-title">{again?`Drop the same ${reviewedFolder?'folder':'files'} again to continue this check`:'Drop folders or files here'}</p>
+   <p className="muted">{again?`Your choices are saved, but the browser needs the files again before it can send them.${pending?'':' If you no longer have them, start a new check instead.'}`:`A folder can hold one ${noun.one} or many. Loose files make one ${noun.one}.`}</p>
+   <div className="add-drop-buttons">{again
+    ?<><Picker label={reviewedFolder?'Choose the same folder again':'Choose the same files again'} folder={reviewedFolder} disabled={locked} onPick={files=>take(files,reviewedFolder)}/>{!pending&&<button type="button" disabled={sourceBusy} onClick={()=>void discardCheck()}>Start a new check instead</button>}</>
+    :<><Picker label="Choose folders" folder disabled={locked} onPick={files=>take(files,true)}/><Picker label="Choose files" disabled={locked} onPick={files=>take(files,false)}/></>}
+   </div>
+  </div>
+  {musicCollection&&!again&&<label className="add-folder-layout">Folder layout<select value={folderLayout} disabled={reviewLocked} onChange={event=>{const layout=event.target.value as FolderLayout;if(files[0]?.webkitRelativePath)void chooseFiles(files,true,layout);else setFolderLayout(layout);}}><option value="auto">Best guess</option><option value="items">Each folder inside is one {noun.one} or disc</option><option value="album">The chosen folder is one {noun.one}</option></select></label>}
+ </section>;
+}
+
+// A file picker drawn as a button. The input keeps the label as its name.
+function Picker({label,folder=false,disabled,onPick}:{label:string;folder?:boolean;disabled:boolean;onPick:(files:File[])=>void}){
+ return <label className={`add-pick${disabled?' disabled':''}`}><span>{label}</span><input type="file" multiple {...(folder?{webkitdirectory:''}:{})} disabled={disabled} onChange={event=>{const picked=Array.from(event.target.files||[]);event.target.value='';onPick(picked);}}/></label>;
+}
+
+function ServerFolderSource({state}:{state:ImportsState}){
+ const {collection,inboxes,label,setLabel,selectedInbox,setSelectedInbox,sourceBusy,reviewLocked,previewInbox}=state;
+ if(!inboxes)return <p role="status">Loading server folders…</p>;
+ if(!inboxes.length)return <p className="notice" role="note">No server folders are set up. A server administrator adds them under <code>[inboxes]</code> in the server’s configuration file.</p>;
+ return <section className="add-server" aria-label="Server folder">
+  <label>Server folder<select value={label} disabled={sourceBusy} onChange={e=>setLabel(e.target.value)}>{inboxes.map(i=><option key={i.label}>{i.label}</option>)}</select></label>
+  <InboxPackageChooser collectionId={collection} label={label} multiple selected={selectedInbox} onSelect={setSelectedInbox} disabled={sourceBusy}/>
+  <button className="primary" disabled={reviewLocked||!selectedInbox.length} onClick={()=>void previewInbox()}>Check folders</button>
+ </section>;
+}
+
+// Receipts found in mail. Recording one can make or pick the entry and then
+// lead to adding its files; "Add its files" goes to the files first.
+function ReceiptsSource({state}:{state:ImportsState}){
+ const {userId,collection,currentCollection,onSessionExpired,onChanged,setReceipt,chooseSource,onQuery}=state;
+ const type=collectionTypeOf(currentCollection);
+ return <section className="add-receipts" aria-label="Email receipts">
+  <p className="muted">Receipts found in your email wait here. The mail connection is in Settings → This collection → Email receipts.</p>
+  <LazyManagement key={collection} name="purchase-inbox" props={{userId,collection,canCurate:true,canCreate:type.purchasesCreateEntries,noun:type.nouns.entry.one,onSessionExpired,onChanged,
+   onAddFiles:(receipt:ReceiptFiles)=>{setReceipt(receipt);chooseSource('computer');},
+   onAddFilesTo:(item:string)=>{setReceipt(undefined);onQuery({attach:item,tab:'computer'});}}}/>
+ </section>;
 }

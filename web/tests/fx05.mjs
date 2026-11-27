@@ -39,7 +39,7 @@ try{
  // Long enough to keep playing while reimport and availability polling complete.
  const pcm=Buffer.alloc(44100*4*90);const wav=Buffer.alloc(44+pcm.length);wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(2,22);wav.writeUInt32LE(44100,24);wav.writeUInt32LE(44100*4,28);wav.writeUInt16LE(4,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(pcm.length,40);
  const packageFiles=[{name:'original.wav',mimeType:'audio/wav',buffer:wav}];
- await imports.getByLabel("Choose one package's files",{exact:true}).setInputFiles(packageFiles);await imports.locator('.check-folder').first().waitFor();
+ await imports.getByLabel('Choose files',{exact:true}).setInputFiles(packageFiles);await imports.locator('.check-folder').first().waitFor();
  const folderRow=imports.locator('.check-folder').first();await folderRow.getByRole('button',{name:/^More for /}).click();await folderRow.getByRole('button',{name:/^Add to an existing (album|entry)/}).click();await imports.getByRole('searchbox',{name:'Search existing entries'}).fill('Existing album');await imports.locator('.destination-chooser .destination-results button').filter({hasText:'Existing album'}).click();
  await imports.getByRole('checkbox',{name:/Save originals only/}).check();await imports.getByRole('button',{name:'Start import',exact:true}).click();
  const readItem=()=>page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()),seeded.id);

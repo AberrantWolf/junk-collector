@@ -78,7 +78,8 @@ and partial-refund cases need manual review. Unrecognized templates can be misse
 
 ## Reviewing
 
-Open **Purchase inbox** and select a collection. Every suggestion needs explicit review:
+Open **Add**, choose the collection and **Email receipts**. Every receipt needs explicit review:
+choose **Record purchase**, then
 correct title, platform, edition, format, order reference and status, then link an
 existing entry or create an unidentified Games entry (creating entries in other kinds
 of collection is not supported). Nothing else — physical copy, dump, catalog identity —
@@ -91,8 +92,13 @@ is created. Manual titles and metadata are not changed by linking.
 - Cancellation and refund notices can update a matching order; source dates prevent an
   older message overwriting a newer status. To update an accepted order from a later
   notice, link it to the existing entry and choose the order in **Order action**.
-- **Dismiss** suggestions you don't want; **Restore suggestion** brings one back.
-- **Reopen purchase review** (then **Confirm reopen purchase**) removes the accepted
+- After **Save purchase**, **Add files to it** opens **This computer** with that entry as
+  where the files go, so they pass through the same check as any import.
+- **Add its files** goes to the files first, for an album that is not in the collection
+  yet. A download's receipt fills in the store, date and order reference as the check's
+  purchase details. After the import, record the receipt on the new entry.
+- **Dismiss receipt** for ones you don't want; **Bring back** returns one.
+- **Reopen receipt** (then **Confirm reopen**) removes the recorded
   purchase from the item and returns its receipts to review. Inventory, metadata and
   files are untouched; the earlier purchase stays in archive history.
 

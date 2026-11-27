@@ -51,7 +51,7 @@ try{
  const results=process.env.COLLECTOR_SCREENSHOTS;if(results){await mkdir(results,{recursive:true});await page.screenshot({path:path.join(results,'smoke-mobile.png'),fullPage:true});await page.setViewportSize({width:1440,height:1000});await page.screenshot({path:path.join(results,'smoke-desktop.png'),fullPage:true});}
  // Recording an entry without files opens its page, without asking about a draft that was just saved.
  const prompts=[];const prompt=dialog=>{prompts.push(dialog.message());void dialog.dismiss();};page.on('dialog',prompt);
- await goToPlace(page,'Add');await page.getByRole('region',{name:'Imports workspace'}).getByLabel('Source').selectOption('manual');
+ await goToPlace(page,'Add');await page.getByRole('region',{name:'Imports workspace'}).getByRole('radio',{name:'No files, just record it'}).check();
  const manual=page.getByRole('region',{name:'Record an entry without files'});await manual.getByLabel('Title',{exact:true}).fill('Recorded by hand');await manual.getByRole('button',{name:'Add entry',exact:true}).click();
  await page.getByRole('heading',{level:1,name:'Recorded by hand'}).waitFor();assert.match(new URL(page.url()).pathname,/^\/entry\//);assert.deepEqual(prompts,[]);page.off('dialog',prompt);
  const viewer=await browser.newContext({ignoreHTTPSErrors});const denied=await viewer.newPage();await denied.goto(origin);await denied.getByLabel('Username',{exact:true}).fill('smoke-viewer');await denied.getByLabel('Password',{exact:true}).fill('Disposable-smoke-viewer-password');await denied.getByRole('button',{name:'Sign in',exact:true}).click();await denied.getByLabel('Password',{exact:true}).waitFor({state:'detached'});

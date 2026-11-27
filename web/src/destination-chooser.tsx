@@ -17,7 +17,7 @@ export default function DestinationChooser({collectionId,selected,onSelect,disab
  const visibleRows=loadedScope===scope?rows:[];
 
  return <section className="destination-chooser" aria-label="Destination entry">
-  <p><strong>Destination</strong> · {selected?`${selected.title}${selected.subtitle?` · ${selected.subtitle}`:''}`:emptyMode==='create'?'Create a new entry for the package':'Leave unattached'}</p>
+  <p><strong>Destination</strong> · {selected?`${selected.title}${selected.subtitle?` · ${selected.subtitle}`:''}`:emptyMode==='create'?'Create a new entry for this folder':'Leave unattached'}</p>
   
   {selected&&<button type="button" disabled={disabled} onClick={()=>onSelect(null)}>{emptyMode==='create'?'Create a new entry instead':'Leave unattached'}</button>}
   <button type="button" disabled={disabled} aria-expanded={open} onClick={()=>setOpen(value=>!value)}>{open?'Close search':'Search existing entries'}</button>

@@ -13,11 +13,11 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  }
  await page.goto(`${origin}/imports?collection=${collectionId}`);
  const imports=page.getByRole('region',{name:'Imports workspace'});
- await imports.getByRole('combobox',{name:/^Source/}).selectOption('inbox');
- const chooser=imports.getByRole('region',{name:'Inbox package chooser'});
+ await imports.getByRole('radio',{name:'Server folder'}).check();
+ const chooser=imports.getByRole('region',{name:'Folders in the server folder'});
  await chooser.getByRole('searchbox').fill('Automatic soundtrack');
  for(const name of names)await chooser.getByLabel(name,{exact:true}).check();
- await imports.getByRole('button',{name:'Review packages',exact:true}).click();
+ await imports.getByRole('button',{name:'Check folders',exact:true}).click();
  await imports.getByRole('button',{name:'Start import',exact:true}).click();
  // Inbox imports open Review > In progress; this journey watches the batch page.
  await expect.poll(()=>new URL(page.url()).searchParams.get('intake')).toBeTruthy();

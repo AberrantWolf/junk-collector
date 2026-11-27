@@ -6,29 +6,29 @@ import {expect} from '@playwright/test';
 export async function inboxSelectorJourney(page,{scratch}){
  const names=Array.from({length:52},(_,i)=>`Chooser ${String(i).padStart(2,'0')}${i===0?' '+ 'LongFolderName'.repeat(12):''}`);
  for(const name of names){const folder=path.join(scratch,'inbox',name);await mkdir(folder);await writeFile(path.join(folder,'note.txt'),'Chooser fixture');}
- const chooser=page.getByRole('region',{name:'Inbox package chooser'});
+ const chooser=page.getByRole('region',{name:'Folders in the server folder'});
  try{
-  await page.getByRole('combobox',{name:/^Source/}).selectOption('inbox');
+  await page.getByRole('radio',{name:'Server folder'}).check();
   const rows=chooser.locator('.inbox-package-results input');
   await expect(rows).toHaveCount(50);
   const checked=chooser.locator('.inbox-package-results input:checked');
-  const all=chooser.getByRole('checkbox',{name:'Select all shown',exact:true});
-  await all.check();await expect(checked).toHaveCount(50);await expect(page.getByRole('button',{name:'Review packages',exact:true})).toBeEnabled();
-  await chooser.getByRole('button',{name:'More packages',exact:true}).click();await expect(rows).toHaveCount(52);await expect(checked).toHaveCount(50);
+  const all=chooser.getByRole('checkbox',{name:'Tick all shown',exact:true});
+  await all.check();await expect(checked).toHaveCount(50);await expect(page.getByRole('button',{name:'Check folders',exact:true})).toBeEnabled();
+  await chooser.getByRole('button',{name:'More folders',exact:true}).click();await expect(rows).toHaveCount(52);await expect(checked).toHaveCount(50);
   assert.equal(await all.evaluate(node=>node.indeterminate),true,'Newly loaded rows must not be silently selected');
   await all.focus();await page.keyboard.press('Space');await expect(checked).toHaveCount(52);
   await chooser.getByLabel(names[0],{exact:true}).uncheck();await expect(checked).toHaveCount(51);
   assert.equal(await all.evaluate(node=>node.indeterminate),true);
   await all.check();await expect(rows.first()).toBeChecked();await expect(checked).toHaveCount(52);
   // Changing the selection of a filtered view retains selections hidden by the filter.
-  await chooser.getByLabel('Search inbox packages').fill('Chooser 51');await expect(rows).toHaveCount(1);
+  await chooser.getByLabel('Search folders').fill('Chooser 51');await expect(rows).toHaveCount(1);
   await all.uncheck();await expect(rows.first()).not.toBeChecked();
-  await chooser.getByLabel('Search inbox packages').fill('');await expect(rows).toHaveCount(50);await expect(checked).toHaveCount(50);
-  await chooser.getByLabel('Search inbox packages').fill('Chooser 51');await expect(rows).toHaveCount(1);await expect(rows.first()).not.toBeChecked();
+  await chooser.getByLabel('Search folders').fill('');await expect(rows).toHaveCount(50);await expect(checked).toHaveCount(50);
+  await chooser.getByLabel('Search folders').fill('Chooser 51');await expect(rows).toHaveCount(1);await expect(rows.first()).not.toBeChecked();
   await all.check();await expect(rows.first()).toBeChecked();
-  await chooser.getByRole('button',{name:'Clear selection',exact:true}).click();await expect(checked).toHaveCount(0);
-  await expect(page.getByRole('button',{name:'Review packages',exact:true})).toBeDisabled();
-  await chooser.getByLabel('Search inbox packages').fill('');await expect(rows).toHaveCount(50);await expect(checked).toHaveCount(0);
+  await chooser.getByRole('button',{name:'Clear ticks',exact:true}).click();await expect(checked).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Check folders',exact:true})).toBeDisabled();
+  await chooser.getByLabel('Search folders').fill('');await expect(rows).toHaveCount(50);await expect(checked).toHaveCount(0);
   for(const [width,height,label] of [[1440,1000,'desktop'],[390,844,'mobile']]){
    await page.setViewportSize({width,height});await chooser.getByLabel(names[1],{exact:true}).check();
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Inbox chooser overflows');
@@ -61,13 +61,13 @@ export async function intakeReviewJourney(page,{scratch,startProviderFixture,res
  for(const manual of [false,true]){
   await nav.getByRole('button',{name:'Add',exact:true}).click();
   const imports=page.getByRole('region',{name:'Imports workspace'});
-  await imports.getByRole('combobox',{name:/^Source/}).selectOption('inbox');
-  const chooser=imports.getByRole('region',{name:'Inbox package chooser'});
+  await imports.getByRole('radio',{name:'Server folder'}).check();
+  const chooser=imports.getByRole('region',{name:'Folders in the server folder'});
   await chooser.getByLabel(packageNames[0],{exact:true}).waitFor();
   assert.equal(await chooser.getByLabel('#recycle',{exact:true}).count(),0);
   assert.equal(await chooser.getByLabel('@eaDir',{exact:true}).count(),0);
   for(const name of packageNames)await chooser.getByLabel(name,{exact:true}).check();
-  await imports.getByRole('button',{name:'Review packages',exact:true}).click();
+  await imports.getByRole('button',{name:'Check folders',exact:true}).click();
   await imports.getByRole('button',{name:'Start import',exact:true}).waitFor();
   for(const [index,name] of packageNames.entries()){
    const row=imports.locator('.check-folder').filter({has:page.getByText(name,{exact:true})});

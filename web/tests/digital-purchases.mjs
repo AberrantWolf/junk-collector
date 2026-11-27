@@ -55,7 +55,7 @@ try{
  const collection=await page.evaluate(async()=>{const response=await fetch('/api/v1/collection-search?limit=50');const data=await response.json();return data.items.find(c=>c.name==='Digital shelf').id;});
  await page.goto(`${origin}/imports?collection=${collection}`);
  const imports=page.getByRole('region',{name:'Imports workspace'});
- await imports.getByLabel("Choose one package's files").setInputFiles(['01.flac','02.mp3','receipt.txt','booklet.txt','cover.png'].map(file=>path.join(fixture,file)));
+ await imports.getByLabel('Choose files',{exact:true}).setInputFiles(['01.flac','02.mp3','receipt.txt','booklet.txt','cover.png'].map(file=>path.join(fixture,file)));
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();
  await imports.getByRole('button',{name:'Add purchase details to all',exact:true}).click();await imports.getByLabel('Store',{exact:true}).fill('Private store');await imports.getByLabel('Purchase date').fill('2026-10-19');await imports.getByLabel('Order reference').fill('Private order 482');await imports.getByLabel('Price',{exact:true}).fill('1500');
  await openFileTree(imports);
@@ -131,9 +131,9 @@ try{
  await copyFile(path.join(fixture,'02.mp3'),path.join(fixture,'01.mp3'));
  const gameCollection=await page.evaluate(async()=>{const response=await fetch('/api/v1/collection-search?limit=50');return (await response.json()).items.find(c=>c.name==='Game Purchases').id;});
  async function reviewInboxPurchase(){
-  await imports.getByRole('combobox',{name:/^Source/}).selectOption('inbox');
-  await imports.getByRole('region',{name:'Inbox package chooser'}).getByLabel('Digital purchase',{exact:true}).check();
-  await imports.getByRole('button',{name:'Review packages',exact:true}).click();
+  await imports.getByRole('radio',{name:'Server folder'}).check();
+  await imports.getByRole('region',{name:'Folders in the server folder'}).getByLabel('Digital purchase',{exact:true}).check();
+  await imports.getByRole('button',{name:'Check folders',exact:true}).click();
  }
  await page.goto(`${origin}/imports?collection=${gameCollection}`);
  await reviewInboxPurchase();
@@ -218,7 +218,7 @@ try{
  assert.deepEqual(inboxTracks.map(track=>[track.disc_position,track.display_position,track.audio_format.codec]),[[1,1,'flac'],[2,7,'flac']]);
  await writeFile(path.join(fixture,'broken.mp3'),Buffer.from('not a valid audio stream'));
  await page.goto(`${origin}/imports?collection=${collection}`);
- await imports.getByLabel("Choose one package's files").setInputFiles(path.join(fixture,'broken.mp3'));
+ await imports.getByLabel('Choose files',{exact:true}).setInputFiles(path.join(fixture,'broken.mp3'));
  await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
  const brokenId=new URL(page.url()).searchParams.get('item');let broken;
  await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,brokenId);broken=members[0]?.import?.target_item_id;return members[0]?.import?.phase==='published'?members[0].import.outcome:'waiting_for_preservation';},{timeout:60000}).toBe('failed');
@@ -231,7 +231,7 @@ try{
  // Same-format copies still require a choice after tag analysis.
  await copyFile(path.join(fixture,'01.flac'),path.join(fixture,'alternate.flac'));
  await page.goto(`${origin}/imports?collection=${collection}`);
- await imports.getByLabel("Choose one package's files").setInputFiles(['01.flac','alternate.flac'].map(name=>path.join(fixture,name)));
+ await imports.getByLabel('Choose files',{exact:true}).setInputFiles(['01.flac','alternate.flac'].map(name=>path.join(fixture,name)));
  await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
  const alternateIntake=new URL(page.url()).searchParams.get('item');let alternate;
  await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,alternateIntake);alternate=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:60000}).toBe('succeeded');
@@ -273,7 +273,7 @@ try{
  const suffixedWav=Buffer.concat([cleanWav,Buffer.from('ID3\xffuninterpreted trailer\xff','latin1')]);
  await writeFile(wavFile,suffixedWav);
  await page.goto(`${origin}/imports?collection=${collection}`);
- await imports.getByLabel("Choose one package's files").setInputFiles(wavFile);
+ await imports.getByLabel('Choose files',{exact:true}).setInputFiles(wavFile);
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();
  await imports.getByRole('button',{name:'Add purchase details to all',exact:true}).click();await imports.getByLabel('Store',{exact:true}).fill('WAV store');
  await imports.getByLabel('Also save as',{exact:true}).selectOption('flac');
@@ -322,7 +322,7 @@ try{
  // Preparation remains available later from the real Music editor.
  await page.setViewportSize({width:1440,height:1000});
  await page.goto(`${origin}/imports?collection=${collection}`);
- await imports.getByLabel("Choose one package's files").setInputFiles(wavFile);
+ await imports.getByLabel('Choose files',{exact:true}).setInputFiles(wavFile);
  await expect(imports.getByLabel('Also save as',{exact:true})).toHaveValue('default');
  await imports.getByRole('button',{name:'Start import',exact:true}).click();
  await page.waitForURL(url=>url.searchParams.has('item'));
@@ -370,7 +370,7 @@ try{
  // Trailing INFO/ID3 supplies real metadata/artwork; downloads are portable tagged FLACs.
  const taggedFile=path.join(root,'crates/collector-store/tests/fixtures/digital-audio/03-tagged.wav');
  await page.goto(`${origin}/imports?collection=${collection}`);
- await imports.getByLabel("Choose one package's files").setInputFiles(taggedFile);
+ await imports.getByLabel('Choose files',{exact:true}).setInputFiles(taggedFile);
  await imports.getByLabel('Also save as',{exact:true}).selectOption('flac');
  await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
  const taggedIntake=new URL(page.url()).searchParams.get('item');
@@ -499,7 +499,7 @@ try{
  await expect(moveBonusDown).toBeDisabled();
  await expect(otherTrack('FLAC/01')).toHaveValue('10');
  await expect(otherTrack('FLAC/02')).toHaveAttribute('placeholder','1');
- await chooseFolder(page,steamImports.getByLabel('Reselect folder for reviewed import',{exact:true}),steam);
+ await chooseFolder(page,steamImports.getByLabel('Choose the same folder again',{exact:true}),steam);
  await openFileTree(flacRow);
  await expect(flacRow.getByLabel(/Curators only: .*Booklet\/booklet.txt/)).toBeChecked();
  await expect(flacRow.getByLabel(/Curators only: .*cover.png/)).not.toBeChecked();
@@ -689,7 +689,7 @@ try{
  await discImports.getByLabel('Also save as',{exact:true}).selectOption('flac');
  // A failed replacement preview must leave the previously reviewed files attached.
  await page.route('**/api/v1/ingests/plan',route=>route.fulfill({status:422,json:{error:{code:'invalid',message:'Replacement review rejected'}}}),{times:1});
- await discImports.getByLabel("Choose one package's files").setInputFiles(wavFile);
+ await discImports.getByLabel('Choose files',{exact:true}).setInputFiles(wavFile);
  await expect(discImports.getByRole('alert')).toContainText('Replacement review rejected');
 
  await discImports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));

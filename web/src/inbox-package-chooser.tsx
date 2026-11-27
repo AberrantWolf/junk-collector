@@ -1,4 +1,6 @@
 import MoreButton from './more-button';
+// The folders inside one server folder, searchable, to tick for a check.
+// Each folder inside is one thing to import. Owned by chunk A3.
 import React,{useEffect,useRef,useState,api,requestErrorMessage} from '@collector/runtime';
 
 type Page={items:string[];next_cursor:string|null};
@@ -11,10 +13,10 @@ export default function InboxPackageChooser({collectionId,label,selected,onSelec
  const allShown=rows.length>0&&shownSelected===rows.length;
  const selectAll=useRef<HTMLInputElement>(null);
  useEffect(()=>{if(selectAll.current)selectAll.current.indeterminate=shownSelected>0&&!allShown;},[shownSelected,allShown]);
- return <section className="inbox-package-chooser" aria-label="Inbox package chooser"><label>Search inbox packages<input type="search" value={query} disabled={disabled||!label} onChange={e=>{setQuery(e.target.value);setRows([]);setCursor(null);}}/></label>
-  <div className="inbox-package-toolbar">{multiple&&rows.length>0&&<label className="inbox-package-option"><input ref={selectAll} type="checkbox" checked={allShown} disabled={disabled||loading} onChange={event=>onSelect(event.target.checked?[...new Set([...selected,...rows])]:selected.filter(name=>!rows.includes(name)))}/><span>Select all shown</span></label>}<span className="muted" role="status">{rows.length} shown{cursor?' · more available':''} · {selected.length} selected</span>{multiple&&selected.length>0&&<button type="button" disabled={disabled} onClick={()=>onSelect([])}>Clear selection</button>}</div>
-  {loading&&!rows.length&&<p role="status">Searching packages…</p>}{error&&<p role="alert" className="notice error">{error} <button type="button" onClick={()=>setRevision(value=>value+1)}>Retry</button></p>}{!loading&&!error&&!rows.length&&<p>No matching packages.</p>}
+ return <section className="inbox-package-chooser" aria-label="Folders in the server folder"><label>Search folders<input type="search" value={query} disabled={disabled||!label} onChange={e=>{setQuery(e.target.value);setRows([]);setCursor(null);}}/></label>
+  <div className="inbox-package-toolbar">{multiple&&rows.length>0&&<label className="inbox-package-option"><input ref={selectAll} type="checkbox" checked={allShown} disabled={disabled||loading} onChange={event=>onSelect(event.target.checked?[...new Set([...selected,...rows])]:selected.filter(name=>!rows.includes(name)))}/><span>Tick all shown</span></label>}<span className="muted" role="status">{rows.length} shown{cursor?' · more available':''} · {selected.length} ticked</span>{multiple&&selected.length>0&&<button type="button" disabled={disabled} onClick={()=>onSelect([])}>Clear ticks</button>}</div>
+  {loading&&!rows.length&&<p role="status">Searching folders…</p>}{error&&<p role="alert" className="notice error">{error} <button type="button" onClick={()=>setRevision(value=>value+1)}>Retry</button></p>}{!loading&&!error&&!rows.length&&<p>{query?'No matching folders.':'This server folder is empty.'}</p>}
   <div className="inbox-package-results">{rows.map(name=><label className="inbox-package-option" key={name}><input type={multiple?'checkbox':'radio'} name={multiple?undefined:'inbox-package'} checked={selected.includes(name)} disabled={disabled} onChange={e=>onSelect(multiple?(e.target.checked?[...selected,name]:selected.filter(value=>value!==name)):[name])}/><span>{name}</span></label>)}</div>
-  {cursor&&<MoreButton loading={loading} loadingText="Loading packages…" disabled={disabled} onClick={()=>void more()}>More packages</MoreButton>}
+  {cursor&&<MoreButton loading={loading} loadingText="Loading folders…" disabled={disabled} onClick={()=>void more()}>More folders</MoreButton>}
  </section>;
 }
