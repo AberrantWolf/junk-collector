@@ -125,7 +125,7 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
   await expect(directPlayer.getByRole('button',{name:'Next track',exact:true})).toBeDisabled();
   await directPlayer.getByRole('button',{name:'Pause',exact:true}).click();
   await directPlayer.locator('audio').evaluate(audio=>audio.loop=false);
-  await album.locator('.music-disc').last().getByRole('button',{name:'Play original',exact:true}).click();
+  await album.locator('.music-disc').last().locator('header').getByRole('button',{name:/^Play /}).click();
   await page.waitForFunction(expected=>{const audio=document.querySelector('.music-player audio');if(audio){audio.loop=true;return !audio.paused&&audio.currentTime>.1&&audio.dataset.representationId===expected;}return false;},availability[1].state.representation_id);
   await expect.poll(async()=>(await savedQueue()).tracks.length).toBe(1);
   await directPlayer.getByRole('button',{name:'Pause',exact:true}).click();await directPlayer.locator('audio').evaluate(audio=>audio.loop=false);

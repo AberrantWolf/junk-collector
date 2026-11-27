@@ -1059,7 +1059,7 @@ try{
   let directRequested;const requestedDirect=new Promise(resolve=>{directRequested=resolve;});
   await playbackPage.route(`**/api/v1/items/${playbackFixture.itemId}/client-playback*`,async route=>{directRequested();await heldDirect;await route.continue();},{times:1});
   const queueBeforeDenied=await playbackPage.evaluate(()=>Object.entries(localStorage).filter(([key])=>key.startsWith('collector.music-queue.v1.')));
-  /* The whole album is refused (its disc list is not known), so a disc's own Play makes the request. */await playbackPage.locator('.detail').getByRole('button',{name:'Play original',exact:true}).first().click();await deadline(requestedDirect,'album playback fixture request');
+  /* The whole album is refused (its disc list is not known), so a disc's own Play makes the request. */await playbackPage.locator('.detail .music-disc header').getByRole('button',{name:/^Play /}).first().click();await deadline(requestedDirect,'album playback fixture request');
   await page.evaluate(async({collectionId})=>{const grants=await(await fetch(`/api/v1/collections/${collectionId}/grants`)).json();const grant=grants.items.find(value=>value.username==='playback-viewer');const response=await fetch(`/api/v1/collections/${collectionId}/grants/playback-viewer?expected_revision=${grant.revision}`,{method:'DELETE',headers:{'idempotency-key':crypto.randomUUID()}});if(!response.ok)throw new Error(`grant revocation: ${response.status} ${await response.text()}`);},playbackFixture);
   releaseDirect();
   await expect.poll(()=>playbackPage.locator('.detail').getByRole('alert').count()).toBeGreaterThan(0);
@@ -1279,7 +1279,7 @@ try{
  const opaqueRow=page.getByRole('button',{name:/Opaque module fixture/});await opaqueRow.waitFor();assert.match(await opaqueRow.innerText(),/org\.example\.absent/);await opaqueRow.click();
  await page.getByLabel('Opaque module fixture details',{exact:true}).waitFor();
  if(hasFlac){const retained=await page.evaluate(async()=>{const [url]=JSON.parse(sessionStorage.getItem('prepared-flac-urls'));const response=await fetch(url,{headers:{Range:'bytes=0-3'}});return {status:response.status,magic:String.fromCharCode(...new Uint8Array(await response.arrayBuffer()))};});assert.deepEqual(retained,{status:206,magic:'fLaC'},'published FLAC was unreadable after restart with its module unavailable');
-  const opaquePlayer=page.getByRole('region',{name:'Music player'});await page.getByRole('button',{name:'Add album to queue',exact:true}).click();await page.getByRole('button',{name:/^Resume queue/}).click();
+  const opaquePlayer=page.getByRole('region',{name:'Music player'});await page.locator('.detail-actions').getByRole('button',{name:'Add to queue',exact:true}).click();await page.getByRole('button',{name:/^Resume queue/}).click();
   await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});
   await opaquePlayer.getByRole('button',{name:'Pause',exact:true}).click();
  }

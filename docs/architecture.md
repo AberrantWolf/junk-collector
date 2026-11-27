@@ -283,7 +283,9 @@ check load from `curation.js` this way; each entry tab's editing parts are in
 `curation-<tab>.tsx`, and `curation.tsx` only mounts them. One curator piece
 is still in `app.js`: the extra-format controls inside the shared track list
 (`music-tracks.tsx`), which viewers' track list shares state with; chunk E4
-moves them out.
+moves them out. The track list's "Edit tracks" form is already a curation
+part (`TrackEditor` in `curation-overview.tsx`); what it saves is worked out
+in `track-edits.ts`.
 
 A lazy file imports shared code from `@collector/runtime`, which resolves to
 `app.js`, so there is one React, one play queue, one upload list and one
@@ -358,7 +360,7 @@ and the status heading it replaces from `collection-types.ts`.
 | --- | --- | --- |
 | Shell | `app.tsx`, `sidebar.tsx`, `browse-navigation.ts`, `browse-scroll-restore.ts`, `work-navigation.ts`, `running-work.tsx`, `sign-in.tsx`, `lazy-management.tsx`, `album-playback.ts`, `entry-page.tsx`, `entry-tab.ts`, `entry-parts.tsx`, `settings-page.tsx`, `settings-sections.tsx`, `action-menu.tsx`, `more-button.tsx`, `info-help.tsx`, `dialog.ts`, `authentication-coordinator.ts`, `operation-scope.ts`, `use-operation-scope.ts`, `work-progress.tsx`, `collection-chooser.tsx`, `grant-command.ts` | Type-neutral plumbing; these files never name a type id. |
 | Shared | `runtime.ts`, `collection-types.ts`, `uploads.ts`, `presentation-labels.ts`, `audio-profiles.tsx`, `app.css`, `imports.css`, `metadata-review.css`, `dialog.css` | Additive edits only. |
-| E1 Overview | `entry-overview.tsx`, `curation-overview.tsx`, `type-overview-parts.tsx`, `music-tracks.tsx`, `music-tracks.css` | Also the header (Play, facts, problem strip parts) and L4's "game header like albums". |
+| E1 Overview | `entry-overview.tsx`, `curation-overview.tsx`, `type-overview-parts.tsx`, `music-tracks.tsx`, `music-tracks.css`, `track-edits.ts` | Also the header (Play, facts, problem strip parts) and L4's "game header like albums". |
 | E2 Identity | `entry-identity.tsx`, `curation-identity.tsx`, `metadata-review.tsx`, `details-form.tsx`, `digital-album-matching.tsx`, `musicbrainz-disc-submission.tsx` | |
 | E3 Copies | `entry-copies.tsx`, `curation-copies.tsx`, `inventory-editor.tsx`, `purchase-details.tsx`, `purchase-fields.tsx` | |
 | E4 Files | `entry-files.tsx`, `curation-files.tsx`, `type-files-parts.tsx`, `processing-workspace.tsx`, `import-workspace.tsx`, `clean-reimport.tsx`, `accuraterip-check.tsx`, `audio-check-status.tsx`, `saved-formats.tsx`, `library-preparation.tsx` | Removes "Manual import review" from Expert checks and moves the smoke journey's import steps onto the Files tab. |

@@ -6,7 +6,7 @@ import {mkdtemp,mkdir,writeFile,copyFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import {settingsSection,openEntry} from './shell.mjs';
+import {settingsSection,openEntry,entryTab} from './shell.mjs';
 import {randomBytes,createHash,X509Certificate} from 'node:crypto';
 import {clickAction} from './actions.mjs';
 import {showFolderDetails,showAlbumFiles} from './support/check-step.mjs';
@@ -115,10 +115,13 @@ try{
  await page.waitForFunction(()=>{const a=document.querySelector('.music-player audio');if(a&&a.currentSrc.endsWith('/1')){a.loop=true;return !a.paused&&a.currentTime>.02;}return false;});
  await page.locator('.music-player audio').evaluate(a=>{a.pause();a.currentTime=.1;});
  await page.reload();assert.equal(await page.locator('.music-player audio').evaluate(a=>a.paused),true);
- await page.goto(`${origin}/?collection=${collection}&item=${item}`);await openEntry(page,null,'files');
- // Track details and purchase details are with the extra formats on the Files tab.
- const editor=page.locator('.entry-page');await clickAction(editor,'Edit track details',0);
- await editor.getByLabel('Track title',{exact:true}).fill('My retained title');await editor.getByRole('button',{name:'Save track details',exact:true}).click();await expect(editor.locator('.music-track[data-track-position="1"] .track-title strong')).toHaveAttribute('title','My retained title');
+ await page.goto(`${origin}/?collection=${collection}&item=${item}`);await openEntry(page,null,'overview');
+ // Track titles are edited on the Overview tab; purchase details are with the extra formats on the Files tab.
+ const editor=page.locator('.entry-page');const trackForm=editor.getByRole('form',{name:'Edit tracks'});
+ await editor.getByRole('switch',{name:'Edit tracks'}).click();
+ await trackForm.locator('.track-edit-row[data-track-position="1"]').first().getByLabel(/^Title of /).fill('My retained title');await trackForm.getByRole('button',{name:'Save tracks',exact:true}).click();
+ await expect(trackForm).toHaveCount(0);await expect(editor.locator('.music-track[data-track-position="1"] .track-title strong')).toHaveAttribute('title','My retained title');
+ await entryTab(page,'files');
  await editor.locator('details').filter({has:page.getByRole('button',{name:'Edit purchase details',exact:true,includeHidden:true})}).locator('> summary').click();await editor.getByRole('button',{name:'Edit purchase details',exact:true}).click();await editor.getByLabel('Store',{exact:true}).fill('Corrected private store');await editor.getByRole('button',{name:'Save purchase details',exact:true}).click();await editor.getByText('Corrected private store',{exact:true}).waitFor();
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();await page.reload();await expect(tracks.locator('.music-track[data-track-position="1"] .track-title strong')).toHaveAttribute('title','My retained title');
  await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
@@ -239,22 +242,22 @@ try{
  assert.ok(attentionBefore.includes(alternate),'ambiguous purchase missing from playback attention results');
 
  const beforeAmbiguous=await page.evaluate(()=>Object.entries(localStorage).filter(([key])=>key.startsWith('collector.music-queue.v1.')));
- // The server refuses album playback until alternate encodings are chosen.
- const refusedAlbum=page.waitForResponse(r=>new URL(r.url()).pathname===`/api/v1/items/${alternate}/client-playback`);
+ // The server refuses album playback until a version of each track is chosen,
+ // and the header says so in the server's words without touching the queue.
+ assert.equal((await page.evaluate(async id=>(await fetch(`/api/v1/items/${id}/client-playback`)).ok,alternate)),false,'ambiguous album playback was accepted');
  await page.locator('.detail-actions').getByRole('button',{name:'Play',exact:true}).click();
- assert.equal((await refusedAlbum).ok(),false,'ambiguous album playback was accepted');
  await expect(page.locator('.detail-actions').getByRole('alert')).toBeVisible();
  assert.deepEqual(await page.evaluate(()=>Object.entries(localStorage).filter(([key])=>key.startsWith('collector.music-queue.v1.'))),beforeAmbiguous);
  await tracks.locator('.music-track').last().getByRole('button',{name:/^Play track /}).click();
  await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');if(audio){audio.loop=true;return !audio.paused&&audio.currentTime>.02&&audio.currentSrc.endsWith('/1');}return false;});
  await player.getByRole('button',{name:'Pause',exact:true}).click();await player.locator('audio').evaluate(audio=>audio.loop=false);
- await openEntry(page,null,'files');
- for(const [index,included] of [[0,true],[1,false]]){
-  await clickAction(editor,'Edit track details',index);
-  await editor.getByLabel('Album playback and lists',{exact:true}).selectOption(included?'include':'exclude');
-  await editor.getByRole('button',{name:'Save track details',exact:true}).click();
-  await expect(editor.getByRole('form',{name:'Edit purchased track'})).toHaveCount(0);
- }
+ // Which version plays is chosen in Edit tracks on the Overview tab; one Save writes both choices.
+ await openEntry(page,null,'overview');
+ await editor.getByRole('switch',{name:'Edit tracks'}).click();
+ const versions=trackForm.getByRole('combobox',{name:/^In the album: /});await expect(versions).toHaveCount(2);
+ await versions.nth(0).selectOption('include');await versions.nth(1).selectOption('exclude');
+ await trackForm.getByRole('button',{name:'Save tracks',exact:true}).click();
+ await expect(trackForm).toHaveCount(0);
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  await expect(page.locator('.album-playback-notice')).toHaveCount(0);
  const attentionAfter=await page.evaluate(async collection=>(await(await fetch(`/api/v1/items?collection_id=${collection}&filter=album_playback_needs_attention`)).json()).items.map(item=>item.id),collection);
@@ -331,7 +334,8 @@ try{
  // Nothing is playing after navigation, so the format is chosen in Account.
  const playbackSettings=await settingsSection(page,'Playback');
  await playbackSettings.getByLabel('Playback format').selectOption('high_bandwidth');
- await page.goBack();
+ // Settings sections add their own history entry, so return by address.
+ await page.goto(`${origin}/?collection=${collection}&item=${laterItem}`);
  const liveWav=page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('/music-stream/')&&r.url().includes('mode=high_bandwidth'));
  await tracks.getByRole('button',{name:'Play track 1: 03.wav',exact:true}).click();
  const converted=await liveWav;
@@ -530,16 +534,24 @@ try{
  // One choice switches every track to another copy, and Automatic restores the
  // best-quality pick. Playback follows the saved choice.
  const playedCodecs=()=>page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/client-playback`)).json()).tracks.map(track=>track.audio_format.codec).join(),flacMember.import.target_item_id);
- const albumUses=albumTracks.getByRole('combobox',{name:'Album uses'});
+ // The choice is part of Edit tracks: Cancel drops it, Save writes it with
+ // the rest, and the listening list comes back after saving.
+ const albumEdit=albumTracks.getByRole('switch',{name:'Edit tracks'});await albumEdit.click();
+ const albumUses=albumTracks.getByRole('combobox',{name:'Album uses'});const saveAlbumTracks=()=>albumTracks.getByRole('button',{name:'Save tracks',exact:true}).click();
  await expect(albumUses).toHaveValue('flac');
  await albumUses.selectOption('mp3');
+ page.once('dialog',dialog=>dialog.accept());await albumTracks.getByRole('button',{name:'Cancel',exact:true}).click();
+ await expect(albumTracks.getByRole('form',{name:'Edit tracks'})).toHaveCount(0);assert.equal(await playedCodecs(),'flac','a cancelled choice was saved');
+ await albumEdit.click();await albumUses.selectOption('mp3');await saveAlbumTracks();
  await expect.poll(playedCodecs).toBe('mp3');
- await expect(albumUses).toHaveValue('mp3');
  await expect(albumTracks.locator('.music-track')).toHaveCount(3);
  await expect(otherCopies.locator('.music-track')).toHaveCount(2);
- await albumTracks.getByRole('button',{name:'Use best quality automatically'}).click();
+ await albumEdit.click();
+ await expect(albumUses).toHaveValue('mp3');
+ await albumTracks.getByRole('button',{name:'Use best quality automatically'}).click();await saveAlbumTracks();
  await expect.poll(playedCodecs).toBe('flac');
- await expect(albumUses).toHaveValue('flac');
+ await albumEdit.click();await expect(albumUses).toHaveValue('flac');
+ await albumEdit.click();
  await page.goto(importsUrl);
  const wildMember=steamMembers.find(m=>m.plan.default_title==='Wild Album');
  const selectedWild=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/client-playback`)).json()).tracks,wildMember.import.target_item_id);
@@ -689,8 +701,11 @@ try{
   'No preparation batch should encode the other disc’s excluded WAV');
  // Two purchases holding disc 1 and disc 2 are one copy, so no copy choice.
  await page.goto(`${origin}/?collection=${collection}&item=${groupedMembers[0].import.target_item_id}`);
- await expect(page.getByRole('region',{name:'Album tracks'}).locator('.music-track').first()).toBeVisible();
+ const groupedTracks=page.getByRole('region',{name:'Album tracks'});
+ await expect(groupedTracks.locator('.music-track').first()).toBeVisible();
+ await groupedTracks.getByRole('switch',{name:'Edit tracks'}).click();await expect(groupedTracks.getByRole('form',{name:'Edit tracks'})).toBeVisible();
  await expect(page.getByRole('combobox',{name:'Plays from'})).toHaveCount(0);
+ await groupedTracks.getByRole('switch',{name:'Edit tracks'}).click();
  // Combining two entries that both hold disc 1 gives an album with two copies.
  // Choosing one makes album playback use only it; the other stays listed apart.
  const combined=await page.evaluate(async ids=>{
@@ -703,29 +718,37 @@ try{
  },[otherMember.import.target_item_id,flacMember.import.target_item_id]);
  await page.goto(`${origin}/?collection=${collection}&item=${combined}`);
  const combinedTracks=page.getByRole('region',{name:'Album tracks'});
+ const combinedEdit=combinedTracks.getByRole('switch',{name:'Edit tracks'});await combinedEdit.click();
  const playsFrom=combinedTracks.getByRole('combobox',{name:'Plays from'});
  await expect(playsFrom).toHaveValue('');
  await expect(playsFrom.locator('option')).toHaveCount(3);
  const sources=()=>page.evaluate(async id=>{const response=await fetch(`/api/v1/items/${id}/client-playback`);return response.ok?[...new Set((await response.json()).tracks.map(track=>track.source_representation_id))]:[];},combined);
  const chosen=await playsFrom.locator('option').nth(1).getAttribute('value');
+ const saveCombined=()=>combinedTracks.getByRole('button',{name:'Save tracks',exact:true}).click();
  await playsFrom.selectOption(chosen);
  await expect(playsFrom).not.toHaveValue('');
+ await saveCombined();
  await expect.poll(async()=>(await sources()).length).toBe(1);
  const kept=(await sources())[0];
  // One copy chosen, the album is no longer reported as needing attention.
  await expect(page.locator('aside.detail').getByText('Album playback needs attention')).toBeHidden({timeout:15000});
  // Only the FLAC purchase has a format choice, and only while the album uses it.
+ await combinedEdit.click();await expect(playsFrom).toHaveValue(chosen);
  await expect(combinedTracks.getByRole('combobox',{name:/^Album uses/})).toHaveCount(await playsFrom.inputValue()===steamAlbum.captures[0].representations[0].id?1:0);
- await expect(combinedTracks.locator('details.other-tracks')).toBeVisible();
  await page.screenshot({path:path.join(scratch,'plays-from-desktop.png'),fullPage:true});
  await page.setViewportSize({width:390,height:844});
  await page.screenshot({path:path.join(scratch,'plays-from-mobile.png'),fullPage:true});console.log(`Plays from screenshots: ${scratch}`);
  await page.setViewportSize({width:1440,height:1000});
+ await combinedEdit.click();
+ await expect(combinedTracks.locator('details.other-tracks')).toBeVisible();
+ await combinedEdit.click();
  const other=await playsFrom.locator('option').nth(1).getAttribute('value')===chosen?await playsFrom.locator('option').nth(2).getAttribute('value'):await playsFrom.locator('option').nth(1).getAttribute('value');
- await playsFrom.selectOption(other);
+ await playsFrom.selectOption(other);await saveCombined();
  await expect.poll(async()=>{const now=await sources();return now.length===1&&now[0]!==kept;}).toBe(true);
+ await combinedEdit.click();
  await combinedTracks.getByRole('button',{name:'Use every copy'}).click();
  await expect(playsFrom).toHaveValue('');
+ await saveCombined();await expect(combinedTracks.getByRole('form',{name:'Edit tracks'})).toHaveCount(0);
  // A combined album offers every choice, and says the combine can't be undone after deleting.
  await clickAction(page,'Remove or delete…');
  const removeDialog=page.getByRole('dialog',{name:/^Remove /});
@@ -734,19 +757,22 @@ try{
  await expect(removeDialog).toContainText('combine can no longer be undone');
  await removeDialog.getByRole('button',{name:'Cancel',exact:true}).click();
  await expect(removeDialog).toHaveCount(0);
- // One copy of the combined album is deleted from its disc menu; the album keeps the other.
+ // One copy of the combined album is deleted from its disc menu on the Files tab; the album keeps the other.
  const beforeCaptures=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).captures.map(capture=>capture.id),combined);
  assert.equal(beforeCaptures.length,2);
- await combinedTracks.getByRole('button',{name:/^Disc 1 actions$|^Other copy 1 actions$/}).first().click();
+ const combinedFiles=(await openEntry(page,null,'files')).locator('.music-preparation, .album-tracks');
+ await combinedFiles.getByRole('button',{name:/^Disc 1 actions$|^Other copy 1 actions$/}).first().click();
  await page.getByRole('button',{name:'Delete these files…',exact:true}).click();
  const filesDialog=page.getByRole('dialog',{name:/^Delete /});
  await expect(filesDialog).toContainText('stays');
  await page.screenshot({path:path.join(scratch,'delete-files-desktop.png')});
  await filesDialog.getByRole('button',{name:'Delete files permanently',exact:true}).click();
  await expect(filesDialog).toHaveCount(0,{timeout:30000});
- await expect(combinedTracks.getByText(/and freed/)).toBeVisible();
+ await expect(combinedFiles.getByText(/and freed/)).toBeVisible();
  await expect.poll(async()=>(await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).captures.length,combined))).toBe(1);
- await expect(combinedTracks.getByRole('combobox',{name:'Plays from'})).toHaveCount(0);
+ await entryTab(page,'overview');await combinedTracks.getByRole('switch',{name:'Edit tracks'}).click();
+ await expect(page.getByRole('form',{name:'Edit tracks'})).toBeVisible();await expect(page.getByRole('combobox',{name:'Plays from'})).toHaveCount(0);
+ await combinedTracks.getByRole('switch',{name:'Edit tracks'}).click();
  // Choosing "Delete everything" removes the entry and deletes its files and data for good.
  const doomed=wildMember.import.target_item_id;
  await page.goto(`${origin}/?collection=${collection}&item=${doomed}`);

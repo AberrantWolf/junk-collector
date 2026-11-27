@@ -64,7 +64,8 @@ are saved (**Choices saved**) and can be reopened; if the browser has lost its
 file handles, use **Reselect folder for reviewed import**. A failed replacement preview
 keeps the previous review. Folder trees are paged 50 children at a time.
 
-Edit track numbers later with **Edit track details** in the entry's Music editor.
+Edit track titles, numbers and disc numbers later: turn on **Edit tracks** on the
+entry's **Overview** tab.
 
 ## After import
 
@@ -101,8 +102,8 @@ Saved list entries keep pointing at the same files when titles or order change.
 An album can hold more than one copy, for example a CD set and a digital purchase
 combined into one entry. Originals count as separate copies only when they cover the
 same album disc: CD rips form one copy, and digital purchases for different discs join
-together. When there are two or more copies, **Plays from** on the album's tracks picks
-one. Every track of the other copies is left out of the album, so album playback and
+together. When there are two or more copies, **Plays from** under **Edit tracks** on the
+album's Overview tab picks one; **Save tracks** applies it. Every track of the other copies is left out of the album, so album playback and
 lists use only the chosen copy. The others stay saved under the files not part of the
 album, and each can still be played on its own. **Use every copy** puts them back.
 

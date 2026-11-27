@@ -1052,6 +1052,46 @@ label.intake-select {
 .resume-queue button:focus-visible,.dock-close:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
 .dock-close{min-width:2.25rem;font-size:1.25rem;line-height:1}
 
+/* A disc's name takes the room, so its Play and menu sit at the right edge. */
+.music-disc>header>strong{flex:1;min-width:0}
+
+/* "Edit tracks": a switch beside the track list's heading, and the form it opens. */
+.edit-switch{display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:4px 10px;font-size:12px;border:1px solid var(--line);background:var(--paper);color:var(--ink)}
+.edit-switch-track{position:relative;width:28px;height:16px;flex:none;border-radius:999px;background:var(--line);transition:background .15s}
+.edit-switch-track::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--paper);box-shadow:0 1px 2px var(--shadow);transition:transform .15s}
+.edit-switch[aria-checked="true"] .edit-switch-track{background:var(--link)}
+.edit-switch[aria-checked="true"] .edit-switch-track::after{transform:translateX(12px)}
+.edit-switch:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+@media(prefers-reduced-motion:reduce){.edit-switch-track,.edit-switch-track::after{transition:none}}
+.track-editor{display:grid;gap:12px;margin:8px 0}
+.track-editor>p{margin:0;font-size:12px}
+.track-editor fieldset{min-width:0;margin:0;padding:10px 0 4px;border:0;border-top:1px solid var(--line)}
+.track-editor legend{padding:0 6px 0 0;font-size:13px;font-weight:600}
+.track-edit-album{display:grid;gap:6px}
+.track-edit-album .album-format-choice{margin:0}
+.track-edit-disc>.playback-source{margin:0 0 6px}
+.track-edit-wide{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:4px 0 8px;font-size:12px}
+.track-edit-wide input{width:6rem}
+.track-edit-wide select{width:auto;max-width:100%}
+.track-edit-rows{display:grid;gap:4px}
+.track-edit-head,.track-edit-row{display:grid;grid-template-columns:4.5rem minmax(0,1fr);gap:8px;align-items:center}
+.track-edit-rows.with-disc .track-edit-head,.track-edit-rows.with-disc .track-edit-row{grid-template-columns:4.5rem minmax(0,1fr) 4.5rem}
+.track-edit-rows.with-version .track-edit-head,.track-edit-rows.with-version .track-edit-row{grid-template-columns:4.5rem minmax(0,1fr) minmax(10rem,13rem)}
+.track-edit-rows.with-disc.with-version .track-edit-head,.track-edit-rows.with-disc.with-version .track-edit-row{grid-template-columns:4.5rem minmax(0,1fr) 4.5rem minmax(10rem,13rem)}
+.track-edit-head{font-size:11px;color:var(--muted)}
+.track-edit-row label{margin:0;min-width:0}
+.track-edit-row input,.track-edit-row select{width:100%;margin:0;padding:5px 7px;font-size:13px}
+.track-edit-row input[aria-invalid="true"],.track-edit-wide input[aria-invalid="true"]{border-color:var(--warning);outline:1px solid var(--warning)}
+.track-edit-row .field-name{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.track-edit-actions{display:flex;flex-wrap:wrap;gap:8px;padding-top:8px;border-top:1px solid var(--line)}
+@media(max-width:700px){
+ .track-edit-head{display:none}
+ .track-edit-rows .track-edit-row,.track-edit-rows.with-disc .track-edit-row,.track-edit-rows.with-version .track-edit-row,.track-edit-rows.with-disc.with-version .track-edit-row{grid-template-columns:4.5rem minmax(0,1fr);padding:6px 0;border-bottom:1px solid var(--line)}
+ .track-edit-row label:nth-child(2){grid-column:1/-1;grid-row:1}
+ .track-edit-row label:nth-child(4){grid-column:1/-1}
+ .track-edit-row .field-name{position:static;width:auto;height:auto;overflow:visible;clip-path:none;display:block;font-size:11px;color:var(--muted)}
+}
+
 .artwork-stack{display:grid;justify-items:center;flex:none}.artwork-stack .artwork.large{margin-bottom:8px}.metadata-state{max-width:70px;margin-top:5px;color:var(--warning);font-size:9px;line-height:1.2;text-align:center}.detail>.artwork-stack{justify-items:start}.detail>.artwork-stack .metadata-state{max-width:none;margin-bottom:18px}
 .metadata-review{clear:both;margin-top:30px;padding-top:26px;border-top:2px solid var(--ink)}.metadata-review h3{font-family:"Iowan Old Style","Palatino Linotype",Palatino,serif;font-size:24px;font-weight:500;letter-spacing:-.025em;margin:0}.metadata-review h4{margin:0 0 14px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}.metadata-review .section-heading p{margin:6px 0 0;color:var(--muted);font-size:12px}.effective-metadata{display:flex;align-items:start;justify-content:space-between;gap:18px;margin:22px 0 0;padding:18px 0;border-block:1px solid var(--line)}.effective-metadata>div{display:grid;gap:3px}.effective-metadata span,.effective-metadata small{color:var(--muted);font-size:11px}.effective-metadata strong{font-family:"Iowan Old Style","Palatino Linotype",Palatino,serif;font-size:24px;font-weight:500;line-height:1.15}.metadata-boundary{margin:0;padding:12px 0;color:var(--warning);font-size:11px;line-height:1.45;border-bottom:1px solid var(--line)}
 .metadata-job{margin:18px 0;padding:15px 16px;border-left:4px solid var(--focus);background:var(--warning-surface);display:grid;gap:6px}.metadata-job>span{font-size:12px;color:var(--muted)}.metadata-job p{margin:0}.metadata-source,.metadata-overrides,.candidate-ledger,.manual-artwork,.artwork-options{margin-top:26px}.metadata-source{padding:18px;background:var(--surface-soft);border:1px solid var(--line)}.metadata-source>button.primary{width:100%}.metadata-source .notice{margin-bottom:0}.metadata-overrides,.manual-artwork{padding:18px;border:1px solid var(--line);background:var(--surface-raised)}.metadata-review .button-row{flex-wrap:wrap}.metadata-review .button-row button{font-size:12px;padding:8px 11px}.metadata-review .inline-check{margin:4px 0 18px}

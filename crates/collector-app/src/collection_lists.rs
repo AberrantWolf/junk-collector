@@ -14,7 +14,7 @@ pub const ALBUM_ALTERNATIVE_IMPORTS: &str =
 pub const ALBUM_TRACKS_NOT_READ: &str = "The tracks of one import haven't been read yet.";
 pub const ALBUM_TRACKS_UNPLAYABLE: &str = "Some tracks can't play from their files.";
 pub const ALBUM_CDS_UNPLACED: &str = "Choose which disc of the release each CD is.";
-pub const ALBUM_CHOOSE_ALTERNATES: &str = "Choose which alternate encodings belong in the album using Edit track details. Individual originals remain playable.";
+pub const ALBUM_CHOOSE_ALTERNATES: &str = "Some tracks have more than one version. Choose which one plays with Edit tracks; each version still plays on its own.";
 pub const ALBUM_PURCHASED_TRACKS_MISSING: &str =
     "Some purchased tracks are unavailable; add individual available tracks instead.";
 pub const ALBUM_GAME_AUDIO_MISSING: &str = "The complete game disc audio scope is unavailable.";

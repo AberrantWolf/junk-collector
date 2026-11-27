@@ -132,8 +132,12 @@ configure the [encoders](configuration.md#audio-encoders) and open **Settings â†
 or an album's **Files** tab.
 See [audio support](audio-preparation.md).
 
-On an album choose **Play album**, **Play original** or a track's **Play**. Play replaces
-your queue; **Add album to queue** appends. The player keeps running while you navigate.
+On an album's page choose **Play** for the whole album, **Play disc** or a track's
+**Play**. Play replaces your queue; **Add to queue** appends. The player keeps running
+while you navigate. A game's page offers **Play soundtrack** in the same place.
+
+To correct track titles, numbers, disc numbers or which version of a track plays,
+turn on **Edit tracks** above the album's tracks on its Overview tab and save.
 
 The site follows the system color theme; **Settings â†’ Appearance** overrides it
 for this browser.
