@@ -10963,7 +10963,7 @@ export interface operations {
         parameters: {
             query?: {
                 collection_id?: components["schemas"]["CollectionId"];
-                /** @description active, attention or added */
+                /** @description active, attention, added or inbox_files (finished imports whose server folder files are still there) */
                 status?: string;
                 intake_id?: components["schemas"]["JobId"];
                 cursor?: string;

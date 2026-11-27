@@ -236,6 +236,29 @@ button.audio-check-status:hover{text-decoration-color:currentColor}
 .settings-choose-collection{list-style:none;padding:0;display:grid;gap:6px;max-width:420px}
 .settings-choose-collection button{width:100%;text-align:left}
 .embedded-panel{display:grid;gap:12px;min-width:0}
+/* Settings → This collection */
+.link-button{border:0;padding:0;color:var(--link);text-decoration:underline;border-radius:0}
+.link-button:hover{background:none}
+.settings-content h3{margin:24px 0 8px}
+.role-help{list-style:none;margin:0;padding:0;display:grid;gap:4px;font-size:13px;color:var(--muted)}
+.role-help strong{color:var(--ink);font-weight:600}
+.people-list,.storage-inbox-list,.storage-totals{list-style:none;margin:0 0 12px;padding:0;border-top:1px solid var(--line);max-width:640px}
+.people-list li,.storage-inbox-list li,.storage-totals li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.people-list .person{flex:1 1 100px;min-width:0}
+.storage-inbox-list li>span{flex:1 1 180px;min-width:0;display:grid;gap:2px}
+.people-list select{width:auto;padding:8px 10px}
+.people-list button,.storage-inbox-list button{padding:7px 12px}
+.storage-inbox-list small,.storage-totals small{font-size:12px;color:var(--muted)}
+.storage-totals strong{flex:1 1 160px}
+.collection-storage>section+section{border-top:1px solid var(--line);margin-top:24px}
+.collection-storage p,.collection-people p,.role-help{max-width:70ch}
+.collection-people form{max-width:640px}
+.settings-general{display:grid;gap:16px;max-width:480px}
+.settings-general .settings-facts{max-width:none;margin:0}
+.settings-general .settings-collection-rename{max-width:none}
+.game-catalogs{display:grid;gap:14px;justify-items:start}
+.game-catalogs>*{max-width:100%}
+.game-catalogs form,.game-catalogs label{width:100%}
 /* Settings → Collections */
 .settings-collection-list{list-style:none;margin:0 0 28px;padding:0;border-top:1px solid var(--line)}
 .settings-collection{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:14px 0;border-bottom:1px solid var(--line)}

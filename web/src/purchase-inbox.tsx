@@ -1,14 +1,16 @@
 import React,{useEffect,useState,useRef,api,requestErrorMessage,isApiRequestError,retainUnchanged} from '@collector/runtime';
-import MailConnection from './mail-connection';
 import type {components} from './generated/api';
 type Suggestion=components['schemas']['PurchaseSuggestion'];
 type Purchase=components['schemas']['PurchaseOrder'];
 type Inbox=components['schemas']['PurchaseInbox'];
 type Item=components['schemas']['PresentedItem'];
 type Row=components['schemas']['LibraryEntry'];
-export type Props={userId:string;collection:string;canCurate:boolean;canCreate:boolean;canAdminister:boolean;onSessionExpired:()=>void;onChanged:()=>void};
+// Receipts found in mail, waiting for someone to record or dismiss them. The
+// mail connection that finds them is in Settings → This collection → Email
+// receipts (mail-connection.tsx).
+export type Props={userId:string;collection:string;canCurate:boolean;canCreate:boolean;onSessionExpired:()=>void;onChanged:()=>void};
 const labels:Record<string,string>={amazon_jp:'Amazon Japan',joshin:'Joshin',square_enix:'Square Enix e-STORE',nintendo:'Nintendo eShop',steam:'Steam'};
-export default function PurchaseInbox({userId,collection,canCurate,canCreate,canAdminister,onSessionExpired,onChanged}:Props){
+export default function PurchaseInbox({userId,collection,canCurate,canCreate,onSessionExpired,onChanged}:Props){
  const [inbox,setInbox]=useState<Inbox>({items:[],next_cursor:null}),[error,setError]=useState(''),[busy,setBusy]=useState(false),[revision,setRevision]=useState(0),[selected,setSelected]=useState<string>(),[view,setView]=useState('pending');
  const controller=useRef<AbortController|null>(null);
  const loadedPages=useRef(1);
@@ -59,7 +61,6 @@ export default function PurchaseInbox({userId,collection,canCurate,canCreate,can
  }
  const items=inbox.items.filter(s=>view==='all'||(view==='pending'&&!s.dismissed&&!s.accepted_item)||(view==='accepted'&&s.accepted_item)||(view==='dismissed'&&s.dismissed));
  return <section className="purchase-workspace" aria-label="Purchase review inbox">
- <MailConnection userId={userId} collection={collection} canCurate={canCurate} canAdminister={canAdminister} onSessionExpired={onSessionExpired}/>
  {!collection?<p>Select a collection.</p>:!canCurate?<p>You need Curator access to review purchases here.</p>:<><div className="purchase-toolbar"><label>Show<select aria-label="Review status" value={view} onChange={e=>setView(e.target.value)}><option value="pending">Needs review</option><option value="accepted">Accepted</option><option value="dismissed">Dismissed</option><option value="all">All suggestions</option></select></label><button disabled={busy} onClick={()=>setRevision(v=>v+1)}>Refresh inbox</button></div>{items.map(s=><article className="purchase-suggestion" key={s.id}><header><div><h2>{s.purchase.title}</h2><p>{labels[s.purchase.retailer]||s.purchase.retailer} · {s.purchase.status.replaceAll('_',' ')} · {new Date(s.purchase.observed_at).toLocaleDateString()}</p></div><span>{s.accepted_item?'Accepted':s.dismissed?'Dismissed':'Needs review'}</span></header><ReceiptSource suggestion={s}/><p>{[s.purchase.platform,s.purchase.edition,s.purchase.format!=='unknown'?s.purchase.format:'',s.purchase.order_reference?`Order ${s.purchase.order_reference}`:''].filter(Boolean).join(' · ')}</p>{(s.accepted_item||s.dismissed)&&<RecoveryActions key={`${userId}:${collection}:${s.id}`} suggestion={s} signal={controller.current?.signal} onOpen={()=>setSelected(s.id)} onDone={()=>{setSelected(undefined);setRevision(v=>v+1);onChanged();}} onFailure={failure}/>} {!s.accepted_item&&!s.dismissed&&<>{(s.matches||[]).length>0&&<p className="notice">You may already have this: {(s.matches||[]).length} similar {(s.matches||[]).length===1?'entry':'entries'}.</p>}{selected===s.id?<Review key={`${userId}:${collection}:${s.id}`} suggestion={s} canCreate={canCreate} signal={controller.current?.signal} onCancel={()=>setSelected(undefined)} onDone={()=>{setSelected(undefined);setRevision(v=>v+1);onChanged();}} onFailure={failure}/>:<button onClick={()=>setSelected(s.id)}>Review suggestion</button>}</>}</article>)}{!busy&&!items.length&&<p>No {view==='pending'?'pending':view} suggestions.</p>}{inbox.next_cursor&&<button disabled={busy} onClick={()=>void more()}>Load more suggestions</button>}</>}{busy&&<p role="status">Loading purchases…</p>}{error&&<p role="alert" className="notice error">{error}</p>}</section>;
 }
 function Review({suggestion:s,canCreate,signal,onCancel,onDone,onFailure}:{suggestion:Suggestion;canCreate:boolean;signal?:AbortSignal;onCancel:()=>void;onDone:()=>void;onFailure:(e:unknown)=>void}){

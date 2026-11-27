@@ -367,7 +367,7 @@ and the status heading it replaces from `collection-types.ts`.
 | E5 Attachments | `entry-attachments.tsx`, `curation-attachments.tsx`, `asset-editor.tsx`, `asset-upload.tsx`, `document-attachments.tsx`, `assets.css` | |
 | E6 Clean-up | `curation.tsx`, `curation-part.ts`, `remove-entry.tsx` | |
 | S1 Collections | `settings-collections.tsx`, `settings-collections-page.tsx` | The page loads from `curation.js`. |
-| S2 This collection | `settings-collection.tsx`, `type-settings-parts.tsx`, `collection-access.tsx`, `library-settings.tsx`, `purchase-inbox.tsx`, `mail-connection.tsx` | |
+| S2 This collection | `settings-collection.tsx`, `type-settings-parts.tsx`, `collection-access.tsx`, `collection-general.tsx`, `collection-storage.tsx`, `people-changes.ts`, `game-catalogs.tsx`, `library-settings.tsx`, `purchase-inbox.tsx`, `mail-connection.tsx` | The forms load from `collection-access.js`; Game catalogs from `administration.js`, Import defaults from `curation.js`. |
 | S3 You | `settings-you.tsx`, `security.tsx`, `passkeys.ts`, `pair-device.tsx`, `remote-media-test.tsx`, `appearance.ts`, `playback-preference.ts` | |
 | S4 Server | `settings-server.tsx`, `administration.tsx`, `server-settings.tsx` | |
 | A1 Check step | `library-imports.tsx`, `add-check-step.tsx`, `add-model.tsx`, `import-file-tree.tsx`, `import-file-order.ts`, `ingest-status.tsx` | `library-imports.tsx` holds the page's state and composes the A parts. |

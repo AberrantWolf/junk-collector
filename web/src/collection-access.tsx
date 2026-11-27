@@ -1,44 +1,105 @@
-import React,{useEffect,useState,api,useOperationScope,isApiRequestError,requestErrorMessage} from '@collector/runtime';
+import React,{useEffect,useState,api,useOperationScope,isApiRequestError,requestErrorMessage,getApiIdentity} from '@collector/runtime';
 import type {components} from './generated/api';
 import {saveGrant} from './grant-command';
+import {ownAccessLoss,stillManages,onlyOwner,type Role} from './people-changes';
+
+// collection-access.js holds the forms of Settings → This collection that
+// need curation routes: People (below), General's rename, Storage and the
+// email connection. The server serves it only where curation is allowed, so
+// app.js, served to every viewer, does not carry them. Owned by chunk S2.
+export {RenameCollection} from './collection-general';
+export {default as CollectionStorage} from './collection-storage';
+export {default as MailConnection} from './mail-connection';
 
 type Collection=components['schemas']['PresentedCollection'];
 type Grant=components['schemas']['GrantView'];
 type GrantPage=components['schemas']['Page_GrantView'];
 type Feedback={kind:'success'|'error';text:string};
 
-// Who has access to one collection: Settings → This collection → People.
-export default function CollectionAccess({collection,onSessionExpired}:{collection:Collection;onSessionExpired:()=>void}){
- const collectionId=collection.id;
- const [grants,setGrants]=useState<Grant[]>([]);const [loadedScope,setLoadedScope]=useState('');const [search,setSearch]=useState('');const [cursor,setCursor]=useState<string|null>(null);const [username,setUsername]=useState('');const [role,setRole]=useState<'viewer'|'curator'|'owner'>('viewer');const [feedback,setFeedback]=useState<Feedback>();const [busy,setBusy]=useState(false);const [loading,setLoading]=useState(false);
+const roles:{value:Role;label:string;can:string}[]=[
+ {value:'viewer',label:'Viewer',can:'browses and plays'},
+ {value:'curator',label:'Curator',can:'also adds and edits entries'},
+ {value:'owner',label:'Owner',can:'also manages who has access, import defaults and the name'},
+];
+const roleLabel=(role:string)=>roles.find(value=>value.value===role)?.label??role;
+
+// Who has access to one collection, with their role: Settings → This
+// collection → People. Changing a role saves at once. Changing or removing
+// your own access first says what you would lose; afterwards the list is not
+// read again (you may no longer be allowed to) and `onChanged` reads the
+// collection's permissions again, so the page and sidebar follow.
+export default function CollectionAccess({collection,onChanged,onSessionExpired}:{collection:Collection;onChanged:()=>void;onSessionExpired:()=>void}){
+ const collectionId=collection.id;const me=getApiIdentity()?.user_id;
+ const [grants,setGrants]=useState<Grant[]>([]);const [loadedScope,setLoadedScope]=useState('');const [search,setSearch]=useState('');const [cursor,setCursor]=useState<string|null>(null);const [username,setUsername]=useState('');const [role,setRole]=useState<Role>('viewer');const [feedback,setFeedback]=useState<Feedback>();const [busy,setBusy]=useState(false);const [loading,setLoading]=useState(false);const [left,setLeft]=useState(false);
  const scope=JSON.stringify([collectionId,search]);const reads=useOperationScope(scope);const writes=useOperationScope(collectionId);
  const rowsCurrent=loadedScope===scope;
- 
- function fail(error:unknown){if(isApiRequestError(error)&&error.code==='unauthenticated'){onSessionExpired();return;}setFeedback({kind:'error',text:requestErrorMessage(error,'Only a collection owner can change access.')});}
+
+ function fail(error:unknown){
+  if(isApiRequestError(error)&&error.code==='unauthenticated'){onSessionExpired();return;}
+  const conflict=isApiRequestError(error)&&error.code==='revision_conflict';
+  setFeedback({kind:'error',text:conflict?'Someone else changed this person’s access a moment ago. The list now shows it; choose again if needed.':requestErrorMessage(error,'Only a collection owner can change access.')});
+  if(conflict)setLoadedScope('');
+ }
  const query=`/collections/${collectionId}/grants?limit=50&search=${encodeURIComponent(search)}`;
  function adopt(page:GrantPage){setGrants(page.items);setCursor(page.next_cursor??null);setLoadedScope(scope);}
  useEffect(()=>{
-  if(!collectionId)return;setLoading(true);setFeedback(undefined);
+  if(!collectionId||left||rowsCurrent)return;setLoading(true);
   const timer=setTimeout(()=>void reads.run(attempt=>api<GrantPage>(query,{signal:attempt.signal}),{success:adopt,failure:fail,settled:()=>setLoading(false)}),150);
   return()=>{clearTimeout(timer);reads.cancel();};
- },[scope]);
+ },[scope,left,rowsCurrent]);
  async function more(){if(!rowsCurrent||!cursor||loading)return;setLoading(true);await reads.run(attempt=>api<GrantPage>(`${query}&cursor=${encodeURIComponent(cursor)}`,{signal:attempt.signal}),{success:page=>{setGrants(previous=>[...previous,...page.items]);setCursor(page.next_cursor??null);},failure:fail,settled:()=>setLoading(false)});}
- async function save(){
-  const exact=username.trim();if(!collectionId||!exact)return;setBusy(true);setFeedback(undefined);reads.cancel();
+ // Give, change or remove (`next` null) one person's access. A listed row
+ // carries its revision, so a change someone else made meanwhile is a
+ // conflict instead of being overwritten.
+ async function change(name:string,next:Role|null){
+  if(!collectionId||!name)return;
+  const row=grants.find(grant=>grant.username===name);
+  const own=!!row&&row.user_id===me;
+  if(own){
+   const loss=ownAccessLoss(row!.role as Role,next);
+   const question=next?`Make yourself ${roleLabel(next)} of “${collection.name}”?`:`Remove your own access to “${collection.name}”?`;
+   if(loss&&!window.confirm(`${question}\n\n${loss}`))return;
+  }
+  const done=next===null?`${name} no longer has access.`:row&&row.role!==next?`${name} is now ${roleLabel(next)} instead of ${roleLabel(row.role)}.`:`${name} now has access as ${roleLabel(next)}.`;
+  setBusy(true);setFeedback(undefined);reads.cancel();
+  const path=`/collections/${collectionId}/grants/${encodeURIComponent(name)}`;
   await writes.run(async attempt=>{
-   await saveGrant(attempt,collectionId,exact,role);
+   if(next===null)await attempt.wait(api(`${path}?expected_revision=${row!.revision}`,{method:'DELETE',signal:attempt.signal}));
+   else if(row)await attempt.wait(api(path,{method:'PUT',signal:attempt.signal,body:JSON.stringify({expected_revision:row.revision,role:next})}));
+   else await saveGrant(attempt,collectionId,name,next);
+   if(own&&!stillManages(next))return undefined;
    return api<GrantPage>(query,{signal:attempt.signal});
-  },{success:page=>{adopt(page);setUsername('');setFeedback({kind:'success',text:`Access for ${exact} saved.`});},failure:fail,settled:()=>{setBusy(false);setLoading(false);}});
+  },{success:page=>{
+   if(name===username.trim())setUsername('');
+   setFeedback({kind:'success',text:done});
+   if(page)adopt(page);
+   if(own){if(!stillManages(next))setLeft(true);onChanged();}
+  },failure:fail,settled:()=>{setBusy(false);setLoading(false);}});
  }
- async function remove(grant:Grant,origin:string){
-  if(!collectionId||origin!==scope||!rowsCurrent)return;setBusy(true);setFeedback(undefined);reads.cancel();
-  await writes.run(async attempt=>{
-   await attempt.wait(api(`/collections/${collectionId}/grants/${encodeURIComponent(grant.username)}?expected_revision=${grant.revision}`,{method:'DELETE',signal:attempt.signal}));
-   return api<GrantPage>(query,{signal:attempt.signal});
-  },{success:page=>{adopt(page);setFeedback({kind:'success',text:`Access for ${grant.username} removed.`});},failure:fail,settled:()=>{setBusy(false);setLoading(false);}});
- }
- return <div className="embedded-panel"><section data-unsaved={!!username} aria-busy={busy}>{collection?.content_permissions.message&&<p className="notice" role="note">{collection.content_permissions.message}</p>}
- <label>Search people<input disabled={busy} type="search" value={search} onChange={event=>setSearch(event.target.value)} /></label><form onSubmit={event=>{event.preventDefault();void save();}}><div className="form-grid"><label>Username<input required disabled={busy} autoComplete="off" value={username} onChange={event=>setUsername(event.target.value)}/></label><label>Role<select disabled={busy} value={role} onChange={event=>setRole(event.target.value as typeof role)}><option value="viewer">Viewer</option><option value="curator">Curator</option><option value="owner">Owner</option></select></label></div><button disabled={busy||!username.trim()}>Add or update access</button></form>
- {feedback&&<p role={feedback.kind==='error'?'alert':'status'} className={`notice ${feedback.kind==='error'?'error':''}`}>{feedback.text}</p>}{loading&&<p role="status">Loading…</p>}{rowsCurrent&&grants.map(grant=><p className="stored-file" key={grant.user_id}><span>{grant.username} · {grant.role}</span><button disabled={busy} onClick={()=>void remove(grant,loadedScope)}>Remove</button></p>)}{rowsCurrent&&cursor&&<button disabled={loading||busy} onClick={()=>void more()}>Show more</button>}
+ const exact=username.trim();
+ const soleOwner=onlyOwner(grants,me,rowsCurrent&&!cursor&&!search);
+ if(left)return <div className="embedded-panel">{feedback&&<p role="status" className="notice">{feedback.text}</p>}<p>You no longer manage who has access to “{collection.name}”.</p></div>;
+ return <div className="embedded-panel"><section className="collection-people" data-unsaved={!!username} aria-busy={busy}>
+  {collection.content_permissions.message&&<p className="notice" role="note">{collection.content_permissions.message}</p>}
+  <ul className="role-help">{roles.map(value=><li key={value.value}><strong>{value.label}</strong> {value.can}</li>)}</ul>
+  <section aria-labelledby="people-who">
+   <h3 id="people-who">Who has access</h3>
+   {(search||cursor)&&<label>Find a person<input disabled={busy} type="search" value={search} onChange={event=>setSearch(event.target.value)}/></label>}
+   {loading&&<p role="status">Loading…</p>}
+   {rowsCurrent&&!grants.length&&!loading&&<p className="muted">{search?'Nobody matches.':'Nobody has been given access yet.'}</p>}
+   {rowsCurrent&&grants.length>0&&<ul className="people-list">{grants.map(grant=>{const locked=soleOwner&&grant.user_id===me;return <li key={grant.user_id}>
+    <span className="person">{grant.username}{grant.user_id===me&&<small className="muted"> (you{locked?', the only Owner':''})</small>}</span>
+    <select aria-label={`Role for ${grant.username}`} title={locked?'A collection needs an Owner. Make someone else an Owner first.':undefined} disabled={busy||locked} value={grant.role} onChange={event=>void change(grant.username,event.target.value as Role)}>{roles.map(value=><option key={value.value} value={value.value}>{value.label}</option>)}</select>
+    <button type="button" disabled={busy||locked} aria-label={`Remove ${grant.username}`} onClick={()=>void change(grant.username,null)}>Remove</button>
+   </li>;})}</ul>}
+   {rowsCurrent&&cursor&&<button type="button" disabled={loading||busy} onClick={()=>void more()}>Show more</button>}
+  </section>
+  <form aria-labelledby="people-add" onSubmit={event=>{event.preventDefault();void change(exact,role);}}>
+   <h3 id="people-add">Give someone access</h3>
+   <p className="muted">Someone who already has access gets the role chosen here instead.</p>
+   <div className="form-grid"><label>Username<input required disabled={busy} autoComplete="off" value={username} onChange={event=>setUsername(event.target.value)}/></label><label>Role<select disabled={busy} value={role} onChange={event=>setRole(event.target.value as Role)}>{roles.map(value=><option key={value.value} value={value.value}>{value.label}</option>)}</select></label></div>
+   <button className="primary" disabled={busy||!exact}>Give access</button>
+  </form>
+  {feedback&&<p role={feedback.kind==='error'?'alert':'status'} className={`notice ${feedback.kind==='error'?'error':''}`}>{feedback.text}</p>}
  </section></div>;
 }

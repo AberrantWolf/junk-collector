@@ -94,20 +94,20 @@ const detailId=useRef<string|undefined>(undefined);
    <IngestStatus summary={detail.summary}/>
    {detail.import.phase==='published'&&!!detail.import.association.item_id&&<p className="notice">This dump is attached to {target?.id===detail.import.association.item_id?target.title:'its saved collection entry'}.</p>}
    {!uploadProgress&&detail.import.phase==='staging'&&<WorkProgress label={detail.import.source.kind==='browser'?'Upload progress':'Original files copied'} completed={detail.import.files.reduce((sum,file)=>sum+file.received_bytes,0)} total={detail.summary.total_bytes}/>}
-   {detail.import.source.kind==='inbox'&&<section aria-label="Inbox source cleanup" className="notice inbox-cleanup">
-    <strong>Inbox source files</strong>
-    <p>Inbox files stay until you remove them. Removal is available once the import finishes. Other inbox imports pause while files are removed.</p>
+   {detail.import.source.kind==='inbox'&&<section aria-label="Server folder files" className="notice inbox-cleanup">
+    <strong>Server folder files</strong>
+    <p>The files stay in the server folder until you remove them. Removal is available once the import finishes. Other server folder imports pause while files are removed.</p>
     {detail.inbox_cleanup&&<>
-     <p role="status">{detail.inbox_cleanup.completed?'Inbox cleanup complete':`Cleanup ${stateLabel(detail.inbox_cleanup.state)}`} · Confirmed removed {bytes(detail.inbox_cleanup.removed_bytes)} of {bytes(detail.inbox_cleanup.total_bytes)}</p>
+     <p role="status">{detail.inbox_cleanup.completed?'Server folder files removed':`Removal ${stateLabel(detail.inbox_cleanup.state)}`} · Confirmed removed {bytes(detail.inbox_cleanup.removed_bytes)} of {bytes(detail.inbox_cleanup.total_bytes)}</p>
      {detail.inbox_cleanup.error&&<p role="alert">{detail.inbox_cleanup.error}</p>}
-     {detail.inbox_cleanup.recovery_directory&&(!detail.inbox_cleanup.completed||detail.inbox_cleanup.retained_files)&&<p>Recovery location: <code>{detail.inbox_cleanup.recovery_directory}</code> in the inbox. Files that could not be moved stay where they were. Retry to continue.</p>}
+     {detail.inbox_cleanup.recovery_directory&&(!detail.inbox_cleanup.completed||detail.inbox_cleanup.retained_files)&&<p>Recovery location: <code>{detail.inbox_cleanup.recovery_directory}</code> in the server folder. Files that could not be moved stay where they were. Retry to continue.</p>}
      {detail.inbox_cleanup.retained_files&&<p>Files that were not imported are in that folder. They were not deleted.</p>}
-     {['queued','running','cancel_requested'].includes(detail.inbox_cleanup.state)&&!detail.inbox_cleanup.completed&&<button disabled={busy||detail.inbox_cleanup.state==='cancel_requested'} onClick={()=>void cancelInboxCleanup()}>Cancel inbox cleanup</button>}
+     {['queued','running','cancel_requested'].includes(detail.inbox_cleanup.state)&&!detail.inbox_cleanup.completed&&<button disabled={busy||detail.inbox_cleanup.state==='cancel_requested'} onClick={()=>void cancelInboxCleanup()}>Cancel removal</button>}
     </>}
     {detail.summary.permissions.can_clean_inbox&&!detail.inbox_cleanup?.completed&&(!detail.inbox_cleanup||['failed','cancelled'].includes(detail.inbox_cleanup.state))&&<>
-     <p>Only files that match the archive copies are removed. The inbox must allow deleting files.</p>
-     <label><input type="checkbox" checked={inboxConfirmed} disabled={busy} onChange={event=>setInboxConfirmed(event.target.checked)}/> I'm done with these inbox files. Remove them; the archive copies stay.</label>
-     <button disabled={busy||!inboxConfirmed} onClick={()=>void cleanInbox()}>{detail.inbox_cleanup?'Retry inbox cleanup':'Remove imported inbox files'}</button>
+     <p>Only files that match the saved originals are removed. The server folder must allow deleting files.</p>
+     <label><input type="checkbox" checked={inboxConfirmed} disabled={busy} onChange={event=>setInboxConfirmed(event.target.checked)}/> Nothing is still copying into or editing these files. Remove them; the saved originals stay.</label>
+     <button disabled={busy||!inboxConfirmed} onClick={()=>void cleanInbox()}>{detail.inbox_cleanup?'Retry removing server folder files':'Remove server folder files'}</button>
     </>}
    </section>}
    {detail.cleanup&&<p role="status">Temporary files cleared: {bytes(detail.cleanup.reclaimed_bytes)} · Remaining: {bytes(detail.cleanup.pending_bytes)}{detail.cleanup.cleanup_pending?' · cleanup pending':' · cleanup complete'}</p>}

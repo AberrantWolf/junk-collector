@@ -5,7 +5,8 @@
 1. Download DAT files from [DAT-o-MATIC](https://datomatic.no-intro.org/) (see the
    [No-Intro download guide](https://wiki.no-intro.org/index.php?title=Database_Navigation_Guide))
    or [Redump](https://redump.info/downloads). Collector never downloads catalogs itself.
-2. In **Administration → Game catalogs**, upload the DAT files or ZIPs, review the
+2. Choose the game collection in the sidebar, then in **Settings → This collection →
+   Game catalogs** (server administrators), upload the DAT files or ZIPs, review the
    detected documents, import them and activate the saved catalogs.
 3. Activation queues identification of existing games in the collection. New guided
    imports use the same service, and **Identify game** in an entry's **Review** panel runs it again for one item.

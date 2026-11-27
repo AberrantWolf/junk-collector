@@ -1,12 +1,15 @@
-# Removing imported inbox files
+# Removing server folder files
 
-Imports keep their inbox source files by default. Removing them is an explicit,
-per-package action.
+An import from a server folder leaves its files there. Removing them is an explicit,
+per-import action, named **Remove server folder files** in Activity.
 
-Open **Review → Added recently**, select the completed inbox import and expand its details. Under
-**Inbox source files**, make sure nothing is still copying or editing the source
-package, then choose **Remove imported inbox files**. You need curation access and
-must be the user who requested the import.
+Open **Settings → This collection → Storage**. **Server folder files** lists your
+finished imports whose files are still in the server folder, with their size; files
+already removed by hand are not listed. Confirm
+that nothing is still copying into or editing those folders, then choose **Remove
+files** on one. The same action is in the import's details under **Review → Added
+recently**. You need curation access and must be the user who requested the import;
+other people's imports are not listed.
 
 The import must have committed its originals and finished any requested metadata or
 preparation steps; failures in optional steps do not block cleanup, since those can

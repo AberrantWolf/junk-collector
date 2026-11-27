@@ -1,19 +1,33 @@
 import React,{collectionTypeOf,typeLabel,type CollectionSettingsProps} from './runtime';
 import type {components} from './generated/api';
 import LazyManagement from './lazy-management';
-import {link,ActivityLink,type Section,type SectionContext} from './settings-sections';
+import {ActivityLink,type Section,type SectionContext} from './settings-sections';
 
 // Settings → This collection: the collection chosen in the sidebar, plus
-// the sections its type adds (type-settings-parts.tsx). Owned by chunk S2.
+// the sections its type adds (type-settings-parts.tsx). The forms load from
+// collection-access.js, which only curators are served. Owned by chunk S2.
 
 type Collection=components['schemas']['PresentedCollection'];
 
-function General({collection}:SectionContext){return <dl className="settings-facts"><dt>Name</dt><dd>{collection!.name}</dd><dt>Type</dt><dd>{typeLabel(collection!)}</dd></dl>;}
-function People({collection,onSessionExpired}:SectionContext){return <LazyManagement key={collection!.id} name="collection-access" props={{collection,onSessionExpired}}/>;}
-function EmailReceipts({userId,collection,canAdminister,onSessionExpired,onChanged}:SectionContext){return <LazyManagement key={collection!.id} name="purchase-inbox" props={{userId,collection:collection!.id,canCurate:true,canCreate:collectionTypeOf(collection).purchasesCreateEntries,canAdminister,onSessionExpired,onChanged}}/>;}
-const ExtraFormatsLink=link('preparation','Open extra formats','Extra FLAC or Opus copies saved beside the originals.');
-const RemovedLink=link('library-removed','Show removed entries','Removed entries keep their files until you delete them.');
-function Storage({collection,onPage}:SectionContext){return <>{collection!.supports_listening&&<ExtraFormatsLink onPage={onPage}/>}<RemovedLink onPage={onPage}/></>;}
+// The settings page passes its own `onSection` to every section.
+function General({collection,canAdminister,onChanged,onSessionExpired,onSection}:SectionContext&{onSection?:(section:string)=>void}){
+ const owner=collection!.effective_permissions.can_manage_access;
+ return <div className="settings-general">
+  {owner?<LazyManagement key={collection!.id} name="collection-access" part="RenameCollection" props={{collection,onChanged,onSessionExpired}}/>:<dl className="settings-facts"><dt>Name</dt><dd>{collection!.name}</dd></dl>}
+  <dl className="settings-facts"><dt>Type</dt><dd>{typeLabel(collection!)}</dd></dl>
+  {(owner||canAdminister)&&onSection&&<p>To delete this collection, go to <button type="button" className="link-button" onClick={()=>onSection('collections')}>Collections</button>.</p>}
+ </div>;
+}
+function People({collection,onChanged,onSessionExpired}:SectionContext){return <LazyManagement key={collection!.id} name="collection-access" props={{collection,onChanged,onSessionExpired}}/>;}
+// The mail connection, then the receipts it found, waiting for review.
+function EmailReceipts({userId,collection,canAdminister,onChanged,onSessionExpired}:SectionContext){
+ return <>
+  <LazyManagement key={collection!.id} name="collection-access" part="MailConnection" props={{userId,collection:collection!.id,canAdminister,onSessionExpired}}/>
+  <h3>Receipts to review</h3>
+  <LazyManagement key={`receipts:${collection!.id}`} name="purchase-inbox" props={{userId,collection:collection!.id,canCurate:true,canCreate:collectionTypeOf(collection).purchasesCreateEntries,onSessionExpired,onChanged}}/>
+ </>;
+}
+function Storage({collection,onPage,onSessionExpired}:SectionContext){return <LazyManagement key={collection!.id} name="collection-access" part="CollectionStorage" props={{collection,onPage,onSessionExpired}}/>;}
 // A section a collection type adds, given the collection.
 function typeSection(Component:React.ComponentType<CollectionSettingsProps>){return ({collection,onChanged,onSessionExpired}:SectionContext)=><Component key={collection!.id} collection={collection!} onChanged={onChanged} onSessionExpired={onSessionExpired}/>;}
 

@@ -61,8 +61,9 @@ counts only its known tracks.
 
 ## Prepare Opus after import
 
-In **Administration → Library settings**, select the music collection. Under
-**Opus on import**, choose a scope and bitrate and save. **CD and digital album
+Choose the music collection in the sidebar, then open **Settings → This collection
+→ Import defaults** (collection Owners). Under **Opus extra format**, choose which
+imports get one and the bitrate, and save. **CD and digital album
 imports** includes digital-only FLAC, MP3 and supported WAV albums. Before
 submitting an import, **Also save as** lets you keep that default, choose
 another extra format or save nothing extra. With FLAC chosen, folders that

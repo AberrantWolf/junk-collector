@@ -634,7 +634,7 @@ pub use collector_modules::games::GameIdentification;
 pub use collector_modules::{IngestAnchorChoice, IngestBlocker, IngestBlockerKind};
 
 /// Which imports a listing returns. Imports are listed oldest first, except
-/// `Added`, which lists the newest first.
+/// `Added` and `InboxFiles`, which list the newest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum IngestListStatus {
@@ -644,6 +644,10 @@ pub enum IngestListStatus {
     Attention,
     /// Finished cleanly and attached to an entry.
     Added,
+    /// From a server folder, saved and settled, whose files are still in
+    /// that folder: no removal finished or is under way. A removal that
+    /// failed or was cancelled is listed again, since asking again resumes it.
+    InboxFiles,
 }
 
 /// Filters for listing guided imports. Each is optional.

@@ -127,9 +127,10 @@ belongs to the chosen collection and, for administrators, the server.
 ## Play music
 
 Every supported original plays: the server converts CD audio and WAV while it
-streams. Saved FLAC or Opus copies are optional extras. To make or manage them,
-configure the [encoders](configuration.md#audio-encoders) and open **Settings → Storage → Open extra formats**,
-or an album's **Files** tab.
+streams. Extra formats (FLAC or Opus copies kept beside the originals) are optional.
+To make or manage them, configure the [encoders](configuration.md#audio-encoders) and
+open **Settings → This collection → Storage → Open extra formats**, or an album's
+**Files** tab.
 See [audio support](audio-preparation.md).
 
 On an album's page choose **Play** for the whole album, **Play disc** or a track's

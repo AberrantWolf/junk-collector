@@ -4206,7 +4206,7 @@
           {
             "name": "status",
             "in": "query",
-            "description": "active, attention or added",
+            "description": "active, attention, added or inbox_files (finished imports whose server folder files are still there)",
             "required": false,
             "schema": {
               "type": "string"

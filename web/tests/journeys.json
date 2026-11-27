@@ -38,5 +38,6 @@
   "shell-model": "shell-model",
   "build-guard": "build-guard",
   "check-step-model": "check-step-model",
-  "track-edits": "track-edits"
+  "track-edits": "track-edits",
+  "people": "people-model"
 }

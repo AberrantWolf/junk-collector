@@ -27,10 +27,12 @@ reuse it. There is no plugin interface.
 
 ## Connecting
 
-An administrator connects their own Bridge from the **Connect your email** card in
-**Purchase inbox**, entering Bridge's local IMAP credentials (Proton login and 2FA
+An administrator connects their own Bridge from **Settings → This collection →
+Email receipts**, entering Bridge's local IMAP credentials (Proton login and 2FA
 happen in the Bridge terminal). Collector checks the certificate pin and read-only
-folder access, then saves the profile with scanning disabled. Operator-provisioned
+folder access, then saves the profile with scanning disabled. The same section
+chooses the folders to scan and turns scanning on for the collection chosen in the
+sidebar. Operator-provisioned
 profile files are also supported.
 
 The profile's owner enables scanning for one collection they can curate. Other users
@@ -107,7 +109,7 @@ suggestions and the enabled/paused state; use it again after a parser fix. A res
 fills missing fields on matching unaccepted suggestions; dismissals stay dismissed.
 
 `GET /api/v1/mail/setup` (administrators only) reports Bridge's sync phase, progress,
-time estimates and certificate fingerprint; Purchase inbox polls it every five seconds.
+time estimates and certificate fingerprint; the Email receipts section polls it every five seconds.
 Reports expire after twenty seconds; progress older than two minutes is shown as
 waiting, without an ETA. The container supervisor writes this sanitized status to
 `${PROTON_BRIDGE_STATUS}/status.json` (no account names or message IDs). A missing or

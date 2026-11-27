@@ -234,7 +234,7 @@ Settings
 
 **Imports** and **Metadata** go away as separate pages. **Review** replaces both.
 The Library's **Add** button opens the Add page, not a second importer in a
-dialog. Purchase inbox, extra formats and Activity are reached from Settings;
+dialog. The email connection, extra formats and Activity are reached from Settings;
 administration, collection access and account settings are sections of the
 Settings page instead of dialogs.
 

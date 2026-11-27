@@ -18,7 +18,7 @@ What the server currently does. Planned work is in [remaining work](remaining-wo
 | Media transport | Normal authenticated audio by default; optional [private](automatic-private-playback.md) or isolated [direct HTTPS](../deploy/container/media.md) media service | |
 | Accounts and access | Passwords, passkeys, browser enrollment, collection roles, recovery/revocation, listener exposure controls | Administrators get no implicit collection access |
 | Documents | PDF/text originals with browser previews | No server-side PDF rendering |
-| Purchase inbox | Optional Proton Bridge [email intake](email-purchases.md) with receipt review | No Gmail |
+| Email receipts | Optional Proton Bridge [email intake](email-purchases.md) with receipt review | No Gmail |
 | Backup and export | Stopped-server backup/restore, [portable export/import](archive-export.md), optional backup-age reminder | No scheduled backups |
 | Packaging | AMD64/ARM64 container images, pinned install bundles | |
 

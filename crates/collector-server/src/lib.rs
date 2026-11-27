@@ -4187,7 +4187,7 @@ struct IngestPageQuery {
     limit: Option<u16>,
 }
 
-#[utoipa::path(get, path = "/api/v1/ingests", params(("collection_id" = Option<CollectionId>, Query), ("status" = Option<String>, Query, description = "active, attention or added"), ("intake_id" = Option<JobId>, Query), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<IngestSummary>), (status = 403), (status = 422)))]
+#[utoipa::path(get, path = "/api/v1/ingests", params(("collection_id" = Option<CollectionId>, Query), ("status" = Option<String>, Query, description = "active, attention, added or inbox_files (finished imports whose server folder files are still there)"), ("intake_id" = Option<JobId>, Query), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<IngestSummary>), (status = 403), (status = 422)))]
 async fn list_ingests(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -4199,6 +4199,20 @@ async fn list_ingests(
         .map(|value| value.parse())
         .transpose()
         .map_err(|_| Error::Invalid("invalid Import cursor".into()))?;
+    if query.status == Some(collector_app::IngestListStatus::InboxFiles) {
+        return Ok(Json(
+            blocking(move || {
+                state.service.inbox_files_page(
+                    &actor,
+                    query.collection_id,
+                    cursor,
+                    query.limit.unwrap_or(50),
+                    |id, source| inbox_package_present(&state.inboxes, id, source),
+                )
+            })
+            .await?,
+        ));
+    }
     Ok(Json(
         blocking(move || {
             state.service.ingest_page(
@@ -4241,6 +4255,9 @@ async fn cleanup_ingest_inbox(
         state
             .service
             .request_inbox_cleanup(&actor, id, command, &context, |source| {
+                if !inbox_package_present(&state.inboxes, id, source) {
+                    return Err(Error::Invalid(collector_app::INBOX_FILES_GONE.into()));
+                }
                 let (path, _) = resolve_inbox_package(&state, source)?;
                 path.into_os_string()
                     .into_string()
@@ -4652,6 +4669,27 @@ fn resolve_inbox_package(
     source: &ImportSourceSummary,
 ) -> Result<(std::path::PathBuf, Vec<UploadFile>)> {
     resolve_inbox_package_retaining(state, source, None)
+}
+
+/// Whether an import's folder or file is still in its server folder, either
+/// under its own name or in the recovery folder an interrupted removal left
+/// (asking again resumes that removal). Existence checks only, never a read
+/// of the contents. False when the server folder is no longer configured or
+/// the name could not be one of its direct children.
+fn inbox_package_present(
+    inboxes: &std::collections::BTreeMap<String, std::path::PathBuf>,
+    id: ImportId,
+    source: &ImportSourceSummary,
+) -> bool {
+    let Some(root) = source.label.as_ref().and_then(|label| inboxes.get(label)) else {
+        return false;
+    };
+    let name = source.package_name.as_str();
+    if name.is_empty() || name.contains(['/', '\\']) || matches!(name, "." | "..") {
+        return false;
+    }
+    std::fs::symlink_metadata(root.join(name)).is_ok()
+        || std::fs::symlink_metadata(root.join(format!(".collector-cleanup-{id}"))).is_ok()
 }
 
 fn resolve_inbox_package_retaining(
@@ -6276,5 +6314,71 @@ mod bearer_failure_tests {
         let result =
             bearer_authentication(Err(Error::Unauthenticated), || Err(Error::Unauthenticated));
         assert!(matches!(result, Err(Error::Unauthenticated)));
+    }
+}
+
+#[cfg(test)]
+mod server_folder_presence_tests {
+    use super::*;
+
+    // Storage lists an import's server folder files only while they are
+    // there, and removing files already gone says so instead of failing with
+    // a filesystem error.
+    #[test]
+    fn server_folder_files_count_as_present_only_while_they_exist() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("drop");
+        std::fs::create_dir_all(folder.join("Album")).unwrap();
+        std::fs::write(folder.join("single.flac"), b"x").unwrap();
+        let inboxes =
+            std::collections::BTreeMap::from([("Music drop".to_string(), folder.clone())]);
+        let id = ImportId::new();
+        let source = |label: &str, name: &str| ImportSourceSummary {
+            kind: ImportSourceKind::Inbox,
+            label: Some(label.into()),
+            package_name: name.into(),
+        };
+        assert!(inbox_package_present(
+            &inboxes,
+            id,
+            &source("Music drop", "Album")
+        ));
+        assert!(inbox_package_present(
+            &inboxes,
+            id,
+            &source("Music drop", "single.flac")
+        ));
+        // Removed by hand: gone.
+        std::fs::remove_dir_all(folder.join("Album")).unwrap();
+        assert!(!inbox_package_present(
+            &inboxes,
+            id,
+            &source("Music drop", "Album")
+        ));
+        // An interrupted removal left its recovery folder: still there.
+        std::fs::create_dir_all(folder.join(format!(".collector-cleanup-{id}/package"))).unwrap();
+        assert!(inbox_package_present(
+            &inboxes,
+            id,
+            &source("Music drop", "Album")
+        ));
+        assert!(!inbox_package_present(
+            &inboxes,
+            ImportId::new(),
+            &source("Music drop", "Album")
+        ));
+        // A server folder no longer configured, or a name outside it.
+        assert!(!inbox_package_present(
+            &inboxes,
+            id,
+            &source("Old drop", "single.flac")
+        ));
+        for name in ["", ".", "..", "../drop", "a/b"] {
+            assert!(!inbox_package_present(
+                &inboxes,
+                id,
+                &source("Music drop", name)
+            ));
+        }
     }
 }

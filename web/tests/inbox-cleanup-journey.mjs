@@ -8,9 +8,9 @@ export async function inboxCleanupJourney(page,{importId,itemId,source,scratch,r
  const original=await readFile(path.join(source,'.unknown'));
  const url=new URL(page.url());url.searchParams.set('work',`import:${importId}`);
  await page.goto(url.href);
- const cleanup=page.getByRole('region',{name:'Inbox source cleanup'});
- await cleanup.getByRole('button',{name:'Remove imported inbox files',exact:true}).waitFor();
- const remove=cleanup.getByRole('button',{name:'Remove imported inbox files',exact:true});
+ const cleanup=page.getByRole('region',{name:'Server folder files'});
+ await cleanup.getByRole('button',{name:'Remove server folder files',exact:true}).waitFor();
+ const remove=cleanup.getByRole('button',{name:'Remove server folder files',exact:true});
  const baseline=await page.evaluate(async id=>({detail:await(await fetch(`/api/v1/ingests/${id}`)).json(),work:await(await fetch('/api/v1/work/entry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'import',id})})).json()}),importId);
  await expect(remove).toBeDisabled();
  assert.deepEqual(await readFile(path.join(source,'.unknown')),original);
@@ -25,7 +25,7 @@ export async function inboxCleanupJourney(page,{importId,itemId,source,scratch,r
  await writeFile(path.join(source,'.unknown'),original);
  await confirm.check();
  const response=page.waitForResponse(response=>response.url().endsWith(`/ingests/${importId}/inbox-cleanup`)&&response.request().method()==='POST');
- await cleanup.getByRole('button',{name:'Retry inbox cleanup',exact:true}).click();
+ await cleanup.getByRole('button',{name:'Retry removing server folder files',exact:true}).click();
  const accepted=await response;assert.equal(accepted.status(),202);
  const receipt=accepted.request().headers()['idempotency-key'];
  const cleanupState=()=>page.evaluate(async id=>(await(await fetch(`/api/v1/ingests/${id}`)).json()).inbox_cleanup,importId);

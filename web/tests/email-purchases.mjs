@@ -55,7 +55,7 @@ try{
  async function start(){server=spawn(serverBinary,['--config',config,'serve'],{stdio:['ignore','pipe','pipe'],env:{...process.env,COLLECTOR_MAIL_PROFILES:profiles,COLLECTOR_MAIL_SETUP_DIRECTORY:managed,COLLECTOR_BRIDGE_STATUS:status}});server.stderr.on('data',v=>logs+=v);await waitForServer(origin+'/healthz',server,{logs:()=>logs});}
  await start();browser=await chromium.launch();page=await browser.newPage({viewport:{width:1440,height:1000}});const errors=[];page.on('pageerror',e=>errors.push(e.message));const api=url=>page.evaluate(async u=>(await fetch(u)).json(),url);await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await page.getByLabel('Password',{exact:true}).waitFor({state:'detached'});
  const ids=await page.evaluate(async()=>{const call=async(url,method='GET',body)=>{const r=await fetch('/api/v1'+url,{method,headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},...(body?{body:JSON.stringify(body)}:{})});if(!r.ok)throw Error(await r.text());return r.json();};const actor=await call('/me');const collection=await call('/admin/collections','POST',{name:'Receipt games',module:'org.junk.games'});return {owner:actor.user_id,collection:collection.id};});
- await page.goto(`${origin}/purchase-inbox?collection=${ids.collection}`);
+ await page.goto(`${origin}/settings/email?collection=${ids.collection}`);
  const submitted=[];page.on('request',r=>{if(r.url().endsWith('/api/v1/mail/setup')&&r.method()==='POST')submitted.push({key:r.headers()['idempotency-key'],body:r.postData()});});
  const connection=page.getByRole('region',{name:'Mail connection',exact:true});
  await connection.getByRole('progressbar',{name:'Bridge mailbox sync'}).waitFor();
@@ -158,7 +158,7 @@ for key,title,status in [('a','ゼルダ Collector Switch 2','preordered'),('b',
 db.commit()
 `,path.join(scratch,'state/private.sqlite'),ids.owner,ids.collection],{encoding:'utf8'});assert.equal(seed.status,0,seed.stderr);
  await writeFile(mailControls,JSON.stringify({password:'fixture-rotated-password',uidnext:201}));
- await start();await page.goto(`${origin}/purchase-inbox?collection=${ids.collection}`);await page.getByRole('region',{name:'Purchase review inbox'}).waitFor();
+ await start();await page.goto(`${origin}/settings/email?collection=${ids.collection}`);await page.getByRole('region',{name:'Purchase review inbox'}).waitFor();
  await connection.getByRole('alert').first().waitFor();
  assert.equal(await page.evaluate(async()=>(await (await fetch('/api/v1/mail/connections')).json())[0].failure.kind),'authentication');
  const beforeRepair=await page.evaluate(async()=>(await (await fetch('/api/v1/mail/connections')).json())[0]);

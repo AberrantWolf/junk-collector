@@ -361,6 +361,11 @@ pub(crate) fn import_status_condition(status: &str) -> String {
         ),
     }
 }
+/// An import from a server folder whose files are still there (over a row
+/// named `imports`): saved and settled, and no removal of its folder has
+/// finished or is queued or running. Matches what may be asked of
+/// `request_inbox_cleanup`, which checks again before removing anything.
+pub(crate) const INBOX_FILES_LEFT: &str = "(imports.source_kind='inbox' AND imports.phase='published' AND EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=1 AND g.cancelled=0) AND NOT EXISTS(SELECT 1 FROM private.inbox_cleanup c LEFT JOIN private.jobs j ON j.id=c.job_id WHERE c.import_id=imports.id AND (json_extract(c.record,'$.completed')=1 OR j.state IN ('queued','running','cancel_requested'))))";
 const SELECT: &str = "SELECT id,user_id,revision,collection_id,source_kind,source_label,package_name,files,capture_id,representation_id,item_id,specimen_id,component_id,carrier_id,expected_item_revision,candidates,limitations,review,analysis_job_id,phase,created_at,updated_at FROM private.imports";
 
 fn insert_import(tx: &rusqlite::Transaction<'_>, record: &ImportRecord) -> Result<()> {
@@ -1268,9 +1273,10 @@ impl ProvisionalImportPort for Store {
             Some(Status::Added) => {
                 sql.push_str(&format!(" AND {}", import_status_condition("added")))
             }
+            Some(Status::InboxFiles) => sql.push_str(&format!(" AND {INBOX_FILES_LEFT}")),
             None => {}
         }
-        let newest_first = status == Some(Status::Added);
+        let newest_first = matches!(status, Some(Status::Added | Status::InboxFiles));
         if cursor.is_some() {
             sql.push_str(if newest_first {
                 " AND id<?"

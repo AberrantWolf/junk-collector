@@ -4708,6 +4708,135 @@ fn inbox_cleanup_changed_sources_corrupt_archive_and_new_files_never_authorize_d
     }
 }
 
+// Settings → Storage lists finished server-folder imports whose files are
+// still in the folder: listed until a removal finishes, hidden while one is
+// queued, and listed again when one fails (asking again resumes it).
+#[test]
+fn imports_with_inbox_files_left_are_listed_until_their_removal_finishes() {
+    let (root, store, actor, service, id, source) = inbox_cleanup_fixture();
+    let listed = |service: &CollectionService| {
+        service
+            .ingest_page(
+                &actor,
+                collector_app::IngestListFilter {
+                    collection: None,
+                    status: Some(collector_app::IngestListStatus::InboxFiles),
+                    intake: None,
+                },
+                None,
+                50,
+            )
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|summary| summary.import_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&service), vec![id]);
+    drop(service);
+    drop(store);
+    let store = Arc::new(
+        Store::open_with_publication_fault(
+            root.path().join("archive"),
+            root.path().join("state"),
+            Arc::new(FailPublicationOnce {
+                point: collector_store::PublicationFaultPoint::BytesStaged,
+                failed: AtomicBool::new(false),
+            }),
+        )
+        .unwrap(),
+    );
+    let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+    request_cleanup(&service, &actor, id, &source);
+    assert!(
+        listed(&service).is_empty(),
+        "a queued removal is not listed"
+    );
+    assert!(service.run_next_job("interrupted-cleanup").unwrap());
+    assert_eq!(
+        store.inbox_cleanup_status(id).unwrap().unwrap().state,
+        JobState::Failed
+    );
+    assert_eq!(
+        listed(&service),
+        vec![id],
+        "a failed removal is listed again"
+    );
+    request_cleanup(&service, &actor, id, &source);
+    assert!(service.run_next_job("resumed-cleanup").unwrap());
+    assert!(store.inbox_cleanup_status(id).unwrap().unwrap().completed);
+    assert!(
+        listed(&service).is_empty(),
+        "a finished removal is not listed"
+    );
+    // Another person's imports are never listed: removal is the requester's.
+    let other = Principal {
+        user_id: UserId::new(),
+        ..actor.clone()
+    };
+    assert!(
+        service
+            .ingest_page(
+                &other,
+                collector_app::IngestListFilter {
+                    collection: None,
+                    status: Some(collector_app::IngestListStatus::InboxFiles),
+                    intake: None,
+                },
+                None,
+                50,
+            )
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}
+
+// Files someone removed from the server folder by hand are not listed, and
+// asking to remove them queues nothing: the server says they are gone.
+#[test]
+fn inbox_files_already_gone_are_not_listed_and_removing_them_queues_nothing() {
+    let (_root, store, actor, service, id, source) = inbox_cleanup_fixture();
+    let present = |_: ImportId, summary: &ImportSourceSummary| {
+        source.with_file_name(&summary.package_name).exists()
+    };
+    let listed = |service: &CollectionService| {
+        service
+            .inbox_files_page(&actor, None, None, 50, present)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|summary| summary.import_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&service), vec![id]);
+    std::fs::remove_dir_all(&source).unwrap();
+    assert!(
+        listed(&service).is_empty(),
+        "files removed by hand are not listed"
+    );
+    let refused = service
+        .request_inbox_cleanup(
+            &actor,
+            id,
+            collector_app::CleanupInboxCommand {
+                source_is_idle: true,
+            },
+            &command(),
+            |summary| {
+                if present(id, summary) {
+                    Ok(source.to_str().unwrap().into())
+                } else {
+                    Err(Error::Invalid(collector_app::INBOX_FILES_GONE.into()))
+                }
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.to_string(), collector_app::INBOX_FILES_GONE);
+    assert!(store.inbox_cleanup_status(id).unwrap().is_none());
+    assert!(!service.run_next_job("nothing-queued").unwrap());
+}
+
 #[test]
 fn inbox_cleanup_restart_resumes_the_quarantine_and_never_deletes_a_replacement_package() {
     for phase in [

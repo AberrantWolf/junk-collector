@@ -108,7 +108,7 @@ the archive.
 
 ## CD library defaults
 
-In **Administration → Library settings**, per music collection you own:
+In **Settings → This collection → Import defaults**, per music collection you own:
 
 - automatic AccurateRip checking of new CD imports (on by default);
 - maximum offset, 0–2939 sample frames (default 2939).
@@ -179,7 +179,7 @@ browser only sees inbox and package names.
 
 ## Game DAT catalogs
 
-DAT catalogs can be uploaded in **Administration → Game catalogs** (see
+DAT catalogs can be uploaded in **Settings → This collection → Game catalogs** (see
 [game identification](game-identification.md)) or configured as local files:
 
 ```toml
