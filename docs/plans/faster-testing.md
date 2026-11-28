@@ -242,7 +242,7 @@ The inline rules include:
 - How fast a list polls (2 s while rows are still updating, otherwise 10 s).
 - The tab labels with their counts.
 - Which reasons "Accept as is" may accept.
-- When "Group into one album" is enabled.
+- When "Group as one album" is enabled.
 - Which entry "Next entry" opens.
 - `ingestState`.
 - The checkbox state in "all matching except" mode.
@@ -684,7 +684,7 @@ separate change.
     (`discFromPath`) and a unit test.
 - **Fixed: "Possibly the same album" opened on its own only when the entry was
   in the loaded list.** It now decides from the entry's own review reasons.
-- **Fixed: the "Group into one album" button allowed more than 32 entries.** It
+- **Fixed: the "Group as one album" button allowed more than 32 entries.** It
   now applies the same limit as the grouping panel and says why when it can't.
 - **Fragile, but not a bug today:** `specimenDraft` in `inventory-editor.tsx`
   turns a disposed copy's ownership into `unknown`. A save would lose the
