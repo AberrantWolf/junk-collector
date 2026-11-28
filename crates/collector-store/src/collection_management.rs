@@ -1884,7 +1884,6 @@ mod tests {
         ("catalog_index_state", "one row for the whole catalog"),
         ("library_clock", "a server-wide change counter"),
         ("library_cursor_clock", "a server-wide change counter"),
-        ("library_work_clock", "a server-wide change counter"),
         ("metadata_read_clock", "a server-wide change counter"),
         (
             "search_config",
