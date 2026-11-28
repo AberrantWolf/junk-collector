@@ -21,10 +21,9 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
  const release=holdProvider();
  try{
   await imports.getByRole('button',{name:'Start import',exact:true}).click();
-  // Inbox imports open Review > In progress; this journey watches the batch page.
-  await expect.poll(()=>new URL(page.url()).searchParams.get('intake')).toBeTruthy();
-  const intakeId=new URL(page.url()).searchParams.get('intake');
-  await page.goto(new URL(`/imports?collection=${new URL(page.url()).searchParams.get('collection')}&item=${intakeId}`,page.url()).href);
+  // Inbox imports stay on Add, on this batch's page.
+  await expect.poll(()=>new URL(page.url()).searchParams.get('item')).toBeTruthy();
+  const intakeId=new URL(page.url()).searchParams.get('item');
   await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).package_count,intakeId)).toBe(31);
   await expect.poll(()=>page.evaluate(async id=>{
    const rows=(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items;

@@ -177,7 +177,7 @@ opus = "${wrapper}"
  const cue=path.join(scratch,'Opus CD.cue'),bin=path.join(scratch,'disc.bin');
  await writeFile(cue,'FILE "disc.bin" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n');
  await writeFile(bin,Buffer.alloc(225*2352,1));
- await imports.getByRole('button',{name:'Back to Add to library',exact:true}).click();
+ await imports.getByRole('button',{name:'Back to Add',exact:true}).click();
  const override=await reviewImport(imports,[cue,bin]);
  await expect(override).toHaveValue('default');
  await override.selectOption('none');

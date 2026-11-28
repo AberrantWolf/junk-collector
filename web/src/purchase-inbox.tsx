@@ -70,7 +70,7 @@ export default function PurchaseInbox({userId,collection,canCurate,canCreate,nou
  const items=inbox.items.filter(s=>view==='all'||(view==='pending'&&!s.dismissed&&!s.accepted_item)||(view==='accepted'&&s.accepted_item)||(view==='dismissed'&&s.dismissed));
  const store=(s:Suggestion)=>labels[s.purchase.retailer]||s.purchase.retailer;
  // What a receipt brings to Add, from the details as the person last corrected them.
- const receiptFiles=(s:Suggestion,purchase:Purchase):ReceiptFiles=>({id:s.id,title:purchase.title.trim()||s.purchase.title,store:store(s),purchase:receiptPurchase(purchase,store(s))});
+ const receiptFiles=(s:Suggestion,purchase:Purchase):ReceiptFiles=>({id:s.id,title:purchase.title.trim()||s.purchase.title,store:store(s),purchase:receiptPurchase(purchase,store(s)),order:purchase,revision:s.revision||0,collection:s.collection_id});
  function done(item?:Item,receipt?:string){setSelected(undefined);setRecorded(item&&receipt?{receipt,item}:undefined);setRevision(v=>v+1);onChanged();}
  return <section className="purchase-workspace" aria-label="Receipts">
  {!collection?<p>Select a collection.</p>:!canCurate?<p>You need Curator access to record purchases here.</p>:<><div className="purchase-toolbar"><label>Show<select aria-label="Receipts to show" value={view} onChange={e=>setView(e.target.value)}>{Object.entries(views).map(([value,text])=><option key={value} value={value}>{text}</option>)}</select></label><button disabled={busy} onClick={()=>setRevision(v=>v+1)}>Refresh</button></div>

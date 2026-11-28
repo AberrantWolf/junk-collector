@@ -4320,6 +4320,7 @@ async fn list_ingests(
                 state.service.inbox_files_page(
                     &actor,
                     query.collection_id,
+                    query.intake_id,
                     cursor,
                     query.limit.unwrap_or(50),
                     |id, source| inbox_package_present(&state.inboxes, id, source),

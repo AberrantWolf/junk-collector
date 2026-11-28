@@ -1858,6 +1858,17 @@ impl CollectionService {
                 .prepare_music
                 .then(|| ConversionProfile::from_opus_bitrate(intent.opus_bitrate_kbps))
                 .transpose()?,
+            preparation: intent.prepare_music.then(|| {
+                if intent.cancelled || view.phase == ImportPhase::Cancelled {
+                    IngestStepState::Cancelled
+                } else if intent.preparation_error.is_some() {
+                    IngestStepState::Failed
+                } else if intent.settled && intent.preparation_batch_id.is_some() {
+                    IngestStepState::Succeeded
+                } else {
+                    IngestStepState::Active
+                }
+            }),
             updated_at: view.updated_at,
             permissions: IngestPermissions {
                 can_clean_inbox: can_write

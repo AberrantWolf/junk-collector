@@ -587,7 +587,7 @@ try{
  await page.route(`**/api/v1/intakes/${steamIntake}/members?*`,shortMembers);
  await page.reload();
  const published=steamImports.locator('.intake-members .care-row');
- const morePackages=steamImports.getByRole('button',{name:'More packages',exact:true});
+ const morePackages=steamImports.getByRole('button',{name:'More folders',exact:true});
  await expect(published).toHaveCount(1);
  await morePackages.click();
  try{
@@ -654,7 +654,7 @@ try{
  await page.unroute(`**/api/v1/intakes/${steamIntake}/members?*`,shortMembers);
  await page.setViewportSize({width:1440,height:1000});
  // Finished batches leave Add to library; their results are in Review.
- await steamImports.getByRole('button',{name:'Back to Add to library',exact:true}).click();
+ await steamImports.getByRole('button',{name:'Back to Add',exact:true}).click();
  const savedImports=steamImports.getByRole('region',{name:'Unfinished imports'});
  await expect(savedImports.locator('button.collection-row')).toHaveCount(0);
  await savedImports.getByRole('button',{name:'See finished imports in Review',exact:true}).click();

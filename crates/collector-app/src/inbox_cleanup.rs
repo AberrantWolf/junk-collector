@@ -29,13 +29,15 @@ impl CollectionService {
     /// there, newest first. `present` says whether an import's folder or file
     /// still exists in its server folder (an existence check, never a read);
     /// imports whose files are gone, or whose server folder is no longer
-    /// configured, are left out. At most twenty pages of imports are read per
+    /// configured, are left out. `intake` keeps only the imports of one batch
+    /// import. At most twenty pages of imports are read per
     /// call, so a long history of folders removed by hand cannot make one
     /// request slow; the cursor continues where it stopped.
     pub fn inbox_files_page(
         &self,
         actor: &Principal,
         collection: Option<CollectionId>,
+        intake: Option<JobId>,
         mut cursor: Option<ImportId>,
         limit: u16,
         present: impl Fn(ImportId, &ImportSourceSummary) -> bool,
@@ -43,7 +45,7 @@ impl CollectionService {
         let filter = crate::IngestListFilter {
             collection,
             status: Some(crate::IngestListStatus::InboxFiles),
-            intake: None,
+            intake,
         };
         let mut items = Vec::new();
         for _ in 0..20 {

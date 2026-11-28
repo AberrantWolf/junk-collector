@@ -19,10 +19,9 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  for(const name of names)await chooser.getByLabel(name,{exact:true}).check();
  await imports.getByRole('button',{name:'Check folders',exact:true}).click();
  await imports.getByRole('button',{name:'Start import',exact:true}).click();
- // Inbox imports open Review > In progress; this journey watches the batch page.
- await expect.poll(()=>new URL(page.url()).searchParams.get('intake')).toBeTruthy();
- const intake=new URL(page.url()).searchParams.get('intake');
- await page.goto(`${origin}/imports?collection=${collectionId}&item=${intake}`);
+ // Inbox imports stay on Add, on this batch's page.
+ await expect.poll(()=>new URL(page.url()).searchParams.get('item')).toBeTruthy();
+ const intake=new URL(page.url()).searchParams.get('item');
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).package_count,intake)).toBe(4);
  await expect(imports.getByRole('button',{name:'Open in Review',exact:true})).toHaveCount(4);
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,intake),{timeout:90000}).toBe('completed');

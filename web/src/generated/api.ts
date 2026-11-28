@@ -4744,6 +4744,7 @@ export interface components {
             package_name: string;
             permissions: components["schemas"]["IngestPermissions"];
             phase: components["schemas"]["ImportPhase"];
+            preparation?: components["schemas"]["IngestStepState"] | null;
             preparation_profile?: components["schemas"]["ConversionProfile"] | null;
             prepare_music: boolean;
             /**
@@ -6082,6 +6083,7 @@ export interface components {
                 package_name: string;
                 permissions: components["schemas"]["IngestPermissions"];
                 phase: components["schemas"]["ImportPhase"];
+                preparation?: components["schemas"]["IngestStepState"] | null;
                 preparation_profile?: components["schemas"]["ConversionProfile"] | null;
                 prepare_music: boolean;
                 /**

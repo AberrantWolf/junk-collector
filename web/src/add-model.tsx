@@ -2,9 +2,12 @@ import {audioFormat} from './import-file-order';
 import {type ImportPreparationChoice} from './audio-profiles';
 import React,{useEffect,useRef} from '@collector/runtime';
 import type {components} from './generated/api';
+import type {ReceiptFiles} from './add-sources-model';
 
 // Shared types and small helpers for the Add page's parts. Owned by chunk A1.
-export type PendingManifest={key:string;id?:string;packages:Package[];automatic:boolean;prepare:boolean;analysis?:'automatic'|'preserve_only';audio_preparation?:S['ImportAudioPreparation'];reviewed_opus_import?:S['OpusImportDefault']};
+// `receipt` is an email receipt whose files these are; it is recorded on the
+// import's entry once that exists (add-after-import-model.ts).
+export type PendingManifest={key:string;id?:string;packages:Package[];automatic:boolean;prepare:boolean;analysis?:'automatic'|'preserve_only';audio_preparation?:S['ImportAudioPreparation'];reviewed_opus_import?:S['OpusImportDefault'];receipt?:ReceiptFiles};
 // `destinationItem` is the existing entry a folder is added to, and
 // `folderId` names the folder for the length of a check. `skipped` leaves the
 // folder out of the import, and `beforeGroup` is where a grouped folder goes

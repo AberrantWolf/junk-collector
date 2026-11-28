@@ -4802,7 +4802,7 @@ fn inbox_files_already_gone_are_not_listed_and_removing_them_queues_nothing() {
     };
     let listed = |service: &CollectionService| {
         service
-            .inbox_files_page(&actor, None, None, 50, present)
+            .inbox_files_page(&actor, None, None, None, 50, present)
             .unwrap()
             .items
             .into_iter()
@@ -4810,6 +4810,36 @@ fn inbox_files_already_gone_are_not_listed_and_removing_them_queues_nothing() {
             .collect::<Vec<_>>()
     };
     assert_eq!(listed(&service), vec![id]);
+    // Asking for one batch import's folders leaves out imports from others.
+    assert!(
+        service
+            .inbox_files_page(&actor, None, Some(JobId::new()), None, 50, present)
+            .unwrap()
+            .items
+            .is_empty(),
+        "an import from another batch is not listed"
+    );
+    // ...and the batch's own import is. The fixture imports without a batch,
+    // so it is made a member of one here.
+    let batch = JobId::new();
+    rusqlite::Connection::open(_root.path().join("state/private.sqlite"))
+        .unwrap()
+        .execute(
+            "INSERT INTO intake_members(intake_id,position,file_count,import_id,record) VALUES(?,0,2,?,'{}')",
+            rusqlite::params![batch.to_string(), id.to_string()],
+        )
+        .unwrap();
+    assert_eq!(
+        service
+            .inbox_files_page(&actor, None, Some(batch), None, 50, present)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|summary| summary.import_id)
+            .collect::<Vec<_>>(),
+        vec![id],
+        "the batch's own import is listed"
+    );
     std::fs::remove_dir_all(&source).unwrap();
     assert!(
         listed(&service).is_empty(),
@@ -32670,6 +32700,15 @@ fn preserved_file_analysis_retry(corrupt: bool, prepare: bool) {
         let intent = store.guided_ingest_intent(id).unwrap().unwrap();
         assert!(intent.preparation_error.is_some());
         assert!(intent.preparation_batch_id.is_none());
+        // The summary says the extra format failed, not that it was made.
+        assert_eq!(
+            service
+                .ingest_detail(&actor, id)
+                .unwrap()
+                .summary
+                .preparation,
+            Some(collector_app::IngestStepState::Failed)
+        );
     }
     let retry = command();
     for _ in 0..2 {
@@ -32740,6 +32779,15 @@ fn preserved_file_analysis_retry(corrupt: bool, prepare: bool) {
     );
     let after = store.capture(capture.id).unwrap();
     assert_eq!(after.representations.len(), if prepare { 2 } else { 1 });
+    // Made only once the copy exists; nothing said when none was asked for.
+    assert_eq!(
+        service
+            .ingest_detail(&actor, id)
+            .unwrap()
+            .summary
+            .preparation,
+        prepare.then_some(collector_app::IngestStepState::Succeeded)
+    );
     assert_eq!(
         serde_json::to_value(&after.representations[0].files).unwrap(),
         serde_json::to_value(&representation.files).unwrap()
@@ -34578,6 +34626,32 @@ fn ambiguous_disc_folders_ask_for_numbers_with_a_form_and_refuse_duplicates() {
             .all(|disc| disc.folder.is_some() && disc.tracks == 1)
     );
     assert_views_agree(&service, &actor, collection.id, item);
+    // The batch summary on Add and Review's lists agree: the album that needs
+    // you is counted there only, never also as added (Done recently).
+    let summary = service.intake_review_summary(&actor, intake).unwrap();
+    assert_eq!(summary.groups.needs_you, vec![item], "{summary:?}");
+    assert_eq!(summary.groups.added_count, 0, "{summary:?}");
+    let done = service
+        .review_done(
+            &actor,
+            collector_app::ReviewDoneQuery {
+                collection_id: Some(collection.id),
+                intake_id: Some(intake),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(done.items.is_empty(), "not also listed as added");
+    let counts = service
+        .review_counts(&actor, Some(collection.id), Some(intake))
+        .unwrap();
+    assert_eq!(
+        (counts.needs_you, counts.done_recently),
+        (
+            summary.groups.needs_you_count + summary.groups.needs_you_imports_count,
+            summary.groups.added_count
+        )
+    );
     // Blocked entries sort first.
     let sources = imports
         .iter()

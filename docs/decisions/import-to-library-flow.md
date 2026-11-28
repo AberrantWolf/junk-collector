@@ -340,10 +340,13 @@ Name    Harbour Lights (from the release)  [Change]
   one row and is undone with **Ungroup**. A folder can be skipped (left out
   of the import, its files untouched), and purchase details are given once
   for all downloads instead of on each folder.
-- After **Start**, the page goes straight to **Review → In progress**, filtered
-  to this import, and the import continues on the server if you leave (except
-  for browser uploads, which still need the tab open; the page says so
-  clearly and only while an upload is actually running).
+- After **Start**, the page follows that import (from either source) and the
+  import continues on the server if you leave (except for browser uploads,
+  which still need the tab open; the page and the upload bar say so only while
+  an upload is actually running). When it is done the page says "Import
+  finished: 6 added, 1 needs you" with a link to each group in Review, names
+  folders that got no FLAC copy, and offers once to remove the imported server
+  folders.
 
 ### Activity
 

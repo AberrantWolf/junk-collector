@@ -96,7 +96,10 @@ is created. Manual titles and metadata are not changed by linking.
   where the files go, so they pass through the same check as any import.
 - **Add its files** goes to the files first, for an album that is not in the collection
   yet. A download's receipt fills in the store, date and order reference as the check's
-  purchase details. After the import, record the receipt on the new entry.
+  purchase details. Once the import has made the entry, the receipt is recorded on it
+  by itself, once. The receipt travels with the saved check and the started import in
+  this browser, so a reload or restart does not lose it. If the import made no entry,
+  or several, the receipt stays in Email receipts for you to record.
 - **Dismiss receipt** for ones you don't want; **Bring back** returns one.
 - **Reopen receipt** (then **Confirm reopen**) removes the recorded
   purchase from the item and returns its receipts to review. Inventory, metadata and

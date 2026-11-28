@@ -950,6 +950,11 @@ pub struct IngestSummary {
     pub enrichment: IngestEnrichmentPolicy,
     pub prepare_music: bool,
     pub preparation_profile: Option<ConversionProfile>,
+    /// How the extra format asked for this import went: `succeeded` only once
+    /// it was made, `failed` when it could not be, `active` while it is still
+    /// to come, `cancelled` with the import. None when none was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparation: Option<IngestStepState>,
     pub updated_at: DateTime<Utc>,
     pub permissions: IngestPermissions,
     /// For an import that needs the user and never became an entry: its

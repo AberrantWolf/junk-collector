@@ -63,8 +63,17 @@ a missing or damaged one from the archive.
    **⋯** menu shows its details (files, album playback, copy label), adds it to
    an existing entry, or skips it. The number of folders never changes this.
 4. Choose **Start import**. It stays at the bottom of the window with the import
-   options. Browser uploads need the page open until they finish;
-   inbox imports open **Review → In progress** for that import.
+   options. The page then follows that import. Browser uploads need the browser
+   tab open until they finish (a bar at the top of every page shows how far they
+   have got; a stopped upload carries on when you choose the same files again).
+   When nothing is left running, the page says what the import came to, for
+   example "Import finished: 6 added, 1 needs you", with a link to each group in
+   Review. Folders that asked for FLAC but could not get a copy are named there;
+   they were imported with their original files only.
+   For a server folder import, it also offers once to remove the imported
+   folders from the server folder. Only folders whose import finished and whose
+   originals are saved are offered; each file is compared with its saved
+   original first, and a file that differs is kept.
 5. Use **Review** to see what is still running, what was added and what needs you.
    Open an entry there to fix its name, match, cover or import, or accept a reason
    as it is.

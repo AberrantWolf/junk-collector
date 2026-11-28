@@ -22,8 +22,10 @@ export function sourceChoice(tab:string,draftSource:'browser'|'inbox',attaching=
 
 // A receipt whose files the person is adding. `purchase` is what it fills in
 // as the purchase details of the folders in the check, or null when the
-// receipt is not for a download.
-export type ReceiptFiles={id:string;title:string;store:string;purchase:DigitalPurchase|null};
+// receipt is not for a download. `order` (as the person last saw or corrected
+// it) and `revision` are what recording it on the new entry sends, once the
+// import has made that entry (add-after-import-model.ts).
+export type ReceiptFiles={id:string;title:string;store:string;purchase:DigitalPurchase|null;order:PurchaseOrder;revision:number;collection:string};
 
 const pad=(value:number)=>String(value).padStart(2,'0');
 // A download's receipt gives the store, the day the email arrived (in the

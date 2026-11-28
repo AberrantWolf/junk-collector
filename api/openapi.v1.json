@@ -16486,6 +16486,17 @@
           "phase": {
             "$ref": "#/components/schemas/ImportPhase"
           },
+          "preparation": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IngestStepState",
+                "description": "How the extra format asked for this import went: `succeeded` only once\nit was made, `failed` when it could not be, `active` while it is still\nto come, `cancelled` with the import. None when none was asked for."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "preparation_profile": {
             "oneOf": [
               {
@@ -21719,6 +21730,17 @@
                 },
                 "phase": {
                   "$ref": "#/components/schemas/ImportPhase"
+                },
+                "preparation": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/IngestStepState",
+                      "description": "How the extra format asked for this import went: `succeeded` only once\nit was made, `failed` when it could not be, `active` while it is still\nto come, `cancelled` with the import. None when none was asked for."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "preparation_profile": {
                   "oneOf": [
