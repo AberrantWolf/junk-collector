@@ -121,7 +121,9 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  const removedNotice=page.getByRole('status').filter({hasText:'listed under Removed entries'});
  await removedNotice.getByRole('button',{name:'Open in Library',exact:true}).click();
  await expect.poll(()=>new URL(page.url()).searchParams.get('filter')).toBe('removed');
- await page.getByRole('button',{name:'Delete permanently',exact:true}).click();
+ // A removed entry's actions menu offers deleting it for good.
+ await page.getByRole('button',{name:/ actions$/}).first().click();
+ await page.getByRole('button',{name:'Delete permanently…'}).or(page.getByRole('menuitem',{name:'Delete permanently…'})).first().click();
  const purge=page.getByRole('dialog',{name:/permanently\?$/});
  await purge.getByRole('button',{name:'Delete permanently',exact:true}).click();
  await expect(purge).toHaveCount(0,{timeout:30000});
@@ -129,9 +131,24 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  assert.equal(await page.evaluate(async id=>(await fetch(`/api/v1/items/${id}`)).status,opened),404);
  await page.goto(`${origin}/library-care/metadata?collection=${collectionId}&item=${first}`);
  await expect(proposals).toBeVisible();
+ // "These are separate" records the others as different albums, after
+ // asking, so Review stops proposing them; nothing is combined or removed.
+ const proposes=async()=>(await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/metadata`)).json()).review_reasons,first)).some(reason=>reason.ways_out.some(way=>way.action==='group_album'));
+ assert.equal(await proposes(),true);
+ const left=await proposals.locator('.grouping-proposal').count();
+ const separate=proposals.getByRole('button',{name:/are separate$/});
+ page.once('dialog',dialog=>dialog.dismiss());await separate.click();
+ await expect(proposals.locator('.grouping-proposal')).toHaveCount(left);
+ assert.equal(await proposes(),true,'declining the question changed nothing');
+ await page.screenshot({path:path.join(scratch,'these-are-separate-before-desktop.png'),fullPage:true});
+ page.once('dialog',dialog=>dialog.accept());await separate.click();
+ await expect(proposals).toHaveCount(0);
+ await expect.poll(proposes).toBe(false);
+ assert.equal(await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).merged_into??null,first),null,'keeping separate combines nothing');
+ await page.screenshot({path:path.join(scratch,'these-are-separate-after-desktop.png'),fullPage:true});
  await page.setViewportSize({width:390,height:844});
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Review grouping overflows on mobile');
- await page.screenshot({path:path.join(scratch,'review-grouping-mobile.png'),fullPage:true});
+ await page.screenshot({path:path.join(scratch,'these-are-separate-after-mobile.png'),fullPage:true});
  await page.setViewportSize({width:1440,height:1000});
  console.log(`Review grouping screenshots: ${scratch}`);
  console.log('Automatic MusicBrainz grouping passed: four imported discs, one canonical album with all originals/copies/tracks, old links, mobile, guarded undo and restart separation.');

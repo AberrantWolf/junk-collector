@@ -1,5 +1,6 @@
 import type {components} from './generated/api';
 import type {EntryTab} from './entry-tab';
+import type {CollectionTypeParts,SettingsRequirement} from './collection-types';
 
 // What each button in the entry page's problem strip does. The server sends
 // each reason with its ways out; this decides, for one way out, either the
@@ -39,6 +40,12 @@ export type FixContext={
  settings:FixSettings[];
 };
 
+// The Settings sections a collection type offers as fixes, with whether
+// this person may open each (by the role it needs).
+export function fixSettings(type:Pick<CollectionTypeParts,'key'|'components'>,allowed:(requires:SettingsRequirement)=>boolean):FixSettings[]{
+ return (type.components.settings||[]).map(value=>({section:`${type.key}/${value.id}`,fixes:value.fixes||[],allowed:allowed(value.requires)}));
+}
+
 const identity=(section:string,fallback?:string):ProblemFix=>({kind:'place',tab:'identity',section,fallback});
 
 export function problemFix(reason:Pick<ReviewReasonView,'job_id'|'import_id'>,action:ReviewAction,context:FixContext):ProblemFix|undefined{
@@ -70,4 +77,39 @@ export function problemFix(reason:Pick<ReviewReasonView,'job_id'|'import_id'>,ac
    return place?.allowed?{kind:'settings',section:place.section}:undefined;
   }
  }
+}
+
+// Fixes the strip (or a Review row) performs itself, rather than opening a
+// place.
+export type ActingFix=Extract<ProblemFix,{kind:'accept'|'retry'|'verify'|'discard'}>;
+export function actsHere(fix:ProblemFix):fix is ActingFix{return fix.kind==='accept'||fix.kind==='retry'||fix.kind==='verify'||fix.kind==='discard';}
+
+// What to ask before a fix that deletes something; undefined when the fix
+// needs no question (Remove or delete has its own dialog). `entry`: the
+// import belongs to an entry, which stays.
+export function fixConfirmation(fix:ProblemFix,entry:boolean):string|undefined{
+ if(fix.kind!=='discard')return undefined;
+ return entry?'Discard this import? Its imported files are deleted. The rest of the entry stays.':'Discard this import? Its imported files are deleted.';
+}
+
+// What a Review row's button does for one way out. A row offers only fixes
+// done in one step: the ones the strip performs itself, uploading a cover
+// (the file picker), the Remove or delete dialog, and places outside the
+// entry (a Settings section, the import's own page). Every other way out is
+// a place on the entry, which opening the row reaches, so it has no button.
+// An import with no entry offers only what acts on the import.
+export type RowFix=ActingFix|{kind:'cover'}|Extract<ProblemFix,{kind:'remove'|'settings'|'work'}>;
+export function rowFix(fix:ProblemFix|undefined,entry:boolean):RowFix|undefined{
+ if(!fix)return undefined;
+ if(!entry)return fix.kind==='retry'&&fix.import||fix.kind==='discard'?fix:undefined;
+ if(actsHere(fix)||fix.kind==='remove'||fix.kind==='settings'||fix.kind==='work')return fix;
+ if(fix.kind==='place'&&fix.section==='fix-cover')return {kind:'cover'};
+ return undefined;
+}
+
+// The buttons of one Review row: the ways out of its first reason (the one
+// its first chip names) that the row can do. Rows with none have no button.
+export function rowFixes<R extends Pick<ReviewReasonView,'job_id'|'import_id'|'ways_out'>>(reasons:readonly R[],context:FixContext,entry:boolean){
+ const reason=reasons[0];if(!reason)return [];
+ return reason.ways_out.flatMap(way=>{const fix=rowFix(problemFix(reason,way.action,context),entry);return fix?[{reason,label:way.label,action:way.action,fix}]:[];});
 }

@@ -34196,7 +34196,7 @@ fn import_identified_game(
 
 #[test]
 fn review_lists_blocked_entries_first_across_pages() {
-    let (_root, _store, actor, service, _collection) = setup();
+    let (root, _store, actor, service, _collection) = setup();
     let collection = service
         .create_collection(
             &test_authentication(&actor),
@@ -34314,6 +34314,60 @@ fn review_lists_blocked_entries_first_across_pages() {
         .unwrap();
     assert_eq!(filtered.needs_you, 1, "{filtered:?}");
     assert_eq!(filtered.needs_you_imports, 0);
+    // With nice-to-haves shown, the order puts an entry waiting for setup
+    // (a game catalog) before every entry flagged as only a nice-to-have, so
+    // it never sits under or splits the "Nice-to-haves" heading. No game
+    // reason is a nice-to-have today, so the saved flags are set directly:
+    // "Middle" waits and also has a nice-to-have; "Alpha", which sorts
+    // before it by name, has only a nice-to-have.
+    let catalog = rusqlite::Connection::open(root.path().join("state/catalog.sqlite")).unwrap();
+    catalog
+        .execute(
+            "UPDATE metadata_health SET polish=1 WHERE item_id=?",
+            [waiting.to_string()],
+        )
+        .unwrap();
+    catalog
+        .execute(
+            "UPDATE metadata_health SET polish=1,needs_attention=0,blocked=0 WHERE item_id=?",
+            [decision.to_string()],
+        )
+        .unwrap();
+    drop(catalog);
+    let mut rows = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = service
+            .metadata_care(
+                &actor,
+                collector_app::MetadataCareQuery {
+                    include_polish: true,
+                    limit: Some(1),
+                    ..query(cursor)
+                },
+            )
+            .unwrap();
+        rows.extend(page.items);
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let order = rows
+        .iter()
+        .map(|row| {
+            (
+                row.title.clone(),
+                row.reasons.iter().map(|r| r.level).collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let at = |id| {
+        rows.iter()
+            .position(|row| row.id == id)
+            .unwrap_or_else(|| panic!("{order:?}"))
+    };
+    assert!(at(waiting) < at(decision), "{order:?}");
 }
 
 #[test]

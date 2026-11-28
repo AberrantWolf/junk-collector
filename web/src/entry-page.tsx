@@ -2,7 +2,8 @@ import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessag
 import type {components} from './generated/api';
 import ActionMenu from './action-menu';
 import LazyManagement from './lazy-management';
-import {problemFix,type ProblemFix,type FixContext} from './entry-problems';
+import {actsHere,fixConfirmation,fixSettings,problemFix,type ActingFix,type ProblemFix,type FixContext} from './entry-problems';
+import {performFix} from './problem-actions';
 import {requestTrackEditing} from './music-tracks';
 import {Artwork,entryMenuItems,type EntryMenuHandlers} from './entry-parts';
 import type {EntryTab,EntryTabProps} from './entry-tab';
@@ -21,9 +22,6 @@ import ReviewQueueBar from './review-queue-bar';
 type Item=components['schemas']['PresentedItem'];
 type CollectionType=components['schemas']['ModuleDescriptor'];
 type Review=components['schemas']['MetadataReviewView'];
-type Ingest=components['schemas']['IngestDetail'];
-type Job=components['schemas']['JobView'];
-const finished=new Set<Job['state']>(['completed','failed','cancelled']);
 export type {EntryTab} from './entry-tab';
 export const entryTabs:EntryTab[]=['overview','identity','copies','files','attachments'];
 const tabLabels:Record<EntryTab,string>={overview:'Overview',identity:'Identity',copies:'Copies',files:'Files',attachments:'Attachments'};
@@ -94,7 +92,7 @@ export default function EntryPage(props:Props){
  // Extra formats are on the Files tab, the same place the strip leads to.
  const menu=entryMenuItems(entry,curation,{...props,onExtraFormats:()=>go({kind:'place',tab:'files',section:'entry-extra-formats'})});
  const {HeaderActions,Problems}=type.components;
- const fixContext:FixContext={tracks:entry.supports_listening&&!entry.deleted,settings:(type.components.settings||[]).map(value=>({section:`${type.key}/${value.id}`,fixes:value.fixes||[],allowed:value.requires==='administer'?props.canAdminister:value.requires==='manage'?entry.effective_permissions.can_manage_access:entry.effective_permissions.can_curate}))};
+ const fixContext:FixContext={tracks:entry.supports_listening&&!entry.deleted,settings:fixSettings(type,requires=>requires==='administer'?props.canAdminister:requires==='manage'?entry.effective_permissions.can_manage_access:entry.effective_permissions.can_curate)};
  function go(fix:ProblemFix){
   if(fix.kind==='remove')props.onRemove();
   else if(fix.kind==='review')props.onReview();
@@ -154,37 +152,22 @@ function EntryProblems({item,curation,Problems,context,onGo,onChanged,onSessionE
  // until it ends, and stops following when the entry changes or the page
  // closes.
  const [checking,setChecking]=useState(false);const follow=useRef<AbortController|null>(null);
- useEffect(()=>{setError('');return()=>{follow.current?.abort();follow.current=null;setChecking(false);};},[item.id]);
- async function followJob(id:string){
-  follow.current?.abort();const controller=new AbortController();follow.current=controller;const signal=controller.signal;
-  window.dispatchEvent(new Event('collector-jobs-updated'));
-  for(;;){const job=await api<Job>(`/jobs/${id}`,{signal});if(finished.has(job.state)){window.dispatchEvent(new Event('collector-jobs-updated'));return job;}await new Promise(resolve=>setTimeout(resolve,1500));signal.throwIfAborted();}
- }
+ useEffect(()=>{setError('');return()=>{follow.current?.abort();follow.current=null;setChecking(false);setBusy(false);};},[item.id]);
  const reasons=curation?review?.review_reasons??[]:[];
  // Fixes done here change the entry on the server; the strip then reads
- // the entry and its reasons again.
- async function perform(reason:Review['review_reasons'][number],fix:ProblemFix){
+ // the entry and its reasons again. A failure says so and the strip reads
+ // again, so it shows what is true now.
+ async function perform(reason:Review['review_reasons'][number],fix:ActingFix){
   if(!review)return;
-  if(fix.kind==='discard'&&!window.confirm('Discard this import? Its imported files are deleted. The rest of the entry stays.'))return;
+  const question=fixConfirmation(fix,true);if(question&&!window.confirm(question))return;
+  follow.current?.abort();const controller=new AbortController();follow.current=controller;
   setBusy(true);setError('');
   try{
-   if(fix.kind==='accept')setReview(await api<Review>(`/items/${item.id}/metadata`,{method:'PUT',body:JSON.stringify({expected_revision:review.revision,change:{change:'accept_review',reason:reason.code,state:review.review_state}})}));
-   else if(fix.kind==='retry'&&fix.import)await api(`/ingests/${fix.import}/retry`,{method:'POST',body:JSON.stringify({job_id:fix.job??null})});
-   else if(fix.kind==='retry')await api(`/jobs/${fix.job}/retry`,{method:'POST'});
-   else if(fix.kind==='verify'){
-    const {job_id}=await api<{job_id:string}>(`/items/${item.id}/verify`,{method:'POST'});
-    setChecking(true);
-    let job:Job;try{job=await followJob(job_id);}finally{setChecking(false);}
-    const [next,fresh]=await Promise.all([api<Item>(`/items/${item.id}`),api<Review>(`/items/${item.id}/metadata`)]);
-    onChanged(next);setReview(fresh);
-    if(job.state!=='completed')setError(job.state==='cancelled'?'The check of the files was cancelled.':`The check of the files failed: ${job.error||job.limitation||'no reason given'}.`);
-    else if(fresh.review_reasons.some(value=>value.code===reason.code))setError('Checked again: a saved file still doesn’t match what was imported.');
-    return;
-   }
-   else if(fix.kind==='discard'){const detail=await api<Ingest>(`/ingests/${fix.import}`);await api(`/ingests/${fix.import}/discard`,{method:'POST',body:JSON.stringify({expected_revision:detail.import.revision})});}
-   onChanged(await api<Item>(`/items/${item.id}`));setRetry(v=>v+1);
+   const problem=await performFix(fix,reason,{item:item.id,review,signal:controller.signal,onChecking:setChecking});
+   onChanged(await api<Item>(`/items/${item.id}`,{signal:controller.signal}));setRetry(v=>v+1);
+   if(problem)setError(problem);
   }catch(e){if(signalled(e))return;if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else{setError(requestErrorMessage(e));setRetry(v=>v+1);}}
-  finally{setBusy(false);}
+  finally{if(!controller.signal.aborted)setBusy(false);}
  }
  const notice=item.content_permissions.message;
  return <section className="entry-problems" aria-label="Needs you" aria-busy={busy}>
@@ -193,8 +176,8 @@ function EntryProblems({item,curation,Problems,context,onGo,onChanged,onSessionE
   {Problems&&<Problems item={item}/>}
   {failed&&<p role="alert" className="notice error">What this entry still needs could not be loaded. <button type="button" onClick={()=>setRetry(v=>v+1)}>Retry</button></p>}
   {reasons.length>0&&<><p><strong>{reasons.length===1?'1 thing needs you':`${reasons.length} things need you`}</strong></p>
-   <ul className="entry-problem-list">{reasons.map(reason=><li key={reason.code}><span>{reason.sentence}</span>{reason.ways_out.map(way=>{const fix=problemFix(reason,way.action,context);if(!fix)return null;const here=fix.kind==='accept'||fix.kind==='retry'||fix.kind==='verify'||fix.kind==='discard';
-    return <button key={way.action} type="button" disabled={busy} onClick={()=>here?void perform(reason,fix):onGo(fix)}>{way.label}</button>;})}</li>)}</ul></>}
+   <ul className="entry-problem-list">{reasons.map(reason=><li key={reason.code}><span>{reason.sentence}</span>{reason.ways_out.map(way=>{const fix=problemFix(reason,way.action,context);if(!fix)return null;
+    return <button key={way.action} type="button" disabled={busy} onClick={()=>actsHere(fix)?void perform(reason,fix):onGo(fix)}>{way.label}</button>;})}</li>)}</ul></>}
   {checking&&<p role="status">Checking the files…</p>}
   {error&&<p role="alert" className="notice error">{error}</p>}
  </section>;

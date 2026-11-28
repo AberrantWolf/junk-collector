@@ -2,7 +2,7 @@ import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 import assert from 'node:assert/strict';
 const result=await build({entryPoints:[fileURLToPath(new URL('../src/entry-problems.ts',import.meta.url))],bundle:true,write:false,format:'esm'});
-const {problemFix}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
+const {problemFix,rowFixes,actsHere,fixConfirmation,fixSettings}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
 
 // The problem strip shows a button for a way out only when it works from
 // the entry page; each button either does the fix or opens where it is made.
@@ -66,4 +66,42 @@ assert.deepEqual(fix('game_catalogs',none,catalogs(true)),{kind:'settings',secti
 assert.equal(fix('game_catalogs',none,catalogs(false)),undefined,'no button for a section the person cannot open');
 assert.equal(fix('game_catalogs'),undefined,'no section offers it, no button');
 assert.equal(fix('something_new'),undefined,'an unknown way out gets no button');
-console.log('Problem strip buttons do their fix or open its place, and only when one exists.');
+
+// Fixes done in one step are the same for the strip and for Review rows.
+assert.ok(['accept_as_is','verify_files'].every(action=>actsHere(fix(action))));
+assert.ok(actsHere(fix('retry',{job_id:'j1'}))&&actsHere(fix('discard_import',{import_id:'i1'})));
+assert.ok(!actsHere(fix('delete'))&&!actsHere(fix('choose_match')));
+
+// Only discarding asks first; deleting has its own dialog.
+assert.ok(fixConfirmation(fix('discard_import',{import_id:'i1'}),true));
+assert.ok(fixConfirmation(fix('discard_import',{import_id:'i1'}),false));
+assert.notEqual(fixConfirmation(fix('discard_import',{import_id:'i1'}),true),fixConfirmation(fix('discard_import',{import_id:'i1'}),false),'an import with no entry is not told the entry stays');
+for(const action of ['accept_as_is','delete','verify_files'])assert.equal(fixConfirmation(fix(action),true),undefined);
+
+// A type's settings sections, allowed by the role each needs.
+const type={key:'games',components:{settings:[{id:'catalogs',requires:'administer',fixes:['game_catalogs']},{id:'other',requires:'curate'}]}};
+assert.deepEqual(fixSettings(type,requires=>requires==='curate'),[{section:'games/catalogs',fixes:['game_catalogs'],allowed:false},{section:'games/other',fixes:[],allowed:true}]);
+assert.deepEqual(fixSettings({key:'other',components:{}},()=>true),[]);
+
+// Review rows: buttons for the first reason only, and only for fixes done in
+// one step. Places on the entry get no button; opening the row reaches them.
+const way=(action,label=action)=>({action,label});
+const reason=(ways,facts={})=>({code:'r',label:'R',...facts,ways_out:ways.map(value=>way(value))});
+const kinds=(reasons,context=plain,entry=true)=>rowFixes(reasons,context,entry).map(value=>[value.action,value.fix.kind]);
+assert.deepEqual(kinds([reason(['choose_match','search','accept_as_is'])]),[['accept_as_is','accept']],'only Accept as is acts from the row');
+assert.deepEqual(kinds([reason(['choose_match','name_it'])]),[],'no one-step fix, no button');
+assert.deepEqual(kinds([reason(['add_cover'])]),[['add_cover','cover']],'Add a cover opens the file picker');
+assert.deepEqual(kinds([reason(['retry','discard_import','delete'],{import_id:'i1',job_id:'j1'})]),[['retry','retry'],['discard_import','discard'],['delete','remove']]);
+assert.deepEqual(kinds([reason(['retry'])]),[],'a retry naming nothing has no button');
+assert.deepEqual(kinds([reason(['verify_files'])]),[['verify_files','verify']]);
+assert.deepEqual(kinds([reason(['resume_upload'],{import_id:'i1'})]),[['resume_upload','work']],'the import\'s own page');
+assert.deepEqual(kinds([reason(['edit_tracks','number_discs','extra_formats','check_again','group_album','keep_separate'])],listens),[],'places on the entry');
+assert.deepEqual(kinds([reason(['game_catalogs'])],catalogs(true)),[['game_catalogs','settings']]);
+assert.deepEqual(kinds([reason(['game_catalogs'])],catalogs(false)),[]);
+assert.deepEqual(kinds([reason(['choose_match']),reason(['accept_as_is'])]),[],'later reasons do not lend the row their buttons');
+assert.deepEqual(kinds([]),[]);
+// An import that never became an entry: only what acts on the import.
+assert.deepEqual(kinds([reason(['retry','discard_import','resume_upload','keep_files_only'],{import_id:'i1'})],plain,false),[['retry','retry'],['discard_import','discard']]);
+assert.deepEqual(kinds([reason(['retry'],{job_id:'j1'})],plain,false),[],'a job retry needs an entry');
+assert.equal(rowFixes([reason(['accept_as_is'])],plain,true)[0].reason.code,'r','each button keeps the reason it fixes');
+console.log('Problem strip buttons do their fix or open its place, and only when one exists; Review rows offer the one-step ones.');

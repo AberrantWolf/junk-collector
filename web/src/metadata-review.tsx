@@ -4,7 +4,9 @@ import {MatchFit,useFileFacts} from './identity-compare';
 import {matchFacts,nameSource} from './identity-model';
 import MusicBrainzDiscSubmission from './musicbrainz-disc-submission';
 import {presentationLabel} from './presentation-labels';
-import {acceptAction,reasonSection} from './review-reasons';
+import {reasonSection} from './review-reasons';
+import {actsHere,fixConfirmation,problemFix,type ActingFix} from './entry-problems';
+import {performFix} from './problem-actions';
 
 // The Identity tab's body: what an entry is called and how we know. The
 // chosen match beside your files, other matches, search, the name, and the
@@ -23,7 +25,10 @@ type ArtworkOption=components['schemas']['MetadataArtworkOption'];
 type Job=components['schemas']['JobView'];
 type LookupKind=components['schemas']['MetadataLookupKind'];
 type Resolution=components['schemas']['MetadataResolutionView'];
-type Props={userId:string;item:Item;onChanged:(item:Item)=>void;onSessionExpired:()=>void;onReviewReasons?:(reasons:Review['review_reasons'])=>void};
+// `reasonsShown`: list what the entry still needs, each with the fixes done
+// in one step. The entry page leaves it out (its problem strip lists the
+// same); Review's panel, which has no strip, shows it.
+type Props={userId:string;item:Item;reasonsShown?:boolean;onChanged:(item:Item)=>void;onSessionExpired:()=>void;onReviewReasons?:(reasons:Review['review_reasons'])=>void};
 type Feedback={kind:'success'|'error';text:string};
 type Stage=Resolution['stage'];
 type Pending={jobId:string;stage:Stage;commandKey:string;expectedRevision?:number;expectedGeneration?:number};
@@ -48,7 +53,7 @@ function DigitalSource({review,busy,onSave}:{review:Review;busy:boolean;onSave:(
  return <section className="metadata-overrides" aria-label="Digital source" data-unsaved={touched.current&&draft!==saved}><h4>Digital source</h4>{saved&&<p>Saved source: <strong>{saved}</strong></p>}<label>Source<input placeholder="Steam, Bandcamp, GOG…" maxLength={256} disabled={busy||!review.permissions.can_update||!review.digital_source_eligible} value={draft} onChange={event=>{touched.current=true;setDraft(event.target.value);}}/></label><div className="button-row"><button disabled={busy||!review.permissions.can_update||!review.digital_source_eligible||!draft.trim()} onClick={()=>void save(draft.trim())}>Save source</button>{saved&&<button disabled={busy||!review.permissions.can_update} onClick={()=>void save(null)}>Clear source</button>}</div></section>;
 }
 
-export default function MetadataReview({userId,item,onChanged,onSessionExpired,onReviewReasons}:Props){
+export default function MetadataReview({userId,item,reasonsShown=true,onChanged,onSessionExpired,onReviewReasons}:Props){
  const [review,setReview]=useState<Review>();const [loading,setLoading]=useState(true);const [feedback,setFeedback]=useState<Feedback>();const [busy,setBusy]=useState(false);
  const [lookupId,setLookupId]=useState('');const [lookupKind,setLookupKind]=useState<LookupKind>('search');const [lookupValue,setLookupValue]=useState('');const [forceRefresh,setForceRefresh]=useState(true);
  const [systemDraft,setSystemDraft]=useState('');const systemTouched=useRef(false);
@@ -156,6 +161,19 @@ export default function MetadataReview({userId,item,onChanged,onSessionExpired,o
  // Saves one change to the name, match or cover choices. It reads the
  // newest review, so changes made one after another each build on the last.
  async function update(change:AuthorityChange,success='Saved.'){const current=latestReview.current;if(!current)return;let committed=false;setBusy(true);setFeedback(undefined);try{const next=await request<Review>(`/items/${item.id}/metadata`,{method:'PUT',body:JSON.stringify({expected_revision:current.revision,change})});committed=true;setReview(next);latestReview.current=next;const system=next.display.domain_fields?.platform;systemTouched.current=false;setSystemDraft(system?.source.source==='manual'?system.value:'');if(!draftsTouched.current){setTitleDraft(next.authority.field_overrides.find(value=>value.field==='title')?.value??next.display.title.value);setSubtitleDraft(next.authority.field_overrides.find(value=>value.field==='subtitle')?.value??next.display.subtitle?.value??'');}await refreshItem();setFeedback({kind:'success',text:success});return next;}catch(error){if(committed){setFeedback({kind:'error',text:`Saved. Reloading the entry failed: ${requestErrorMessage(error)} Choose Reload to try again.`});}else if(isApiRequestError(error)&&error.code==='revision_conflict'){try{await load(true);if(!lifecycle.current.signal.aborted)setFeedback({kind:'error',text:'This entry changed while you were editing. Your typing is still here; check it and save again.'});}catch(refreshError){report(new Error(`${requestErrorMessage(error)} Reloading also failed: ${requestErrorMessage(refreshError)}`));}}else report(error);}finally{if(!lifecycle.current.signal.aborted)setBusy(false);}}
+ // A fix the list does itself, the same as the problem strip's: accept,
+ // retry, check the files again, or discard a stopped import (asked first).
+ async function act(reason:Review['review_reasons'][number],fix:ActingFix){
+  const current=latestReview.current;if(!current)return;
+  const question=fixConfirmation(fix,true);if(question&&!window.confirm(question))return;
+  setBusy(true);setFeedback(undefined);
+  try{
+   const problem=await performFix(fix,reason,{item:item.id,review:current,signal:lifecycle.current.signal});
+   await Promise.all([load(true),refreshItem()]);
+   if(problem)setFeedback({kind:'error',text:problem});
+  }catch(error){report(error);void load(true).catch(()=>undefined);}
+  finally{if(!lifecycle.current.signal.aborted)setBusy(false);}
+ }
  // Typing in the name makes it yours: each changed field is saved as your
  // own. An emptied second line is saved as empty, which hides it.
  async function saveName(){
@@ -234,9 +252,9 @@ export default function MetadataReview({userId,item,onChanged,onSessionExpired,o
  return <section className="metadata-review identity-body" data-unsaved={nameUnsaved} aria-label="Name, match and cover">
   <div className="identity-toolbar"><button disabled={busy} onClick={()=>void Promise.all([load(true),refreshItem()]).catch(report)}>Reload</button></div>
   {feedback&&<p role={feedback.kind==='error'?'alert':'status'} className={`notice ${feedback.kind==='error'?'error':''}`}>{feedback.text}</p>}
-  {(!!review.review_reasons.length||!!review.accepted_reasons.length)&&<section className="notice metadata-attention" aria-label="Needs you">
-   {!!review.review_reasons.length&&<><h4>Needs you</h4>
-   <ol>{review.review_reasons.map(reason=>{const accept=acceptAction(reason);return <li key={reason.code}><a href={`#${reasonSection(reason)}`} onClick={event=>{event.preventDefault();document.getElementById(reasonSection(reason))?.scrollIntoView({block:'start'});}}>{reason.sentence}</a>{accept&&can&&<button type="button" disabled={busy} onClick={()=>void update({change:'accept_review',reason:reason.code,state:review.review_state})}>{accept.label}</button>}</li>;})}</ol></>}
+  {((reasonsShown&&!!review.review_reasons.length)||!!review.accepted_reasons.length)&&<section className="notice metadata-attention" aria-label={reasonsShown?'Needs you':'Accepted as is'}>
+   {reasonsShown&&!!review.review_reasons.length&&<><h4>Needs you</h4>
+   <ol>{review.review_reasons.map(reason=><li key={`${reason.code}/${reason.import_id??''}`}><a href={`#${reasonSection(reason)}`} onClick={event=>{event.preventDefault();document.getElementById(reasonSection(reason))?.scrollIntoView({block:'start'});}}>{reason.sentence}</a>{can&&reason.ways_out.map(way=>{const fix=problemFix(reason,way.action,{tracks:false,settings:[]});return fix&&actsHere(fix)?<button key={way.action} type="button" disabled={busy} onClick={()=>void act(reason,fix)}>{way.label}</button>:null;})}</li>)}</ol></>}
    {!!review.accepted_reasons.length&&<p className="muted">Accepted as is: {review.accepted_reasons.map(reason=><span key={reason.code} className="accepted-reason">{reason.label}{can&&<button type="button" disabled={busy} onClick={()=>void update({change:'clear_accepted_review',reason:reason.code})}>Undo</button>}</span>)}</p>}
   </section>}
   {pending&&<article className="metadata-job" aria-live="polite"><strong>{pending.stage.startsWith('artwork')?'Looking for covers':'Looking up the match'}</strong><span>{job?`${presentationLabel(job.state)} · ${presentationLabel(job.phase)}`:'Loading lookup…'}</span>{job?.error&&<p className="error">{job.error}</p>}<div className="button-row">{job?.cancellable&&<button disabled={busy} onClick={()=>void cancelJob()}>Cancel lookup</button>}{job?.retryable&&<button disabled={busy} onClick={()=>void retryJob()}>Retry lookup</button>}{job?.state==='completed'&&<button disabled={busy} onClick={()=>void retryCompletion()}>Reload results</button>}{job&&!activeStates.has(job.state)&&<button onClick={dismissLookup}>Dismiss lookup</button>}</div></article>}

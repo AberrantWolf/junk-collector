@@ -372,7 +372,7 @@ and the status heading it replaces from `collection-types.ts`.
 | A3 Sources | `add-sources.tsx`, `add-sources-model.ts`, `inbox-package-chooser.tsx`, `package-upload.ts`, `destination-chooser.tsx`, `manual-entry.tsx`, `intake-drafts.ts` | Email receipts (`purchase-inbox.tsx`) is a source on Add and still loads from `purchase-inbox.js`. |
 | A4 After import | `add-after-import.tsx`, `add-after-import-model.ts`, `add-upload.ts`, `upload-bar.tsx` | The finished summary, inbox cleanup offer and the receipt recorded on the new entry. |
 | R1 Lists | `library-metadata.tsx`, `review-list.ts`, `review-reasons.ts`, `bulk-library-review.tsx` | |
-| R2 Row actions | `album-grouping.tsx`, `guided-ingest.tsx` | |
+| R2 Row actions | `album-grouping.tsx`, `guided-ingest.tsx`, `review-row-fixes.tsx`, `problem-actions.ts` | `problem-actions.ts` sends the one-step fixes (accept, retry, check again, discard) for the problem strip, Review rows and Review's panel; `entry-problems.ts` decides which way out is which, so they never disagree. |
 | R3 Queue bar | `review-queue-bar.tsx` | Mounted on the entry page opened from Review; shows nothing yet. |
 | L1 Album rows | `library-rows.tsx` | |
 | L2 Row status and filters | `library-filters.tsx`, `type-row-parts.tsx` | |

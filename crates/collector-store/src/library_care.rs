@@ -55,13 +55,15 @@ const PREPARATION_ROWS: &str = "FROM items i
 const FAILED_LOOKUP: &str = "EXISTS(SELECT 1 FROM private.jobs j WHERE j.item_id=i.id AND j.user_id=?1 AND j.kind='metadata_resolution' AND j.state='failed' AND NOT EXISTS(SELECT 1 FROM private.jobs later WHERE later.item_id=j.item_id AND later.user_id=j.user_id AND later.kind=j.kind AND (later.created_at,later.id)>(j.created_at,j.id)))";
 /// Review lists put entries that are blocked first, then sort by title. With
 /// nice-to-haves shown, entries that need you come before those that only
-/// could be better. The cursor carries this whole key, so the order holds
-/// across pages.
+/// could be better, and an entry waiting for setup (a game catalog) comes
+/// before them too: it is not a nice-to-have, so it never sits under that
+/// heading. The cursor carries this whole key, so the order holds across
+/// pages.
 fn review_order(query: &MetadataCareQuery) -> String {
     let blocked = "h.blocked=1 OR EXISTS(SELECT 1 FROM review_derived rd JOIN library_entry_versions rv ON rv.item_id=rd.item_id AND rv.token=rd.token WHERE rd.item_id=i.id AND rd.blocked=1)";
     if query.include_polish {
         format!(
-            "(CASE WHEN {blocked} THEN '0' WHEN {} THEN '1' ELSE '2' END||COALESCE(d.title_key,h.title_key))",
+            "(CASE WHEN {blocked} THEN '0' WHEN {} THEN '1' WHEN h.setup=1 THEN '2' ELSE '3' END||COALESCE(d.title_key,h.title_key))",
             needs_you_condition()
         )
     } else {

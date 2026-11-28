@@ -53,8 +53,8 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
  await metadata.getByRole('button',{name:'Group into one album',exact:true}).click();
  const grouping=page.getByRole('region',{name:'Review album grouping'});
  await grouping.getByLabel('Destination album',{exact:true}).selectOption(ids[1]);
- for(const field of ['Title','Artist / edition text','Identity link','Album information','Selected artwork'])await grouping.getByLabel(field,{exact:true}).selectOption(ids[1]);
- await grouping.getByRole('button',{name:'Review grouping',exact:true}).click();
+ for(const field of ['Title','Artist / edition text','Match','Album information','Cover'])await grouping.getByLabel(field,{exact:true}).selectOption(ids[1]);
+ await grouping.getByRole('button',{name:'Check the grouping',exact:true}).click();
  await grouping.getByRole('button',{name:'Confirm album grouping',exact:true}).waitFor();
  await page.screenshot({path:fileURLToPath(new URL('../test-results/bulk-metadata-grouping-desktop.png',import.meta.url)),fullPage:true});
  await page.setViewportSize({width:390,height:844});

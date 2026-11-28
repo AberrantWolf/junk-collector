@@ -471,6 +471,13 @@ button.audio-check-status:hover{text-decoration-color:currentColor}
  .copy-record>header .row-actions button{width:100%}
  .import-purchase-row{flex-direction:column}
 }
+/* Review rows: the buttons that fix a row's first reason in one step, and
+   what happened when one ran. */
+.review-row-fixes{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:.4rem;max-width:22rem;min-width:0}
+@container(max-width:30rem){.review-row>.review-row-fixes{justify-content:flex-start;max-width:calc(100% - 3.2rem)}}
+@media(max-width:700px){.review-row>.review-row-fixes{justify-content:flex-start;max-width:calc(100% - 3.2rem)}}
+.review-row-fixes small{color:var(--muted)}
+.review-row-error{flex-basis:100%;margin:0;color:var(--danger);font-size:.85rem}
 
 .art-placeholder {
   display: grid;

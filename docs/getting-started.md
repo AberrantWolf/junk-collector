@@ -73,10 +73,16 @@ a missing or damaged one from the archive.
    For a server folder import, it also offers once to remove the imported
    folders from the server folder. Only folders whose import finished and whose
    originals are saved are offered; each file is compared with its saved
-   original first, and a file that differs is kept.
+   original first, and a file that differs is kept. Folders left behind can be
+   removed later in **Settings → Storage**; an import's own page says how its
+   removal went.
 5. Use **Review** to see what is still running, what was added and what needs you.
-   Open an entry there to fix its name, match, cover or import, or accept a reason
-   as it is.
+   A row's buttons fix its first reason in one step, the same way the entry
+   page's strip does, such as **Accept as is**, **Retry**, **Discard** (asked
+   first), **Add a cover** (opens the file picker) or **Delete** (opens the
+   remove or delete choice). A row with no such fix has no button; open the row
+   to fix its name, match, cover or import. For a possible album with another
+   entry, **These are separate** stops the suggestion.
 
 | Option | Use |
 | --- | --- |

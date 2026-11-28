@@ -76,13 +76,13 @@ try{
  await clean.getByRole('button',{name:'Start replacement',exact:true}).click();await reached;
  await clean.getByRole('progressbar').waitFor();
  assert.equal(await page.getByRole('region',{name:'Replacement in progress',exact:true}).count(),0,'a running upload was shown a second time');
- assert.equal(await page.getByRole('form',{name:'Resume guided package'}).count(),0,'a running upload was offered as resumable');
+ assert.equal(await page.getByRole('form',{name:'Resume upload'}).count(),0,'a running upload was offered as resumable');
  await page.getByRole('button',{name:'Import 1 actions',exact:true}).click();assert.equal(await page.getByRole('button',{name:'Replace with new files',exact:true}).count(),0,'a second replacement could start during the upload');await page.keyboard.press('Escape');
  releaseUpload();await clean.getByRole('alert').filter({hasText:'Interrupted replacement upload'}).waitFor();
  // Once the upload has stopped, the one panel offers to resume it.
- await page.getByRole('region',{name:'Replacement in progress',exact:true}).getByRole('form',{name:'Resume guided package'}).waitFor();
+ await page.getByRole('region',{name:'Replacement in progress',exact:true}).getByRole('form',{name:'Resume upload'}).waitFor();
  assert.equal((await readItem()).captures[0].id,second.captures[0].id,'failed upload displaced usable capture');
- await page.getByRole('button',{name:'‹ Library',exact:true}).click();await openEntry(page,null,'files');clean=page.getByRole('region',{name:'Replacement in progress',exact:true});await clean.getByLabel('Resume original package files').setInputFiles(packageFiles);await clean.getByRole('button',{name:'Resume upload',exact:true}).click();
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();await openEntry(page,null,'files');clean=page.getByRole('region',{name:'Replacement in progress',exact:true});await clean.getByLabel('Resume original files').setInputFiles(packageFiles);await clean.getByRole('button',{name:'Resume upload',exact:true}).click();
  await waitItem(item=>item.captures.length===1&&item.captures[0].id!==second.captures[0].id);
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  await page.setViewportSize({width:390,height:844});await openEntry(page,null,'files');clean=await importAction('Run this import again');await clean.getByRole('button',{name:'Check what will change',exact:true}).click();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.screenshot({path:'/tmp/fx05-mobile-review.png',fullPage:true});
