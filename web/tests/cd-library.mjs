@@ -21,7 +21,7 @@ try{
  server=spawn(serverBinary,['--config',config,'serve'],{stdio:['ignore','pipe','pipe'],env:{...process.env,JUNK_COLLECTOR_TEST_ACCURATERIP_ORIGIN:`http://127.0.0.1:${provider.address().port}/`}});server.stdout.on('data',v=>logs+=v);server.stderr.on('data',v=>logs+=v);await waitForServer(origin+'/healthz',server,{logs:()=>logs});
  browser=await chromium.launch();page=await browser.newPage({viewport:{width:1440,height:1000}});const errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await page.getByRole('button',{name:'Create collection',exact:true}).click();
  const admin=page.locator('.settings-content');await admin.getByLabel('Collection name').fill('CD workflow fixture');await admin.getByLabel('Collection type').selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();await settingsSection(page,'Import defaults');
- const defaults=admin.getByRole('region',{name:'CD library defaults',exact:true});await defaults.getByLabel('Check CD rips with AccurateRip on import').uncheck();await defaults.getByLabel('Maximum offset (stereo sample frames)').fill('0');const savedDefaults=page.waitForResponse(r=>/\/api\/v1\/collections\/[^/]+\/cd-settings$/.test(new URL(r.url()).pathname)&&r.request().method()==='PUT');await defaults.getByRole('button',{name:'Save CD defaults',exact:true}).click();const saved=await savedDefaults;assert.equal(saved.status(),200);const savedSettings=await saved.json();assert.equal(savedSettings.check_accuraterip_on_ingest,false);assert.equal(savedSettings.maximum_offset,0);await expect(defaults.getByRole('status')).toBeVisible();await expect(defaults.getByRole('alert')).toHaveCount(0);
+ const defaults=admin.getByRole('region',{name:'Import defaults',exact:true});await defaults.getByLabel('Check CD rips with AccurateRip on import').uncheck();await defaults.getByLabel('Maximum offset (stereo sample frames)').fill('0');const savedDefaults=page.waitForResponse(r=>/\/api\/v1\/collections\/[^/]+\/cd-settings$/.test(new URL(r.url()).pathname)&&r.request().method()==='PUT');await defaults.getByRole('button',{name:'Save import defaults',exact:true}).click();const saved=await savedDefaults;assert.equal(saved.status(),200);const savedSettings=await saved.json();assert.equal(savedSettings.check_accuraterip_on_ingest,false);assert.equal(savedSettings.maximum_offset,0);await expect(defaults.getByRole('status')).toBeVisible();await expect(defaults.getByRole('alert')).toHaveCount(0);
  // Save an older uninspected original through the real ingest API.
  const imported=await page.evaluate(async({bytes})=>{
   const call=async(url,body,method='POST')=>{const r=await fetch('/api/v1'+url,{method,headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify(body)});if(!r.ok)throw Error(await r.text());return r.json();};
@@ -59,13 +59,15 @@ try{
  // reflects it. This track has no saved derivative.
  await page.setViewportSize({width:390,height:844});
  const account=await settingsSection(page,'Playback');
- await expect(account.getByLabel('Playback format')).toHaveValue('high_bandwidth');
- await account.getByLabel('Playback format').selectOption('low_bandwidth');
+ const formats=account.getByRole('group',{name:'Playback format'});
+ await expect(formats.getByRole('radio',{name:/^High Bandwidth/})).toBeChecked();
+ await formats.getByRole('radio',{name:/^Low Bandwidth/}).check();
  await expect(account.getByLabel('Opus bitrate (kbps)')).toHaveValue('128');
  await account.getByLabel('Opus bitrate (kbps)').fill('113');
  await account.getByRole('button',{name:'Apply bitrate',exact:true}).click();
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
- await page.goBack();
+ // Back steps out of the section to the Settings list, then to the Library.
+ await page.goBack();await page.getByRole('navigation',{name:'Settings sections'}).waitFor();await page.goBack();await page.getByRole('searchbox',{name:'Search collection'}).waitFor();
  await page.setViewportSize({width:1440,height:1000});
  await page.reload();
  await page.locator(`[data-item-id="${imported.target_item_id}"]`).click();

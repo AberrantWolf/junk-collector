@@ -462,6 +462,8 @@ try{
  await copyFile(path.join(fixture,'cover.png'),path.join(steam,'Game Name OST/cover.png'));
  await writeFile(path.join(steam,'Game Name OST/Booklet/booklet.txt'),'PRIVATE STEAM BOOKLET');
  await page.goto(`${origin}/imports?collection=${collection}`);
+ // The large review is still saved and waits for its files; set it aside.
+ await steamImports.getByRole('button',{name:'Start a new check instead',exact:true}).click();
  await chooseFolder(page,steamImports.getByLabel('Choose folders',{exact:true}),steam);
  await expect(steamImports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();
  const packageRows=steamImports.locator('.check-folder');await expect(packageRows).toHaveCount(3);
@@ -540,7 +542,8 @@ try{
  // The choice is part of Edit tracks: Cancel drops it, Save writes it with
  // the rest, and the listening list comes back after saving.
  const albumEdit=albumTracks.getByRole('switch',{name:'Edit tracks'});await albumEdit.click();
- const albumUses=albumTracks.getByRole('combobox',{name:'Album uses'});const saveAlbumTracks=()=>albumTracks.getByRole('button',{name:'Save tracks',exact:true}).click();
+ const albumUses=albumTracks.getByRole('combobox',{name:'Album uses'});// Saving closes the form; wait for that, so the next switch click opens it again.
+ const saveAlbumTracks=async()=>{await albumTracks.getByRole('button',{name:'Save tracks',exact:true}).click();await expect(albumTracks.getByRole('form',{name:'Edit tracks'})).toHaveCount(0);};
  await expect(albumUses).toHaveValue('flac');
  await albumUses.selectOption('mp3');
  page.once('dialog',dialog=>dialog.accept());await albumTracks.getByRole('button',{name:'Cancel',exact:true}).click();
@@ -594,7 +597,7 @@ try{
  await expect(published).toHaveCount(1);
  await morePackages.click();
  try{
-  const loading=steamImports.getByRole('button',{name:'Loading packages…',exact:true});
+  const loading=steamImports.getByRole('button',{name:'Loading folders…',exact:true});
   await expect(loading).toBeDisabled();
   await expect.poll(()=>continuationRequests).toBe(1);
  }finally{releasePage();}
@@ -662,7 +665,14 @@ try{
  await expect(savedImports.locator('button.collection-row')).toHaveCount(0);
  await savedImports.getByRole('button',{name:'See finished imports in Review',exact:true}).click();
  const added=page.getByRole('region',{name:'Added recently',exact:true});
- await expect(added.getByText('Game Name OST',{exact:true})).toBeVisible();
+ // Added recently lists entries under their own names, newest first, and an
+ // entry that needs you is under Needs you instead. The FLAC album is the
+ // newest entry that needs nothing; its name comes from its file tags.
+ const steamTitle=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).title,flacMember.import.target_item_id);
+ const newest=added.locator('.review-row').first();
+ await expect(newest.locator('strong')).toHaveText(steamTitle);
+ await newest.getByRole('button',{name:'Open',exact:true}).click();
+ await page.waitForURL(url=>url.pathname.includes(flacMember.import.target_item_id));
  // Immediate Library refresh exposes the newly imported version and its track.
  await page.goto(`${origin}/?collection=${collection}&item=${flacMember.import.target_item_id}`);
  await expect(page.getByRole('region',{name:'Album tracks'}).locator('.music-track .track-title strong[title="FLAC original"]')).toBeVisible();

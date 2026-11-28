@@ -144,7 +144,9 @@ export function useBrowseNavigation(){
  // same collection, otherwise as a new entry.
  function returnTo(page:BrowseLocation['page']){
   const previous=history.state?.previousPage as {page?:string;collection?:string}|undefined;
-  if(previous?.page===page&&previous.collection===route.collection&&historyIndex()>0)history.back();
+  // An entry page switches to its own collection, so a page opened from all
+  // collections is still the one to go back to.
+  if(previous?.page===page&&(previous.collection===route.collection||!previous.collection)&&historyIndex()>0)history.back();
   else navigate({page});
  }
  // Opens a Settings section. Leaving the list for a section adds a history

@@ -301,7 +301,8 @@ try{
  await page.screenshot({path:path.join(root,'web/test-results/assets-mobile.png'),fullPage:true});
  await page.setViewportSize({width:1440,height:1000});
  await openExpert(page);
- page.once('dialog',dialog=>dialog.accept());
+ // Nothing here is unsaved, so leaving does not ask; a prompt would be
+ // dismissed and keep the page, failing the wait below.
  await clickAction(page,'Open in Review');
  await curator.waitFor({state:'detached'});
  const metadataReview=page.getByRole('region',{name:'Name, match and cover'});
@@ -701,8 +702,11 @@ try{
  await submissionReview.getByRole('combobox',{name:'Search method'}).selectOption('custom-release');
  await submissionReview.getByLabel('Search value').fill(submissionReleaseId);
  await submissionReview.getByRole('button',{name:'Look up all album tracks',exact:true}).click();
- const submissionCandidate=submissionReview.locator('article.candidate').filter({has:page.getByText('Unregistered CD fixture',{exact:true})});
- await submissionCandidate.getByRole('button',{name:'Use this album release',exact:true}).click();
+ // A release looked up by its ID matches by identifier, so it is put in use
+ // without a further choice.
+ const submissionCandidate=submissionReview.locator('article.candidate[aria-label="Chosen match"]').filter({has:page.getByText('Unregistered CD fixture',{exact:true})});
+ await expect(submissionCandidate).toBeVisible();
+ await expect(submissionCandidate.getByRole('button',{name:'Use this album release',exact:true})).toHaveCount(0);
  async function openSubmissionTracks(){
   await page.goto(`https://localhost:${port}/?collection=${submissionCollection}`);
   await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();

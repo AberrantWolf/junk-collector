@@ -50,7 +50,12 @@ process.once('beforeExit',()=>void cleanup().catch(error=>{console.error(error);
 
 // Use the browser chooser so selection waits for an enabled, actionable control
 // after draft restoration. Direct protocol file injection bypasses those checks.
+// A picker drawn as a button hides its input inside a label, so click what the
+// user sees: the wrapping label when there is one, else the input itself.
 export async function chooseFolder(page,input,directory){
- const [chooser]=await Promise.all([page.waitForEvent('filechooser'),input.click()]);
+ await expect(input).toBeEnabled();
+ const label=input.locator('xpath=ancestor::label[1]');
+ const control=await label.count()?label:input;
+ const [chooser]=await Promise.all([page.waitForEvent('filechooser'),control.click()]);
  await chooser.setFiles(directory);
 }

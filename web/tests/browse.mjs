@@ -17,6 +17,16 @@ const binary=(process.env.COLLECTOR_SERVER_BINARY||path.join(root,'target/debug/
 const password=randomBytes(24).toString('hex');
 const origin='http://localhost:19942';
 let server,browser,page,logs='';
+// The server bounds a Library page by row count and by encoded size, so the
+// first page holds whatever its first read returns. Returns that row count for
+// the page's current scope and the given filter.
+async function libraryFirstPage(filter){
+ return page.evaluate(async filter=>{
+  const here=new URL(location.href).searchParams;const query=new URLSearchParams({sort:here.get('sort')||'title',filter,limit:'50'});
+  if(here.get('collection'))query.set('collection_id',here.get('collection'));
+  const body=await(await fetch('/api/v1/library?'+query)).json();if(!body.next_cursor)throw Error('Library fixture fits on one page');return body.items.length;
+ },filter);
+}
 try{
  await writeFile(config,`archive = "${scratch}/archive"\nstate = "${scratch}/state"\npublic_bind = "127.0.0.1:19941"\nprivate_bind = "127.0.0.1:19942"\nlan_bind = "127.0.0.1:19943"\nlocal_playback_bind = "127.0.0.1:0"\nallowed_origins = []\n`);
  const init=spawnSync(binary,['--config',config,'setup','--username','owner'],{input:password,encoding:'utf8'});assert.equal(init.status,0,init.stderr);
@@ -25,6 +35,8 @@ try{
  browser=await chromium.launch({headless:true});
  const context=await browser.newContext({viewport:{width:1440,height:1000}});page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(15000);
  await page.goto(origin);for(const name of ['app.js','app.css','curation.js'])assert.equal(await page.evaluate(async name=>await(await fetch('/'+name)).text(),name),await readFile(path.join(root,'web/dist',name),'utf8'),'server contains stale '+name);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ // Answer the one-time recovery codes question, as a returning owner has.
+ await page.getByRole('region',{name:'Recovery codes reminder'}).getByRole('button',{name:'Not now',exact:true}).click();await expect(page.getByRole('region',{name:'Recovery codes reminder'})).toHaveCount(0);
  await page.getByRole('button',{name:'Create collection',exact:true}).click();await page.getByRole('region',{name:'Collections'}).waitFor();
  await createCollection(page,'Browse music','org.junk.music');await createCollection(page,'Empty games','org.junk.games');
  // Creating a collection opens it; go back to all collections.
@@ -74,8 +86,12 @@ while True:
  await expect(page.getByRole('img',{name:'Artwork summary updating'})).toHaveCount(0);await expect(page.locator('.collection-entry').first().locator('.audio-check-status[title]')).toBeVisible();
  assert.ok(refreshedRows,'pending summaries did not refresh through the visible-row read path');
  await page.unroute('**/api/v1/library?*',pendingSummaryRoute);
- await page.waitForFunction(()=>document.querySelectorAll('.collection-row').length===50);
- assert.equal(await page.locator('.collection-row').count(),50);assert.match(await page.locator('.collection-row').first().innerText(),/Album 000/);
+// The server bounds a page by row count and by encoded size, so the first
+ // page is whatever its first read returns; the fixture needs more than one.
+ const firstPageSize=await libraryFirstPage('all');
+ assert.ok(firstPageSize>0&&firstPageSize<62);
+ await page.waitForFunction(size=>document.querySelectorAll('.collection-row').length===size,firstPageSize);
+ assert.equal(await page.locator('.collection-row').count(),firstPageSize);assert.match(await page.locator('.collection-row').first().innerText(),/Album 000/);
  const nextPageRequests=[];page.on('request',request=>{if(new URL(request.url()).pathname==='/api/v1/library')nextPageRequests.push(request.url());});
  let releaseNextPage;
  const heldNextPage=new Promise(resolve=>{releaseNextPage=resolve;});
@@ -133,7 +149,7 @@ while True:
  await openEntry(page,null,'identity');let editor=page.getByRole('region',{name:'Name',exact:true});await editor.getByLabel('Title',{exact:true}).fill('Edited album 055');await editor.getByRole('button',{name:'Save name',exact:true}).click();await expect(page.getByRole('status').filter({hasText:'Name saved.'})).toBeVisible();await expect(page.getByRole('region',{name:'Name, match and cover'}).getByRole('alert')).toHaveCount(0);await expect.poll(()=>page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).title,seed.ids[55])).toBe('Edited album 055');await page.getByRole('navigation',{name:'Edited album 055 sections'}).getByRole('button',{name:'Identity',exact:true}).click();editor=page.getByRole('form',{name:'Upload manual cover art'});
  await page.route('**/assets/*/thumbnail*',route=>route.fulfill({status:503,body:'Temporary image failure'}));
  await editor.getByLabel('Cover image').setInputFiles({name:'cover.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')});await editor.getByRole('button',{name:'Upload cover',exact:true}).click();await expect.poll(()=>page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).assets.length,seed.ids[55])).toBe(1);await expect(editor.getByRole('alert')).toHaveCount(0);await expect(page.getByRole('status').filter({hasText:'Cover uploaded and in use.'})).toBeVisible();
- await page.getByRole('button',{name:'‹ Library',exact:true}).click();await page.getByRole('button',{name:'Retry artwork',exact:true}).waitFor();assert.equal(await page.locator('.detail .artwork').getByLabel('No artwork attached').count(),0);await page.unroute('**/assets/*/thumbnail*');await page.getByRole('button',{name:'Retry artwork',exact:true}).click();await page.locator('.detail .artwork img').waitFor();
+await page.getByRole('button',{name:'‹ Library',exact:true}).click();await page.getByRole('button',{name:'Retry artwork',exact:true}).waitFor();assert.equal(await page.locator('.detail .artwork').getByLabel('No artwork attached').count(),0);await page.unroute('**/assets/*/thumbnail*');await page.getByRole('button',{name:'Retry artwork',exact:true}).click();await page.locator('.detail .artwork img').waitFor();
  await page.getByLabel('Edited album 055 details',{exact:true}).waitFor();
  await clickAction(page,'Remove or delete…');await page.getByRole('dialog',{name:/^Remove /}).getByRole('button',{name:'Remove entry',exact:true}).click();
  await page.getByRole('button',{name:'Restore',exact:true,includeHidden:true}).waitFor({state:'attached'});assert.equal(await page.getByLabel('Show',{exact:true}).inputValue(),'removed');
@@ -141,6 +157,8 @@ while True:
  await clickAction(page,'Restore');await page.getByRole('button',{name:'Remove or delete…',exact:true,includeHidden:true}).waitFor({state:'attached'});assert.equal(await page.getByLabel('Show',{exact:true}).inputValue(),'all');
  await page.getByRole('button',{name:'Back to results',exact:true}).click();await page.waitForFunction(()=>!new URL(location.href).searchParams.has('item'));await page.getByRole('button',{name:'Load more',exact:true}).click();await page.locator(`[data-item-id="${seed.ids[55]}"]`).waitFor();assert.match(await page.locator(`[data-item-id="${seed.ids[55]}"]`).innerText(),/Edited album 055/);
  await page.getByLabel('Show',{exact:true}).selectOption('wishlist');await page.waitForFunction(()=>document.querySelectorAll('.collection-row').length===31);await page.reload();await page.locator('.collection-row').first().waitFor();assert.equal(await page.getByLabel('Show',{exact:true}).inputValue(),'wishlist');
+ // The sparse page below is emptied, so the rows shown are the ones after it.
+ const attentionFirstPage=await libraryFirstPage('album_playback_needs_attention'),afterSparse=62-attentionFirstPage;
  // Simulate a sparse server page with a real scoped continuation: later matches
  // must appear without asking the user to scrub through healthy albums.
  await page.route('**/api/v1/library?*',async route=>{
@@ -150,16 +168,16 @@ while True:
   await route.fulfill({response,json:{...page,items:[]}});
  });
  await page.getByLabel('Show',{exact:true}).selectOption('album_playback_needs_attention');
- await page.waitForFunction(()=>new URL(location.href).searchParams.get('filter')==='album_playback_needs_attention'&&document.querySelectorAll('.collection-row').length===12);
+ await page.waitForFunction(after=>new URL(location.href).searchParams.get('filter')==='album_playback_needs_attention'&&document.querySelectorAll('.collection-row').length===after,afterSparse);
  await page.unroute('**/api/v1/library?*');
  await expect(page.locator('.collection-row').first().locator('.album-playback-status')).toBeVisible();
- await page.getByLabel('Show',{exact:true}).selectOption('all');await page.waitForFunction(()=>document.querySelectorAll('.collection-row').length===50);
+ await page.getByLabel('Show',{exact:true}).selectOption('all');await page.waitForFunction(size=>document.querySelectorAll('.collection-row').length===size,await libraryFirstPage('all'));
  // An empty filtered page with a failed summary is still unfinished work.
  await page.route('**/api/v1/library?*',async route=>{const response=await route.fetch(),body=await response.json();await route.fulfill({response,json:{...body,summary_state:'retrying',items:[],next_cursor:null}});},{times:1});
  await page.getByLabel('Show',{exact:true}).selectOption('album_playback_needs_attention');
  await expect(page.getByRole('alert')).toBeVisible();
  assert.equal(await page.locator('.entry-list .empty').count(),0,'unfinished filtered page appeared empty');
- await page.waitForFunction(()=>document.querySelectorAll('.collection-row').length===50||document.querySelectorAll('.collection-row').length===12);
+ await page.waitForFunction(sizes=>sizes.includes(document.querySelectorAll('.collection-row').length),[attentionFirstPage,afterSparse]);
  await expect(page.locator('.collection-row').first().locator('.album-playback-status')).toBeVisible();
  await page.reload();await expect(page.getByLabel('Show',{exact:true})).toHaveValue('album_playback_needs_attention');
  await page.locator('.collection-row').first().click();
@@ -228,8 +246,13 @@ while True:
  const completedImport=await beginImport();
  await page.reload();await expect(progressRow.locator('.album-import-status')).toBeVisible();
  await page.evaluate(async id=>{const response=await fetch(`/api/v1/imports/${id}/files/0?offset=0`,{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:new Uint8Array([1,2,3,4])});if(!response.ok)throw Error(await response.text());},completedImport);
- await expect(progressRow.locator('.album-playback-status')).toBeVisible({timeout:30000});
- await expect(progressRow.locator('.album-import-status')).toHaveCount(0);
+ // The finished import leaves only a file with nothing to play, so the album
+ // has no playback to check: the row drops its progress without a reload and
+ // shows no playback notice, as the server says.
+ await expect(progressRow.locator('.album-import-status')).toHaveCount(0,{timeout:30000});
+ const finished=await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()),seed.ids[0]);
+ assert.equal(finished.import_in_progress,false);assert.equal(finished.album_playback,null);
+ await expect(progressRow.locator('.album-playback-status')).toHaveCount(0);
  assert.deepEqual(errors,[]);console.log(`FX-01 browser journey passed (${await browser.version()}): pagination/history/edit, nested work return and intentional browser Back/Forward, sorting/filtering, responsive keyboard navigation, delayed evidence, read recovery and live import progress.`);
 }catch(error){if(page){console.error(await page.locator('body').ariaSnapshot({timeout:2000}).catch(()=> '[browser diagnostic unavailable]'));await page.screenshot({path:'/tmp/fx01-browser-failure.png',fullPage:true,timeout:2000}).catch(()=>{});}throw error;}finally{
  if(browser)await browser.close();await stopProcess(server);await rm(scratch,{recursive:true,force:true});

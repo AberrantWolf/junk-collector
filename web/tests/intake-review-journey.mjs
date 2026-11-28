@@ -99,7 +99,17 @@ export async function intakeReviewJourney(page,{scratch,startProviderFixture,res
    await row.getByLabel('Copy label',{exact:true}).fill(manual?`Purchased copy ${index+1}`:'Purchased copy A');
    assert.equal(await row.getByLabel(/Curators only: .unknown/).isChecked(),true,'Grouping lost reviewed file privacy');
   }
-  // Draft choices survive a real page reload before submission.
+  // Draft choices survive a real page reload before submission. Wait until
+  // the browser has stored the grouped draft, so the reload tests restoring it
+  // and not a race with the save.
+  const expectedCopies=packageNames.map((_,index)=>manual?`Purchased copy ${index+1}`:'Purchased copy A').sort().join('|');
+  await expect.poll(()=>page.evaluate(({expectedCopies,title})=>new Promise((resolve,reject)=>{
+   const request=indexedDB.open('collector-intake-drafts',1);request.onerror=()=>reject(request.error);
+   request.onsuccess=()=>{const read=request.result.transaction('drafts','readonly').objectStore('drafts').getAll();read.onerror=()=>reject(read.error);read.onsuccess=()=>resolve(read.result.some(draft=>{
+    const grouped=(draft?.packages||[]).map(entry=>entry.destination).filter(destination=>destination?.destination==='album_group');
+    return grouped.map(destination=>destination.copy_key).sort().join('|')===expectedCopies&&(title===null||grouped.some(destination=>destination.title===title));
+   }));};
+  }),{expectedCopies,title:manual?'My explicit review title':null}),{timeout:15000}).toBe(true);
   await page.reload({waitUntil:'domcontentloaded'});
   await imports.getByRole('button',{name:'Start import',exact:true}).waitFor();
   await expect(group).toHaveCount(1);
