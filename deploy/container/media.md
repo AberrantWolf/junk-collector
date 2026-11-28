@@ -88,7 +88,7 @@ headers. Keep capability URLs out of any logging or monitoring you add.
 
 ## Test
 
-Sign in through the normal URL and open `/remote-media`. On a phone, turn off Wi-Fi
+Sign in through the normal URL and open **Settings → Playback**. On a phone, turn off Wi-Fi
 and run the test; a success on the LAN may just be NAT loopback. With a track
 queued, the test also checks byte ranges. Then play that track, seek both ways,
 lock the screen, skip tracks and switch between Wi-Fi and cellular.

@@ -32,6 +32,17 @@ export function setApiIdentity(value?:AuthenticationIdentity){
 }
 export function setRecentAuthenticationHandler(handler?:AuthenticationHandler){authentication?.cancel();authentication=handler?new AuthenticationCoordinator(handler):undefined;}
 export type ApiRequestInit=RequestInit&{authenticationPolicy?:'retry'|'review';operation?:string};
+// Asks the person to sign in again through the shared "Confirm it is you"
+// prompt, for a step the server refuses without a recent sign-in and that
+// api() does not retry by itself (requests under /auth/). Resolves once they
+// have; rejects if they cancel or another account signs in.
+export async function confirmRecentSignIn(signal?:AbortSignal){
+ const submitted=identity?{...identity}:undefined;
+ if(!authentication||!submitted)throw new Error('Sign in again, then try once more.');
+ await authentication.wait(submitted,signal);
+ signal?.throwIfAborted();
+ if(identity?.user_id!==submitted.user_id)throw new Error('Account changed. Nothing was changed.');
+}
 
 export async function api<T=unknown>(path:string,init:ApiRequestInit={}):Promise<T>{
  // Snapshot mutable request containers before any asynchronous continuation.

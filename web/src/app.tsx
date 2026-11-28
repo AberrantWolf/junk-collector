@@ -4,7 +4,7 @@ import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessag
 import {createRoot} from 'react-dom/client';
 import type {components} from './generated/api';
 import PairDevice from './pair-device';
-import RemoteMediaTest from './remote-media-test';
+import {RecoveryCodesPrompt} from './settings-you';
 import MediaDock from './media-dock';
 import './music-player';
 import CollectionLists from './collection-lists';
@@ -79,7 +79,7 @@ function App(){
  function adoptAccount(next:Account){setAccount(current=>current?.id===next.id&&current.revision>next.revision?current:next);}
  useEffect(()=>{
   const userId=actor?.user_id;
-  if(!userId||location.pathname==='/pair'||location.pathname==='/remote-media')return;
+  if(!userId||location.pathname==='/pair')return;
   const controller=new AbortController();
   api<Account>('/me/profile',{signal:controller.signal,operation:'Load signed-in account'}).then(next=>{if(!controller.signal.aborted&&next.id===userId)adoptAccount(next);}).catch(error=>{if(!controller.signal.aborted&&isApiRequestError(error)&&error.code==='unauthenticated')handleFailure(error);});
   return()=>controller.abort();
@@ -185,7 +185,6 @@ function App(){
   location.reload();
  }}/>;
  const reauthDialog=reauth!==null&&<RecentAuthentication key={reauth} username={reauthUsername} passkeys={!!features?.passkeys} onAuthenticated={value=>finishReauth(value,reauth)} onCancel={()=>finishReauth(undefined,reauth)}/>;
- if(location.pathname==='/remote-media')return <RemoteMediaTest key={actor.user_id}/>;
  if(location.pathname==='/pair')return <><PairDevice key={actor.user_id} onSignOut={()=>void signOut()} onSessionExpired={()=>clearSession('Sign in again to approve this app.')}/>{reauthDialog}</>;
  const expired=()=>clearSession('Your session ended. Sign in again.');
  const clientOnly=!!features&&!features.curation&&!features.administration;
@@ -232,6 +231,7 @@ function App(){
    {route.page!=='entry'&&<header className="page-heading"><div><h1>{pageTitles[route.page]}</h1></div>{route.page==='library'&&libraryCount&&<span className="collection-count">{libraryCount}</span>}</header>}
    <UploadBar onShow={importId=>navigate({page:'imports',item:importId})} onShowEntry={item=>openEntry(item,'attachments')}/>
    {recovered&&<p role="status" className="notice">Account recovered. Save new recovery codes before signing out. <button onClick={()=>openSettings('sign-in')}>Save new recovery codes</button></p>}
+   {!recovered&&<RecoveryCodesPrompt key={`recovery-prompt:${actor.user_id}`} hidden={route.page==='settings'&&route.section==='sign-in'} onSetUp={()=>openSettings('sign-in')} onSessionExpired={expired}/>}
    {clientOnly&&<div className="notice" role="note"><strong>Browse and play only at this address.</strong> To make changes, use the private management address printed by the server. Never expose that address publicly.</div>}
    {collectionUnavailable&&route.page!=='settings'&&<p className="notice" role="note">The collection in this address is unavailable or you no longer have access. Showing all collections.</p>}
    {selectedCollection?.content_permissions.message&&route.page!=='entry'&&<ContentNotice collection={selectedCollection}/>}

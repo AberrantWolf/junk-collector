@@ -125,21 +125,21 @@ try{
  await page.getByRole('link',{name:'Open library',exact:true}).click();
  await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Settings',exact:true}).waitFor();
  let security=await settingsSection(page,'Profile');
- await security.getByLabel('Preferred metadata language',{exact:true}).waitFor();
- assert.equal(await security.getByLabel('Preferred metadata language',{exact:true}).inputValue(),'en');
- await security.getByLabel('Preferred metadata language',{exact:true}).fill('ja');
- await security.getByRole('button',{name:'Save metadata language',exact:true}).click();
+ await security.getByLabel('Language tag',{exact:true}).waitFor();
+ assert.equal(await security.getByLabel('Language tag',{exact:true}).inputValue(),'en');
+ await security.getByLabel('Language tag',{exact:true}).fill('ja');
+ await security.getByRole('button',{name:'Save language',exact:true}).click();
  await expect.poll(async()=>(await getJson('/me/metadata-preferences')).language).toBe('ja');
  await security.getByRole('status').waitFor();
  // Another section and back reloads the saved language.
  await settingsSection(page,'Appearance');security=await settingsSection(page,'Profile');
- await expect(security.getByLabel('Preferred metadata language',{exact:true})).toHaveValue('ja');
- await security.getByLabel('Preferred metadata language',{exact:true}).fill('en');
- await security.getByRole('button',{name:'Save metadata language',exact:true}).click();
+ await expect(security.getByLabel('Language tag',{exact:true})).toHaveValue('ja');
+ await security.getByLabel('Language tag',{exact:true}).fill('en');
+ await security.getByRole('button',{name:'Save language',exact:true}).click();
  await expect.poll(async()=>(await getJson('/me/metadata-preferences')).language).toBe('en');
  await security.getByRole('status').waitFor();
  security=await settingsSection(page,'Sign-in');
- await security.getByRole('button',{name:'Generate replacement codes',exact:true}).click();
+ await security.getByRole('button',{name:'Make recovery codes',exact:true}).click();
  await expect(security.getByRole('list',{name:'Recovery codes'}).getByRole('listitem')).toHaveCount(10);
  // Codes on screen count as unsaved: leaving asks, and the person agrees.
  page.once('dialog',dialog=>dialog.accept());

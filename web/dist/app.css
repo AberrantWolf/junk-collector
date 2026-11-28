@@ -108,7 +108,7 @@ nav{display:grid;gap:6px}nav button{text-align:left;border:none;padding:12px}.ac
 
 .security-tasks{flex-wrap:wrap;overflow:visible}.security-tasks button{padding:8px 12px}
 
-.server-certificate{padding-bottom:24px;margin-bottom:24px;border-bottom:1px solid var(--line)}.certificate-download{display:inline-block;padding:10px 14px;margin-bottom:18px;background:var(--action);color:var(--on-action);border-radius:5px;text-decoration:none}.certificate-download:hover{background:var(--action-hover)}.certificate-fingerprint{display:block;overflow-wrap:anywhere;padding:10px;background:var(--surface-soft);font-size:12px}.server-certificate details{margin:16px 0}.server-certificate summary{cursor:pointer;font-weight:600;padding:8px 0}.server-certificate li{line-height:1.6;margin:10px 0}.server-certificate p{font-size:13px}
+.certificate-download{display:inline-block;padding:10px 14px;margin-bottom:18px;background:var(--action);color:var(--on-action);border-radius:5px;text-decoration:none}.certificate-download:hover{background:var(--action-hover)}
 
 .info-help { position: relative; display: inline-block; vertical-align: middle; margin-inline: .35rem; }
 .info-help .info-help-button { display: inline-grid; place-items: center; width: 1.65rem; height: 1.65rem; padding: 0; border-radius: 50%; font-style: normal; font-family: serif; font-weight: 700; }
@@ -258,6 +258,38 @@ button.audio-check-status:hover{text-decoration-color:currentColor}
 .game-catalogs{display:grid;gap:14px;justify-items:start}
 .game-catalogs>*{max-width:100%}
 .game-catalogs form,.game-catalogs label{width:100%}
+/* Settings → You */
+.settings-you{display:grid;gap:8px;max-width:640px;min-width:0}
+.settings-you>p,.settings-you section>p{max-width:70ch;margin:0 0 8px}
+.settings-you>section+section{margin-top:12px}
+.you-check{display:flex;align-items:center;gap:10px;font-size:14px}
+.you-check input{width:auto;margin:0}
+.settings-you form{max-width:480px}
+.settings-you .settings-facts{margin:0 0 16px}
+.you-rows{list-style:none;margin:0 0 12px;padding:0;border-top:1px solid var(--line)}
+.you-rows li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 0;border-bottom:1px solid var(--line);font-size:14px;overflow-wrap:anywhere}
+.you-rows li>span{flex:1 1 200px;min-width:0;display:grid;gap:2px}
+.you-rows small{font-size:12px;color:var(--muted)}
+.you-rows button{padding:7px 12px}
+.you-choices{border:0;margin:0 0 8px;padding:0;display:grid;gap:8px;min-width:0}
+.you-choices legend{font-size:13px;font-weight:600;margin-bottom:8px;padding:0}
+.you-choice{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;margin:0;border:1px solid var(--line);border-radius:6px;cursor:pointer;font-size:14px}
+.you-choice:has(input:checked){border-color:var(--action);background:var(--accent)}
+.you-choice input{width:auto;margin:3px 0 0}
+.you-choice span{display:grid;gap:4px;min-width:0}
+.you-choice small{color:var(--muted);font-size:13px;line-height:1.45}
+.you-codes{margin:0 0 12px;padding-left:28px;font-size:14px}
+.you-codes li{margin:4px 0}
+.you-codes code{font-size:13px;overflow-wrap:anywhere}
+@media(max-width:700px){.you-codes{padding-left:22px}.you-codes code{font-size:11px}}
+.you-actions{display:flex;flex-wrap:wrap;gap:8px}
+.you-fingerprint{display:block;overflow-wrap:anywhere;padding:10px;margin-bottom:12px;background:var(--surface-soft);font-size:12px}
+.settings-you details{margin:8px 0}
+.settings-you summary{cursor:pointer;font-weight:600;padding:6px 0}
+.settings-you details li{line-height:1.6;margin:6px 0;font-size:13px}
+.recovery-prompt{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:14px 15px;margin:0 0 16px;border-left:3px solid var(--warning-line);background:var(--warning-surface);font-size:14px}
+.recovery-prompt>p{margin:0;flex:1 1 320px}
+.recovery-prompt>p.error{flex-basis:100%}
 /* Settings → Collections */
 .settings-collection-list{list-style:none;margin:0 0 28px;padding:0;border-top:1px solid var(--line)}
 .settings-collection{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:14px 0;border-bottom:1px solid var(--line)}
@@ -279,7 +311,6 @@ button.audio-check-status:hover{text-decoration-color:currentColor}
 /* Room below the last control for the floating "Resume queue" button. */
 .server-settings,.server-accounts{padding-bottom:64px}
 .server-settings code{overflow-wrap:anywhere}
-.server-settings .server-certificate{border-bottom:0;margin-bottom:0}
 .server-settings fieldset{border:0;padding:0;margin:0;min-width:0}
 .server-settings .settings-facts{grid-template-columns:minmax(0,220px) minmax(0,1fr)}
 .server-settings .settings-facts dd{text-align:left}

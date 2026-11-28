@@ -2333,6 +2333,14 @@ impl AuthenticationPort for Store {
         Store::replace_recovery_codes(self, user)
     }
 
+    fn recovery_codes_record(&self, user: UserId) -> Result<collector_app::RecoveryCodesRecord> {
+        Store::recovery_codes_record(self, user)
+    }
+
+    fn dismiss_recovery_prompt(&self, user: UserId) -> Result<()> {
+        Store::dismiss_recovery_prompt(self, user)
+    }
+
     fn consume_recovery_code(
         &self,
         username: &str,
@@ -2586,7 +2594,8 @@ fn migrate_databases(db: &mut Connection) -> Result<()> {
     }
     db.execute_batch("CREATE TABLE IF NOT EXISTS private.game_direct_members(request_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,job_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS private.game_scan_members(parent TEXT NOT NULL,item_id TEXT NOT NULL,representation_id TEXT NOT NULL,job_id TEXT NOT NULL,PRIMARY KEY(parent,item_id,representation_id));
-            CREATE TABLE IF NOT EXISTS private.active_game_catalogs(collection_id TEXT NOT NULL,system TEXT NOT NULL,catalog TEXT NOT NULL,byte_domain TEXT NOT NULL,snapshot_id TEXT NOT NULL,activated_at INTEGER NOT NULL,PRIMARY KEY(collection_id,system,catalog,byte_domain));").map_err(storage)?;
+            CREATE TABLE IF NOT EXISTS private.active_game_catalogs(collection_id TEXT NOT NULL,system TEXT NOT NULL,catalog TEXT NOT NULL,byte_domain TEXT NOT NULL,snapshot_id TEXT NOT NULL,activated_at INTEGER NOT NULL,PRIMARY KEY(collection_id,system,catalog,byte_domain));
+            CREATE TABLE IF NOT EXISTS private.recovery_prompts(user_id TEXT PRIMARY KEY,answered_at INTEGER NOT NULL);").map_err(storage)?;
     email_purchases::install(db)?;
     if private_version < 2 {
         let tx = db.transaction().map_err(storage)?;

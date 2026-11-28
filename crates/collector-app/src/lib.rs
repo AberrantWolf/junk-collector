@@ -1567,6 +1567,9 @@ pub trait AuthenticationPort: Send + Sync {
         limit: u16,
     ) -> Result<Page<SessionView>>;
     fn replace_recovery_codes(&self, user: UserId) -> Result<Vec<String>>;
+    fn recovery_codes_record(&self, user: UserId) -> Result<RecoveryCodesRecord>;
+    /// Remembers that the person answered "not now", so they are not asked again.
+    fn dismiss_recovery_prompt(&self, user: UserId) -> Result<()>;
     fn consume_recovery_code(
         &self,
         username: &str,
@@ -1729,6 +1732,33 @@ pub struct PasskeyView {
     pub label: String,
     pub revision: Revision,
     pub created_at: chrono::DateTime<Utc>,
+}
+
+/// What a person's recovery codes look like now, without the codes themselves:
+/// they are shown once, when made, and never again.
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct RecoveryCodesStatus {
+    /// Codes from the current set that have not been used.
+    pub unused: u32,
+    /// When the current set was made; absent when there is none.
+    pub made_at: Option<chrono::DateTime<Utc>>,
+    /// True once the person has made codes at least once, even if that set
+    /// has since been used or cancelled.
+    pub ever_made: bool,
+    /// True until the person has either made codes or said not now, so the
+    /// app asks them once.
+    pub ask: bool,
+}
+
+/// The stored facts behind [`RecoveryCodesStatus`]; the service decides from
+/// them whether to ask.
+#[derive(Clone, Debug)]
+pub struct RecoveryCodesRecord {
+    pub unused: u32,
+    pub made_at: Option<chrono::DateTime<Utc>>,
+    pub ever_made: bool,
+    /// The person answered "not now".
+    pub dismissed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -6691,6 +6721,25 @@ impl CollectionService {
         self.require_recent_authentication(authenticated)?;
         self.authentication
             .replace_recovery_codes(authenticated.principal.user_id)
+    }
+    pub fn recovery_codes_status(
+        &self,
+        authenticated: &AuthenticatedPrincipal,
+    ) -> Result<RecoveryCodesStatus> {
+        let record = self
+            .authentication
+            .recovery_codes_record(authenticated.principal.user_id)?;
+        // Ask once: until the person has ever made codes or said not now.
+        Ok(RecoveryCodesStatus {
+            unused: record.unused,
+            made_at: record.made_at,
+            ever_made: record.ever_made,
+            ask: !record.ever_made && !record.dismissed,
+        })
+    }
+    pub fn dismiss_recovery_prompt(&self, authenticated: &AuthenticatedPrincipal) -> Result<()> {
+        self.authentication
+            .dismiss_recovery_prompt(authenticated.principal.user_id)
     }
     pub fn recover_account(
         &self,

@@ -5,8 +5,9 @@ type Test=components['schemas']['RemoteMediaTest'];
 type Descriptor=components['schemas']['LocalPlaybackDescriptor'];
 const digest=async(bytes:ArrayBuffer)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
 
-// `embedded` shows the test as a Settings section rather than its own page.
-export default function RemoteMediaTest({embedded=false}:{embedded?:boolean}={}){
+// Settings → Playback: checks that this device can reach the server's
+// media address from outside home, and reads a little of the queued track.
+export default function RemoteMediaTest(){
  const queue=useMusicQueue();const track=queue.tracks.find(t=>t.id===queue.current);
  const [cellular,setCellular]=useState(false);const [busy,setBusy]=useState(false);const [error,setError]=useState('');const [results,setResults]=useState<string[]>([]);const active=useRef<AbortController|undefined>(undefined);
  useEffect(()=>()=>{active.current?.abort();active.current=undefined;},[]);
@@ -31,7 +32,7 @@ export default function RemoteMediaTest({embedded=false}:{embedded?:boolean}={})
    const probe=await api<Test>('/playback/remote-test',{method:'POST',body:JSON.stringify({target:null}),signal:controller.signal});
    const bytes=await get(probe);const expected=`collector-media-probe-v1:${routes.server_id}:${await digest(new TextEncoder().encode(probe.grant.token).buffer)}`;
    if(new TextDecoder().decode(bytes)!==expected)throw new Error('Fresh media challenge did not match.');
-   stage(`HTTPS connection works (${new Date().toLocaleString()}, ${cellular?'on cellular':'on current network; may not prove outside access'}).`);
+   stage(`HTTPS connection works (${new Date().toLocaleString()}, ${cellular?'on mobile data':'on the current network, which may not prove access from outside'}).`);
    if(track){
     const test=await api<Test>('/playback/remote-test',{method:'POST',body:JSON.stringify({target:{item_id:track.itemId,representation_id:track.representationId,file_index:track.fileIndex}}),signal:controller.signal});
     for(const sample of test.samples){const bytes=await get(test,`bytes=${sample.start}-${sample.end}`);if(await digest(bytes.buffer)!==sample.digest.hex)throw new Error('Media data did not match the original.');}
@@ -40,6 +41,5 @@ export default function RemoteMediaTest({embedded=false}:{embedded?:boolean}={})
    stage('Next, play a track from the library and try seeking, the lock screen and skipping.');
   }catch(error){if(!controller.signal.aborted)setError(`${requestErrorMessage(error)} Network errors can come from DNS, the connection, TLS or CORS.`);}finally{if(active.current===controller)setBusy(false);}
  }
- const body=<section className="detail-content" aria-label="Remote media test">{!embedded&&<h1>Test remote playback access</h1>}<p>To test access from outside home, turn Wi-Fi off on your phone and use cellular data. If a track is queued, a small part of it is read too.</p><label><input type="checkbox" checked={cellular} disabled={busy} onChange={e=>setCellular(e.target.checked)}/>I have turned Wi-Fi off and am using cellular data</label><p className="muted">A test on your home network can pass even if outside access doesn’t work.</p><button disabled={busy} onClick={()=>void run()}>{busy?'Checking…':'Test remote access'}</button>{busy&&<button onClick={()=>{active.current?.abort();setBusy(false);}}>Cancel</button>}{results.length>0&&<ol aria-live="polite">{results.map((result,index)=><li key={index}>{result}</li>)}</ol>}{error&&<p role="alert">{error}</p>}{!embedded&&<a href="/">Back to your library</a>}</section>;
- return embedded?body:<main className="shell">{body}</main>;
+ return <section className="settings-you" aria-label="Remote media test"><p>Checks that this device can reach your music from outside home. To test that, turn Wi-Fi off on your phone and use mobile data. If a track is in your queue, a small part of it is read too.</p><label className="you-check"><input type="checkbox" checked={cellular} disabled={busy} onChange={e=>setCellular(e.target.checked)}/>I have turned Wi-Fi off and am using mobile data</label><p className="muted">A test on your home network can pass even when access from outside doesn’t work.</p><button disabled={busy} onClick={()=>void run()}>{busy?'Checking…':'Test remote access'}</button>{busy&&<button onClick={()=>{active.current?.abort();setBusy(false);}}>Cancel</button>}{results.length>0&&<ol aria-live="polite">{results.map((result,index)=><li key={index}>{result}</li>)}</ol>}{error&&<p role="alert">{error}</p>}</section>;
 }

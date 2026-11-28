@@ -3067,9 +3067,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["recovery_codes_status"];
         put?: never;
         post: operations["replace_recovery_codes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/security/recovery-prompt/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["dismiss_recovery_prompt"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6671,6 +6687,32 @@ export interface components {
             device_name?: string;
             new_password: string;
             username: string;
+        };
+        /**
+         * @description What a person's recovery codes look like now, without the codes themselves:
+         *     they are shown once, when made, and never again.
+         */
+        RecoveryCodesStatus: {
+            /**
+             * @description True until the person has either made codes or said not now, so the
+             *     app asks them once.
+             */
+            ask: boolean;
+            /**
+             * @description True once the person has made codes at least once, even if that set
+             *     has since been used or cancelled.
+             */
+            ever_made: boolean;
+            /**
+             * Format: date-time
+             * @description When the current set was made; absent when there is none.
+             */
+            made_at?: string | null;
+            /**
+             * Format: int32
+             * @description Codes from the current set that have not been used.
+             */
+            unused: number;
         };
         RemoteGrantRequest: {
             target?: components["schemas"]["PlaybackTarget"] | null;
@@ -16375,6 +16417,33 @@ export interface operations {
             };
         };
     };
+    recovery_codes_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryCodesStatus"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     replace_recovery_codes: {
         parameters: {
             query?: never;
@@ -16402,6 +16471,31 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    dismiss_recovery_prompt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

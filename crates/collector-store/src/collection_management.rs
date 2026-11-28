@@ -1917,6 +1917,7 @@ mod tests {
         ("enrollments", "accounts belong to the server"),
         ("recovery_batches", "accounts belong to the server"),
         ("recovery_codes", "accounts belong to the server"),
+        ("recovery_prompts", "accounts belong to the server"),
         ("metadata_preferences", "accounts belong to the server"),
         ("security_audit", "the audit log is never trimmed"),
         (

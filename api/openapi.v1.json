@@ -10080,6 +10080,24 @@
       }
     },
     "/api/v1/security/recovery-codes": {
+      "get": {
+        "operationId": "recovery_codes_status",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCodesStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      },
       "post": {
         "operationId": "replace_recovery_codes",
         "responses": {
@@ -10101,6 +10119,19 @@
           },
           "403": {
             "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/security/recovery-prompt/dismiss": {
+      "post": {
+        "operationId": "dismiss_recovery_prompt",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "description": "Unauthorized"
           }
         }
       }
@@ -24390,6 +24421,39 @@
           },
           "username": {
             "type": "string"
+          }
+        }
+      },
+      "RecoveryCodesStatus": {
+        "type": "object",
+        "description": "What a person's recovery codes look like now, without the codes themselves:\nthey are shown once, when made, and never again.",
+        "required": [
+          "unused",
+          "ever_made",
+          "ask"
+        ],
+        "properties": {
+          "ask": {
+            "type": "boolean",
+            "description": "True until the person has either made codes or said not now, so the\napp asks them once."
+          },
+          "ever_made": {
+            "type": "boolean",
+            "description": "True once the person has made codes at least once, even if that set\nhas since been used or cancelled."
+          },
+          "made_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the current set was made; absent when there is none."
+          },
+          "unused": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Codes from the current set that have not been used.",
+            "minimum": 0
           }
         }
       },

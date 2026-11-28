@@ -38,7 +38,7 @@ try{
  const security=await settingsSection(page,'Sign-in');
   assert.equal(await security.getByRole('button',{name:'Add a passkey',exact:true}).count(),0);
  await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.screenshot({path:artifact,fullPage:true});
- await security.getByRole('button',{name:'Generate replacement codes',exact:true}).click();
+ await security.getByRole('button',{name:'Make recovery codes',exact:true}).click();
  const code=await security.getByRole('list',{name:'Recovery codes'}).locator('code').first().textContent();assert.ok(code);
  page.once('dialog',dialog=>dialog.accept());
  // A recovery request must also work through this numeric-IP origin, with the

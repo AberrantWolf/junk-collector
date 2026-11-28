@@ -91,8 +91,8 @@ rips = "/srv/incoming"
 
 ## Live playback format
 
-Choose **Playback format** in the player or **Account & security → Playback**. It is
-saved per account per browser and applies from the next track.
+Choose **Playback format** in the player or **Settings → Playback**, which explains each
+choice. It is saved per account per browser and applies from the next track.
 
 - **Original** serves the WAV, FLAC or MP3 file; raw CD tracks are served as seekable
   16-bit stereo WAV.
@@ -237,11 +237,20 @@ happens:
 The last enabled administrator can be neither disabled nor demoted, the default
 account cannot be disabled, and the only Owner of a collection cannot be disabled.
 
-**Account & security** covers profile, password, passkeys, recovery codes, browser
-sessions and apps. **Sign out other sessions and apps** keeps this browser, passkeys
-and recovery codes. Using a recovery code signs out all browsers/apps and replaces the
-code batch; passkeys are kept. Passkeys need `authentication_origin` set to a stable
-browser-trusted HTTPS origin. For local account recovery see
+Each person's own settings are under **Settings → You**: Profile, Sign-in (password,
+passkeys and recovery codes), Devices and apps (signed-in browsers, connected apps,
+approving a new app by its code, and the server certificate to download), Playback and
+Appearance. After someone first signs in, the app asks once whether to set up recovery
+codes; "Not now" is remembered for that account.
+
+Changing a password keeps other browsers and apps signed in; **Sign out everywhere
+else** signs out every other browser and disconnects every app, keeping this browser,
+passkeys and recovery codes. Removing a passkey or an app leaves everything else signed
+in, and the password always remains, so a person cannot remove their last way to sign
+in. Using a recovery code signs out all browsers/apps and cancels that person's other
+recovery codes without making new ones, so they make a new set afterwards; passkeys
+are kept. Passkeys need `authentication_origin` set to a stable browser-trusted HTTPS
+origin. For local account recovery see
 [server operations](server-operations.md#account-recovery).
 
 ## Access from another computer

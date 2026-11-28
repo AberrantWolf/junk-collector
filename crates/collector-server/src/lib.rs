@@ -34,10 +34,10 @@ use collector_app::{
     MusicPreparationBatchView, MusicTrackAvailability, NativeDeviceView, PasskeyView,
     PlanIngestCommand, PrepareMusicAlbum, PrepareMusicTrack, PresentedAsset, PresentedCollection,
     PresentedEvidence, PresentedItem, ProcessingSummary, PublishProviderArtworkCommand,
-    ResolveMetadataCommand, RetryIngestCommand, ReturnLoanCommand, ReviewImportCommand,
-    SaveItemCommand, SaveItemEditCommand, SessionView, SpecimenDetails, StartIngestCommand,
-    StartLoanCommand, StartProcessingCommand, UpdateAssetCommand, UpdateMetadataAuthorityCommand,
-    UpdateMetadataPreferences,
+    RecoveryCodesStatus, ResolveMetadataCommand, RetryIngestCommand, ReturnLoanCommand,
+    ReviewImportCommand, SaveItemCommand, SaveItemEditCommand, SessionView, SpecimenDetails,
+    StartIngestCommand, StartLoanCommand, StartProcessingCommand, UpdateAssetCommand,
+    UpdateMetadataAuthorityCommand, UpdateMetadataPreferences,
 };
 use collector_client::Pairing;
 use collector_core::*;
@@ -685,8 +685,6 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(index))
         .route("/pair", get(index))
         .route("/pair/", get(index))
-        .route("/remote-media", get(index))
-        .route("/remote-media/", get(index))
         .route("/lists", get(index))
         .route("/lists/", get(index))
         // An entry's page and the Settings page; the app reads the rest of
@@ -771,7 +769,8 @@ fn client_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(pairing))
         .routes(routes!(revoke))
         .routes(routes!(sessions))
-        .routes(routes!(replace_recovery_codes))
+        .routes(routes!(recovery_codes_status, replace_recovery_codes))
+        .routes(routes!(dismiss_recovery_prompt))
         .routes(routes!(change_password))
         .routes(routes!(revoke_other_access))
         .routes(routes!(list_passkeys))
@@ -1534,6 +1533,27 @@ async fn replace_recovery_codes(
     Ok(Json(
         blocking(move || state.service.replace_recovery_codes(&actor)).await?,
     ))
+}
+
+#[utoipa::path(get, path = "/api/v1/security/recovery-codes", responses((status = 200, body = RecoveryCodesStatus), (status = 401)))]
+async fn recovery_codes_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<RecoveryCodesStatus>> {
+    let actor = authenticated(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || state.service.recovery_codes_status(&actor)).await?,
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/security/recovery-prompt/dismiss", responses((status = 204), (status = 401)))]
+async fn dismiss_recovery_prompt(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<StatusCode> {
+    let actor = authenticated(&state, &headers).await?;
+    blocking(move || state.service.dismiss_recovery_prompt(&actor)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(get, path = "/api/v1/security/passkeys", params(SecurityPageQuery), responses((status = 200, body = Page<PasskeyView>), (status = 401)))]

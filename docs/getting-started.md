@@ -157,11 +157,13 @@ for this browser.
 
 In Trash Amp, open **Settings → Servers**, enter the server URL and choose
 **Connect / Reconnect**. For normal trusted HTTPS, leave **Owner-provided trust file**
-empty. For a self-signed server, get its public certificate PEM or pairing JSON from the
-owner, compare its SHA-256 with the server's startup output, and enter its path. Never
-copy the private key or disable certificate checks.
+empty. For a self-signed server, download its public certificate under **Settings → You
+→ Devices and apps** (any signed-in account can), compare its SHA-256 with the server's
+startup output, and enter its path. Never copy the private key or disable certificate
+checks.
 
-Approve the app with the displayed link/code while signed in as the intended account.
+Approve the app with the displayed link, or enter its code under **Settings → You →
+Devices and apps → Connect an app**, while signed in as the intended account.
 The app gets its own revocable access. Trusting the certificate in Trash Amp does not
 make browsers trust it.
 

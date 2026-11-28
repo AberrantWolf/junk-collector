@@ -1661,6 +1661,55 @@ impl Store {
         Ok(codes)
     }
 
+    pub fn recovery_codes_record(
+        &self,
+        user: UserId,
+    ) -> Result<collector_app::RecoveryCodesRecord> {
+        let db = self.read_db()?;
+        let current: Option<(String, i64)> = db
+            .query_row(
+                "SELECT id,created_at FROM private.recovery_batches WHERE user_id=? AND invalidated_at IS NULL ORDER BY created_at DESC,rowid DESC LIMIT 1",
+                [user.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(storage)?;
+        let unused: u32 = match &current {
+            Some((batch, _)) => db
+                .query_row(
+                    "SELECT COUNT(*) FROM private.recovery_codes WHERE batch_id=? AND consumed_at IS NULL",
+                    [batch],
+                    |row| row.get(0),
+                )
+                .map_err(storage)?,
+            None => 0,
+        };
+        let (ever_made, dismissed): (bool, bool) = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM private.recovery_batches WHERE user_id=?1), EXISTS(SELECT 1 FROM private.recovery_prompts WHERE user_id=?1)",
+                [user.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(storage)?;
+        Ok(collector_app::RecoveryCodesRecord {
+            unused,
+            made_at: current.and_then(|(_, at)| chrono::DateTime::from_timestamp(at, 0)),
+            ever_made,
+            dismissed,
+        })
+    }
+
+    pub fn dismiss_recovery_prompt(&self, user: UserId) -> Result<()> {
+        let now = self.clock.now().timestamp();
+        let db = lock(&self.db)?;
+        db.execute(
+            "INSERT OR IGNORE INTO private.recovery_prompts(user_id,answered_at) VALUES(?,?)",
+            params![user.to_string(), now],
+        )
+        .map_err(storage)?;
+        Ok(())
+    }
+
     pub fn consume_recovery_code(
         &self,
         username: &str,

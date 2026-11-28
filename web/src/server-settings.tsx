@@ -35,7 +35,9 @@ export function Network({onSessionExpired,onSection}:ServerSectionProps){
     <NeedsRestart what="Addresses and public access" onSection={onSection}/>
    </>:<Loading error={error} retry={retry}/>}
   </section>
-  <ServerCertificate onSessionExpired={onSessionExpired}/>
+  <section aria-label="Certificate"><h3>Certificate</h3>
+   <p>To download the server’s certificate and trust it on a device, go to <button type="button" className="link-button" onClick={()=>onSection('devices')}>You → Devices and apps</button>.</p>
+  </section>
   <AudioConnectionSettings onSessionExpired={onSessionExpired}/>
  </div>;
 }
@@ -114,12 +116,6 @@ export function ServerFile({onSessionExpired}:ServerSectionProps){
 function list(values:string[]){return values.length?<>{values.map((value,index)=><React.Fragment key={value}>{index?', ':''}<code>{value}</code></React.Fragment>)}</>:'None';}
 function FileGroup({title,rows}:{title:string;rows:[string,React.ReactNode][]}){
  return <section aria-label={title}><h3>{title}</h3><dl className="server-file-facts">{rows.map(([label,value])=><React.Fragment key={label}><dt>{label}</dt><dd>{value}</dd></React.Fragment>)}</dl></section>;
-}
-
-function ServerCertificate({onSessionExpired}:{onSessionExpired:()=>void}){
- const [certificate,setCertificate]=useState<{url:string;fingerprint:string}>();const [error,setError]=useState('');const [retry,setRetry]=useState(0);
- useEffect(()=>{const controller=new AbortController();let download='';setCertificate(undefined);setError('');void api<S['Pairing']>('/pairing',{signal:controller.signal}).then(pairing=>{if(controller.signal.aborted)return;download=URL.createObjectURL(new Blob([pairing.certificate_pem],{type:'application/x-pem-file'}));setCertificate({url:download,fingerprint:pairing.certificate_sha256});}).catch(error=>{if(controller.signal.aborted)return;setError(requestErrorMessage(error));if(isApiRequestError(error)&&error.code==='unauthenticated')onSessionExpired();});return()=>{controller.abort();if(download)URL.revokeObjectURL(download);};},[retry]);
- return <section className="server-certificate" aria-label="HTTPS certificate"><h3>HTTPS certificate</h3><p>Junk Collector uses a self-signed certificate. Trust it before connecting Trash Amp over HTTPS. A reverse proxy may use a different certificate.</p>{certificate?<><a className="certificate-download" href={certificate.url} download="junk-collector-certificate.pem">Download public certificate</a><label>Certificate file fingerprint<code className="certificate-fingerprint">{certificate.fingerprint}</code></label><p className="muted">SHA-256 of the downloaded file (certificate viewers may show a different value). Check it matches the server’s startup output before trusting it.</p></>:error?<p role="alert" className="notice error">{error} <button onClick={()=>setRetry(value=>value+1)}>Retry certificate</button></p>:<p role="status">Loading public certificate…</p>}<details><summary>Trust the certificate on macOS</summary><ol><li>Download the certificate from the private management address (on the server computer: <code>http://localhost:9842</code>), or use the <code>cert.pem</code> file shown at startup. Keep <code>key.pem</code> private.</li><li>In Keychain Access, select the login keychain and choose File → Import Items.</li><li>Open the certificate, expand Trust and set Secure Sockets Layer (SSL) to Always Trust.</li><li>Restart Trash Amp and your browser, open the HTTPS address from startup (usually <code>https://localhost:9843</code>), and approve Trash Amp after signing in.</li></ol><p><a href="https://support.apple.com/guide/keychain-access/change-the-trust-settings-of-a-certificate-kyca11871/mac" target="_blank" rel="noreferrer">Apple’s certificate trust instructions</a></p></details><details><summary>Trust only this connection in Trash Amp</summary><ol><li>In Trash Amp, open Settings → Servers and enter the server URL.</li><li>Check the fingerprint above, then enter the downloaded file’s path in Owner-provided trust file.</li><li>Choose Connect / Reconnect and approve with the link and code shown. Leave the trust file empty if your system already trusts the certificate.</li></ol><p>This does not make your browser trust the certificate. On the server computer you can approve at <code>http://localhost:9842/pair</code>.</p></details><p className="muted">Use localhost only when Trash Amp runs on the server computer. Never turn off certificate validation.</p></section>;
 }
 
 function WorkerSettings({onSessionExpired,file}:{onSessionExpired:()=>void;file?:S['JobSettings']}){

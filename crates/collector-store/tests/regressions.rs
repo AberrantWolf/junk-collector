@@ -75,6 +75,51 @@ fn review_generating_codes_preserves_native_but_consumption_revokes_it() {
     );
 }
 #[test]
+fn recovery_codes_are_offered_once_and_counted_without_showing_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("archive"), dir.path().join("state")).unwrap();
+    let asks = store
+        .create_user("asks", "long enough password", false)
+        .unwrap();
+    let declines = store
+        .create_user("declines", "long enough password", false)
+        .unwrap();
+
+    // A new account has made nothing and answered nothing.
+    let fresh = store.recovery_codes_record(asks).unwrap();
+    assert!(!fresh.ever_made && !fresh.dismissed);
+    assert_eq!(fresh.unused, 0);
+    assert!(fresh.made_at.is_none());
+
+    // Saying not now is recorded for that person only, and repeats safely.
+    store.dismiss_recovery_prompt(declines).unwrap();
+    store.dismiss_recovery_prompt(declines).unwrap();
+    assert!(store.recovery_codes_record(declines).unwrap().dismissed);
+    assert!(!store.recovery_codes_record(asks).unwrap().dismissed);
+
+    // Making codes is recorded and the new set is counted.
+    let codes = store.replace_recovery_codes(asks).unwrap();
+    let made = store.recovery_codes_record(asks).unwrap();
+    assert!(made.ever_made);
+    assert_eq!(made.unused as usize, codes.len());
+    assert!(made.made_at.is_some());
+
+    // Using a code cancels the rest of that set and makes no new codes, but
+    // the account still shows it has made codes before.
+    store
+        .consume_recovery_code("asks", &codes[0], "replacement password", "browser")
+        .unwrap();
+    let used = store.recovery_codes_record(asks).unwrap();
+    assert!(used.ever_made);
+    assert_eq!(used.unused, 0);
+    assert!(used.made_at.is_none());
+
+    // The answer survives a restart.
+    drop(store);
+    let store = Store::open(dir.path().join("archive"), dir.path().join("state")).unwrap();
+    assert!(store.recovery_codes_record(declines).unwrap().dismissed);
+}
+#[test]
 fn review_removed_grant_revision_must_not_repeat() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("archive"), dir.path().join("state")).unwrap();

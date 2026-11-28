@@ -1806,6 +1806,119 @@ async fn browser_origin_attack_matrix() {
 }
 
 #[tokio::test]
+async fn recovery_code_reminder_is_asked_once_and_never_shows_codes() {
+    let (_root, state) = state();
+    state
+        .store
+        .create_user("owner", "a sufficiently long password", true)
+        .unwrap();
+    let app = router(state);
+    let login = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/login")
+                .header("origin", "https://collector.example")
+                .header("content-type", "application/json")
+                .body(Body::from("{\"username\":\"owner\",\"password\":\"a sufficiently long password\",\"device_name\":\"Browser\"}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login.status(), StatusCode::OK);
+    let cookie = login.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let send = |method: &str, uri: &str, cookie: Option<&str>| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("origin", "https://collector.example");
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", cookie);
+        }
+        app.clone().oneshot(request.body(Body::empty()).unwrap())
+    };
+    let status = |response: axum::response::Response| async move {
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice::<serde_json::Value>(
+            &axum::body::to_bytes(response.into_body(), 8192)
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+    };
+
+    // Signed out: neither the status nor the answer is available.
+    let anonymous = send("GET", "/api/v1/security/recovery-codes", None)
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    let anonymous = send("POST", "/api/v1/security/recovery-prompt/dismiss", None)
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+    let first = status(
+        send("GET", "/api/v1/security/recovery-codes", Some(&cookie))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        first,
+        serde_json::json!({"unused": 0, "made_at": null, "ever_made": false, "ask": true})
+    );
+
+    // "Not now" stops the asking, and saying it twice is harmless.
+    for _ in 0..2 {
+        let dismissed = send(
+            "POST",
+            "/api/v1/security/recovery-prompt/dismiss",
+            Some(&cookie),
+        )
+        .await
+        .unwrap();
+        assert_eq!(dismissed.status(), StatusCode::NO_CONTENT);
+    }
+    let declined = status(
+        send("GET", "/api/v1/security/recovery-codes", Some(&cookie))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(declined["ask"], false);
+    assert_eq!(declined["ever_made"], false);
+
+    let made = send("POST", "/api/v1/security/recovery-codes", Some(&cookie))
+        .await
+        .unwrap();
+    assert_eq!(made.status(), StatusCode::OK);
+    let codes: Vec<String> =
+        serde_json::from_slice(&axum::body::to_bytes(made.into_body(), 8192).await.unwrap())
+            .unwrap();
+    let after = status(
+        send("GET", "/api/v1/security/recovery-codes", Some(&cookie))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(after["ask"], false);
+    assert_eq!(after["ever_made"], true);
+    assert_eq!(after["unused"], codes.len());
+    let shown = after.to_string();
+    assert!(
+        codes.iter().all(|code| !shown.contains(code.as_str())),
+        "the status repeated a recovery code"
+    );
+}
+
+#[tokio::test]
 async fn browser_approved_enrollment_issues_and_revokes_native_credential() {
     let (_root, state) = state();
     state
