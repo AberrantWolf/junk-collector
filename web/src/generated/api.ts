@@ -6850,7 +6850,7 @@ export interface components {
         /** @enum {string} */
         ReturnedPossession: "present" | "elsewhere" | "unknown";
         /** @enum {string} */
-        ReviewAction: "accept_as_is" | "add_cover" | "check_again" | "choose_main_file" | "choose_match" | "delete" | "discard_import" | "edit_tracks" | "extra_formats" | "game_catalogs" | "group_album" | "keep_files_only" | "keep_separate" | "name_it" | "number_discs" | "open_import" | "resume_upload" | "retry" | "search" | "use_match_name";
+        ReviewAction: "accept_as_is" | "add_cover" | "check_again" | "choose_main_file" | "choose_match" | "delete" | "discard_import" | "edit_tracks" | "extra_formats" | "game_catalogs" | "group_album" | "keep_files_only" | "keep_separate" | "name_it" | "number_discs" | "open_import" | "resume_upload" | "retry" | "search" | "use_match_name" | "verify_files";
         /**
          * @description Counts for the Review tabs and the sidebar badge. Read from catalog and
          *     private rows; no payload is opened.

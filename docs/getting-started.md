@@ -152,7 +152,13 @@ files** and **Delete these files…**; the first two show what will change
 before anything starts, and the current files stay until the replacement is
 stored. Below the imports are the album's extra formats, **Add files** (it
 opens Add with the entry chosen), the imports you started, and **Expert
-checks**, closed at the bottom. While imports or other work run, a line at the foot of
+checks**, closed at the bottom. Above the tabs, a strip lists what the entry
+still needs from you, the same reasons Review shows. Each button there either
+does the fix (such as **Accept as is** or **Retry**) or opens the place to make
+it (such as the cover on **Identity**, **Edit tracks** on **Overview**, or an
+import in Activity). The page's **⋯** menu has **Remove or delete…**: hide the
+entry, delete only its files, or delete everything, each with a confirmation.
+While imports or other work run, a line at the foot of
 the sidebar says so and opens **Activity**. Settings groups what is yours, what
 belongs to the chosen collection and, for administrators, the server.
 

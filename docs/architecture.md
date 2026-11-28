@@ -362,7 +362,7 @@ and the status heading it replaces from `collection-types.ts`.
 | E3 Copies | `entry-copies.tsx`, `curation-copies.tsx`, `inventory-editor.tsx`, `copies-model.ts`, `purchase-details.tsx`, `purchase-fields.tsx` | |
 | E4 Files | `entry-files.tsx`, `curation-files.tsx`, `type-files-parts.tsx`, `extra-formats.tsx`, `extra-formats-model.ts`, `processing-workspace.tsx`, `import-workspace.tsx`, `clean-reimport.tsx`, `accuraterip-check.tsx`, `audio-check-status.tsx`, `saved-formats.tsx`, `library-preparation.tsx` | `import-workspace.tsx` is used only by Activity (an import left without an entry). |
 | E5 Attachments | `entry-attachments.tsx`, `curation-attachments.tsx`, `asset-editor.tsx`, `asset-upload.tsx`, `document-attachments.tsx`, `attachments-model.ts`, `assets.css` | |
-| E6 Clean-up | `curation.tsx`, `curation-part.ts`, `remove-entry.tsx` | |
+| E6 Clean-up | `curation.tsx`, `curation-part.ts`, `remove-entry.tsx`, `entry-problems.ts` | `entry-problems.ts` decides what each problem strip button does. |
 | S1 Collections | `settings-collections.tsx`, `settings-collections-page.tsx` | The page loads from `curation.js`. |
 | S2 This collection | `settings-collection.tsx`, `type-settings-parts.tsx`, `collection-access.tsx`, `collection-general.tsx`, `collection-storage.tsx`, `people-changes.ts`, `game-catalogs.tsx`, `library-settings.tsx`, `purchase-inbox.tsx`, `mail-connection.tsx` | The forms load from `collection-access.js`; Game catalogs from `administration.js`, Import defaults from `curation.js`. |
 | S3 You | `settings-you.tsx`, `security.tsx`, `passkeys.ts`, `pair-device.tsx`, `remote-media-test.tsx`, `appearance.ts`, `playback-preference.ts` | |
@@ -404,7 +404,8 @@ What a type supplies (`CollectionTypeParts`):
   `Identity` and `Problems` (problem strip), attached by
   `type-overview-parts.tsx`; `FilesExtras`, by `type-files-parts.tsx`; `RowStatus` and `RowNotice` (Library row), by
   `type-row-parts.tsx`; and `settings` (sections under Settings → This
-  collection, each with the role it `requires`), by `type-settings-parts.tsx`.
+  collection, each with the role it `requires` and the Review ways out it
+  `fixes`, which the entry page's problem strip opens it for), by `type-settings-parts.tsx`.
 
 Where type code may live: `collection-types.ts` (light data, safe for every
 bundle) and the `type-*-parts.tsx` files (components, `app.js` only), plus the type's

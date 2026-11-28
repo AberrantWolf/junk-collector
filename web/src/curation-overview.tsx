@@ -1,14 +1,11 @@
 import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage} from '@collector/runtime';
 import type {components} from './generated/api';
-import type {CuratorSections} from './curation-part';
 import {groupDiscs,discTitle,importNote,trackKey,type DiscGroup} from './music-tracks';
 import {object,savedTrackChanges,applyTrackChanges,trackForm,formChange,numberProblem,applyDiscAssignments,albumCopies,formatChoices,rowsAsForm,pickCopy,pickFormat,shownCopy,versionKey,type Versions,type TrackForm,type TrackChange,type Saved} from './track-edits';
 
 // Curator parts for the Overview tab, loaded from curation.js. Owned by
-// chunk E1. The Overview has no editing section of its own; its one editing
-// part is the "Edit tracks" form below, which the track list mounts when its
-// switch is on.
-export const overviewSections:CuratorSections={};
+// chunk E1. Its one editing part is the "Edit tracks" form below, which the
+// track list mounts when its switch is on.
 
 type Item=components['schemas']['PresentedItem'];
 type Availability=components['schemas']['MusicTrackAvailability'];

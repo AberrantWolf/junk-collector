@@ -19,5 +19,5 @@ function GameCatalogs({collection,onSessionExpired}:CollectionSettingsProps){
  return <LazyManagement key={collection.id} name="administration" part="GameCatalogs" props={{collection:collection.id,onSessionExpired}}/>;
 }
 registerTypeComponents('org.junk.games',{
- settings:[{id:'catalogs',label:'Game catalogs',requires:'administer',Component:GameCatalogs}],
+ settings:[{id:'catalogs',label:'Game catalogs',requires:'administer',fixes:['game_catalogs'],Component:GameCatalogs}],
 });

@@ -215,6 +215,9 @@ pub mod actions {
     pub const EDIT_TRACKS: A = A::new("edit_tracks");
     /// Run the check again.
     pub const CHECK_AGAIN: A = A::new("check_again");
+    /// Check the saved files against their recorded hashes again (the
+    /// entry's integrity verification).
+    pub const VERIFY_FILES: A = A::new("verify_files");
     /// Open the entry's extra formats.
     pub const EXTRA_FORMATS: A = A::new("extra_formats");
     /// Show the import named by `import_id`.
@@ -238,6 +241,7 @@ pub const SHARED_ACTIONS: &[ReviewAction] = &[
     actions::NUMBER_DISCS,
     actions::EDIT_TRACKS,
     actions::CHECK_AGAIN,
+    actions::VERIFY_FILES,
     actions::EXTRA_FORMATS,
     actions::OPEN_IMPORT,
 ];
@@ -527,7 +531,7 @@ pub fn shared(reason: ReviewReason, singular: &str, facts: &ReasonFacts<'_>) -> 
             "Files changed on disk",
             "A saved file no longer matches what was imported, so it may be damaged.",
             vec![
-                way(CHECK_AGAIN, "Check again"),
+                way(VERIFY_FILES, "Check again"),
                 way(OPEN_IMPORT, "Show the files"),
             ],
         ),

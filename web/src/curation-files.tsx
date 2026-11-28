@@ -89,5 +89,5 @@ export const filesSections:CuratorSections={
  imports:props=><Imports {...props}/>,
  'extra-formats':({item,saved,onSessionExpired})=><ExtraFormats key={item.id} item={item} onChanged={next=>saved(next)} onSessionExpired={onSessionExpired}/>,
  history:props=><ImportHistory {...props}/>,
- expert:props=>{const {item,busy,setBusy,saved,fail,analysis}=props;return <><ProcessingWorkspace item={item} busy={busy} setBusy={setBusy} onError={fail} onChanged={next=>saved(next)} focusSourceId={analysis?.sourceId} focusOperation={analysis?.operation}/></>;},
+ expert:({item,busy,setBusy,saved,fail})=><ProcessingWorkspace item={item} busy={busy} setBusy={setBusy} onError={fail} onChanged={next=>saved(next)}/>,
 };

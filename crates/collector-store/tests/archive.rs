@@ -35498,7 +35498,7 @@ fn integrity_mismatch_is_a_blocked_reason_until_a_check_passes() {
             .iter()
             .map(|way| way.action)
             .collect::<Vec<_>>(),
-        [actions::CHECK_AGAIN, actions::OPEN_IMPORT]
+        [actions::VERIFY_FILES, actions::OPEN_IMPORT]
     );
     assert_views_agree(&service, &actor, collection.id, saved.id);
     // Check again once the file is right: the reason goes.

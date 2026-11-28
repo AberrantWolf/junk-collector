@@ -41,7 +41,9 @@ export type CollectionSettingsProps={collection:Collection;onChanged:()=>void;on
 // The role a section needs, matching what its server routes require:
 // curate (curator or owner), manage (owner) or administer (server admin).
 export type SettingsRequirement='curate'|'manage'|'administer';
-export type CollectionSettingsSection={id:string;label:string;requires:SettingsRequirement;Component:React.ComponentType<CollectionSettingsProps>};
+// `fixes`: Review ways out this section is the place to fix (the entry
+// page's problem strip opens it for them).
+export type CollectionSettingsSection={id:string;label:string;requires:SettingsRequirement;fixes?:S['ReviewAction'][];Component:React.ComponentType<CollectionSettingsProps>};
 
 export type CollectionTypeParts={
  // Path-safe name. Type settings live under /settings/<key>/<section>, so a
