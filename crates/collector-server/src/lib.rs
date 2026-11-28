@@ -25,18 +25,19 @@ use collector_app::{
     AccountUpdate, AccountView, AcquireAccurateRipCommand, AcquireMetadataCommand,
     ActivateCatalogSnapshotCommand, ApplyMetadataSnapshotCommand, AuthenticatedPrincipal,
     CatalogSnapshotStatus, CollectionService, CommandContext, ComponentDetails,
-    CorrectIngestAssociationCommand, CreateAssetCommand, CreateCollectionCommand,
-    CreateImportCommand, DisposeSpecimenCommand, EnrollmentStart, EnrollmentView, GrantView,
-    ImportCatalogSnapshotCommand, ImportSourceKind, ImportSourceSummary, ImportView, IngestDetail,
-    IngestDiscardResult, IngestPlan, IngestSummary, JobView, MediaResource, MetadataArtworkOption,
-    MetadataCareQuery, MetadataPreferences, MetadataResolutionView, MetadataReviewView,
-    MusicAlbumCoverage, MusicAlbumPreparationPlan, MusicPreparationBatchView,
-    MusicTrackAvailability, NativeDeviceView, PasskeyView, PlanIngestCommand, PrepareMusicAlbum,
-    PrepareMusicTrack, PresentedAsset, PresentedCollection, PresentedEvidence, PresentedItem,
-    ProcessingSummary, PublishProviderArtworkCommand, ResolveMetadataCommand, RetryIngestCommand,
-    ReturnLoanCommand, ReviewImportCommand, SaveItemCommand, SaveItemEditCommand, SessionView,
-    SpecimenDetails, StartIngestCommand, StartLoanCommand, StartProcessingCommand,
-    UpdateAssetCommand, UpdateMetadataAuthorityCommand, UpdateMetadataPreferences,
+    CorrectIngestAssociationCommand, CorrectLoanCommand, CreateAssetCommand,
+    CreateCollectionCommand, CreateImportCommand, DisposeSpecimenCommand, EnrollmentStart,
+    EnrollmentView, GrantView, ImportCatalogSnapshotCommand, ImportSourceKind, ImportSourceSummary,
+    ImportView, IngestDetail, IngestDiscardResult, IngestPlan, IngestSummary, JobView,
+    MediaResource, MetadataArtworkOption, MetadataCareQuery, MetadataPreferences,
+    MetadataResolutionView, MetadataReviewView, MusicAlbumCoverage, MusicAlbumPreparationPlan,
+    MusicPreparationBatchView, MusicTrackAvailability, NativeDeviceView, PasskeyView,
+    PlanIngestCommand, PrepareMusicAlbum, PrepareMusicTrack, PresentedAsset, PresentedCollection,
+    PresentedEvidence, PresentedItem, ProcessingSummary, PublishProviderArtworkCommand,
+    ResolveMetadataCommand, RetryIngestCommand, ReturnLoanCommand, ReviewImportCommand,
+    SaveItemCommand, SaveItemEditCommand, SessionView, SpecimenDetails, StartIngestCommand,
+    StartLoanCommand, StartProcessingCommand, UpdateAssetCommand, UpdateMetadataAuthorityCommand,
+    UpdateMetadataPreferences,
 };
 use collector_client::Pairing;
 use collector_core::*;
@@ -840,6 +841,7 @@ fn curation_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(update_component, remove_component))
         .routes(routes!(start_loan))
         .routes(routes!(return_loan))
+        .routes(routes!(correct_loan))
         .routes(routes!(dispose_specimen))
         .routes(routes!(verify))
         .routes(routes!(start_processing_operation))
@@ -2619,6 +2621,13 @@ struct ReturnLoan {
 
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+struct CorrectLoan {
+    expected_revision: Revision,
+    command: CorrectLoanCommand,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 struct DisposeSpecimen {
     expected_revision: Revision,
     command: DisposeSpecimenCommand,
@@ -2784,6 +2793,30 @@ async fn return_loan(
     Ok(Json(
         blocking(move || {
             let saved = state.service.return_loan(
+                &actor,
+                (id, specimen_id, loan_id),
+                input.expected_revision,
+                input.command,
+                &context,
+            )?;
+            state.service.item_presented(&actor, saved.id)
+        })
+        .await?,
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/items/{id}/specimens/{specimen_id}/loans/{loan_id}/correct", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ("loan_id" = LoanId, Path), ("Idempotency-Key" = String, Header)), request_body = CorrectLoan, responses((status = 200, body = PresentedItem), (status = 400), (status = 403), (status = 404), (status = 409)))]
+async fn correct_loan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, specimen_id, loan_id)): Path<(ItemId, SpecimenId, LoanId)>,
+    Json(input): Json<CorrectLoan>,
+) -> ApiResult<Json<PresentedItem>> {
+    let actor = principal(&state, &headers).await?;
+    let context = command_context(&headers)?;
+    Ok(Json(
+        blocking(move || {
+            let saved = state.service.correct_loan(
                 &actor,
                 (id, specimen_id, loan_id),
                 input.expected_revision,

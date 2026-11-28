@@ -7487,6 +7487,80 @@
         }
       }
     },
+    "/api/v1/items/{id}/specimens/{specimen_id}/loans/{loan_id}/correct": {
+      "post": {
+        "operationId": "correct_loan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          },
+          {
+            "name": "specimen_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpecimenId"
+            }
+          },
+          {
+            "name": "loan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/LoanId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectLoan"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PresentedItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
     "/api/v1/items/{id}/specimens/{specimen_id}/loans/{loan_id}/return": {
       "post": {
         "operationId": "return_loan",
@@ -13547,6 +13621,54 @@
                 "type": "null"
               }
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "CorrectLoan": {
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "$ref": "#/components/schemas/CorrectLoanCommand"
+          },
+          "expected_revision": {
+            "$ref": "#/components/schemas/Revision"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CorrectLoanCommand": {
+        "type": "object",
+        "description": "Corrects a recorded loan in place: who has it and its dates. A returned\nloan can be made current again (a return recorded by mistake) when the\ncopy has no other current loan; making a loan returned uses the return\ncommand, which also records where the copy is now.",
+        "required": [
+          "contact",
+          "lent_at"
+        ],
+        "properties": {
+          "contact": {
+            "type": "string"
+          },
+          "due_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "lent_at": {
+            "type": "string",
+            "format": "date"
+          },
+          "returned_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
           }
         },
         "additionalProperties": false

@@ -115,8 +115,10 @@ sources, and they get no CD preparation or AccurateRip prompts.
 
 An item can carry an optional purchase record: store, URL, date, cost/currency and
 order reference. On **Add**, **Add purchase details to all** gives every download in
-the check the same record. Digital imports create no physical copy; attaching a purchase keeps
-existing physical inventory. Purchase fields are curator-only.
+the check the same record. Later, an entry's **Copies** tab shows each import under
+**Bought as files**, where its purchase details can be added, changed or removed. Digital
+imports create no physical copy; attaching a purchase keeps existing physical inventory.
+Purchase fields are curator-only.
 
 New imports share audio and `cover`/`folder`/`front` images by default; other
 companions (receipt photos, booklets) default to curators only. Restricted audio

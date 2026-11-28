@@ -2,16 +2,16 @@ use collector_app::{
     AccessPort, AcquireAccurateRipCommand, ActiveOwnership, AdministrationPort,
     AuthenticatedPrincipal, CarrierDetails, Catalog, CollectionService,
     CollectionTypeAdministrationService, CollectionTypePort, CommandContext, ComponentDetails,
-    ContentPort, CreateAssetCommand, CreateCollectionCommand, CreateImportCommand, CredentialKind,
-    DisposeSpecimenCommand, FrozenAcquisitionJob, FrozenJobInput, FrozenPreparationMember,
-    IdempotencyPort, ImportCandidate, ImportCatalogSnapshotCommand, ImportDeclaredFile,
-    ImportIdentityDecision, ImportPhase, ImportPort, ImportRecord, ImportReviewDecision,
-    ImportSourceKind, ImportSourceSummary, ImportView, IngestEnrichmentPolicy,
-    IngestPackageSelection, JobPort, JobSpec, MediaResource, MetadataAuthorityChange,
-    MetadataAuthorityRecord, PlanIngestCommand, PrepareMusicAlbum, PrepareMusicTrack,
-    ProcessingExecutionContext, ProcessingPort, ProcessingQuery, ProviderArtworkLink, ProviderPort,
-    ProviderRequest, ProviderResponse, ProviderStreamResponse, ProvisionalImportPort,
-    PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
+    ContentPort, CorrectLoanCommand, CreateAssetCommand, CreateCollectionCommand,
+    CreateImportCommand, CredentialKind, DisposeSpecimenCommand, FrozenAcquisitionJob,
+    FrozenJobInput, FrozenPreparationMember, IdempotencyPort, ImportCandidate,
+    ImportCatalogSnapshotCommand, ImportDeclaredFile, ImportIdentityDecision, ImportPhase,
+    ImportPort, ImportRecord, ImportReviewDecision, ImportSourceKind, ImportSourceSummary,
+    ImportView, IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
+    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand, PrepareMusicAlbum,
+    PrepareMusicTrack, ProcessingExecutionContext, ProcessingPort, ProcessingQuery,
+    ProviderArtworkLink, ProviderPort, ProviderRequest, ProviderResponse, ProviderStreamResponse,
+    ProvisionalImportPort, PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
     RefreshProviderMetadataCommand, ReturnLoanCommand, ReturnedPossession, ReviewImportCommand,
     SaveItemCommand, SnapshotPort, SnapshotQuery, SnapshotRecord, SpecimenDetails,
     StartIngestCommand, StartLoanCommand, StartProcessingCommand, StreamingProviderPort,
@@ -6562,7 +6562,7 @@ fn focused_inventory_commands_preserve_history_and_are_idempotent() {
             },
             &CommandContext::new("reject-active-loan-disposal").unwrap(),
         ),
-        Err(Error::Conflict)
+        Err(Error::Invalid(_))
     ));
     let returned = service
         .return_loan(
@@ -6694,6 +6694,175 @@ fn focused_inventory_commands_preserve_history_and_are_idempotent() {
 }
 
 #[test]
+fn loans_are_corrected_in_place_and_rule_refusals_are_not_clashes() {
+    let (_root, _store, actor, service, collection) = setup();
+    let day = |d: u32| chrono::NaiveDate::from_ymd_opt(2026, 9, d).unwrap();
+    let base = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
+    let copy = service
+        .create_specimen(
+            &actor,
+            base.id,
+            base.revision,
+            SpecimenDetails {
+                label: "Copy".into(),
+                condition: Condition::Good,
+                ownership: ActiveOwnership::Owned,
+                possession: Possession::Present,
+                acquisition: None,
+                private_notes: None,
+            },
+            &CommandContext::new("loan-fix-copy").unwrap(),
+        )
+        .unwrap();
+    let specimen = copy.specimens[0].id;
+    let lent = service
+        .start_loan(
+            &actor,
+            base.id,
+            specimen,
+            copy.revision,
+            StartLoanCommand {
+                contact: "Sma".into(),
+                lent_at: day(10),
+                due_at: None,
+            },
+            &CommandContext::new("loan-fix-start").unwrap(),
+        )
+        .unwrap();
+    let loan = lent.specimens[0].loans[0].id;
+    // A return before the lent day is a rule refusal, not a revision clash.
+    assert!(matches!(
+        service.return_loan(
+            &actor,
+            (base.id, specimen, loan),
+            lent.revision,
+            ReturnLoanCommand {
+                returned_at: day(5),
+                possession: ReturnedPossession::Present,
+            },
+            &CommandContext::new("loan-fix-early-return").unwrap(),
+        ),
+        Err(Error::Invalid(_))
+    ));
+    // A request from an older version is a clash even when a rule would also refuse it.
+    assert!(matches!(
+        service.start_loan(
+            &actor,
+            base.id,
+            specimen,
+            copy.revision,
+            StartLoanCommand {
+                contact: "Someone".into(),
+                lent_at: day(11),
+                due_at: None,
+            },
+            &CommandContext::new("loan-fix-stale").unwrap(),
+        ),
+        Err(Error::Conflict)
+    ));
+    let fix = |contact: &str, lent_at, due_at, returned_at| CorrectLoanCommand {
+        contact: contact.into(),
+        lent_at,
+        due_at,
+        returned_at,
+    };
+    let corrected = service
+        .correct_loan(
+            &actor,
+            (base.id, specimen, loan),
+            lent.revision,
+            fix("Sam", day(9), Some(day(20)), None),
+            &CommandContext::new("loan-fix-name").unwrap(),
+        )
+        .unwrap();
+    let fixed = &corrected.specimens[0].loans[0];
+    assert_eq!(
+        (
+            fixed.id,
+            fixed.contact.as_str(),
+            fixed.lent_at,
+            fixed.due_at,
+            fixed.returned_at
+        ),
+        (loan, "Sam", day(9), Some(day(20)), None)
+    );
+    assert_eq!(corrected.specimens[0].possession, Possession::Lent);
+    // A return is recorded by the return command, not by a correction.
+    assert!(matches!(
+        service.correct_loan(
+            &actor,
+            (base.id, specimen, loan),
+            corrected.revision,
+            fix("Sam", day(9), None, Some(day(12))),
+            &CommandContext::new("loan-fix-return-by-correction").unwrap(),
+        ),
+        Err(Error::Invalid(_))
+    ));
+    for (key, bad) in [
+        ("loan-fix-due", fix("Sam", day(9), Some(day(1)), None)),
+        ("loan-fix-blank", fix("  ", day(9), None, None)),
+    ] {
+        assert!(matches!(
+            service.correct_loan(
+                &actor,
+                (base.id, specimen, loan),
+                corrected.revision,
+                bad,
+                &CommandContext::new(key).unwrap(),
+            ),
+            Err(Error::Invalid(_))
+        ));
+    }
+    let returned = service
+        .return_loan(
+            &actor,
+            (base.id, specimen, loan),
+            corrected.revision,
+            ReturnLoanCommand {
+                returned_at: day(12),
+                possession: ReturnedPossession::Elsewhere,
+            },
+            &CommandContext::new("loan-fix-return").unwrap(),
+        )
+        .unwrap();
+    // A wrong return date is corrected; the loan stays returned.
+    let redated = service
+        .correct_loan(
+            &actor,
+            (base.id, specimen, loan),
+            returned.revision,
+            fix("Sam", day(9), Some(day(20)), Some(day(14))),
+            &CommandContext::new("loan-fix-return-date").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(redated.specimens[0].loans[0].returned_at, Some(day(14)));
+    assert_eq!(redated.specimens[0].possession, Possession::Elsewhere);
+    assert!(matches!(
+        service.correct_loan(
+            &actor,
+            (base.id, specimen, loan),
+            redated.revision,
+            fix("Sam", day(9), None, Some(day(8))),
+            &CommandContext::new("loan-fix-return-early").unwrap(),
+        ),
+        Err(Error::Invalid(_))
+    ));
+    // A return recorded by mistake is undone: the loan is current again.
+    let reopened = service
+        .correct_loan(
+            &actor,
+            (base.id, specimen, loan),
+            redated.revision,
+            fix("Sam", day(9), Some(day(20)), None),
+            &CommandContext::new("loan-fix-reopen").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(reopened.specimens[0].loans.len(), 1);
+    assert_eq!(reopened.specimens[0].loans[0].returned_at, None);
+    assert_eq!(reopened.specimens[0].possession, Possession::Lent);
+}
+
+#[test]
 fn component_order_and_references_are_protected_by_focused_commands() {
     let (_root, store, actor, service, collection) = setup();
     let base = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
@@ -6819,7 +6988,7 @@ fn component_order_and_references_are_protected_by_focused_commands() {
             current.revision,
             &CommandContext::new("remove-referenced-disc").unwrap(),
         ),
-        Err(Error::Conflict)
+        Err(Error::Invalid(_))
     ));
 
     let current = store.item(base.id).unwrap();
@@ -6866,7 +7035,7 @@ fn component_order_and_references_are_protected_by_focused_commands() {
             with_asset.revision,
             &CommandContext::new("remove-asset-subject").unwrap(),
         ),
-        Err(Error::Conflict)
+        Err(Error::Invalid(_))
     ));
 }
 

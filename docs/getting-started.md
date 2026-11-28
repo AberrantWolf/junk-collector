@@ -126,7 +126,11 @@ anchor. Q-subchannel errors alone are acceptable for ordinary music CDs; run
 The sidebar has five places: **Library**, **Lists**, **Add**, **Review** and
 **Settings**. Each entry has its own page (choose **Open** on it) with the tabs
 **Overview**, **Identity**, **Copies**, **Files** and **Attachments**; viewers see
-Overview and Attachments. While imports or other work run, a line at the foot of
+Overview and Attachments. **Copies** records the physical copies you own (with
+their parts, such as discs, case and booklet), who has one on loan (a loan's
+name and dates can be corrected later), copies you sold, gave away or lost
+(kept under **Past copies**), and purchase details: a copy's own, and under
+**Bought as files** those of imported downloads. While imports or other work run, a line at the foot of
 the sidebar says so and opens **Activity**. Settings groups what is yours, what
 belongs to the chosen collection and, for administrators, the server.
 

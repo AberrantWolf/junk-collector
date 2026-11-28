@@ -2202,6 +2202,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/items/{id}/specimens/{specimen_id}/loans/{loan_id}/correct": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["correct_loan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/items/{id}/specimens/{specimen_id}/loans/{loan_id}/return": {
         parameters: {
             query?: never;
@@ -3957,6 +3973,25 @@ export interface components {
             association: components["schemas"]["CaptureAssociation"];
             expected_capture_revision: components["schemas"]["Revision"];
             expected_item_revision?: components["schemas"]["Revision"] | null;
+        };
+        CorrectLoan: {
+            command: components["schemas"]["CorrectLoanCommand"];
+            expected_revision: components["schemas"]["Revision"];
+        };
+        /**
+         * @description Corrects a recorded loan in place: who has it and its dates. A returned
+         *     loan can be made current again (a return recorded by mistake) when the
+         *     copy has no other current loan; making a loan returned uses the return
+         *     command, which also records where the copy is now.
+         */
+        CorrectLoanCommand: {
+            contact: string;
+            /** Format: date */
+            due_at?: string | null;
+            /** Format: date */
+            lent_at: string;
+            /** Format: date */
+            returned_at?: string | null;
         };
         /** @description The module is required so new collections are never `LegacyUnassigned`. */
         CreateCollectionCommand: {
@@ -13959,6 +13994,64 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    correct_loan: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["ItemId"];
+                specimen_id: components["schemas"]["SpecimenId"];
+                loan_id: components["schemas"]["LoanId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectLoan"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresentedItem"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -1533,6 +1533,11 @@ async fn physical_lifecycle_routes_follow_curation_listener_composition() {
         ),
         (
             "POST",
+            format!("/api/v1/items/{id}/specimens/{specimen}/loans/{loan}/correct"),
+            serde_json::json!({"expected_revision":1,"command":{"contact":"person","lent_at":"2026-09-10","due_at":null,"returned_at":null}}),
+        ),
+        (
+            "POST",
             format!("/api/v1/items/{id}/specimens/{specimen}/dispose"),
             serde_json::json!({"expected_revision":1,"command":{"date":"2026-09-12","reason":"test","possession":"elsewhere"}}),
         ),

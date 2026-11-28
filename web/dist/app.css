@@ -364,6 +364,43 @@ button.audio-check-status:hover{text-decoration-color:currentColor}
  .entry-actions{grid-column:1/-1;justify-content:flex-start}
  .entry-playback-message{text-align:left}
 }
+/* Copies tab (chunk E3) */
+.inventory-editor .section-heading p{margin:4px 0 0}
+.copy-record>header .row-actions{display:flex;gap:6px;flex-wrap:wrap}
+.copy-loan-now{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0 0;padding:10px 12px;border-left:4px solid var(--warning-line);background:var(--warning-surface)}
+.copy-loan-now p{margin:0}
+.copy-loan-now button,.copy-gone-note button{padding:6px 10px;font-size:12px;width:auto}
+.copy-bought{margin:12px 0 0;font-size:13px}
+.copy-record.copy-gone{border-left-color:var(--line);background:var(--surface-soft)}
+.copy-gone-note{margin:10px 0 0;font-size:13px}
+.copies-past{margin-top:28px}
+.copies-past>h4{margin:0}
+.copies-past>p{margin:4px 0 14px}
+.component-list li.component-editing{display:block;padding:0;border-top:none}
+.component-list li.component-editing .ledger-form{margin:10px 0}
+.ledger-form fieldset{border:none;margin:0;padding:0;min-width:0}
+.ledger-form fieldset>label,.ledger-form fieldset>.form-grid{margin-bottom:14px}
+.form-fact{margin:0;font-size:13px}
+.form-fact span{display:block;font-weight:600;margin-bottom:4px}
+.gone-ways{display:flex;flex-wrap:wrap;gap:6px 18px;margin-bottom:14px}
+.gone-ways label{white-space:nowrap;width:auto}
+.embedded-panel>.inventory-editor{border-top:none;margin-top:0;padding-top:8px}
+.field-error{display:block;color:var(--danger);font-size:12px;margin-top:4px}
+.import-purchases{border-top:1px solid var(--line);margin-top:28px;padding-top:28px}
+.import-purchases h3{margin:0}
+.import-purchases>p{margin:4px 0 0}
+.import-purchases>ul{list-style:none;padding:0;margin:12px 0 0}
+.import-purchase{border-top:1px dotted var(--line);padding:10px 0}
+.import-purchase-row{display:flex;align-items:flex-start;gap:10px}
+.import-purchase-row>div:first-child{display:grid;gap:2px;flex:1;min-width:0}
+.import-purchase-row small{color:var(--muted)}
+.import-purchase-url{overflow-wrap:anywhere}
+.import-purchase .row-actions button{padding:6px 10px;font-size:12px}
+@media(max-width:700px){
+ .copy-record>header .row-actions{width:100%}
+ .copy-record>header .row-actions button{width:100%}
+ .import-purchase-row{flex-direction:column}
+}
 
 .art-placeholder {
   display: grid;

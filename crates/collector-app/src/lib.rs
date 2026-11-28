@@ -2518,6 +2518,19 @@ pub struct ReturnLoanCommand {
     pub possession: ReturnedPossession,
 }
 
+/// Corrects a recorded loan in place: who has it and its dates. A returned
+/// loan can be made current again (a return recorded by mistake) when the
+/// copy has no other current loan; making a loan returned uses the return
+/// command, which also records where the copy is now.
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectLoanCommand {
+    pub contact: String,
+    pub lent_at: chrono::NaiveDate,
+    pub due_at: Option<chrono::NaiveDate>,
+    pub returned_at: Option<chrono::NaiveDate>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DisposeSpecimenCommand {
@@ -3357,12 +3370,21 @@ impl CollectionService {
     ) -> Result<Item> {
         let (id, expected) = target;
         let mut item = self.reader.item(id)?;
-        if item.deleted {
-            return Err(Error::Conflict);
-        }
         let eligibility = self.content_write_eligibility(actor, item.collection_id)?;
         self.validate_owned_domain(&eligibility, &item.domain)?;
         self.execute_command(actor, context, operation, request, move |effects| {
+            // A request made from an older version is a revision clash, never
+            // a rule refusal: the rules below are checked against the version
+            // the person saw. Rule refusals are `Invalid` with a sentence, so
+            // the page can tell them apart from a clash.
+            if item.revision != expected {
+                return Err(Error::Conflict);
+            }
+            if item.deleted {
+                return Err(Error::Invalid(
+                    "This entry is removed. Restore it to change its copies.".into(),
+                ));
+            }
             change(&mut item)?;
             item.validate()?;
             effects.save(item, expected)
@@ -3546,7 +3568,10 @@ impl CollectionService {
                             == current.carrier.as_ref().map(|carrier| carrier.id)
                     })
                 {
-                    return Err(Error::Conflict);
+                    return Err(Error::Invalid(
+                        "Imported files belong to this part, so it must stay a kind that holds data."
+                            .into(),
+                    ));
                 }
                 let specimen = specimen_mut(item, specimen_id)?;
                 let component = specimen
@@ -3614,7 +3639,10 @@ impl CollectionService {
                     .iter()
                     .any(|asset| asset.subject == AssetSubject::Component { component_id })
                 {
-                    return Err(Error::Conflict);
+                    return Err(Error::Invalid(
+                        "Imported files or attachments belong to this part, so it can't be removed."
+                            .into(),
+                    ));
                 }
                 let specimen = specimen_mut(item, specimen_id)?;
                 specimen
@@ -3650,10 +3678,13 @@ impl CollectionService {
             &request,
             move |item| {
                 let specimen = specimen_mut(item, specimen_id)?;
-                if matches!(specimen.ownership, Ownership::Disposed { .. })
-                    || specimen.loans.iter().any(|loan| loan.returned_at.is_none())
-                {
-                    return Err(Error::Conflict);
+                if matches!(specimen.ownership, Ownership::Disposed { .. }) {
+                    return Err(Error::Invalid("A copy that is gone can't be lent.".into()));
+                }
+                if specimen.loans.iter().any(|loan| loan.returned_at.is_none()) {
+                    return Err(Error::Invalid(
+                        "This copy is already lent. Mark it as returned first.".into(),
+                    ));
                 }
                 specimen.loans.push(Loan {
                     id: loan_id,
@@ -3691,11 +3722,84 @@ impl CollectionService {
                     .iter_mut()
                     .find(|loan| loan.id == loan_id)
                     .ok_or(Error::NotFound)?;
-                if loan.returned_at.is_some() || command.returned_at < loan.lent_at {
-                    return Err(Error::Conflict);
+                if loan.returned_at.is_some() {
+                    return Err(Error::Invalid("This loan was already returned.".into()));
+                }
+                if command.returned_at < loan.lent_at {
+                    return Err(Error::Invalid(
+                        "The return date is before the day it was lent.".into(),
+                    ));
                 }
                 loan.returned_at = Some(command.returned_at);
                 specimen.possession = command.possession.into();
+                Ok(())
+            },
+        )
+    }
+
+    pub fn correct_loan(
+        &self,
+        actor: &Principal,
+        target: (ItemId, SpecimenId, LoanId),
+        expected: Revision,
+        command: CorrectLoanCommand,
+        context: &CommandContext,
+    ) -> Result<Item> {
+        let (id, specimen_id, loan_id) = target;
+        if command.contact.trim().is_empty() || command.contact.len() > 4096 {
+            return Err(Error::Invalid("Say who has the copy.".into()));
+        }
+        if command.due_at.is_some_and(|due| due < command.lent_at) {
+            return Err(Error::Invalid(
+                "The due date is before the day it was lent.".into(),
+            ));
+        }
+        if command
+            .returned_at
+            .is_some_and(|returned| returned < command.lent_at)
+        {
+            return Err(Error::Invalid(
+                "The return date is before the day it was lent.".into(),
+            ));
+        }
+        let request = (id, specimen_id, loan_id, expected, command.clone());
+        self.update_inventory(
+            actor,
+            (id, expected),
+            context,
+            "loan.correct",
+            &request,
+            move |item| {
+                let specimen = specimen_mut(item, specimen_id)?;
+                let other_active = specimen
+                    .loans
+                    .iter()
+                    .any(|loan| loan.id != loan_id && loan.returned_at.is_none());
+                let disposed = matches!(specimen.ownership, Ownership::Disposed { .. });
+                let loan = specimen
+                    .loans
+                    .iter_mut()
+                    .find(|loan| loan.id == loan_id)
+                    .ok_or(Error::NotFound)?;
+                let reopening = loan.returned_at.is_some() && command.returned_at.is_none();
+                if loan.returned_at.is_none() && command.returned_at.is_some() {
+                    return Err(Error::Invalid(
+                        "Use Mark as returned to record a return.".into(),
+                    ));
+                }
+                if reopening && (other_active || disposed) {
+                    return Err(Error::Invalid(
+                        "This loan can't be current again: the copy is lent to someone else or is gone."
+                            .into(),
+                    ));
+                }
+                loan.contact = command.contact;
+                loan.lent_at = command.lent_at;
+                loan.due_at = command.due_at;
+                loan.returned_at = command.returned_at;
+                if reopening {
+                    specimen.possession = Possession::Lent;
+                }
                 Ok(())
             },
         )
@@ -3725,7 +3829,9 @@ impl CollectionService {
             move |item| {
                 let specimen = specimen_mut(item, specimen_id)?;
                 if specimen.loans.iter().any(|loan| loan.returned_at.is_none()) {
-                    return Err(Error::Conflict);
+                    return Err(Error::Invalid(
+                        "Mark the loan as returned before recording that this copy is gone.".into(),
+                    ));
                 }
                 specimen.ownership = Ownership::Disposed {
                     date: command.date,

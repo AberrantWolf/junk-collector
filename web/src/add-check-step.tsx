@@ -8,6 +8,7 @@ import {bytes} from './work-progress';
 import {digitalPackage,ShowMore,checkFolder,folderFacts,folderDestination,flacOutcome,folderKey,type S,type Item,type Plan} from './add-model';
 import type {ImportsState} from './library-imports';
 import {GroupingSuggestions,GroupRow,TickBox,TickBar,CopyLabelField,SkippedFolders,PurchaseForAll,skipAndFocus} from './add-grouping';
+import {confirmUnreadablePrices} from './purchase-fields';
 import {checkUnits,unitKey,type Unit} from './add-grouping-model';
 
 // Add page check step. Owned by chunk A1.
@@ -210,7 +211,7 @@ function StartBar({state}:{state:ImportsState}){
   {wide?<div className="check-options">{options}</div>:<details className="check-options"><summary>Options · {chosen}</summary>{options}</details>}
   <div className="check-start">
    <span role="status" className={waiting?'check-start-why':'muted'}>{why}</span>
-   <button className="primary" disabled={blocked} onClick={()=>void start()}>Start import</button>
+   <button className="primary" disabled={blocked} onClick={()=>{if(confirmUnreadablePrices())void start();}}>Start import</button>
   </div>
  </div>;
 }

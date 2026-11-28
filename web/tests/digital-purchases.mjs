@@ -57,7 +57,7 @@ try{
  const imports=page.getByRole('region',{name:'Imports workspace'});
  await imports.getByLabel('Choose files',{exact:true}).setInputFiles(['01.flac','02.mp3','receipt.txt','booklet.txt','cover.png'].map(file=>path.join(fixture,file)));
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();
- await imports.getByRole('button',{name:'Add purchase details to all',exact:true}).click();await imports.getByLabel('Store',{exact:true}).fill('Private store');await imports.getByLabel('Purchase date').fill('2026-10-19');await imports.getByLabel('Order reference').fill('Private order 482');await imports.getByLabel('Price',{exact:true}).fill('1500');
+ await imports.getByRole('button',{name:'Add purchase details to all',exact:true}).click();await imports.getByLabel('Store',{exact:true}).fill('Private store');await imports.getByLabel('Purchase date').fill('2026-10-19');await imports.getByLabel('Order reference').fill('Private order 482');await imports.getByLabel('Currency',{exact:true}).fill('JPY');await imports.getByLabel('Price',{exact:true}).fill('1500');
  await openFileTree(imports);
  await imports.getByLabel('Use folder for album playback: All files',{exact:true}).check();
  await expect(imports.getByLabel(/Curators only: receipt.txt/)).toBeChecked();await expect(imports.getByLabel(/Curators only: booklet.txt/)).toBeChecked();await imports.getByLabel(/Curators only: booklet.txt/).uncheck();
@@ -116,13 +116,13 @@ try{
  await page.locator('.music-player audio').evaluate(a=>{a.pause();a.currentTime=.1;});
  await page.reload();assert.equal(await page.locator('.music-player audio').evaluate(a=>a.paused),true);
  await page.goto(`${origin}/?collection=${collection}&item=${item}`);await openEntry(page,null,'overview');
- // Track titles are edited on the Overview tab; purchase details are with the extra formats on the Files tab.
+ // Track titles are edited on the Overview tab; an import's purchase details are on the Copies tab.
  const editor=page.locator('.entry-page');const trackForm=editor.getByRole('form',{name:'Edit tracks'});
  await editor.getByRole('switch',{name:'Edit tracks'}).click();
  await trackForm.locator('.track-edit-row[data-track-position="1"]').first().getByLabel(/^Title of /).fill('My retained title');await trackForm.getByRole('button',{name:'Save tracks',exact:true}).click();
  await expect(trackForm).toHaveCount(0);await expect(editor.locator('.music-track[data-track-position="1"] .track-title strong')).toHaveAttribute('title','My retained title');
- await entryTab(page,'files');
- await editor.locator('details').filter({has:page.getByRole('button',{name:'Edit purchase details',exact:true,includeHidden:true})}).locator('> summary').click();await editor.getByRole('button',{name:'Edit purchase details',exact:true}).click();await editor.getByLabel('Store',{exact:true}).fill('Corrected private store');await editor.getByRole('button',{name:'Save purchase details',exact:true}).click();await editor.getByText('Corrected private store',{exact:true}).waitFor();
+ await entryTab(page,'copies');
+ await editor.getByRole('region',{name:'Bought as files'}).getByRole('button',{name:'Edit',exact:true}).click();await editor.getByLabel('Store',{exact:true}).fill('Corrected private store');await editor.getByRole('button',{name:'Save purchase details',exact:true}).click();await editor.getByRole('region',{name:'Bought as files'}).getByText(/Corrected private store/).waitFor();
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();await page.reload();await expect(tracks.locator('.music-track[data-track-position="1"] .track-title strong')).toHaveAttribute('title','My retained title');
  await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  await page.setViewportSize({width:1440,height:1000});
