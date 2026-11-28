@@ -1,6 +1,6 @@
 import PlaybackFormatControl from './playback-format';
 import {getPlaybackPreference} from './playback-preference';
-import React,{useEffect,useRef,useState,ApiRequestError,isApiRequestError,requestErrorMessage} from './runtime';
+import React,{useEffect,useRef,useState,api,ApiRequestError,isApiRequestError,requestErrorMessage} from './runtime';
 import {useMusicQueue,selectMusicTrack,removeMusicTrack,reorderMusicTrack,clearMusicQueue,musicTrackUrl,streamTrackUrl,type QueuedTrack} from './music-queue';
 import {prepareLocalPlayback,checkPlaybackAccess,playbackUrl,remotePlaybackExpired,remotePlaybackActive,normalPlaybackAvailable} from './local-playback';
 import {useMusicMediaSession,clearMusicMediaSession} from './music-media-session';
@@ -16,6 +16,18 @@ const dockIcons={
 };
 function DockIcon({name}:{name:keyof typeof dockIcons}){
  return <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d={dockIcons[name]}/></svg>;
+}
+
+// When a queued track's media is refused, its entry may have been removed.
+// A curator who removed it can still read the entry, marked removed, so the
+// player says it was removed rather than that access was lost. Undefined
+// when the entry is not removed or can't be read (then access really is
+// gone, or the file is missing).
+async function removedMessage(track:QueuedTrack,status:number,signal?:AbortSignal):Promise<string|undefined>{
+ if(status===401)return undefined;
+ try{const item=await api<{deleted:boolean;title:string}>(`/items/${encodeURIComponent(track.itemId)}`,{signal});if(item.deleted)return `“${item.title||track.album}” was removed, so it stopped playing. Restore it to play it again.`;}
+ catch{/* Unreadable: the media request's own answer stands. */}
+ return undefined;
 }
 
 export default function MusicPlayer({onSessionExpired}:MediaSurfaceProps){
@@ -56,12 +68,15 @@ export default function MusicPlayer({onSessionExpired}:MediaSurfaceProps){
    if(controller.signal.aborted||token!==generation.current||audio.current!==element||active.current!==track.id)return;
    if(response.status===409){const body:unknown=await response.json();if(controller.signal.aborted||token!==generation.current||audio.current!==element||active.current!==track.id)return;
     if(body&&typeof body==='object'&&'error' in body){const detail=(body as {error?:{code?:string}}).error;if(detail?.code==='prepared_media_invalid'){setError('This prepared audio file is missing or damaged. The original is safe; a curator can prepare it again.');return;}}}
-   if([401,403,404].includes(response.status)){release();setError(response.status===404?'This audio file is missing or unavailable.':'You no longer have access to this album.');if(response.status===401)expired.current();}
+   if([401,403,404].includes(response.status)){const message=await removedMessage(track,response.status,controller.signal)??(response.status===404?'This audio file is missing or unavailable.':'You no longer have access to this album.');if(controller.signal.aborted||token!==generation.current||active.current!==track.id)return;release();setError(message);if(response.status===401)expired.current();}
   }catch{ /* Keep the playback error when diagnosis is unavailable. */ }
  }
  // Revalidate independently of the album view: buffered media must stop on loss
  // of access even while browsing another collection. Transient outages can retry.
- useEffect(()=>{if(!current)return;const controller=new AbortController();let timer:ReturnType<typeof setTimeout>;
+ // Once a check has stopped the player (the entry was removed or access
+ // is gone), checking stops too; pressing Play starts it again.
+ const [checkRun,setCheckRun]=useState(0);const checkStopped=useRef(false);
+ useEffect(()=>{if(!current)return;checkStopped.current=false;const controller=new AbortController();let timer:ReturnType<typeof setTimeout>;let stopped=false;
  async function check(){
   const track=current!;
   const selected=streamCheck.current;
@@ -71,14 +86,15 @@ export default function MusicPlayer({onSessionExpired}:MediaSurfaceProps){
    if(path)await checkPlaybackAccess(path,controller.signal);
   }catch(e){
    if(controller.signal.aborted||token!==generation.current||selected!==streamCheck.current)return;
-   if(isApiRequestError(e)&&[401,403,404].includes(e.status)){release();setError('You no longer have access to this album.');if(e.status===401)expired.current();}
+   if(isApiRequestError(e)&&[401,403,404].includes(e.status)){const message=await removedMessage(track,e.status,controller.signal)??'You no longer have access to this album.';if(controller.signal.aborted||token!==generation.current)return;stopped=true;checkStopped.current=true;release();setError(message);if(e.status===401)expired.current();}
    else setError(`Could not check music availability. ${requestErrorMessage(e)} Use Play to retry.`);
-  }finally{if(!controller.signal.aborted)timer=setTimeout(check,5000);}
+  }finally{if(!controller.signal.aborted&&!stopped)timer=setTimeout(check,5000);}
  }
- void check();return()=>{controller.abort();clearTimeout(timer);};},[current?.id]);
+ void check();return()=>{controller.abort();clearTimeout(timer);};},[current?.id,checkRun]);
  async function play(track:QueuedTrack,renew=false,seek?:number){
   clearTimeout(liveSeek.current);liveSeek.current=undefined;
   if(!renew)recoveredGrant.current=false;
+  if(checkStopped.current){checkStopped.current=false;setCheckRun(value=>value+1);}
   const element=audio.current;if(!element)return;request.current?.abort();diagnosis.current?.abort();const controller=new AbortController();request.current=controller;const token=++generation.current;
   claimMediaFocus('music');
   const changed=active.current!==track.id;active.current=track.id;selectMusicTrack(track.id);setError('');setState('Loading');
@@ -125,7 +141,9 @@ export default function MusicPlayer({onSessionExpired}:MediaSurfaceProps){
    await element.play();
   }catch(e){
    if(controller.signal.aborted||token!==generation.current||audio.current!==element)return;
-   element.pause();if(element.error)loaded.current='';setState('Paused');setError(requestErrorMessage(e));if(isApiRequestError(e)&&e.status===401)expired.current();else if(element.error&&!streamCheck.current?.path)void diagnosePlaybackFailure(track,element,token);
+   element.pause();if(element.error)loaded.current='';setState('Paused');setError(requestErrorMessage(e));if(isApiRequestError(e)&&e.status===401)expired.current();
+   else if(isApiRequestError(e)&&[403,404].includes(e.status)){const message=await removedMessage(track,e.status,controller.signal);if(message&&!controller.signal.aborted&&token===generation.current)setError(message);}
+   else if(element.error&&!streamCheck.current?.path)void diagnosePlaybackFailure(track,element,token);
   }
  }
  useEffect(()=>{if(queue.playRequest&&queue.playRequest===current?.id)void play(current);},[queue.playRequest]);

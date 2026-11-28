@@ -709,6 +709,21 @@ impl LibraryCarePort for Store {
         live_reasons(&*self.read_db()?, user, item, module)
     }
 
+    fn entry_import_working(&self, user: UserId, item: ItemId) -> Result<bool> {
+        self.read_db()?
+            .prepare_cached(&format!(
+                "SELECT {} FROM items i WHERE i.id=?2 AND ?1 IS NOT NULL",
+                import_working()
+            ))
+            .map_err(storage)?
+            .query_row(params![user.to_string(), item.to_string()], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(storage)
+            .map(|working| working.unwrap_or(false))
+    }
+
     fn save_review_derived(
         &self,
         item: ItemId,

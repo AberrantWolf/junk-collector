@@ -12371,6 +12371,72 @@
         "type": "string",
         "format": "uuid"
       },
+      "CaptureSource": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A server folder, by the name it has in the server's settings.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "folder": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "server_folder"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Files sent from a browser.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "upload"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "\"Run this import again\": the saved originals of an earlier import,\nimported again with nothing uploaded. `first` is where those files\nfirst came from, when known.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "first": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/FirstImportSource"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "saved_originals"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Where an import's files came from, so the import can be named by its\nsource and date rather than by an id."
+      },
       "Carrier": {
         "type": "object",
         "required": [
@@ -15014,6 +15080,45 @@
           }
         },
         "additionalProperties": false
+      },
+      "FirstImportSource": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "folder": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "server_folder"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "upload"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Where an import's files first came from, before any re-run."
       },
       "FormatRequest": {
         "type": "string",
@@ -19720,6 +19825,7 @@
           "candidates",
           "review_reasons",
           "accepted_reasons",
+          "track_reasons_pending",
           "review_state",
           "preferred_language",
           "providers",
@@ -19736,6 +19842,13 @@
               "$ref": "#/components/schemas/ReviewReasonView"
             },
             "description": "Reasons accepted as they are for the entry's current state."
+          },
+          "album_playback_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The album's own sentence when it can't play as a whole and no reason\nin `review_reasons` says so: its tracks can't be played, none were\nread and no import is left to read them, or they aren't known yet\n(`track_reasons_pending`). Shown once, with no way out."
           },
           "authority": {
             "$ref": "#/components/schemas/MetadataAuthority"
@@ -19824,6 +19937,10 @@
           },
           "terms": {
             "$ref": "#/components/schemas/MetadataTerms"
+          },
+          "track_reasons_pending": {
+            "type": "boolean",
+            "description": "True while an import of the entry still works, so the reasons known\nonce its tracks are read can't be worked out yet. Read again until\nit is false."
           }
         }
       },
@@ -22631,6 +22748,13 @@
                 "deleted": {
                   "type": "boolean"
                 },
+                "detected_system": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "A game's system as its files suggest (their header or a\nsystem-specific extension), such as \"Nintendo - Super Nintendo\nEntertainment System\". Only when the files point to one system. It\nis a detection, not a catalog match: the confirmed system is the\nmetadata's `platform` field."
+                },
                 "digital_audio": {
                   "type": "boolean"
                 },
@@ -23721,6 +23845,17 @@
           "id": {
             "$ref": "#/components/schemas/CaptureId"
           },
+          "origin": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CaptureSource",
+                "description": "Where the files came from. Absent for viewers, and for files that\narrived without an import record."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "purchase": {
             "oneOf": [
               {
@@ -23948,6 +24083,13 @@
           },
           "deleted": {
             "type": "boolean"
+          },
+          "detected_system": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A game's system as its files suggest (their header or a\nsystem-specific extension), such as \"Nintendo - Super Nintendo\nEntertainment System\". Only when the files point to one system. It\nis a detection, not a catalog match: the confirmed system is the\nmetadata's `platform` field."
           },
           "digital_audio": {
             "type": "boolean"

@@ -2,7 +2,7 @@ import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 import assert from 'node:assert/strict';
 const result=await build({entryPoints:[fileURLToPath(new URL('../src/entry-problems.ts',import.meta.url))],bundle:true,write:false,format:'esm'});
-const {problemFix,rowFixes,actsHere,fixConfirmation,fixSettings}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
+const {problemFix,rowFixes,actsHere,fixConfirmation,fixSettings,stripContent}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
 
 // The problem strip shows a button for a way out only when it works from
 // the entry page; each button either does the fix or opens where it is made.
@@ -104,4 +104,19 @@ assert.deepEqual(kinds([]),[]);
 assert.deepEqual(kinds([reason(['retry','discard_import','resume_upload','keep_files_only'],{import_id:'i1'})],plain,false),[['retry','retry'],['discard_import','discard']]);
 assert.deepEqual(kinds([reason(['retry'],{job_id:'j1'})],plain,false),[],'a job retry needs an entry');
 assert.equal(rowFixes([reason(['accept_as_is'])],plain,true)[0].reason.code,'r','each button keeps the reason it fixes');
-console.log('Problem strip buttons do their fix or open its place, and only when one exists; Review rows offer the one-step ones.');
+
+// The strip says an album's playback problem exactly once, as the server
+// decides: by a reason with its ways out, or by the server's note when no
+// reason says it (tracks that can't play, or none read with no import left).
+// It reads again only while the server says the reasons aren't known yet.
+const playbackReason={code:'album_playback',sentence:'Choose what plays.',ways_out:[]};
+assert.deepEqual(stripContent(undefined),{reasons:[],note:undefined,rereadAfter:undefined});
+assert.deepEqual(stripContent({review_reasons:[playbackReason],album_playback_note:null,track_reasons_pending:false}),{reasons:[playbackReason],note:undefined,rereadAfter:undefined},'a reason says it: no note, no reading again');
+assert.deepEqual(stripContent({review_reasons:[],album_playback_note:'Some tracks can\'t play.',track_reasons_pending:false}),{reasons:[],note:'Some tracks can\'t play.',rereadAfter:undefined},'no reason says it: the note, once');
+// A stopped import: its own reason is the only thing said.
+const stopped={code:'import_failed',sentence:'The import stopped.',ways_out:[]};
+assert.deepEqual(stripContent({review_reasons:[stopped],track_reasons_pending:false}).note,undefined);
+const pending=stripContent({review_reasons:[],album_playback_note:'Not read yet.',track_reasons_pending:true});
+assert.equal(pending.note,'Not read yet.');
+assert.ok(pending.rereadAfter>0,'reads again while the reasons are not known');
+console.log('Problem strip buttons do their fix or open its place, and only when one exists; Review rows offer the one-step ones; album playback is said once.');

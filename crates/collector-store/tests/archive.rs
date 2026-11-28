@@ -17785,6 +17785,18 @@ fn clean_reimport_reuses_validated_originals_preserves_authority_and_survives_re
     let replaced = store.item(original.id).unwrap();
     assert_eq!(replaced.captures.len(), 1);
     assert_ne!(replaced.captures[0].id, old.id);
+    // The new import is named as a re-run of the saved originals, which
+    // were first uploaded; nothing was uploaded this time.
+    assert_eq!(
+        service
+            .item_presented(&actor, original.id)
+            .unwrap()
+            .captures[0]
+            .origin,
+        Some(collector_app::CaptureSource::SavedOriginals {
+            first: Some(collector_app::FirstImportSource::Upload)
+        })
+    );
     assert_eq!(
         service
             .item_presented(&actor, original.id)
@@ -19181,7 +19193,10 @@ fn durable_metadata_resolution_preserves_language_receipts_manual_fields_and_reo
         1
     );
     // List rows and the detail panel share one reason policy, and the Review
-    // counts agree with the rows the list returns.
+    // counts agree with the rows the list returns. The list's reasons known
+    // once the tracks are read are saved by the library build; the detail
+    // works them out when read, so they agree once the build has run.
+    while service.rebuild_next_library_entry().unwrap() {}
     let row = service.metadata_care(&actor, query.clone()).unwrap().items[0].clone();
     let mut listed = row.reasons.clone();
     listed.sort_by_key(|reason| reason.code.key());
@@ -37071,6 +37086,73 @@ fn tracks_saved_without_reading_are_a_reason_until_read() {
     assert!(plays_as_a_whole(&service, &actor, item));
 }
 
+/// The entry's own review works out the track-reading reasons when read, so
+/// it is right before the background library build saves them: the strip
+/// shows the reason with its ways out at once, and drops it as soon as the
+/// tracks are read.
+#[test]
+fn an_entry_review_works_out_track_reasons_before_the_library_build() {
+    use collector_modules::review::{actions, reasons};
+    let (root, _store, actor, service, collection) = setup();
+    let (import, item) = guided_folder_import(
+        &service,
+        &actor,
+        collection.id,
+        "Kept only",
+        &[("01.wav", WAV)],
+        (
+            collector_app::IngestAnalysisPolicy::PreserveOnly,
+            IngestEnrichmentPolicy::None,
+        ),
+        None,
+    );
+    // As if the library build had not reached the entry yet.
+    rusqlite::Connection::open(root.path().join("state/catalog.sqlite"))
+        .unwrap()
+        .execute("DELETE FROM review_derived", [])
+        .unwrap();
+    let review = service.metadata_review(&actor, item).unwrap();
+    assert!(!review.track_reasons_pending);
+    // The reason says it, so the album's own sentence is not repeated.
+    assert_eq!(review.album_playback_note, None);
+    let reason = review
+        .review_reasons
+        .iter()
+        .find(|reason| reason.code == reasons::TRACKS_NOT_READ)
+        .expect("unread tracks are a reason before the build");
+    assert_eq!(ways(reason), [actions::RETRY, actions::OPEN_IMPORT]);
+    assert_eq!(reason.import_id, Some(import));
+    // The build saves the reason; reading the tracks makes that copy old.
+    while service.rebuild_next_library_entry().unwrap() {}
+    // Read the tracks, then look before the library build runs again.
+    service
+        .retry_ingest(
+            &actor,
+            import,
+            collector_app::RetryIngestCommand { job_id: None },
+            &command(),
+        )
+        .unwrap();
+    provider_drain(&service);
+    for _ in 0..400 {
+        service.resume_guided_ingests().unwrap();
+        if !service.run_next_job("review-reasons").unwrap() {
+            break;
+        }
+    }
+    service.resume_guided_ingests().unwrap();
+    let review = service.metadata_review(&actor, item).unwrap();
+    assert!(!review.track_reasons_pending);
+    assert_eq!(review.album_playback_note, None);
+    assert!(
+        review
+            .review_reasons
+            .iter()
+            .all(|reason| reason.code != reasons::TRACKS_NOT_READ)
+    );
+    assert!(plays_as_a_whole(&service, &actor, item));
+}
+
 /// Music naming: an album saved without reading has only its folder's name,
 /// so it is unidentified and asks for a name until one is typed.
 #[test]
@@ -37218,6 +37300,45 @@ fn game_identity_follows_the_catalog_and_its_reasons_clear() {
     assert_eq!(ways(&reason), [collector_modules::games::GAME_CATALOGS]);
     assert!(reason.sentence.contains("Game Gear"), "{}", reason.sentence);
     assert_views_agree(&service, &actor, collection.id, game_gear);
+    // The entry itself names the system its files point to, as a
+    // detection: no catalog confirmed it, so `platform` stays unset.
+    let presented = service.item_presented(&actor, game_gear).unwrap();
+    assert!(
+        presented
+            .detected_system
+            .as_deref()
+            .is_some_and(|system| system.contains("Game Gear")),
+        "{:?}",
+        presented.detected_system
+    );
+    assert!(
+        !presented
+            .effective_metadata
+            .domain_fields
+            .contains_key("platform")
+    );
+    // Its import is named by where the files came from; a viewer is not
+    // told.
+    assert!(!presented.captures.is_empty());
+    assert!(
+        presented
+            .captures
+            .iter()
+            .all(|capture| capture.origin == Some(collector_app::CaptureSource::Upload))
+    );
+    let viewer_id = _store
+        .create_user("viewer", "another long password", false)
+        .unwrap();
+    _store
+        .grant(collection.id, viewer_id, Role::Viewer)
+        .unwrap();
+    let viewer = Principal {
+        user_id: viewer_id,
+        administrator: false,
+        device_id: None,
+    };
+    let seen = service.item_presented(&viewer, game_gear).unwrap();
+    assert!(seen.captures.iter().all(|capture| capture.origin.is_none()));
     // "Game catalogs": load the Game Gear catalog, then check the file again.
     load_game_catalog(&service, &actor, collection.id, "gg");
     service

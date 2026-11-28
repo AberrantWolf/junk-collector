@@ -3,20 +3,13 @@ import type {components} from './generated/api';
 import MusicTracks,{albumQueueTracks,requestTrackEditing} from './music-tracks';
 import {headerPlayback} from './album-playback';
 
-// Entry-page parts each collection type supplies for the header, the
-// problem strip, the facts line and the Overview tab (see collection-types.ts).
+// Entry-page parts each collection type supplies for the header, the facts
+// line and the Overview tab (see collection-types.ts). An album that can't
+// play as a whole is said once, as a Review reason in the problem strip.
 // The Files tab's parts are in type-files-parts.tsx. Owned by chunk E1.
 // Only app.js loads this file; curator-only parts load from curation.js.
 
 type Item=components['schemas']['PresentedItem'];
-
-// An album that will not play as a whole says why in the entry page's
-// problem strip.
-function AlbumPlaybackNotice({item}:{item:Pick<Item,'album_playback'>}){
- const state=item.album_playback;
- if(state?.status!=='needs_attention')return null;
- return <span className="album-playback-notice" title={state.reason}><span aria-hidden="true">⚠ </span><strong>Album playback needs attention</strong><span>{state.reason}</span></span>;
-}
 
 // ---- Music ----
 
@@ -64,17 +57,23 @@ registerTypeComponents('org.junk.music',{
  facts:item=>[item.subtitle].filter(Boolean),
  HeaderActions:AlbumPlayback,
  Overview:Tracks,
- Problems:({item})=><AlbumPlaybackNotice item={item}/>,
 });
 
 // ---- Games ----
 
-// The system, and whether a game catalog identified the files.
+// The system, and whether a game catalog identified the files. The
+// system is confirmed when it was typed or comes from a complete catalog
+// match (the `platform` field); otherwise the files' header or extension
+// may suggest one, which is said to be detected, not confirmed.
+function gameSystem(item:Item):string|undefined{
+ const confirmed=item.effective_metadata.domain_fields?.platform?.value;
+ if(confirmed)return confirmed;
+ return item.detected_system?`${item.detected_system} (detected from the files)`:undefined;
+}
 function gameIdentity(item:Item){
- const system=item.effective_metadata.domain_fields?.platform?.value;
  const provider=item.effective_metadata.candidate?.provider;
  const check=provider==='org.junk.providers.local-dat'?'Identified by a game catalog':item.effective_metadata.title.source.source==='manual'?'Named by hand':item.captures.length?'Not identified by a game catalog yet':'No game files attached';
- return {system:system||'System not identified',check};
+ return {system:gameSystem(item)||'System not identified',check};
 }
 // Overview says what the game is and whether its files check out, then its
 // soundtrack when it has one. Copies and their parts belong on the Copies
@@ -86,8 +85,11 @@ function GameOverview(props:EntryPartProps){
 // A game's header plays its soundtrack, in the same place an album's does.
 const soundtrackWords={play:'Play soundtrack',queue:'Add soundtrack to queue'};
 
+// The header reads like an album's: the title, then one line of what it
+// is (the edition and the system), then Play when it has a soundtrack.
+// Whether a catalog identified the files is on the Overview tab.
 registerTypeComponents('org.junk.games',{
- facts:item=>{const {system,check}=gameIdentity(item);return [item.subtitle,system,check].filter(Boolean);},
+ facts:item=>[item.subtitle,gameSystem(item)].filter((value):value is string=>!!value),
  HeaderActions:props=><AlbumPlayback {...props} words={soundtrackWords}/>,
  Overview:GameOverview,
 });

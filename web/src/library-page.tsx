@@ -8,7 +8,7 @@ import LibrarySelection,{LibraryGrouping,useLibrarySelection} from './library-se
 import type {BrowseLocation} from './browse-navigation';
 import type {EntryTab} from './entry-tab';
 
-// The Library page: heading, sort and filter, and the list of entries.
+// The Library page: search, sort and filter, Add, and the list of entries.
 // Owned by chunk L4; rows are L1's (library-rows.tsx), filters L2's
 // (library-filters.tsx), selection L3's (library-selection.tsx). The router
 // (app.tsx) passes the address and what each action does.
@@ -224,7 +224,7 @@ export default function LibraryPage(props:Props){
  const canAddHere=props.canAddAnywhere&&(!selectedCollection||selectedCollection.content_permissions.can_edit);
  if(curation&&canCurate&&route.group)return <LibraryGrouping ids={route.group} {...selectionProps}/>;
  return <>
-  <LibraryFilters sort={sort} filter={filter} search={search} sortChoices={sortChoices} filterChoices={filterChoices} canCurate={canCurate} onNavigate={onNavigate}/>
+  <LibraryFilters sort={sort} filter={filter} search={search} sortChoices={sortChoices} filterChoices={filterChoices} types={shownTypes} canCurate={canCurate} canAdd={canAddHere} onAdd={props.onAdd} onNavigate={onNavigate}/>
   {libraryTotal!==null&&<p role="status" className="muted">{libraryLoaded} of {libraryTotal} entries loaded{busy?'…':''}</p>}
   {summaryState!=='ready'&&<p role={summaryState==='retrying'?'alert':'status'} className="muted">{summaryState==='retrying'?'Some summaries could not be updated. Retrying…':'Updating library summaries…'}</p>}
   {chosenFilter?.description&&<p className="muted">{chosenFilter.description}</p>}{filter==='removed'&&<p className="muted">Removed entries keep their files and history. Open one to restore it or delete it permanently.</p>}

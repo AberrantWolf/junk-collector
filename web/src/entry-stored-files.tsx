@@ -2,6 +2,7 @@ import React,{useEffect,useState,api,isApiRequestError,requestErrorMessage,addMu
 import type {components} from './generated/api';
 import {presentationLabel} from './presentation-labels';
 import {bytes} from './work-progress';
+import {importTitles} from './import-origin';
 
 // The Files tab for someone who can't edit the entry: a viewer, anyone on the
 // browsing address (where curation.js is never served), or a curator looking
@@ -20,7 +21,6 @@ type Capture=components['schemas']['PresentedCapture'];
 type Representation=components['schemas']['PresentedRepresentation'];
 type Evidence=components['schemas']['PresentedEvidence'];
 
-const dateText=(value:string)=>new Date(value).toLocaleDateString(undefined,{dateStyle:'medium'});
 function formatName(representation:Representation){
  const kind=representation.role==='lossless_derivative'?'Lossless extra format':'Extra format';
  const profile=representation.profile;
@@ -30,6 +30,7 @@ function formatName(representation:Representation){
 export default function EntryStoredFiles({item,onSessionExpired}:{item:Item;onSessionExpired:()=>void}){
  const [notice,setNotice]=useState('');
  const imports=item.captures.filter(capture=>capture.representations.some(value=>value.files.length>0));
+ const titles=importTitles(imports);
  function queue(representation:Representation,file:Representation['files'][number]){
   const added=addMusicTracks([{itemId:item.id,collectionId:item.collection_id,album:item.title,title:file.name,position:file.index+1,representationId:representation.id,fileIndex:file.index,mediaType:audioMediaType(file.name)!,artwork:item.primary_artwork||undefined,original:true}]);
   setNotice(added?`Added “${file.name}” to your queue.`:'Your queue is full (5,000 tracks). Remove tracks to add more.');
@@ -45,7 +46,7 @@ export default function EntryStoredFiles({item,onSessionExpired}:{item:Item;onSe
   <section aria-labelledby="entry-stored-files"><h3 id="entry-stored-files">Saved files</h3>
    {notice&&<p role="status">{notice}</p>}
    {!imports.length?<p className="muted">{item.captures.length?'No files you can download are saved for this entry.':'No files are saved for this entry.'}</p>
-   :imports.map((capture,index)=><StoredImport key={capture.id} capture={capture} title={imports.length>1?`Import ${index+1} · ${dateText(capture.created_at)}`:`Imported ${dateText(capture.created_at)}`} fileList={fileList}/>)}
+   :imports.map(capture=><StoredImport key={capture.id} capture={capture} title={titles.get(capture.id)!} fileList={fileList}/>)}
   </section>
   <RecordedChecks item={item} onSessionExpired={onSessionExpired}/>
  </>;

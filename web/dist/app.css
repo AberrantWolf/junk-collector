@@ -167,7 +167,7 @@ div.collection-row{cursor:pointer}
  .row-track-action{padding:4px 7px}
 }
 
-.album-playback-notice{color:var(--warning);font-size:.85rem;white-space:normal;overflow-wrap:anywhere}.album-playback-notice{display:block;padding:.75rem;border:1px solid currentColor;border-radius:.5rem;margin:.75rem 0}.album-playback-notice>span:last-child{display:block;margin-top:.3rem}
+
 .album-import-status{display:inline-flex;align-items:center;gap:.35rem;color:var(--muted);font-size:.85rem;white-space:normal;overflow-wrap:anywhere}.album-import-status svg{width:1rem;height:1rem;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 
 .page-spinner {
@@ -536,6 +536,26 @@ body:has(.resume-queue) .library-selection-dock{bottom:68px}
  .row-tick{padding-left:10px}
  .library-selection{padding:8px 10px}
  .library-selection button{padding:6px 9px}
+}
+/* Library controls: search, Sort and show, Add in one row (L4). */
+.library-toolbar{margin-bottom:24px}
+.library-toolbar-row{display:flex;align-items:center;gap:12px}
+.library-toolbar-row .search{min-width:0;flex:1}
+.library-toolbar .browse-options{margin:14px 0 0}
+.options-toggle{display:none}
+@media(max-width:700px){
+ .library-heading{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+ .library-toolbar{margin-bottom:16px}
+ .library-toolbar-row{gap:8px}
+ .library-toolbar-row .search{padding:0 10px;gap:8px}
+ .library-toolbar-row .search span{font-size:22px}
+ .library-toolbar-row>button{flex:none;align-self:stretch}
+ .options-toggle{display:inline-flex;align-items:center;gap:6px;position:relative;padding:8px 10px;font-size:15px}
+ .options-toggle>[aria-hidden=true]:first-child{display:none}
+ .library-toolbar-row>.primary{padding:8px 14px}
+ .options-toggle[aria-expanded=true]{background:var(--accent)}
+ .options-dot{position:absolute;top:5px;right:5px;width:8px;height:8px;border-radius:50%;background:var(--warning)}
+ .library-toolbar:not(.options-open) .browse-options{display:none}
 }
 
 .art-placeholder {

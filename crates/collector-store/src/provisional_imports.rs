@@ -612,7 +612,98 @@ pub(crate) fn import_names_for_captures(
     Ok(names)
 }
 
+/// How one capture's import row says its files arrived: the source kind
+/// and label, and for "Run this import again" the capture it replaced.
+type ImportArrival = (String, Option<String>, Option<String>);
+
+fn import_arrivals(
+    db: &Connection,
+    captures: &[String],
+) -> Result<std::collections::BTreeMap<String, ImportArrival>> {
+    // A capture has at most one import row (capture_id is unique). A re-run
+    // from the saved originals is marked on its guided intent.
+    let mut statement = db
+        .prepare("SELECT imports.capture_id,imports.source_kind,imports.source_label,CASE WHEN json_extract(g.clean_reimport,'$.retained_representation') IS NOT NULL THEN COALESCE(json_extract(g.clean_reimport,'$.replace_captures[0]'),'') END FROM private.imports imports LEFT JOIN private.guided_ingest_intents g ON g.import_id=imports.id WHERE imports.capture_id IN (SELECT value FROM json_each(?1))")
+        .map_err(storage)?;
+    let rows = statement
+        .query_map([serde_json::to_string(captures).map_err(storage)?], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ),
+            ))
+        })
+        .map_err(storage)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(storage)
+}
+
+fn first_source(kind: &str, label: Option<String>) -> Result<collector_app::FirstImportSource> {
+    Ok(match parse_source(kind)? {
+        ImportSourceKind::Inbox => collector_app::FirstImportSource::ServerFolder {
+            folder: label.filter(|value| !value.trim().is_empty()),
+        },
+        ImportSourceKind::Browser => collector_app::FirstImportSource::Upload,
+    })
+}
+
+/// Where each capture's files came from. A re-run from the saved originals
+/// is named as such (it planned a browser-kind import but uploaded
+/// nothing), with where the files first came from, found by following the
+/// captures each re-run replaced. Reads private import rows only.
+pub(crate) fn import_sources_for_captures(
+    db: &Connection,
+    captures: &[CaptureId],
+) -> Result<std::collections::BTreeMap<CaptureId, collector_app::CaptureSource>> {
+    let ids = captures.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    let mut sources = std::collections::BTreeMap::new();
+    for (capture, (kind, label, replaced)) in import_arrivals(db, &ids)? {
+        let source = match replaced {
+            None => match first_source(&kind, label)? {
+                collector_app::FirstImportSource::ServerFolder { folder } => {
+                    collector_app::CaptureSource::ServerFolder { folder }
+                }
+                collector_app::FirstImportSource::Upload => collector_app::CaptureSource::Upload,
+            },
+            Some(mut previous) => {
+                // Follow re-runs of re-runs back to the first import; a
+                // bounded walk, since each step is one earlier capture.
+                let mut first = None;
+                for _ in 0..16 {
+                    if previous.is_empty() {
+                        break;
+                    }
+                    let Some((kind, label, replaced)) =
+                        import_arrivals(db, std::slice::from_ref(&previous))?.remove(&previous)
+                    else {
+                        break;
+                    };
+                    match replaced {
+                        Some(earlier) => previous = earlier,
+                        None => {
+                            first = Some(first_source(&kind, label)?);
+                            break;
+                        }
+                    }
+                }
+                collector_app::CaptureSource::SavedOriginals { first }
+            }
+        };
+        sources.insert(capture.parse().map_err(storage)?, source);
+    }
+    Ok(sources)
+}
+
 impl ProvisionalImportPort for Store {
+    fn import_sources_for_captures(
+        &self,
+        captures: &[CaptureId],
+    ) -> Result<std::collections::BTreeMap<CaptureId, collector_app::CaptureSource>> {
+        let db = self.read_db()?;
+        import_sources_for_captures(&db, captures)
+    }
     fn album_group_titles(&self) -> Result<Vec<(UserId, JobId, ItemId, String)>> {
         let db = self.read_db()?;
         let mut statement = db

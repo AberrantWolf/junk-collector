@@ -3666,6 +3666,22 @@ export interface components {
         };
         /** Format: uuid */
         CaptureId: string;
+        /**
+         * @description Where an import's files came from, so the import can be named by its
+         *     source and date rather than by an id.
+         */
+        CaptureSource: {
+            folder?: string | null;
+            /** @enum {string} */
+            kind: "server_folder";
+        } | {
+            /** @enum {string} */
+            kind: "upload";
+        } | {
+            first?: components["schemas"]["FirstImportSource"] | null;
+            /** @enum {string} */
+            kind: "saved_originals";
+        };
         Carrier: {
             id: components["schemas"]["CarrierId"];
             kind: components["schemas"]["CarrierKind"];
@@ -4370,6 +4386,15 @@ export interface components {
             expected_revision: components["schemas"]["Revision"];
             extended?: boolean;
             refresh?: boolean;
+        };
+        /** @description Where an import's files first came from, before any re-run. */
+        FirstImportSource: {
+            folder?: string | null;
+            /** @enum {string} */
+            kind: "server_folder";
+        } | {
+            /** @enum {string} */
+            kind: "upload";
         };
         /**
          * @description Who asked for a saved (non-original) format.
@@ -5569,6 +5594,13 @@ export interface components {
         MetadataReviewView: {
             /** @description Reasons accepted as they are for the entry's current state. */
             accepted_reasons: components["schemas"]["ReviewReasonView"][];
+            /**
+             * @description The album's own sentence when it can't play as a whole and no reason
+             *     in `review_reasons` says so: its tracks can't be played, none were
+             *     read and no import is left to read them, or they aren't known yet
+             *     (`track_reasons_pending`). Shown once, with no way out.
+             */
+            album_playback_note?: string | null;
             authority: components["schemas"]["MetadataAuthority"];
             candidates: components["schemas"]["MetadataCandidateView"][];
             catalog_sources: components["schemas"]["MetadataCatalogSourceView"][];
@@ -5595,6 +5627,12 @@ export interface components {
             review_state: string;
             revision: components["schemas"]["Revision"];
             terms: components["schemas"]["MetadataTerms"];
+            /**
+             * @description True while an import of the entry still works, so the reasons known
+             *     once its tracks are read can't be worked out yet. Read again until
+             *     it is false.
+             */
+            track_reasons_pending: boolean;
         };
         MetadataState: {
             candidates: components["schemas"]["MetadataCandidate"][];
@@ -6268,6 +6306,14 @@ export interface components {
                 collection_id: components["schemas"]["CollectionId"];
                 content_permissions: components["schemas"]["ContentPermissions"];
                 deleted: boolean;
+                /**
+                 * @description A game's system as its files suggest (their header or a
+                 *     system-specific extension), such as "Nintendo - Super Nintendo
+                 *     Entertainment System". Only when the files point to one system. It
+                 *     is a detection, not a catalog match: the confirmed system is the
+                 *     metadata's `platform` field.
+                 */
+                detected_system?: string | null;
                 digital_audio: boolean;
                 domain: components["schemas"]["PresentedModuleData"];
                 effective_metadata: components["schemas"]["ResolvedMetadataDisplay"];
@@ -6525,6 +6571,7 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             id: components["schemas"]["CaptureId"];
+            origin?: components["schemas"]["CaptureSource"] | null;
             purchase?: components["schemas"]["DigitalPurchase"] | null;
             representations: components["schemas"]["PresentedRepresentation"][];
             revision: components["schemas"]["Revision"];
@@ -6570,6 +6617,14 @@ export interface components {
             collection_id: components["schemas"]["CollectionId"];
             content_permissions: components["schemas"]["ContentPermissions"];
             deleted: boolean;
+            /**
+             * @description A game's system as its files suggest (their header or a
+             *     system-specific extension), such as "Nintendo - Super Nintendo
+             *     Entertainment System". Only when the files point to one system. It
+             *     is a detection, not a catalog match: the confirmed system is the
+             *     metadata's `platform` field.
+             */
+            detected_system?: string | null;
             digital_audio: boolean;
             domain: components["schemas"]["PresentedModuleData"];
             effective_metadata: components["schemas"]["ResolvedMetadataDisplay"];

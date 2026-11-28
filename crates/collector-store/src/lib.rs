@@ -3237,6 +3237,7 @@ fn migrate_databases(db: &mut Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS captures_item ON captures(item_id,id);
         CREATE INDEX IF NOT EXISTS private.jobs_item_owner_state ON jobs(item_id,user_id,state);
         CREATE INDEX IF NOT EXISTS private.imports_item_owner_phase ON imports(item_id,user_id,phase);
+        DROP INDEX IF EXISTS private.imports_capture;
         CREATE TABLE IF NOT EXISTS processing_groups(id TEXT PRIMARY KEY, result_key TEXT NOT NULL, scan_key TEXT,
           first_checked_at INTEGER NOT NULL, last_checked_at INTEGER NOT NULL, occurrences INTEGER NOT NULL);
         CREATE UNIQUE INDEX IF NOT EXISTS processing_groups_result ON processing_groups(result_key);

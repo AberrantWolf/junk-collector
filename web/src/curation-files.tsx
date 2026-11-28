@@ -9,6 +9,7 @@ import AccurateRipCheck from './accuraterip-check';
 import {DeleteFilesDialog} from './remove-entry';
 import {presentationLabel} from './presentation-labels';
 import {bytes} from './work-progress';
+import {importTitles} from './import-origin';
 import type {CuratorSections,CuratorPartProps} from './curation-part';
 
 // Curator parts for the Files tab, loaded from curation.js. Owned by chunk E4.
@@ -22,20 +23,18 @@ type Item=S['PresentedItem'];
 type Capture=S['PresentedCapture'];
 type Work=S['WorkEntry'];
 
-const dateText=(value:string|number)=>new Date(value).toLocaleDateString(undefined,{dateStyle:'medium'});
 
 function originals(capture:Capture){return capture.representations.filter(value=>value.role==='preservation_master');}
 
-function ImportCard({item,capture,index,busy,setBusy,saved,fail,onSessionExpired,replacing,onUploading,onDeleted}:CuratorPartProps&{capture:Capture;index:number;replacing:boolean;onUploading:(importId:string|undefined)=>void;onDeleted:(message:string)=>void}){
+function ImportCard({item,capture,name,busy,setBusy,saved,fail,onSessionExpired,replacing,onUploading,onDeleted}:CuratorPartProps&{capture:Capture;name:string;replacing:boolean;onUploading:(importId:string|undefined)=>void;onDeleted:(message:string)=>void}){
  const [action,setAction]=useState<'retained'|'upload'|'delete'>();const [queueNotice,setQueueNotice]=useState('');
  const masters=originals(capture);const files=masters.flatMap(value=>value.files.map(file=>({file,representation:value})));
  const size=files.reduce((sum,{file})=>sum+file.bytes,0);
  const {ImportNotes}=collectionType(item.domain.module).components;
  const checks=(item.accuraterip||[]).filter(check=>masters.some(master=>master.id===check.source_id));
- const name=`Import ${index+1}`;
  const reload=async()=>{try{saved(await api<Item>(`/items/${item.id}`));}catch(e){fail(e);}};
  return <article className="entry-import" aria-label={name}>
-  <header><div><h4>{name}</h4><small>{files.length===1?'1 file':`${files.length} files`} · {bytes(size)} · imported {dateText(capture.created_at)}{capture.purchase?' · purchase':''}</small></div>
+  <header><div><h4>{name}</h4><small>{files.length===1?'1 file':`${files.length} files`} · {bytes(size)}{capture.purchase?' · purchase':''}</small></div>
    {!item.deleted&&<ActionMenu label={`${name} actions`}>
     {masters.length>0&&!replacing&&<button type="button" onClick={()=>setAction('retained')}>Run this import again</button>}
     {!replacing&&<button type="button" onClick={()=>setAction('upload')}>Replace with new files</button>}
@@ -46,7 +45,7 @@ function ImportCard({item,capture,index,busy,setBusy,saved,fail,onSessionExpired
   {checks.map(check=><AccurateRipCheck key={check.source_id} itemId={item.id} sourceId={check.source_id} status={check.status} onComplete={()=>void reload()}/>)}
   {files.length>0?<details className="entry-import-files"><summary>{files.length===1?'Original file':`${files.length} original files`}</summary><ul>{files.map(({file,representation})=><li key={`${representation.id}/${file.index}`}>{item.deleted?<span>{file.name}</span>:<a href={`/api/v1/items/${item.id}/representations/${representation.id}/${file.index}`} download={file.name}>{file.name}</a>}<small>{bytes(file.bytes)}</small>{!item.deleted&&audioMediaType(file.name)&&<button type="button" onClick={()=>setQueueNotice(addMusicTracks([{itemId:item.id,collectionId:item.collection_id,album:item.title,title:file.name,position:file.index+1,representationId:representation.id,fileIndex:file.index,mediaType:audioMediaType(file.name)!,artwork:item.primary_artwork||undefined,original:true}])?'Added the file to your queue.':'Your queue is full. Remove tracks to add more.')}>Add file to queue</button>}</li>)}</ul>{queueNotice&&<p role="status">{queueNotice}</p>}</details>:<p className="muted">No original files are saved for this import.</p>}
   {(action==='retained'||action==='upload')&&<CleanReimport key={action} item={item} capture={capture.id} source={action} busy={busy} setBusy={setBusy} onPublished={next=>saved(next)} onUploading={onUploading} onError={fail} onClose={()=>setAction(undefined)}/>}
-  {action==='delete'&&<DeleteFilesDialog item={item} captureId={capture.id} title={`the files of ${name.toLowerCase()}`} onClose={()=>setAction(undefined)} onSessionExpired={onSessionExpired} onDone={(freed:number)=>{setAction(undefined);onDeleted(`Deleted the import of ${dateText(capture.created_at)} (${files.length===1?'1 file':`${files.length} files`}) and freed ${bytes(freed)}.`);void reload();}}/>}
+  {action==='delete'&&<DeleteFilesDialog item={item} captureId={capture.id} title={`the files ${name.replace(/^Imported/,'imported')}`} onClose={()=>setAction(undefined)} onSessionExpired={onSessionExpired} onDone={(freed:number)=>{setAction(undefined);onDeleted(`Deleted the files ${name.replace(/^Imported/,'imported')} (${files.length===1?'1 file':`${files.length} files`}) and freed ${bytes(freed)}.`);void reload();}}/>}
  </article>;
 }
 
@@ -76,14 +75,15 @@ function ImportHistory({item,open,onSessionExpired}:CuratorPartProps){
 function Imports(props:CuratorPartProps){
  const {item,busy,setBusy,saved,fail,open}=props;const [uploading,setUploading]=useState<string>();
  // Said here, not on the import's card: deleting its files removes the card.
- // Named by date and size, since the other imports renumber after a delete.
+ // Named by date, source and size, since the card is gone afterwards.
  const [deleted,setDeleted]=useState('');
  const panel=item.reimport_import_id&&item.reimport_import_id!==uploading?item.reimport_import_id:undefined;
  const replacing=!!uploading;
+ const titles=importTitles(item.captures);
  return <>
   {panel&&<section className="entry-replacement" aria-label="Replacement in progress"><h4>Replacement in progress</h4><GuidedIngest key={panel} initialImportId={panel} collectionId={item.collection_id} busy={busy} setBusy={setBusy} onPublished={next=>saved(next)} onError={fail}/></section>}
   {deleted&&<p role="status" className="notice">{deleted}</p>}
-  {item.captures.length?item.captures.map((capture,index)=><ImportCard key={capture.id} {...props} capture={capture} index={index} replacing={replacing} onUploading={setUploading} onDeleted={setDeleted}/>):<p className="muted">No files are imported for this entry yet.</p>}
+  {item.captures.length?item.captures.map(capture=><ImportCard key={capture.id} {...props} capture={capture} name={titles.get(capture.id)!} replacing={replacing} onUploading={setUploading} onDeleted={setDeleted}/>):<p className="muted">No files are imported for this entry yet.</p>}
   {!item.deleted&&<p className="entry-add-files"><button type="button" onClick={()=>open('collector-open-imports',{collection:item.collection_id,attach:item.id})}>Add files</button> <small className="muted">Opens Add with this entry chosen; it checks the files before importing them.</small></p>}
  </>;
 }

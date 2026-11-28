@@ -86,8 +86,6 @@ export type CollectionTypeParts={
   FilesExtras?:React.ComponentType<EntryPartProps>;
   // Lines under one import on the Files tab, such as which album disc it is.
   ImportNotes?:React.ComponentType<{item:Item;capture:S['PresentedCapture']}>;
-  // Type-specific notices in the entry page's problem strip.
-  Problems?:React.ComponentType<{item:Item}>;
   // Sections this type adds to Settings → This collection.
   settings?:CollectionSettingsSection[];
  };

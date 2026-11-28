@@ -112,7 +112,7 @@ export function TrackEditor({item,rows,coverage,onDirty,onCancel,onSaved,onSessi
   const trackDiscs=!cdImport&&(new Set(fileDiscs).size>1||perTrack.has(key));
   return <fieldset className="track-edit-disc" key={key} disabled={busy}>
    <legend>{title}</legend>
-   <p className="playback-source">From {importNote(item,first)}</p>
+   <p className="playback-source">{importNote(item,first)}</p>
    {!other&&cdImport&&releaseDiscs.length>0&&<label className="track-edit-wide">Album disc<select aria-label={`Album disc for ${title}`} value={discs[source]??openedDisc(source)} onChange={event=>setDiscs(current=>({...current,[source]:event.target.value}))}><option value="">Worked out from the disc ID</option>{releaseDiscs.map(medium=><option key={medium.position} value={medium.position}>Disc {medium.position} · {medium.track_count} tracks</option>)}</select></label>}
    {!other&&cdImport&&!releaseDiscs.length&&groups.filter(([,value])=>!!value[0][0].profile).length>1&&index===0&&<p className="muted">CD discs are numbered from the album’s release. Choose the release on the Identity tab.</p>}
    {!other&&!cdImport&&<label className="track-edit-wide">Disc number for every track here<input inputMode="numeric" aria-label={`Disc number for every track of ${title}`} aria-invalid={numberProblem(sameDisc)} value={sameDisc} placeholder={fileDiscs.some(Boolean)?'Mixed':'Automatic'} onChange={event=>setForm(current=>{const next={...current};for(const group of tracks)next[trackKey(group[0])]={...value(group[0]),disc:event.target.value};return next;})}/>{!trackDiscs&&<button type="button" onClick={()=>setPerTrack(current=>new Set(current).add(key))}>Set it track by track</button>}</label>}

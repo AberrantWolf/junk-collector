@@ -58,7 +58,7 @@ try{
  await openEntry(page,null,'files');
  // Each import's menu offers running it again from the saved originals or
  // replacing it with new files.
- const importAction=async name=>{await page.getByRole('button',{name:'Import 1 actions',exact:true}).click();await page.getByRole('button',{name,exact:true}).click();return page.getByRole('region',{name,exact:true});};
+ const importAction=async name=>{await page.getByRole('button',{name:/^Imported .* actions$/}).first().click();await page.getByRole('button',{name,exact:true}).click();return page.getByRole('region',{name,exact:true});};
  let clean=await importAction('Run this import again');
  await clean.getByLabel('Analyze and look up the name automatically').uncheck();
  assert.equal(await clean.getByLabel('Clear the name and details I typed').isChecked(),false);assert.equal(await clean.getByLabel('Clear my cover choice').isChecked(),false);
@@ -77,7 +77,7 @@ try{
  await clean.getByRole('progressbar').waitFor();
  assert.equal(await page.getByRole('region',{name:'Replacement in progress',exact:true}).count(),0,'a running upload was shown a second time');
  assert.equal(await page.getByRole('form',{name:'Resume upload'}).count(),0,'a running upload was offered as resumable');
- await page.getByRole('button',{name:'Import 1 actions',exact:true}).click();assert.equal(await page.getByRole('button',{name:'Replace with new files',exact:true}).count(),0,'a second replacement could start during the upload');await page.keyboard.press('Escape');
+ await page.getByRole('button',{name:/^Imported .* actions$/}).first().click();assert.equal(await page.getByRole('button',{name:'Replace with new files',exact:true}).count(),0,'a second replacement could start during the upload');await page.keyboard.press('Escape');
  releaseUpload();await clean.getByRole('alert').filter({hasText:'Interrupted replacement upload'}).waitFor();
  // Once the upload has stopped, the one panel offers to resume it.
  await page.getByRole('region',{name:'Replacement in progress',exact:true}).getByRole('form',{name:'Resume upload'}).waitFor();

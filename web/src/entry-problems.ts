@@ -113,3 +113,13 @@ export function rowFixes<R extends Pick<ReviewReasonView,'job_id'|'import_id'|'w
  const reason=reasons[0];if(!reason)return [];
  return reason.ways_out.flatMap(way=>{const fix=rowFix(problemFix(reason,way.action,context),entry);return fix?[{reason,label:way.label,action:way.action,fix}]:[];});
 }
+
+// What the strip says from the entry's review: its reasons with their ways
+// out, the album's own sentence when the server says no reason covers it,
+// and how soon to read again while the server says the reasons known once
+// the tracks are read aren't known yet. The server decides all three.
+export const pendingRereadMs=4000;
+type StripReview={review_reasons:ReviewReasonView[];album_playback_note?:string|null;track_reasons_pending:boolean};
+export function stripContent(review:StripReview|undefined){
+ return {reasons:review?.review_reasons??[],note:review?.album_playback_note||undefined,rereadAfter:review?.track_reasons_pending?pendingRereadMs:undefined};
+}

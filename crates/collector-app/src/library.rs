@@ -237,13 +237,17 @@ impl CollectionService {
             // summary is saved, so a failure or crash before then repeats
             // both, and Review never reads reasons of an older version.
             if role >= Role::Curator && self.modules.supports_listening(&entry.module) {
-                let (reasons, blocked) = self.track_reading_reasons(
+                let derived = self.track_reading_reasons(
                     &build.actor,
                     build.id,
                     entry.album_playback.as_ref(),
                 )?;
-                self.care
-                    .save_review_derived(build.id, &build.generation, &reasons, blocked)?;
+                self.care.save_review_derived(
+                    build.id,
+                    &build.generation,
+                    &derived.reasons,
+                    derived.blocked,
+                )?;
             }
             self.care.cache_library_tracks(
                 &namespace,

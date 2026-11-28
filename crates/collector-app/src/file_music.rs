@@ -1147,7 +1147,10 @@ impl CollectionService {
                 effects.save_capture(capture, command.expected_revision)
             },
         )?;
-        Ok(PresentedCapture::for_role(capture, role))
+        let origin = self
+            .capture_origins(role, &[capture.id])?
+            .remove(&capture.id);
+        Ok(PresentedCapture::for_role(capture, role, origin))
     }
 }
 

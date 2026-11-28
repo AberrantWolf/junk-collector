@@ -384,9 +384,9 @@ and the status heading it replaces from `collection-types.ts`.
 | R2 Row actions | `album-grouping.tsx`, `guided-ingest.tsx`, `review-row-fixes.tsx`, `problem-actions.ts` | `problem-actions.ts` sends the one-step fixes (accept, retry, check again, discard) for the problem strip, Review rows and Review's panel; `entry-problems.ts` decides which way out is which, so they never disagree. |
 | R3 Queue bar | `review-queue-bar.tsx` | Mounted on the entry page opened from Review; shows nothing yet. |
 | L1 Album rows | `library-rows.tsx` | |
-| L2 Row status and filters | `library-filters.tsx` | A row's one Needs you mark is in `library-rows.tsx`. |
+| L2 Row status and filters | `library-filters.tsx` (L4 added search and Add to it) | A row's one Needs you mark is in `library-rows.tsx`. |
 | L3 Multi-select | `library-selection.tsx`, `library-selection-model.ts`, `collection-list-chooser.tsx` | Ticks on Library rows for curators. Each action reuses the single-entry path: the list dialog (`append_entries` adds every ticked entry in one change), the grouping screen from `album-grouping.tsx` (loaded from `curation.js`), and the remove request (`RemoveEntriesDialog` in `remove-entry.tsx`, hide only). |
-| L4 Page shell | `library-page.tsx` | |
+| L4 Page shell | `library-page.tsx`, `import-origin.ts` | `import-origin.ts` names an import by its date and source (server folder or upload) wherever the Library or the entry page names one. The Library's one row of controls (search, Sort and show, Add) is in `library-filters.tsx`. |
 | Lists (no chunk) | `collection-lists.tsx` | |
 | Player (no chunk) | `music-player.tsx`, `media-dock.tsx`, `music-queue.ts`, `local-playback.ts`, `music-media-session.ts`, `playback-sw.ts`, `playback-format.tsx`, `digital-submissions.ts` | |
 | Activity (no chunk) | `activity-page.tsx`, `library-activity.tsx`, `work-history.tsx`, `jobs.css` | |
@@ -414,8 +414,8 @@ What a type supplies (`CollectionTypeParts`):
 - `partKinds` for physical copies, `identifiedBy`, `add` (whether Add asks for a
   folder layout) and `purchasesCreateEntries`. The Review reasons a type can
   have, and their words, come from the server (`/review/reasons`), not from here.
-- `components`: `facts`, `HeaderActions` (such as Play), `Overview`,
-  `Identity` and `Problems` (problem strip), attached by
+- `components`: `facts`, `HeaderActions` (such as Play), `Overview` and
+  `Identity`, attached by
   `type-overview-parts.tsx`; `FilesExtras`, by `type-files-parts.tsx`; and `settings` (sections under Settings → This
   collection, each with the role it `requires` and the Review ways out it
   `fixes`, which the entry page's problem strip opens it for), by `type-settings-parts.tsx`.

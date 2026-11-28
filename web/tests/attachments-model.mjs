@@ -50,7 +50,7 @@ const file=(name,size=1000,type='')=>({name,size,type});
 const item={
  id:'item-1',collection_id:'col-1',
  specimens:[{id:'copy-a',label:'CD',components:[{id:'part-1',position:1,label:'Disc'},{id:'part-2',position:2,label:''}]},{id:'copy-b',label:'',components:[]}],
- captures:[{id:'import-1'},{id:'import-2'}],
+ captures:[{id:'import-1',created_at:'2026-03-03T12:00:00Z',origin:{kind:'server_folder',folder:'music'}},{id:'import-2',created_at:'2026-03-03T13:00:00Z',origin:{kind:'upload'}}],
  assets:[
   {id:'cover',kind:'cover',archived:false},{id:'photo',kind:'photo',archived:false},{id:'scan',kind:'scan',archived:false},
   {id:'other',kind:'other',archived:false},{id:'doc',kind:'document',archived:false},{id:'gone',kind:'photo',archived:true},
@@ -71,7 +71,10 @@ const item={
  assert.equal(new Set(choices.map(choice=>choice.label)).size,choices.length,'every choice reads differently');
  assert.equal(model.subjectLabel(item,{kind:'item',item_id:'item-1'}),'This entry');
  assert.equal(model.subjectLabel(item,{kind:'component',component_id:'part-2'}),choices[3].label);
- assert.equal(model.subjectLabel(item,{kind:'capture',capture_id:'import-2'}),'Import 2');
+ // An import is named by its date and source, never by its id.
+ assert.match(model.subjectLabel(item,{kind:'capture',capture_id:'import-2'}),/^Imported .* by upload$/);
+ assert.match(model.subjectLabel(item,{kind:'capture',capture_id:'import-1'}),/^Imported .* from server folder “music”$/);
+ assert.equal(model.subjectLabel(item,{kind:'capture',capture_id:'gone'}),'An import');
  assert.equal(model.subjectLabel(item,{kind:'specimen',specimen_id:'unknown'}),'A copy');
  assert.equal(model.sharedWithOtherEntries({kind:'work',work_id:'w'}),true);
  assert.equal(model.sharedWithOtherEntries({kind:'specimen',specimen_id:'copy-a'}),false);

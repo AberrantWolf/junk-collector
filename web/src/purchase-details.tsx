@@ -1,19 +1,16 @@
 import React,{useState,api,requestErrorMessage,isApiRequestError} from '@collector/runtime';
 import type {components} from './generated/api';
 import PurchaseFields from './purchase-fields';
+import {importOrigin,importTitles} from './import-origin';
 import {formatDay,formatPrice,purchaseRecorded} from './copies-model';
 type Item=components['schemas']['PresentedItem'];
 type Capture=components['schemas']['PresentedCapture'];
 type Purchase=components['schemas']['DigitalPurchase'];
 
-const localDay=(stamp:string)=>{const date=new Date(stamp);return Number.isNaN(date.getTime())?stamp.slice(0,10):`${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;};
-// Imports are told apart by the day they were added (in the reader's own
-// time zone) and their first file.
+// An import is named the same way as on the Files tab: by when and where
+// its files came from.
 export function importName(item:Item,capture:Capture):string{
- const day=localDay(capture.created_at);
- const sameDay=item.captures.filter(other=>localDay(other.created_at)===day).length>1;
- const first=capture.representations.find(rep=>rep.role==='preservation_master')?.files[0]?.name;
- return sameDay&&first?`Import of ${formatDay(day)} · ${first}`:`Import of ${formatDay(day)}`;
+ return importTitles(item.captures).get(capture.id)??importOrigin(capture);
 }
 
 // Purchase details of one import: where and when its files were bought.
@@ -27,7 +24,7 @@ export default function PurchaseDetails({item,capture,onSaved,onSessionExpired}:
  const dirty=!!edit&&JSON.stringify(edit.draft)!==edit.initial;
  async function save(next:Purchase|null){
   if(!edit)return;
-  if(next===null&&!window.confirm(`Remove the purchase details of ${name}?`))return;
+  if(next===null&&!window.confirm(`Remove the purchase details of the files ${name.replace(/^Imported/,'imported')}?`))return;
   setBusy(true);setError('');setClash(undefined);
   try{
    await api(`/items/${item.id}/captures/${capture.id}/purchase`,{method:'PUT',body:JSON.stringify({expected_revision:edit.revision,purchase:next})});

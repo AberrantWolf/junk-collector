@@ -104,6 +104,10 @@ pub trait LibraryCarePort: Send + Sync {
         item: ItemId,
         module: &str,
     ) -> Result<Vec<(crate::MetadataReviewReason, crate::ReviewReasonFacts)>>;
+    /// Whether an import of this entry the user started is still working.
+    /// While it is, the reasons worked out after reading tracks are not
+    /// known yet, and the entry's review leaves them out.
+    fn entry_import_working(&self, user: UserId, item: ItemId) -> Result<bool>;
     /// Save the reasons worked out after reading an entry's tracks for the
     /// entry's version `generation`; a newer version ignores them.
     fn save_review_derived(

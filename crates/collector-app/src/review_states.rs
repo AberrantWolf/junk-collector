@@ -275,50 +275,99 @@ fn disc_match_cause(state: &MusicDiscMatchState) -> &'static str {
     }
 }
 
+/// Reasons worked out once an entry's tracks are read, and what the strip
+/// says about album playback that none of them covers.
+#[derive(Debug, Default)]
+pub(crate) struct TrackReadingReasons {
+    pub reasons: Vec<(ReviewReason, StoredReasonFacts)>,
+    pub blocked: bool,
+    /// The album's own sentence when it can't play as a whole and no reason
+    /// says so: its tracks can't be played, or were never read and no
+    /// import is left to read them. None when a reason here or the stopped
+    /// import's own reason says it.
+    pub playback_note: Option<String>,
+}
+
+/// Where the reason for an album that can't play as a whole comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlaybackCover {
+    /// A track-reading reason of this entry says it.
+    Reason,
+    /// The import that stopped says it, with the ways out that can help.
+    StoppedImport,
+    /// Nothing does: the entry's own sentence has to.
+    Nothing,
+}
+
+/// Which reason says why the album can't play as a whole. `reason` is the
+/// issue's reason, if it is classified as one and the entry's type uses it.
+/// `import` is, for tracks never read, whether their import stopped (None
+/// when there is no import to read them).
+pub(crate) fn playback_cover(
+    issue: AlbumPlaybackIssue,
+    reason: Option<ReviewReason>,
+    import: Option<bool>,
+) -> PlaybackCover {
+    match (issue, reason, import) {
+        (_, None, _) => PlaybackCover::Nothing,
+        (AlbumPlaybackIssue::TracksNotRead, Some(_), Some(true)) => PlaybackCover::StoppedImport,
+        (AlbumPlaybackIssue::TracksNotRead, Some(_), None) => PlaybackCover::Nothing,
+        (_, Some(_), _) => PlaybackCover::Reason,
+    }
+}
+
 impl CollectionService {
     /// The reasons worked out after an entry's tracks are read: album
     /// playback and how its CD imports fit the release. The library builder
     /// saves them for the entry's version in the same step it builds the
-    /// summary.
+    /// summary; the entry's own review works them out when it is read.
+    /// Reads recorded results only, never the files.
     pub(crate) fn track_reading_reasons(
         &self,
         actor: &Principal,
         item: ItemId,
         playback: Option<&collector_api_types::AlbumPlaybackReadiness>,
-    ) -> Result<(Vec<(ReviewReason, StoredReasonFacts)>, bool)> {
+    ) -> Result<TrackReadingReasons> {
         let item = self.reader.item(item)?;
         let module = item.domain.module.0.clone();
         let used = review_reasons_for(&module);
         let mut found = Vec::new();
+        let mut playback_note = None;
         if let Some(collector_api_types::AlbumPlaybackReadiness::NeedsAttention {
             reason,
             issue,
-            ..
+            sentence,
         }) = playback
-            && let Some(code) = classify(State::Playback(*issue)).reason()
         {
-            let mut facts = StoredReasonFacts {
-                cause: Some(reason.clone()),
-                ..Default::default()
+            let code = classify(State::Playback(*issue))
+                .reason()
+                .filter(|code| used.contains(code));
+            let unread = if code.is_some() && *issue == AlbumPlaybackIssue::TracksNotRead {
+                self.unread_import(actor, &item)?
+            } else {
+                None
             };
-            if *issue == AlbumPlaybackIssue::TracksNotRead {
-                match self.unread_import(actor, &item)? {
-                    // Its import stopped: the import's own reason says so,
-                    // with the ways out that can help.
-                    Some((_, _, true)) => {}
-                    Some((import, retryable, false)) => {
+            match playback_cover(*issue, code, unread.map(|(_, _, stopped)| stopped)) {
+                PlaybackCover::Reason => {
+                    let mut facts = StoredReasonFacts {
+                        cause: Some(reason.clone()),
+                        ..Default::default()
+                    };
+                    if let Some((import, retryable, _)) = unread {
                         facts.import_id = Some(import);
                         facts.retryable = retryable;
-                        found.push((code, facts));
                     }
-                    // No import to read or show: nothing to offer.
-                    None => {}
+                    found.push((code.expect("a covering reason"), facts));
                 }
-            } else {
-                found.push((code, facts));
+                PlaybackCover::StoppedImport => {}
+                PlaybackCover::Nothing => playback_note = Some(sentence.clone()),
             }
         }
-        if used.contains(&collector_modules::music::DISC_MATCH_ISSUE) && !item.deleted {
+        // An entry with no imported files has no CD imports to fit.
+        if used.contains(&collector_modules::music::DISC_MATCH_ISSUE)
+            && !item.deleted
+            && crate::entry_has_originals(&item)
+        {
             let coverage = self.music_album_coverage(actor, item.id)?;
             for source in &coverage.sources {
                 if let Some(code) = classify(State::DiscMatch(source.match_state)).reason() {
@@ -337,7 +386,11 @@ impl CollectionService {
         let blocked = found
             .iter()
             .any(|(reason, _)| review_reason_level(&module, *reason) == ReviewLevel::Blocked);
-        Ok((found, blocked))
+        Ok(TrackReadingReasons {
+            reasons: found,
+            blocked,
+            playback_note,
+        })
     }
 }
 
@@ -682,6 +735,42 @@ mod tests {
             State::Integrity(_) => 4,
             State::Identity(_) => 4,
         }
+    }
+
+    /// An album that can't play as a whole is said exactly once: by its own
+    /// reason, by the stopped import's reason, or else by its own sentence.
+    #[test]
+    fn album_playback_is_said_by_exactly_one_thing() {
+        use AlbumPlaybackIssue as I;
+        let reason = |issue| classify(State::Playback(issue)).reason();
+        let not_read = reason(I::TracksNotRead);
+        assert!(not_read.is_some());
+        // Tracks never read, their import still able to read them.
+        assert_eq!(
+            playback_cover(I::TracksNotRead, not_read, Some(false)),
+            PlaybackCover::Reason
+        );
+        // That import stopped: its own reason carries the ways out.
+        assert_eq!(
+            playback_cover(I::TracksNotRead, not_read, Some(true)),
+            PlaybackCover::StoppedImport
+        );
+        // No import is left to read them.
+        assert_eq!(
+            playback_cover(I::TracksNotRead, not_read, None),
+            PlaybackCover::Nothing
+        );
+        // Unplayable tracks are a fact, with no reason of their own.
+        assert_eq!(reason(I::TracksUnplayable), None);
+        assert_eq!(
+            playback_cover(I::TracksUnplayable, None, None),
+            PlaybackCover::Nothing
+        );
+        // A choice between imports has its reason.
+        assert_eq!(
+            playback_cover(I::AlternativeImports, reason(I::AlternativeImports), None),
+            PlaybackCover::Reason
+        );
     }
 
     #[test]

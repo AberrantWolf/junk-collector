@@ -2,6 +2,7 @@ import {profileLabel} from './audio-profiles';
 import LazyManagement from './lazy-management';
 import ActionMenu from './action-menu';
 import InfoHelp from './info-help';
+import {importOrigin} from './import-origin';
 import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,addMusicTracks,startMusicTracks,retainUnchanged} from '@collector/runtime';
 import type {components} from './generated/api';
 
@@ -88,13 +89,13 @@ export function discTitle(coverage:Coverage|undefined,[key,tracks]:DiscGroup,ind
  const files=tracks[0].some(row=>!row.profile);const disc=files?sharedDisc(tracks):undefined;
  return medium?`Album disc ${medium}`:disc?`Disc ${disc}`:files?'Digital files':`Disc ${index+1}`;
 }
-// Where a disc's files came from, in words: what was imported and when,
-// never a piece of an internal id.
+// Where a disc's files came from, in words: when and from where they were
+// imported, and how many files, never a piece of an internal id.
 export function importNote(item:Item,row:Availability):string{
  const capture=item.captures.find(value=>value.id===row.capture_id);
  const files=capture?.representations.find(value=>value.id===row.source_representation_id)?.files.length??0;
- const what=files===1?'1 file':files?`${files} files`:'files';
- return capture?`${what} imported ${new Date(capture.created_at).toLocaleDateString(undefined,{dateStyle:'medium'})}`:what;
+ const what=files===1?'1 file':files?`${files} files`:'Saved files';
+ return capture?`${importOrigin(capture)}${files?` · ${what}`:''}`:what;
 }
 // Asks the track list of this entry, if one is on screen and offers editing,
 // to turn on Edit tracks. Returns false when none took the request.
@@ -211,7 +212,7 @@ export default function MusicTracks({item,albumPlayback=true,onSessionExpired,on
 
  const renderDisc=(disc:DiscGroup,discIndex:number,other=false)=>{const [key,tracks]=disc;const title=discTitle(coverage,disc,discIndex);const first=tracks[0][0];return <article className="music-disc" key={key} data-disc-key={key}>
    <header><strong>{title}</strong>{!other&&<button disabled={playBusy||!tracks.some(playableRow)} title="Replaces your queue" aria-label={`Play ${title.toLowerCase()}`} onClick={()=>void play(first.source_representation_id)}>Play disc</button>}{!other&&onAddToList&&<ActionMenu label={`Disc ${discIndex+1} actions`}><button onClick={()=>onAddToList(first.source_representation_id)}>Add disc to list</button></ActionMenu>}</header>
-   <small className="playback-source">From {importNote(item,first)}</small>
+   <small className="playback-source">{importNote(item,first)}</small>
    {tracks.map((group,index)=>{const first=group[0];const playable=playableRow(group);const flac=group.find(row=>row.profile?.codec==='flac'&&row.state.status==='available');
     return <div className="music-track" key={trackKey(first)} data-track-position={first.track_position} data-representation-id={playable?.state.status==='available'?playable.state.representation_id:undefined}>
      <div className="track-title"><button className="track-play" disabled={playBusy||!playable} aria-label={`Play track ${first.display_position??first.track_position}: ${first.title}`} title={playable?'Play now (replaces your queue)':'Can’t play in this browser. See formats below.'} onClick={()=>void play(first.source_representation_id,first.track_position)}>Play</button><strong title={first.title}>{first.display_position??first.track_position}. {first.title}</strong>{!first.profile&&first.disc_position&&sharedDisc(tracks)===undefined&&<small>Disc {first.disc_position}</small>}<ActionMenu label={`Track ${first.track_position} actions`}>{onAddToList&&<button onClick={()=>onAddToList(first.source_representation_id,first.track_position)}>Add track to list</button>}<button disabled={!playable} onClick={()=>enqueue([group])}>Add to queue</button></ActionMenu></div>
@@ -233,7 +234,7 @@ export default function MusicTracks({item,albumPlayback=true,onSessionExpired,on
   {loading&&<p role="status">Checking tracks…</p>}
   {!loading&&!rows.length&&!error&&<p className="notice">{item.digital_audio?(item.content_permissions.can_edit?'Purchased files are saved but not ready to play yet. Activity shows how far they are.':'No purchased tracks are ready yet.') : item.files_only?`Files only, nothing to play (${item.files_only}).`:item.captures.length?(item.content_permissions.can_edit?'No playable audio tracks found. Check that the full CD was imported.':'No playable audio tracks found.'):'No files attached yet.'}{!item.captures.length&&item.content_permissions.can_edit&&onOpenFiles&&<> <button type="button" onClick={onOpenFiles}>Add files</button></>}</p>}
   {error&&<p role="alert" className="error">{error}</p>}
-  {!editing&&rows.some(row=>row.album_selection==='needs_review')&&<p className="notice">Some tracks have more than one version, so the album can’t play as a whole yet. {editingAllowed?<button type="button" onClick={()=>setEditing(true)}>Choose in Edit tracks</button>:'A curator can choose which one plays.'}</p>}{queueNotice&&<p role="status">{queueNotice}</p>}
+  {/* Curators see this once, in the problem strip, with its fix. */}{!editingAllowed&&rows.some(row=>row.album_selection==='needs_review')&&<p className="notice">Some tracks have more than one version, so the album can’t play as a whole yet. A curator can choose which one plays.</p>}{queueNotice&&<p role="status">{queueNotice}</p>}
   <div className="album-track-toolbar" ref={toolbar}><h3>{item.domain.module==='org.junk.games'?'Soundtrack':'Tracks'}</h3>{editingAllowed&&(editing||rows.length>0)&&<button ref={editSwitch} type="button" role="switch" aria-checked={editing} className="edit-switch" onClick={switchEditing}><span aria-hidden="true" className="edit-switch-track"/>Edit tracks</button>}{!editing&&albumPlayback&&discs.length>0&&<button className="primary" disabled={loading||playBusy} onClick={()=>void play()}>Play album</button>}{!editing&&albumPlayback&&discs.some(([,tracks])=>tracks.some(playableRow))&&<button disabled={playBusy} onClick={()=>void enqueueAlbum()}>Add album to queue</button>}{!editing&&<ActionMenu label="Album actions">{onAddToList&&discs.length>0&&<button onClick={()=>onAddToList()}>Add album to list</button>}<button onClick={()=>{setError('');setAvailabilityRefresh(value=>value+1);}}>Refresh tracks</button></ActionMenu>}</div>
   {editing?<LazyManagement key={item.id} name="curation" part="TrackEditor" props={{item,rows,coverage,onDirty:(dirty:boolean)=>{editingDirty.current=dirty;},onCancel:closeEditing,onSaved:(saved:Item,text:string)=>{closeEditing();setQueueNotice(text);setAvailabilityRefresh(v=>v+1);callbacks.current.onPrepared?.(saved);},onSessionExpired}}/>:<>
   {discs.map((disc,index)=>renderDisc(disc,index))}

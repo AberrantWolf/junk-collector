@@ -1,4 +1,5 @@
 import type {components} from './generated/api';
+import {importTitles} from './import-origin';
 
 // What the Attachments tab decides, worked out without React or the network
 // so model tests can check it (tests/attachments-model.mjs): which files can
@@ -106,7 +107,7 @@ export function subjectLabel(item:Pick<Item,'id'|'specimens'|'captures'>,subject
  switch(subject.kind){
  case 'item':return subject.item_id===item.id?'This entry':'Another entry';
  case 'work':case 'edition':return 'The linked release';
- case 'capture':{const index=item.captures.findIndex(value=>value.id===subject.capture_id);return index<0?'An import':`Import ${index+1}`;}
+ case 'capture':return importTitles(item.captures).get(subject.capture_id)??'An import';
  case 'specimen':case 'component':{
   const choice=subjectChoices(item).find(value=>value.id===(subject.kind==='specimen'?subject.specimen_id:subject.component_id));
   return choice?.label||'A copy';

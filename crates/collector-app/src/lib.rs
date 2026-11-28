@@ -1040,6 +1040,13 @@ pub trait ProvisionalImportPort: Send + Sync {
     /// The import, folder name and album listing order each of these
     /// captures came from, when known.
     fn import_names_for_captures(&self, captures: &[CaptureId]) -> Result<ImportOrigins>;
+    /// Where each of these captures' files came from (a server folder, an
+    /// upload, or the saved originals of an earlier import), when an import
+    /// recorded it.
+    fn import_sources_for_captures(
+        &self,
+        captures: &[CaptureId],
+    ) -> Result<std::collections::BTreeMap<CaptureId, CaptureSource>>;
     /// A browser upload nothing has arrived for in ten minutes, for it or
     /// any other folder of its batch import.
     fn upload_interrupted(&self, id: ImportId) -> Result<bool>;
@@ -2316,10 +2323,37 @@ impl PresentedSpecimen {
     }
 }
 
+/// Where an import's files came from, so the import can be named by its
+/// source and date rather than by an id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CaptureSource {
+    /// A server folder, by the name it has in the server's settings.
+    ServerFolder { folder: Option<String> },
+    /// Files sent from a browser.
+    Upload,
+    /// "Run this import again": the saved originals of an earlier import,
+    /// imported again with nothing uploaded. `first` is where those files
+    /// first came from, when known.
+    SavedOriginals { first: Option<FirstImportSource> },
+}
+
+/// Where an import's files first came from, before any re-run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FirstImportSource {
+    ServerFolder { folder: Option<String> },
+    Upload,
+}
+
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
 pub struct PresentedCapture {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purchase: Option<DigitalPurchase>,
+    /// Where the files came from. Absent for viewers, and for files that
+    /// arrived without an import record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<CaptureSource>,
     pub id: CaptureId,
     pub collection_id: CollectionId,
     pub revision: Revision,
@@ -2332,6 +2366,7 @@ impl From<Capture> for PresentedCapture {
     fn from(capture: Capture) -> Self {
         Self {
             purchase: capture.purchase,
+            origin: None,
             id: capture.id,
             collection_id: capture.collection_id,
             revision: capture.revision,
@@ -2383,10 +2418,12 @@ pub struct PresentedRepresentation {
 }
 
 impl PresentedCapture {
-    fn for_role(capture: Capture, role: Role) -> Self {
+    fn for_role(capture: Capture, role: Role, origin: Option<CaptureSource>) -> Self {
         let mut capture = Self::from(capture);
+        capture.origin = origin;
         if role == Role::Viewer {
             capture.purchase = None;
+            capture.origin = None;
             for representation in &mut capture.representations {
                 representation
                     .files
@@ -2415,6 +2452,13 @@ pub struct PresentedItem {
     /// problem; Review asks once, as "No audio".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files_only: Option<String>,
+    /// A game's system as its files suggest (their header or a
+    /// system-specific extension), such as "Nintendo - Super Nintendo
+    /// Entertainment System". Only when the files point to one system. It
+    /// is a detection, not a catalog match: the confirmed system is the
+    /// metadata's `platform` field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_system: Option<String>,
     pub supports_listening: bool,
     pub digital_audio: bool,
     pub workflow_generation: u64,
@@ -3039,6 +3083,26 @@ impl CollectionService {
         let effective_metadata = self.effective_metadata_for_user(&item, actor.user_id)?;
         self.presented(item, role, actor, effective_metadata)
     }
+    /// Whether the entry's album plays as a whole. An entry with no
+    /// imported files (a wishlist or hand-entered album) has no album to
+    /// play, and nothing about its playback is wrong. Files with nothing to
+    /// play have none either; their entry says "No audio" instead. Reads
+    /// recorded results only.
+    pub(crate) fn entry_album_playback(
+        &self,
+        actor: &Principal,
+        item: &Item,
+    ) -> Result<Option<collector_api_types::AlbumPlaybackReadiness>> {
+        if !item.deleted
+            && item.domain.module.0 == "org.junk.music"
+            && crate::entry_has_originals(item)
+            && crate::entry_missing_audio(item).is_none()
+        {
+            Ok(Some(self.album_playback_readiness(actor, item)?))
+        } else {
+            Ok(None)
+        }
+    }
     fn presented(
         &self,
         mut item: Item,
@@ -3050,19 +3114,7 @@ impl CollectionService {
         let import_in_progress = !item.deleted
             && item.domain.module.0 == "org.junk.music"
             && self.provisional_imports.item_has_active_ingest(item.id)?;
-        // An entry with no imported files (a wishlist or hand-entered
-        // album) has no album to play, and nothing about its playback is
-        // wrong. Files with nothing to play have none either; their entry
-        // says "No audio" instead.
-        let album_playback = if !item.deleted
-            && item.domain.module.0 == "org.junk.music"
-            && crate::entry_has_originals(&item)
-            && crate::entry_missing_audio(&item).is_none()
-        {
-            Some(self.album_playback_readiness(actor, &item)?)
-        } else {
-            None
-        };
+        let album_playback = self.entry_album_playback(actor, &item)?;
         item.redact_for(role);
         let collection = self.reader.collection(item.collection_id)?;
         let (effective_permissions, content_permissions) =
@@ -3192,6 +3244,15 @@ impl CollectionService {
                 .music_track_availability_recorded(user, &item)?
                 .is_empty();
         let files_only = crate::entry_missing_audio(&item).map(|(_, files)| files);
+        let detected_system = if item.domain.module.0 == "org.junk.games" {
+            self.detected_game_system(&item)?
+        } else {
+            None
+        };
+        let mut origins = self.capture_origins(
+            role,
+            &item.captures.iter().map(|c| c.id).collect::<Vec<_>>(),
+        )?;
         let inventory_title = item.title;
         let inventory_subtitle = item.subtitle;
         Ok(PresentedItem {
@@ -3199,6 +3260,7 @@ impl CollectionService {
             import_in_progress,
             album_playback,
             files_only,
+            detected_system,
             supports_listening,
             digital_audio,
             workflow_generation: item.lifecycle.generation,
@@ -3253,7 +3315,10 @@ impl CollectionService {
             captures: item
                 .captures
                 .into_iter()
-                .map(|capture| PresentedCapture::for_role(capture, role))
+                .map(|capture| {
+                    let origin = origins.remove(&capture.id);
+                    PresentedCapture::for_role(capture, role, origin)
+                })
                 .collect(),
             assets: asset_states
                 .into_iter()
@@ -3986,7 +4051,22 @@ impl CollectionService {
     pub fn capture(&self, actor: &Principal, id: CaptureId) -> Result<PresentedCapture> {
         let capture = self.reader.capture(id)?;
         let role = self.authorize(actor, capture.collection_id, Action::Browse)?;
-        Ok(PresentedCapture::for_role(capture, role))
+        let origin = self
+            .capture_origins(role, &[capture.id])?
+            .remove(&capture.id);
+        Ok(PresentedCapture::for_role(capture, role, origin))
+    }
+    /// Where these captures' files came from, for anyone but a viewer.
+    pub(crate) fn capture_origins(
+        &self,
+        role: Role,
+        captures: &[CaptureId],
+    ) -> Result<std::collections::BTreeMap<CaptureId, CaptureSource>> {
+        if role == Role::Viewer || captures.is_empty() {
+            return Ok(Default::default());
+        }
+        self.provisional_imports
+            .import_sources_for_captures(captures)
     }
     pub fn work(&self, actor: &Principal, id: WorkId) -> Result<Work> {
         let work = self.reader.work(id)?;

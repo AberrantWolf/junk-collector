@@ -145,7 +145,9 @@ with play, **Play next** and **Add to queue**. Other rows, such as games, open
 their page when chosen. A row shows no status while all is well; when Review
 lists the entry under **Needs you**, the row carries one small mark naming
 what is wrong, which opens the entry. **Show** narrows the list by what you
-own and what plays; finding what needs fixing is Review's job. Curators can
+own and what plays; finding what needs fixing is Review's job. On a phone,
+search, **Sort & show** (which opens **Sort by** and **Show**) and **Add**
+share one row. Curators can
 tick rows to act on several entries at once: **Add to list**, **Group as one
 album** (for types whose entries combine, such as music) and **Remove**, which
 hides them; **Undo** or **Removed entries** brings them back. Deleting for good
@@ -162,8 +164,10 @@ one you chose, until you choose another. **Copies** records the physical copies 
 their parts, such as discs, case and booklet), who has one on loan (a loan's
 name and dates can be corrected later), copies you sold, gave away or lost
 (kept under **Past copies**), and purchase details: a copy's own, and under
-**Bought as files** those of imported downloads. **Files** lists each import
-with its original files (each downloadable, and an audio file can be added to
+**Bought as files** those of imported downloads. **Files** lists each import,
+named by when and where its files came from ("Imported 3 Mar 2026 from
+server folder “music”", "by upload", or "Imported again … from the saved
+originals" after **Run this import again**), with its original files (each downloadable, and an audio file can be added to
 your queue even before its tracks are read), which album disc a CD is, and its
 AccurateRip result with **Check now**. An import's **⋯** menu offers **Run
 this import again** (the saved originals, no upload), **Replace with new

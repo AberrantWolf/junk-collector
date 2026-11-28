@@ -236,7 +236,11 @@ try{
  const alternateIntake=new URL(page.url()).searchParams.get('item');let alternate;
  await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,alternateIntake);alternate=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:60000}).toBe('succeeded');
  await page.goto(`${origin}/entry/${alternate}`);
- await expect(page.locator('.album-playback-notice')).toBeVisible();
+ // The problem says so once, in the problem strip, in the server's words.
+ const playbackSentence=(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).album_playback?.sentence,alternate));
+ const strip=page.getByRole('region',{name:'Needs you'});
+ await expect(strip.getByText(playbackSentence,{exact:true})).toHaveCount(1);
+ await expect(page.getByText(playbackSentence)).toHaveCount(1);
  await expect(tracks.locator('.music-track')).not.toHaveCount(0);
  assert.equal(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).album_playback?.status,alternate),'needs_attention','ambiguous purchase does not report album playback');
 
@@ -258,7 +262,7 @@ try{
  await trackForm.getByRole('button',{name:'Save tracks',exact:true}).click();
  await expect(trackForm).toHaveCount(0);
  // The entry page's problem strip no longer reports album playback.
- await expect(page.locator('.album-playback-notice')).toHaveCount(0);
+ await expect(strip.getByText(playbackSentence,{exact:true})).toHaveCount(0);
  assert.equal(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).album_playback?.status,alternate),'ready','repaired purchase still reports album playback');
  await page.reload();
  await page.locator('.entry-actions').getByRole('button',{name:'Play',exact:true}).click();
@@ -464,7 +468,9 @@ try{
  await steamImports.getByRole('button',{name:'Start a new check instead',exact:true}).click();
  await chooseFolder(page,steamImports.getByLabel('Choose folders',{exact:true}),steam);
  await expect(steamImports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();
- const packageRows=steamImports.locator('.check-folder');await expect(packageRows).toHaveCount(3);
+ // Each folder is listed once its check finishes, so the three can take a
+ // few seconds to arrive.
+ const packageRows=steamImports.locator('.check-folder');await expect(packageRows).toHaveCount(3,{timeout:30000});
  const flacRow=packageRows.filter({has:page.getByText('Game Name OST',{exact:true})});
  const wildRow=packageRows.filter({has:page.getByText('Wild Album',{exact:true})});
  const otherRow=packageRows.filter({has:page.getByText('Other Album',{exact:true})});
@@ -669,8 +675,18 @@ try{
  const steamTitle=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).title,flacMember.import.target_item_id);
  const newest=added.locator('.review-row').first();
  await expect(newest.locator('strong')).toHaveText(steamTitle);
- await newest.getByRole('button',{name:'Open',exact:true}).click();
- await page.waitForURL(url=>url.pathname.includes(flacMember.import.target_item_id));
+ // Other entries made from the same tagged file share that name, and one of
+ // them can finish a moment later; Open on the FLAC album's row leads to it.
+ const sameName=added.locator('.review-row').filter({has:page.locator('strong',{hasText:steamTitle})});
+ let opened=false;
+ const shown=await sameName.count();
+ for(let index=0;index<shown&&!opened;index++){
+  await sameName.nth(index).getByRole('button',{name:'Open',exact:true}).click();
+  await page.waitForURL(url=>url.pathname.startsWith('/entry/'));
+  opened=new URL(page.url()).pathname.includes(flacMember.import.target_item_id);
+  if(!opened){await page.goBack();await expect(sameName).toHaveCount(shown);}
+ }
+ assert.ok(opened,'Done recently has no row that opens the FLAC album');
  // Immediate Library refresh exposes the newly imported version and its track.
  await page.goto(`${origin}/entry/${flacMember.import.target_item_id}`);
  await expect(page.getByRole('region',{name:'Album tracks'}).locator('.music-track .track-title strong[title="FLAC original"]')).toBeVisible();
@@ -775,7 +791,7 @@ try{
  const beforeCaptures=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).captures.map(capture=>capture.id),combined);
  assert.equal(beforeCaptures.length,2);
  const combinedFiles=await openEntry(page,null,'files');
- await combinedFiles.getByRole('button',{name:'Import 1 actions',exact:true}).click();
+ await combinedFiles.getByRole('button',{name:/^Imported .* actions$/}).first().click();
  await page.getByRole('button',{name:'Delete these files…',exact:true}).click();
  const filesDialog=page.getByRole('dialog',{name:/^Delete /});
  await expect(filesDialog).toContainText('stays');

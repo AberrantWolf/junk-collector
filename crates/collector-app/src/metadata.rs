@@ -561,6 +561,22 @@ pub struct MetadataHealth {
 
 pub use collector_modules::games::identification_reasons as game_identification_reasons;
 
+/// The one system every recorded identification agrees on, by name, or
+/// `None` when there is none or they leave more than one open.
+pub fn detected_system(
+    identifications: &[collector_modules::games::GameIdentification],
+) -> Option<String> {
+    let mut systems = std::collections::BTreeMap::new();
+    for identification in identifications {
+        for system in collector_modules::games::catalog_systems(identification) {
+            systems.insert(system.id, system.name);
+        }
+    }
+    (systems.len() == 1)
+        .then(|| systems.into_values().next())
+        .flatten()
+}
+
 /// Which game catalog download an entry waits for, as a stable key: the
 /// systems that could settle it, joined, or "unknown".
 pub fn catalog_wait_key(identification: &collector_modules::games::GameIdentification) -> String {
@@ -757,6 +773,15 @@ pub struct MetadataReviewView {
     pub review_reasons: Vec<ReviewReasonView>,
     /// Reasons accepted as they are for the entry's current state.
     pub accepted_reasons: Vec<ReviewReasonView>,
+    /// True while an import of the entry still works, so the reasons known
+    /// once its tracks are read can't be worked out yet. Read again until
+    /// it is false.
+    pub track_reasons_pending: bool,
+    /// The album's own sentence when it can't play as a whole and no reason
+    /// in `review_reasons` says so: its tracks can't be played, none were
+    /// read and no import is left to read them, or they aren't known yet
+    /// (`track_reasons_pending`). Shown once, with no way out.
+    pub album_playback_note: Option<String>,
     /// Digest the client sends back when accepting a reason, so acceptance
     /// applies only to the state the curator saw.
     pub review_state: String,
@@ -1874,49 +1899,13 @@ impl CollectionService {
                 strength: candidate.strength,
             })
             .collect();
-        let mut identification = None;
-        if games {
-            for representation in item
-                .captures
-                .iter()
-                .flat_map(|capture| &capture.representations)
-            {
-                let source = PackageScope::Representation(representation.id);
-                let fingerprint = self
-                    .processing
-                    .recorded_source(item.collection_id, source)?;
-                let mut after = None;
-                loop {
-                    let page = self.processing.observations(&crate::ProcessingQuery {
-                        collection_id: item.collection_id,
-                        source,
-                        source_fingerprint: fingerprint.clone(),
-                        operation: Some(OperationId::new("org.junk.games.identify")?),
-                        after,
-                        limit: 100,
-                    })?;
-                    if let Some(observation) = page
-                        .items
-                        .iter()
-                        .find(|o| o.source_fingerprint == fingerprint)
-                    {
-                        identification = Some(observation.typed_result.payload.parse()?);
-                        break;
-                    }
-                    after = page
-                        .next_cursor
-                        .map(|value| value.parse())
-                        .transpose()
-                        .map_err(|_| Error::Conflict)?;
-                    if after.is_none() {
-                        break;
-                    }
-                }
-                if identification.is_some() {
-                    break;
-                }
-            }
-        }
+        let identification = if games {
+            self.recorded_game_identifications(&item)?
+                .into_iter()
+                .next()
+        } else {
+            None
+        };
         let missing_audio = entry_missing_audio(&item);
         // Albums made of several imports: whether, and which, need numbers.
         let disc_choices = if review_reasons_for(&item.domain.module.0)
@@ -1973,10 +1962,41 @@ impl CollectionService {
                 (*reason, facts)
             })
             .collect::<Vec<_>>();
-        facts.extend(
-            self.care
-                .live_review_reasons(actor.user_id, item.id, module)?,
-        );
+        let mut live = self
+            .care
+            .live_review_reasons(actor.user_id, item.id, module)?;
+        // The reasons known once the tracks are read are saved only when the
+        // background library build reaches the entry, so right after a
+        // change the saved copy is missing or old. The entry's own review
+        // works them out now from recorded results instead. While an import
+        // of it still works they are not known yet, as in the Review list.
+        let mut track_reasons_pending = false;
+        let mut album_playback_note = None;
+        if self.modules.supports_listening(&item.domain.module) {
+            let derived = crate::review_states::derived_reasons();
+            live.retain(|(reason, _)| !derived.contains(reason));
+            let playback = self.entry_album_playback(actor, &item)?;
+            if self.care.entry_import_working(actor.user_id, item.id)? {
+                track_reasons_pending = true;
+                album_playback_note = match playback {
+                    Some(collector_api_types::AlbumPlaybackReadiness::NeedsAttention {
+                        sentence,
+                        ..
+                    }) => Some(sentence),
+                    _ => None,
+                };
+            } else {
+                let found = self.track_reading_reasons(actor, item.id, playback.as_ref())?;
+                facts.extend(
+                    found
+                        .reasons
+                        .into_iter()
+                        .map(|(reason, stored)| (reason, stored.facts())),
+                );
+                album_playback_note = found.playback_note;
+            }
+        }
+        facts.extend(live);
         let review_reasons = review_reason_views(module, facts);
         let accepted_reasons = health
             .accepted
@@ -1987,6 +2007,8 @@ impl CollectionService {
             return Err(Error::CatalogBusy);
         }
         Ok(MetadataReviewView {
+            track_reasons_pending,
+            album_playback_note,
             read_revision,
             terms: self
                 .modules
@@ -4496,6 +4518,64 @@ pub fn music_membership_album_keys(
 }
 
 impl CollectionService {
+    /// The game identifications recorded for the entry's current files, one
+    /// per file set that has one, in import order. Reads recorded results
+    /// only, never the files.
+    pub(crate) fn recorded_game_identifications(
+        &self,
+        item: &Item,
+    ) -> Result<Vec<collector_modules::games::GameIdentification>> {
+        let mut found = Vec::new();
+        for representation in item
+            .captures
+            .iter()
+            .flat_map(|capture| &capture.representations)
+        {
+            let source = PackageScope::Representation(representation.id);
+            let fingerprint = self
+                .processing
+                .recorded_source(item.collection_id, source)?;
+            let mut after = None;
+            loop {
+                let page = self.processing.observations(&crate::ProcessingQuery {
+                    collection_id: item.collection_id,
+                    source,
+                    source_fingerprint: fingerprint.clone(),
+                    operation: Some(OperationId::new("org.junk.games.identify")?),
+                    after,
+                    limit: 100,
+                })?;
+                if let Some(observation) = page
+                    .items
+                    .iter()
+                    .find(|o| o.source_fingerprint == fingerprint)
+                {
+                    found.push(observation.typed_result.payload.parse()?);
+                    break;
+                }
+                after = page
+                    .next_cursor
+                    .map(|value| value.parse())
+                    .transpose()
+                    .map_err(|_| Error::Conflict)?;
+                if after.is_none() {
+                    break;
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// The one standard system the entry's game files point to, by their
+    /// header or their system-specific extension (see `catalog_systems`).
+    /// `None` when nothing is recorded, or when the files of any import, or
+    /// of several imports together, leave more than one system open. It is
+    /// what the files suggest, not a catalog match.
+    pub(crate) fn detected_game_system(&self, item: &Item) -> Result<Option<String>> {
+        let identifications = self.recorded_game_identifications(item)?;
+        Ok(detected_system(&identifications))
+    }
+
     pub(crate) fn apply_reviewed_digital_metadata(
         &self,
         claim: &JobClaim,
@@ -4705,6 +4785,51 @@ mod review_health_tests {
             },
         ];
         assert_eq!(catalog_wait_key(&game), "ps1,saturn,segacd");
+    }
+
+    #[test]
+    fn a_detected_system_is_claimed_only_when_the_files_agree_on_one() {
+        let with = |system: Option<&str>| {
+            let mut game = identification(GameDetectionStatus::Recognized);
+            game.detected_system = system.map(Into::into);
+            game
+        };
+        let snes = Some("Nintendo - Super Nintendo Entertainment System".to_string());
+        assert_eq!(detected_system(&[]), None);
+        assert_eq!(detected_system(&[with(Some("snes"))]), snes);
+        // An import that says nothing does not contradict one that does.
+        assert_eq!(detected_system(&[with(None), with(Some("snes"))]), snes);
+        assert_eq!(
+            detected_system(&[with(Some("snes")), with(Some("snes"))]),
+            snes
+        );
+        // Two imports that name different systems: no claim.
+        assert_eq!(
+            detected_system(&[with(Some("snes")), with(Some("n64"))]),
+            None
+        );
+        // Files that could be any of several systems (a raw CD track): no
+        // claim either.
+        let mut disc = with(None);
+        disc.analyses = vec![
+            collector_modules::games::GameProcessingResult::TrackHashes {
+                tracks: vec![collector_modules::games::GameTrackDigest {
+                    track_number: 1,
+                    source_file_id: collector_core::PackageFileId::new(),
+                    source_byte_offset: 0,
+                    bytes: collector_core::ByteLength(2352),
+                    synthetic_pregap_frames: 0,
+                    synthetic_postgap_frames: 0,
+                    domain: collector_modules::games::NormalizedByteDomain {
+                        name: "org.junk.game.cd.raw-2352-track".into(),
+                        version: 1,
+                    },
+                    digests: vec![],
+                }],
+            },
+        ];
+        assert_eq!(detected_system(std::slice::from_ref(&disc)), None);
+        assert_eq!(detected_system(&[disc, with(Some("snes"))]), None);
     }
 
     fn health(
