@@ -99,7 +99,7 @@ export {OperationScope} from './operation-scope';
 // Browser uploads that outlive the page that started them.
 export {startUpload,updateUpload,finishUpload,failUpload,dismissUpload,runningUploads,uploadsRunning,subscribeUploads,type UploadState} from './uploads';
 // The one collection type registry; lazily loaded files read it from here.
-export {collectionType,collectionTypeOf,knownCollectionTypes,registerTypeComponents,registerFallbackComponents,setTypeDescriptors,typeLabel,knownSorts,knownFilters} from './collection-types';
+export {collectionType,collectionTypeOf,knownCollectionTypes,registerTypeComponents,registerFallbackComponents,setTypeDescriptors,typeLabel,knownSorts,knownFilters,searchPlaceholder} from './collection-types';
 export type {CollectionTypeParts,EntryPartProps,CollectionSettingsProps,CollectionSettingsSection,SettingsRequirement,Choice,Noun,LibrarySort,LibraryFilter} from './collection-types';
 export {useOperationScope} from './use-operation-scope';
 

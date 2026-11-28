@@ -1923,10 +1923,15 @@ async fn library_entries(
     Query(refresh): Query<LibraryRefreshQuery>,
 ) -> ApiResult<Json<collector_app::LibraryPage>> {
     let actor = principal(&state, &headers).await?;
+    // Only a listener that serves curation (Review, the entry's fixes) says
+    // what needs a curator; the browsing listener shows plain rows.
+    let curation = state.exposure.allows(state.ingress, Surface::Curation);
     Ok(Json(
         blocking(
             move || match (refresh.row_ids, refresh.membership_revision) {
-                (None, None) => state.service.library_entries(&actor, query),
+                (None, None) => state
+                    .service
+                    .library_entries_for_listener(&actor, query, curation),
                 (Some(ids), Some(revision)) if ids.len() <= 50 * 37 => {
                     let ids = ids
                         .split(',')
@@ -1937,7 +1942,7 @@ async fn library_entries(
                         .collect::<collector_core::Result<Vec<ItemId>>>()?;
                     state
                         .service
-                        .refresh_library_rows(&actor, query, ids, &revision)
+                        .refresh_library_rows(&actor, query, ids, &revision, curation)
                 }
                 _ => Err(Error::Invalid(
                     "row IDs and membership revision are required together".into(),

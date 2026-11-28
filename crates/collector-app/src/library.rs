@@ -53,6 +53,22 @@ pub struct LibraryEntry {
     pub accuraterip: Option<Vec<PresentedAudioCheck>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preparation: Vec<PreparationReadiness>,
+    /// Set when Review lists this entry under Needs you: the Library row
+    /// shows one small mark that says what and leads to the entry's problem
+    /// strip. Worked out on every read from recorded reasons and work state
+    /// (never the files), and only for curators; absent for viewers and
+    /// removed entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_you: Option<RowNeedsYou>,
+}
+
+/// What a Library row says needs a person: the most urgent open reason, in
+/// the same words Review uses, and how many others there are.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct RowNeedsYou {
+    pub label: String,
+    pub sentence: String,
+    pub others: u16,
 }
 
 /// Storage-selected identity and cache generation, never a full capture graph.
@@ -65,6 +81,8 @@ pub struct LibraryEntrySource {
     pub pending: LibraryEntry,
     pub retrying: bool,
     pub cursor: String,
+    /// Same rule as Review's Needs you, read with the row.
+    pub needs_you: Option<RowNeedsYou>,
 }
 
 /// One derived view required by an enabled user's current grant/preference.
@@ -104,6 +122,7 @@ impl LibraryEntry {
             digital_audio: false,
             accuraterip: None,
             preparation: Vec::new(),
+            needs_you: None,
         }
     }
 }
@@ -151,6 +170,7 @@ impl From<PresentedItem> for LibraryEntry {
             digital_audio: item.digital_audio,
             accuraterip: item.accuraterip,
             preparation: Vec::new(),
+            needs_you: None,
         }
     }
 }
@@ -159,7 +179,7 @@ impl CollectionService {
     pub(crate) fn library_namespace(&self) -> Result<String> {
         Ok(Digest::sha256(
             &serde_json::to_vec(&(
-                "library-row-v8",
+                "library-row-v9",
                 env!("CARGO_PKG_VERSION"),
                 self.modules.descriptors(),
                 ConversionProfile::PRESETS
@@ -266,34 +286,51 @@ impl CollectionService {
             )?;
         }
         query.cursor = None;
-        let (revision, membership) = self.care.library_read_revisions(query.filter)?;
+        let (revision, membership) = self.care.library_read_revisions()?;
         let total = self.care.library_count(
             actor.user_id,
             query.clone(),
             &self.library_namespace()?,
             &self.metadata_language(actor.user_id)?,
         )?;
-        let (current, current_membership) = self.care.library_read_revisions(query.filter)?;
+        let (current, current_membership) = self.care.library_read_revisions()?;
         if revision != current || membership != current_membership {
             return Err(Error::Conflict);
         }
         Ok(collector_api_types::CatalogSummary {
             total_items: total,
-            total_is_exact: query.filter != BrowseFilter::AlbumPlaybackNeedsAttention,
+            total_is_exact: true,
             catalog_revision: revision,
         })
     }
 
+    /// Library rows without the Needs you mark, for readers that can't act
+    /// on it.
     pub fn library_entries(&self, actor: &Principal, query: BrowseQuery) -> Result<LibraryPage> {
-        self.library_page(actor, query, None, None)
+        self.library_page(actor, query, None, None, false)
     }
 
+    /// Library rows for a listener. `curation` says whether that listener
+    /// serves curation (Review and the entry's fixes); only then does a
+    /// curator's row say what needs them. Comes from the listener, never
+    /// from the request.
+    pub fn library_entries_for_listener(
+        &self,
+        actor: &Principal,
+        query: BrowseQuery,
+        curation: bool,
+    ) -> Result<LibraryPage> {
+        self.library_page(actor, query, None, None, curation)
+    }
+
+    /// `curation`: as for `library_entries_for_listener`.
     pub fn refresh_library_rows(
         &self,
         actor: &Principal,
         mut query: BrowseQuery,
         ids: Vec<ItemId>,
         membership_revision: &str,
+        curation: bool,
     ) -> Result<LibraryPage> {
         if ids.is_empty() || ids.len() > 50 || query.cursor.is_some() {
             return Err(Error::Invalid(
@@ -301,7 +338,13 @@ impl CollectionService {
             ));
         }
         query.limit = Some(ids.len() as u16);
-        self.library_page(actor, query, Some(&ids), Some(membership_revision))
+        self.library_page(
+            actor,
+            query,
+            Some(&ids),
+            Some(membership_revision),
+            curation,
+        )
     }
 
     fn library_page(
@@ -310,8 +353,9 @@ impl CollectionService {
         query: BrowseQuery,
         ids: Option<&[ItemId]>,
         expected_membership: Option<&str>,
+        curation: bool,
     ) -> Result<LibraryPage> {
-        let (revision, cursor_revision) = self.care.library_read_revisions(query.filter)?;
+        let (revision, cursor_revision) = self.care.library_read_revisions()?;
         if query
             .revision
             .as_ref()
@@ -339,23 +383,21 @@ impl CollectionService {
         }
         let language = self.metadata_language(actor.user_id)?;
         let namespace = self.library_namespace()?;
-        let attention = query.filter == BrowseFilter::AlbumPlaybackNeedsAttention;
         let limit = usize::from(query.limit.unwrap_or(50).clamp(1, 200));
         let mut query = query;
         let mut items = Vec::new();
-        let mut examined = 0;
         let mut roles = std::collections::BTreeMap::new();
         let mut summary_state = LibrarySummaryState::Ready;
-        let next_cursor = 'pages: loop {
-            query.limit = Some((limit - items.len()).min(200 - examined) as u16);
+        let next_cursor = 'page: {
+            query.limit = Some(limit as u16);
             let page = self.care.library_entry_sources(
                 actor.user_id,
                 query.clone(),
                 &namespace,
                 &language,
                 ids,
+                curation,
             )?;
-            examined += page.items.len();
             let active = self.provisional_imports.items_with_active_ingest(
                 &page
                     .items
@@ -401,48 +443,36 @@ impl CollectionService {
                 entry.import_in_progress = !entry.deleted
                     && entry.module.0 == "org.junk.music"
                     && active.contains(&entry.id);
-                if !attention
-                    || (!entry.import_in_progress
-                        && matches!(
-                            entry.album_playback,
-                            Some(
-                                collector_api_types::AlbumPlaybackReadiness::NeedsAttention { .. }
-                            )
-                        ))
-                {
-                    let bytes = serde_json::to_vec(&entry)
-                        .map_err(|e| Error::Storage(e.to_string()))?
-                        .len()
-                        + 1;
-                    let envelope = LibraryPage {
-                        items: Vec::new(),
-                        next_cursor: Some(source.cursor.clone()),
-                        summary_state,
-                        catalog_revision: revision.clone(),
-                        membership_revision: cursor_revision.clone(),
-                    };
-                    let overhead = serde_json::to_vec(&envelope)
-                        .map_err(|e| Error::Storage(e.to_string()))?
-                        .len();
-                    if encoded_bytes + bytes + overhead > budget {
-                        if items.is_empty() {
-                            return Err(Error::Invalid(
-                                "library row exceeds requested page byte budget".into(),
-                            ));
-                        }
-                        break 'pages last_cursor;
+                entry.needs_you = source.needs_you.filter(|_| !entry.deleted);
+                let bytes = serde_json::to_vec(&entry)
+                    .map_err(|e| Error::Storage(e.to_string()))?
+                    .len()
+                    + 1;
+                let envelope = LibraryPage {
+                    items: Vec::new(),
+                    next_cursor: Some(source.cursor.clone()),
+                    summary_state,
+                    catalog_revision: revision.clone(),
+                    membership_revision: cursor_revision.clone(),
+                };
+                let overhead = serde_json::to_vec(&envelope)
+                    .map_err(|e| Error::Storage(e.to_string()))?
+                    .len();
+                if encoded_bytes + bytes + overhead > budget {
+                    if items.is_empty() {
+                        return Err(Error::Invalid(
+                            "library row exceeds requested page byte budget".into(),
+                        ));
                     }
-                    encoded_bytes += bytes;
-                    items.push(entry);
+                    break 'page last_cursor;
                 }
+                encoded_bytes += bytes;
+                items.push(entry);
                 last_cursor = Some(source.cursor);
             }
-            if !attention || items.len() == limit || examined >= 200 || page.next_cursor.is_none() {
-                break page.next_cursor;
-            }
-            query.cursor = page.next_cursor;
+            page.next_cursor
         };
-        let (current, current_membership) = self.care.library_read_revisions(query.filter)?;
+        let (current, current_membership) = self.care.library_read_revisions()?;
         if cursor_revision != current_membership || (strict_revision && revision != current) {
             return Err(Error::Conflict);
         }

@@ -42,7 +42,7 @@ pub trait LibraryCarePort: Send + Sync {
         tracks: &[collector_api_types::MusicTrackAvailability],
     ) -> Result<()>;
     fn library_revision(&self) -> Result<String>;
-    fn library_read_revisions(&self, filter: BrowseFilter) -> Result<(String, String)>;
+    fn library_read_revisions(&self) -> Result<(String, String)>;
     fn library_count(
         &self,
         user: UserId,
@@ -60,6 +60,8 @@ pub trait LibraryCarePort: Send + Sync {
         namespace: &str,
         language: &str,
         ids: Option<&[ItemId]>,
+        // Whether to work out what needs the reader (`LibraryEntrySource::needs_you`).
+        needs_you: bool,
     ) -> Result<Page<LibraryEntrySource>>;
     fn cache_library_entry(
         &self,

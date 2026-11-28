@@ -48,8 +48,13 @@ The generated [OpenAPI](../api/openapi.v1.json) defines exact fields.
 | `GET /api/v1/items/{item}/client-playback?…` | Source-selection snapshot for explicit play/queue; never used by refresh |
 | Media HEAD/GET and private-media reads | Requested bytes, current authorization, no whole-file verification |
 
-The playback-attention filter reports a non-exact count, because pending summaries and
-live imports can change inclusion. Sort is part of the paging scope but not the count.
+Sort is part of the paging scope but not the count.
+
+A web row's `needs_you` names the most urgent reason Review lists for the entry
+under Needs you. Only curators get it, only for live entries, and only on a
+listener that serves curation (the browsing listener never sends it). It is worked
+out on every read, in the same transaction as the rows, from recorded reasons and
+work state; it is never cached with the row and never reads the files.
 
 **Page size:** default target 64 KiB of uncompressed JSON, hard maximum 128 KiB, at
 most 200 rows. `max_bytes` may lower the target; the hard cap always wins. A page stops

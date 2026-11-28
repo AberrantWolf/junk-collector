@@ -1603,8 +1603,6 @@ pub enum BrowseFilter {
     Wishlist,
     FilesAttached,
     Playable,
-    NeedsAttention,
-    AlbumPlaybackNeedsAttention,
     Removed,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema)]

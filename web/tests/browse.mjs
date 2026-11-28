@@ -50,6 +50,23 @@ try{
   const response=await fetch('/api/v1/imports',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({collection_id:music.id,package_name:'Browse return work',files:[{name:'disc.bin',bytes:4,sha256:null}]})});if(!response.ok)throw new Error(await response.text());
   return {music:music.id,ids,importId:(await response.json()).id};
  });
+ // Three albums get real audio through the ingest API, so their rows have
+ // tracks to show: 000 and 055 one track each, 001 two copies of the same
+ // track, so it can't play as a whole until one is chosen. The others are
+ // hand-entered and have nothing to play.
+ const flac=(await readFile(path.join(root,'crates/collector-store/tests/fixtures/digital-audio/01.flac'))).toString('base64');
+ await page.evaluate(async({collection,albums,flac})=>{
+  const call=async(url,body)=>{const response=await fetch('/api/v1'+url,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(body)});if(!response.ok)throw new Error(await response.text());return response.json();};
+  const bytes=Uint8Array.from(atob(flac),c=>c.charCodeAt(0));
+  for(const [item,names] of albums){
+   const current=await(await fetch('/api/v1/items/'+item)).json();
+   const plan=await call('/ingests/plan',{collection_id:collection,packages:[{source:{kind:'browser',label:null,package_name:'Fixture audio'},files:names.map(name=>({name,bytes:bytes.length,sha256:null})),anchor_file_index:null,purchase:null}]});
+   const accepted=await call('/ingests',{plan,analysis:'automatic',enrichment:'none',prepare_music:false,purchase:null,clean_reimport:null,destination:{item_id:item,expected_revision:current.revision}});
+   const id=accepted.imports[0].import_id;
+   for(const index of names.keys()){const response=await fetch(`/api/v1/imports/${id}/files/${index}?offset=0`,{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:bytes});if(!response.ok)throw new Error(await response.text());}
+   for(let wait=0;;wait++){const phase=(await(await fetch('/api/v1/ingests/'+id)).json()).import.phase;if(phase==='published')break;if(wait>300)throw new Error('fixture audio import stayed '+phase);await new Promise(resolve=>setTimeout(resolve,100));}
+  }
+ },{collection:seed.music,albums:[[seed.ids[0],['01.flac']],[seed.ids[1],['01.flac','alternate.flac']],[seed.ids[55],['01.flac']]],flac});
  // Changes prepare summaries before any Library read for these new entries.
  // Inspect only the disposable fixture's derived index, without calling Library.
  const prepared=spawnSync('python3',['-c',`import sqlite3,time,sys
@@ -79,11 +96,10 @@ while True:
  }finally{releaseCount();}
  await expect(page.getByRole('status').first()).toBeVisible();await expect(page.getByRole('alert')).toHaveCount(0);
  await expect(page.locator('.collection-row').first().getByLabel('Artwork summary updating')).toBeVisible();
- assert.equal(await page.locator('.collection-entry .audio-check-status[title]').count(),0,'pending summary claimed an AccurateRip state');
  if(process.env.BROWSE_SCREENSHOTS){await mkdir(process.env.BROWSE_SCREENSHOTS,{recursive:true});await page.screenshot({path:path.join(process.env.BROWSE_SCREENSHOTS,'desktop-summary-pending.png')});await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);await page.screenshot({path:path.join(process.env.BROWSE_SCREENSHOTS,'mobile-summary-pending.png')});await page.setViewportSize({width:1440,height:1000});}
  holdSummary=false;
  await expect(page.locator('.collection-row').first()).toContainText('Alpha');
- await expect(page.getByRole('img',{name:'Artwork summary updating'})).toHaveCount(0);await expect(page.locator('.collection-entry').first().locator('.audio-check-status[title]')).toBeVisible();
+ await expect(page.getByRole('img',{name:'Artwork summary updating'})).toHaveCount(0);
  assert.ok(refreshedRows,'pending summaries did not refresh through the visible-row read path');
  await page.unroute('**/api/v1/library?*',pendingSummaryRoute);
 // The server bounds a page by row count and by encoded size, so the first
@@ -163,32 +179,25 @@ while True:
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();await expect(page.getByLabel('Show',{exact:true})).toHaveValue('all');await page.waitForFunction(id=>new URL(location.href).searchParams.get('item')===id,seed.ids[55]);
  await page.getByRole('button',{name:'Load more',exact:true}).click();await row.waitFor();assert.match(await entry55.innerText(),/Edited album 055/);await expect(toggle55).toHaveAttribute('aria-expanded','true');
  await page.getByLabel('Show',{exact:true}).selectOption('wishlist');await page.waitForFunction(()=>document.querySelectorAll('.collection-row').length===31);await page.reload();await page.locator('.collection-row').first().waitFor();assert.equal(await page.getByLabel('Show',{exact:true}).inputValue(),'wishlist');
- // The sparse page below is emptied, so the rows shown are the ones after it.
- const attentionFirstPage=await libraryFirstPage('album_playback_needs_attention'),afterSparse=62-attentionFirstPage;
- // Simulate a sparse server page with a real scoped continuation: later matches
- // must appear without asking the user to scrub through healthy albums.
- await page.route('**/api/v1/library?*',async route=>{
-  const query=new URL(route.request().url()).searchParams;
-  if(query.get('filter')!=='album_playback_needs_attention'||query.has('cursor'))return route.continue();
-  const response=await route.fetch();const page=await response.json();assert.ok(page.next_cursor);
-  await route.fulfill({response,json:{...page,items:[]}});
- });
- await page.getByLabel('Show',{exact:true}).selectOption('album_playback_needs_attention');
- await page.waitForFunction(after=>new URL(location.href).searchParams.get('filter')==='album_playback_needs_attention'&&document.querySelectorAll('.collection-row').length===after,afterSparse);
- await page.unroute('**/api/v1/library?*');
- await expect(page.locator('.collection-row').first().locator('.album-playback-status')).toBeVisible();
- await page.getByLabel('Show',{exact:true}).selectOption('all');await page.waitForFunction(size=>document.querySelectorAll('.collection-row').length===size,await libraryFirstPage('all'));
- // An empty filtered page with a failed summary is still unfinished work.
- await page.route('**/api/v1/library?*',async route=>{const response=await route.fetch(),body=await response.json();await route.fulfill({response,json:{...body,summary_state:'retrying',items:[],next_cursor:null}});},{times:1});
- await page.getByLabel('Show',{exact:true}).selectOption('album_playback_needs_attention');
- await expect(page.getByRole('alert')).toBeVisible();
- assert.equal(await page.locator('.entry-list .empty').count(),0,'unfinished filtered page appeared empty');
- await page.waitForFunction(sizes=>sizes.includes(document.querySelectorAll('.collection-row').length),[attentionFirstPage,afterSparse]);
- await expect(page.locator('.collection-row').first().locator('.album-playback-status')).toBeVisible();
- await page.reload();await expect(page.getByLabel('Show',{exact:true})).toHaveValue('album_playback_needs_attention');
- const needing=page.locator('.collection-entry').first();await needing.getByRole('button',{name:/^Play album: /}).click();
- await expect(needing.locator('.row-message[role=alert]')).toBeVisible();await expect(needing.locator('button.collection-row')).toHaveAttribute('aria-expanded','true');
- await needing.locator('button.collection-row').click();
+ // Show is about what you own and what plays; what needs fixing is Review's.
+ assert.deepEqual(await page.getByLabel('Show',{exact:true}).locator('option').evaluateAll(options=>options.map(option=>option.value)),['all','wishlist','files_attached','playable','removed']);
+ // An old address naming a filter that moved to Review falls back to all entries.
+ await page.goto(origin+'/?collection='+seed.music+'&filter=needs_attention');await expect(page.getByLabel('Show',{exact:true})).toHaveValue('all');await page.locator('.collection-row').first().waitFor();
+ // Only a row Review lists under Needs you carries a mark, naming the reason; it opens the entry, whose problem strip has the fix.
+ const reviewed=await page.evaluate(async collection=>(await(await fetch(`/api/v1/library-care/metadata?collection_id=${collection}&needs_attention=true&limit=200`)).json()).items,seed.music);
+ const listedIds=new Set(reviewed.map(entry=>entry.id));
+ const shownRows=await page.locator('.collection-entry').evaluateAll(rows=>rows.map(row=>({id:row.querySelector('[data-item-id]').dataset.itemId,mark:row.querySelector('.row-mark')?.getAttribute('aria-label')||null})));
+ for(const row of shownRows)assert.equal(!!row.mark,listedIds.has(row.id),`mark on ${row.id} disagrees with Review`);
+ const twoCopies=page.locator('.collection-entry').filter({has:page.locator(`[data-item-id="${seed.ids[1]}"]`)});
+ const reason=reviewed.find(entry=>entry.id===seed.ids[1]).reasons.find(reason=>['blocked','decision'].includes(reason.level));
+ const mark=twoCopies.getByRole('button',{name:/^Needs you: /});await expect(mark).toHaveAccessibleName(new RegExp('^Needs you: '+reason.sentence.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+ // An album that can't play as a whole refuses from the row and opens its track list.
+ await twoCopies.getByRole('button',{name:/^Play album: /}).click();
+ await expect(twoCopies.locator('.row-message[role=alert]')).toBeVisible();await expect(twoCopies.locator('button.collection-row')).toHaveAttribute('aria-expanded','true');
+ await twoCopies.locator('button.collection-row').click();
+ await mark.click();await page.getByRole('heading',{level:1,name:'Album 001'}).waitFor();await expect(page.getByRole('region',{name:'Needs you'})).toContainText(reason.sentence);
+ await page.goBack();await page.locator('.collection-row').first().waitFor();
+ await page.getByLabel('Show',{exact:true}).selectOption('wishlist');await page.waitForFunction(()=>new URL(location.href).searchParams.get('filter')==='wishlist');
  await page.getByRole('button',{name:'Clear filters',exact:true}).click();await page.getByLabel('Sort by').selectOption('recently_added');await page.waitForFunction(()=>document.querySelector('.collection-row')?.textContent.includes('Album 061'));
  await page.getByLabel('Sort by').selectOption('artist');await page.waitForFunction(()=>document.querySelector('.collection-row')?.textContent.includes('Alpha'));await page.getByLabel('Sort by').selectOption('title');
  await page.getByRole('searchbox',{name:'Search collection'}).fill('Album 001');await page.waitForFunction(()=>document.querySelectorAll('.collection-row').length===1);await page.locator('.collection-row').click();await page.getByRole('region',{name:'Tracks of Album 001',exact:true}).waitFor();
@@ -203,7 +212,7 @@ while True:
  await page.route('**/api/v1/items/*/evidence',async route=>{const first=route.request().url().includes(seed.ids[0]);if(first){slowStarted();await new Promise(r=>setTimeout(r,1000));}await route.fulfill({json:[{id:first?'old':'new',kind:'integrity_verification',outcome:first?'OLD EVIDENCE':'CURRENT EVIDENCE'}]}).catch(()=>{});});
  await openEntry(page,seed.ids[0],'files');await openExpert(page);await started;await page.evaluate(detail=>window.dispatchEvent(new CustomEvent('collector-open-entry',{detail})),{item:seed.ids[1],collection:seed.music});await page.getByRole('heading',{level:1,name:'Album 001'}).waitFor();await openExpert(page);await page.getByText('CURRENT EVIDENCE',{exact:true}).waitFor();await page.waitForTimeout(1200);assert.equal(await page.getByText('OLD EVIDENCE',{exact:true}).count(),0);await page.unroute('**/api/v1/items/*/evidence');
  const recorded=page.getByRole('region',{name:'Recorded checks on this entry',exact:true});
- await page.route('**/api/v1/items/*/evidence',route=>route.fulfill({status:503,json:{error:{code:'unavailable',message:'Temporary evidence failure'}}}));await openEntry(page,seed.ids[0],'files');await openExpert(page);await recorded.getByRole('button',{name:'Retry checks'}).waitFor();assert.equal(await recorded.locator('.evidence').count(),0);await page.unroute('**/api/v1/items/*/evidence');await recorded.getByRole('button',{name:'Retry checks'}).click();await expect(recorded.getByRole('button',{name:'Retry checks'})).toHaveCount(0);await expect(recorded.locator('[role=status]')).toHaveCount(0);await expect(recorded.locator('[role=alert]')).toHaveCount(0);assert.equal(await recorded.locator('.evidence').count(),0);
+ await page.route('**/api/v1/items/*/evidence',route=>route.fulfill({status:503,json:{error:{code:'unavailable',message:'Temporary evidence failure'}}}));await openEntry(page,seed.ids[0],'files');await openExpert(page);await recorded.getByRole('button',{name:'Retry checks'}).waitFor();assert.equal(await recorded.locator('.evidence').count(),0);await page.unroute('**/api/v1/items/*/evidence');await recorded.getByRole('button',{name:'Retry checks'}).click();await expect(recorded.getByRole('button',{name:'Retry checks'})).toHaveCount(0);await expect(recorded.locator('[role=status]')).toHaveCount(0);await expect(recorded.locator('[role=alert]')).toHaveCount(0);await expect(recorded.locator('.evidence').first()).toBeVisible();
  if(process.env.BROWSE_SCREENSHOTS)await page.screenshot({path:path.join(process.env.BROWSE_SCREENSHOTS,'desktop-detail.png')});
  await page.goto(origin+'/?item='+randomUUID());await page.getByRole('button',{name:'Open it',exact:true}).waitFor();assert.equal(await page.locator('.collection-entry.expanded').count(),0);await page.goto(origin+'/entry/'+randomUUID());await page.getByRole('alert').getByRole('button',{name:'Retry',exact:true}).waitFor();assert.equal(await page.locator('h1#entry-title').count(),0);
  // A transient detail read recovers without leaving the user on a Retry screen.
@@ -217,7 +226,7 @@ while True:
  await page.route('**/api/v1/library?*',route=>route.fulfill({status:403,json:{error:{code:'forbidden',message:'Library access revoked'}}}));
  await page.getByLabel('Show',{exact:true}).selectOption('wishlist');await page.getByRole('button',{name:'Retry loading entries'}).waitFor();assert.equal(await page.locator('.collection-row').count(),0,'revoked scope retained old rows');
  await page.unroute('**/api/v1/library?*');
- await page.route('**/api/v1/library?*',route=>route.fulfill({status:503,json:{error:{code:'unavailable',message:'Temporary list failure'}}}));await page.getByLabel('Show',{exact:true}).selectOption('files_attached');await page.getByRole('button',{name:'Retry loading entries'}).waitFor();await expect(page.getByRole('alert')).toContainText('Temporary list failure');await expect(page.getByRole('alert')).toHaveCount(1);assert.equal(await page.locator('.entry-list .empty').count(),1,'failed load should show only the retry state');await page.unroute('**/api/v1/library?*');await page.getByRole('button',{name:'Retry loading entries'}).click();await expect(page.getByRole('button',{name:'Retry loading entries'})).toHaveCount(0);await expect(page.locator('.entry-list .empty h2')).toBeVisible();await expect(page.getByRole('alert')).toHaveCount(0);assert.equal(await page.locator('.collection-row').count(),0);
+ await page.route('**/api/v1/library?*',route=>route.fulfill({status:503,json:{error:{code:'unavailable',message:'Temporary list failure'}}}));await page.getByLabel('Show',{exact:true}).selectOption('files_attached');await page.getByRole('button',{name:'Retry loading entries'}).waitFor();await expect(page.getByRole('alert')).toContainText('Temporary list failure');await expect(page.getByRole('alert')).toHaveCount(1);assert.equal(await page.locator('.entry-list .empty').count(),1,'failed load should show only the retry state');await page.unroute('**/api/v1/library?*');await page.getByRole('button',{name:'Retry loading entries'}).click();await expect(page.getByRole('button',{name:'Retry loading entries'})).toHaveCount(0);await expect(page.locator('.collection-row')).toHaveCount(3);await expect(page.getByRole('alert')).toHaveCount(0);
  // Real unfinished uploads take precedence over playback attention. The list
  // must refresh after cancellation/completion without a manual reload.
  const beginImport=()=>page.evaluate(async ({collection,item})=>{
@@ -226,14 +235,13 @@ while True:
   const plan=await request('/ingests/plan',{collection_id:collection,packages:[{source:{kind:'browser',label:null,package_name:'Library progress'},files:[{name:'original.bin',bytes:4,sha256:null}],anchor_file_index:null}]});
   const accepted=await request('/ingests',{plan,analysis:'preserve_only',enrichment:'none',prepare_music:false,destination:{item_id:item,expected_revision:current.revision}});
   return accepted.imports[0].import_id;
- },{collection:seed.music,item:seed.ids[0]});
+ },{collection:seed.music,item:seed.ids[2]});
  const progressImport=await beginImport();
  const concurrentImport=await beginImport();
  await page.goto(origin+'/?collection='+seed.music);
- const progressRow=page.locator('.collection-entry').filter({has:page.locator(`[data-item-id="${seed.ids[0]}"]`)}).locator('.collection-row');
+ const progressEntry=page.locator('.collection-entry').filter({has:page.locator(`[data-item-id="${seed.ids[2]}"]`)});const progressRow=progressEntry.locator('.collection-row');
  await expect(progressRow.locator('.album-import-status')).toBeVisible();
- await expect(progressRow.locator('.album-playback-status')).toHaveCount(0);
- await expect(progressRow).toHaveAccessibleName(new RegExp((await progressRow.locator('.album-import-status').innerText()).trim().replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+ await expect(progressEntry.locator('.row-mark')).toHaveCount(0);
  if(process.env.BROWSE_SCREENSHOTS)await page.screenshot({path:path.join(process.env.BROWSE_SCREENSHOTS,'desktop-import-progress.png')});
  await page.setViewportSize({width:390,height:844});
  await expect(progressRow.locator('.album-import-status')).toBeVisible();
@@ -244,21 +252,21 @@ while True:
   const response=await fetch(`/api/v1/ingests/${id}/cancel`,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({expected_revision:detail.import.revision})});if(!response.ok)throw Error(await response.text());
  },id);
  await cancelImport(progressImport);
- assert.equal(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).import_in_progress,seed.ids[0]),true,'Another unfinished import must retain progress');
+ assert.equal(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).import_in_progress,seed.ids[2]),true,'Another unfinished import must retain progress');
  await expect(progressRow.locator('.album-import-status')).toBeVisible();
  await cancelImport(concurrentImport);
- await expect(progressRow.locator('.album-playback-status')).toBeVisible();
  await expect(progressRow.locator('.album-import-status')).toHaveCount(0);
  const completedImport=await beginImport();
  await page.reload();await expect(progressRow.locator('.album-import-status')).toBeVisible();
  await page.evaluate(async id=>{const response=await fetch(`/api/v1/imports/${id}/files/0?offset=0`,{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:new Uint8Array([1,2,3,4])});if(!response.ok)throw Error(await response.text());},completedImport);
  // The finished import leaves only a file with nothing to play, so the album
- // has no playback to check: the row drops its progress without a reload and
- // shows no playback notice, as the server says.
+ // has no playback to check: the row drops its progress without a reload.
+ // What Review now lists for it (an unreadable disc image) shows as the
+ // row's one mark.
  await expect(progressRow.locator('.album-import-status')).toHaveCount(0,{timeout:30000});
- const finished=await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()),seed.ids[0]);
+ const finished=await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()),seed.ids[2]);
  assert.equal(finished.import_in_progress,false);assert.equal(finished.album_playback,null);
- await expect(progressRow.locator('.album-playback-status')).toHaveCount(0);
+ await expect(progressEntry.getByRole('button',{name:/^Needs you: /})).toHaveCount(1);
  assert.deepEqual(errors,[]);console.log(`FX-01 browser journey passed (${await browser.version()}): pagination/history/edit, nested work return and intentional browser Back/Forward, sorting/filtering, responsive keyboard navigation, delayed evidence, read recovery and live import progress.`);
 }catch(error){if(page){console.error(await page.locator('body').ariaSnapshot({timeout:2000}).catch(()=> '[browser diagnostic unavailable]'));await page.screenshot({path:'/tmp/fx01-browser-failure.png',fullPage:true,timeout:2000}).catch(()=>{});}throw error;}finally{
  if(browser)await browser.close();await stopProcess(server);await rm(scratch,{recursive:true,force:true});

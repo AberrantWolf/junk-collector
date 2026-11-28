@@ -1,6 +1,6 @@
 import {initializeAppearance} from './appearance';
 import {pendingDigitalSubmissions,recoverDigitalSubmissions,submitDigitalAlbum,dismissDigitalSubmission,type DigitalSubmission} from './digital-submissions';
-import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,setRecentAuthenticationHandler,setApiIdentity,useOperationScope,collectionType,collectionTypeOf,setTypeDescriptors} from './runtime';
+import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,setRecentAuthenticationHandler,setApiIdentity,useOperationScope,collectionType,collectionTypeOf,setTypeDescriptors,knownCollectionTypes,searchPlaceholder} from './runtime';
 import {createRoot} from 'react-dom/client';
 import type {components} from './generated/api';
 import PairDevice from './pair-device';
@@ -15,7 +15,6 @@ import {useBrowseNavigation,signOutConfirmed,placeOf,type BrowseLocation} from '
 import {moveOldLinks} from './work-navigation';
 import './type-overview-parts';
 import './type-files-parts';
-import './type-row-parts';
 import './type-settings-parts';
 import EntryPage,{type EntryTab} from './entry-page';
 import LibraryPage,{resetLibraryCache} from './library-page';
@@ -241,7 +240,7 @@ function App(){
    {collectionUnavailable&&route.page!=='settings'&&<p className="notice" role="note">The collection in this address is unavailable or you no longer have access. Showing all collections.</p>}
    {selectedCollection?.content_permissions.message&&route.page!=='entry'&&<ContentNotice collection={selectedCollection}/>}
    {(route.page==='activity'||route.page==='preparation')&&settingsReturn}
-   {searchable&&!refused&&<div className="toolbar"><label className="search"><span aria-hidden="true">⌕</span><input type="search" value={search} maxLength={256} onChange={e=>navigate({search:e.target.value,item:''},true)} placeholder={route.page==='lists'?'Find a list':libraryType?.searchPlaceholder??'Find a title, artist or platform'} aria-label={route.page==='lists'?'Search lists':'Search collection'}/></label>{route.page==='library'&&canCurate&&(!collection||selectedCollection?.content_permissions.can_edit)&&<button className="primary" onClick={()=>navigate({page:'imports'})}>Add</button>}</div>}
+   {searchable&&!refused&&<div className="toolbar"><label className="search"><span aria-hidden="true">⌕</span><input type="search" value={search} maxLength={256} onChange={e=>navigate({search:e.target.value,item:''},true)} placeholder={route.page==='lists'?'Find a list':searchPlaceholder(libraryType?[libraryType]:knownCollectionTypes())} aria-label={route.page==='lists'?'Search lists':'Search collection'}/></label>{route.page==='library'&&canCurate&&(!collection||selectedCollection?.content_permissions.can_edit)&&<button className="primary" onClick={()=>navigate({page:'imports'})}>Add</button>}</div>}
    {digitalAdmissions.map(receipt=><p key={receipt.key} role={receipt.error?'alert':'status'} className={receipt.error?'notice error':'notice'}>{receipt.title}: {receipt.error?`${receipt.failure==='rejected'?'Queue request rejected.':'Queue unconfirmed.'} ${receipt.error}`:'Queueing album…'} {receipt.error&&<button disabled={receipt.unreadable} onClick={()=>void submitDigitalAlbum(receipt).catch(()=>{})}>Retry queue request</button>}{(receipt.failure==='rejected'||receipt.unreadable&&!!receipt.itemId)&&<button onClick={()=>dismissDigitalSubmission(receipt)}>{receipt.unreadable?'Discard unreadable receipt':'Dismiss'}</button>}</p>)}
    {notice&&<div role="status" className="notice">{notice}<button onClick={()=>setNotice('')} aria-label="Dismiss notice">×</button></div>}{error&&<div role="alert" className="notice error">{error}<button onClick={()=>setError('')} aria-label="Dismiss error">×</button></div>}
    {page()}

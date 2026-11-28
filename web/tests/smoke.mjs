@@ -805,16 +805,16 @@ try{
  assert.ok(verification,'no recorded AccurateRip verification');
  assert.deepEqual(verification.tracks.map(track=>[track.position,track.status]),[[1,'verified'],[2,'verified']]);
  assert.ok(verification.tracks.every(track=>track.checksums.some(checksum=>checksum.confidence===17)),'database confidence was not recorded');
- // The album-list shortcut opens the correct source without selecting the row first.
+ // Each original keeps its own AccurateRip result.
  const checkedAlbumId=await page.evaluate(()=>new URL(location.href).searchParams.get('item')||location.pathname.split('/')[2]);
  const checkedAlbum=await page.evaluate(async id=>(await fetch('/api/v1/items/'+id)).json(),checkedAlbumId);
  assert.equal(checkedAlbum.accuraterip.filter(check=>check.status==='verified').length,1);
  assert.ok(checkedAlbum.accuraterip.some(check=>check.status===null),'the unchecked original must not acquire the other disc’s result');
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Library',exact:true}).click();
- const checkShortcut=page.locator('.collection-entry').filter({has:page.locator(`[data-item-id="${checkedAlbumId}"]`)}).locator('button.audio-check-status');
- await checkShortcut.waitFor();await checkShortcut.click();
- await expect(cdCurator).toBeVisible();await expect(page.locator('nav.entry-tabs').getByRole('button',{name:'Files',exact:true})).toHaveAttribute('aria-current','page');
+ // A checked album's row shows no status; its checks are on the entry's Files tab.
+ await page.locator(`[data-item-id="${checkedAlbumId}"]`).click();
+ await expect(cdCurator).toBeVisible();await entryTab(page,'files');
  await expect(cdCurator.getByRole('region',{name:'AccurateRip'}).getByRole('button',{name:'Check now',exact:true}).first()).toBeVisible();
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  await page.locator(`[data-item-id="${checkedAlbumId}"]`).click();

@@ -216,7 +216,7 @@ fn query_parts(
     let limit = query.limit.unwrap_or(50).clamp(1, 200) as usize;
     let search = query.search.as_deref().unwrap_or("").trim();
     let revision = cache
-        .map(|_| crate::library::cursor_revision(db, query.filter))
+        .map(|_| crate::library::cursor_revision(db))
         .transpose()?;
     let scope = Digest::sha256(
         &serde_json::to_vec(&(
@@ -262,13 +262,6 @@ fn query_parts(
         BrowseSort::Platform => "b.platform_key",
     };
     // These filters select committed records, never inspect source payloads.
-    // For curators "Needs my attention" is exactly what Review lists under
-    // Needs you. Viewers never see curation reasons: for them it stays scoped
-    // to their own failed work and imports, so it cannot reveal anyone's.
-    let needs_you = format!(
-        "(CASE WHEN g.role>=1 THEN {} ELSE (EXISTS(SELECT 1 FROM private.jobs j WHERE j.item_id=i.id AND j.user_id=?1 AND j.state='failed') OR EXISTS(SELECT 1 FROM private.imports p WHERE p.item_id=i.id AND p.user_id=?1 AND p.phase='awaiting_review')) END)",
-        crate::library_care::needs_you_condition()
-    );
     let filter = match query.filter {
         BrowseFilter::All => "1",
         BrowseFilter::Wishlist => {
@@ -290,15 +283,6 @@ fn query_parts(
                 "basic.playable=1"
             } else {
                 PLAYABLE
-            }
-        }
-        BrowseFilter::NeedsAttention => needs_you.as_str(),
-        // The application evaluates the shared album resolver over these candidates.
-        BrowseFilter::AlbumPlaybackNeedsAttention => {
-            if cache.is_some() {
-                "json_extract(basic.record,'$.module')='org.junk.music'"
-            } else {
-                "json_extract(i.record,'$.domain.module')='org.junk.music'"
             }
         }
         BrowseFilter::Removed => "1",

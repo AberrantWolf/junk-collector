@@ -190,9 +190,9 @@ and the entry's own review all read the same saved state.
 An import that became an entry is a reason on that entry, one reason per
 import; only an import that never became one has its own row, whether it
 stopped, waits for a choice or lost its upload. An entry whose import is still
-working is not under Needs you. The Library's "Needs my attention" filter lists
-exactly what Review lists under Needs you for curators; viewers only see their
-own failed work and imports there.
+working is not under Needs you. A Library row carries one small mark exactly
+when Review lists its entry under Needs you, for curators, naming the most
+urgent reason; viewers see no mark.
 
 Discs of an album made of several imports are numbered from their tags when no
 other import claims the same disc, otherwise from folder names ("Disc 2",
@@ -410,8 +410,6 @@ which the server already does.
 - **Music wording in shared screens:** Metadata rows say "No artist or edition
   details" for games. Activity says "N albums" for every batch. (The reason
   filter now offers only the reasons a collection's type uses.)
-- **Library filters:** "Playable audio" and "Album playback needs attention" are
-  offered in game collections.
 - **The entry detail view** has a tailored layout for albums ("Album details &
   files", a management menu, track list). Games get the plain leftover layout.
   A game deserves its own: system, region, catalog check result and coverage,
@@ -459,11 +457,6 @@ something wrong:
 - **Prepare audio** marks an album as needing attention whenever any track
   lacks the chosen format. Its sidebar description is "Make albums ready to
   play", which suggests albums can't play without it.
-- The Library's **Album playback needs attention** filter and badge say "Some
-  tracks aren't prepared for playback yet." That check counts only tracks with a
-  saved file. CD tracks with no saved copy are recorded as "not prepared", so CD
-  albums that play fine through live conversion probably still get flagged.
-  (Worth confirming on a real CD album.)
 
 **Proposed:** a missing saved format is a neutral fact used for filtering
 ("albums without FLAC"), never a problem. Only two situations are problems:

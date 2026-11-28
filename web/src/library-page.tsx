@@ -1,4 +1,4 @@
-import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,retainUnchanged,collectionType,collectionTypeOf,knownCollectionTypes} from './runtime';
+import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,retainUnchanged,collectionTypeOf,knownCollectionTypes} from './runtime';
 import type {components} from './generated/api';
 import {useBrowseScrollRestore,type ScrollTarget} from './browse-scroll-restore';
 import MoreButton from './more-button';
@@ -32,7 +32,7 @@ export function resetLibraryCache(){pageCache=undefined;resetRowTrackCache();}
 
 // Sorts and filters every type has.
 const commonSorts=['title','recently_added'];
-const commonFilters=['all','wishlist','files_attached','needs_attention','removed'];
+const commonFilters=['all','wishlist','files_attached','removed'];
 
 export type Props={
  route:BrowseLocation;userId:string;
@@ -87,8 +87,6 @@ export default function LibraryPage(props:Props){
   if(collection)scopeQuery.set('collection_id',collection);
   if(search)scopeQuery.set('search',search);
   const readCount=()=>api<components['schemas']['CatalogSummary']>(`/library/summary?${scopeQuery}`,{signal:controller.signal}).catch(()=>undefined);
-  // A sparse filter can return an empty page while later pages still match.
-  const sparse=!!chosenFilter?.sparse;
 
   async function readPages(start?:PageCache){
    let next=start?.cursor??null;
@@ -97,16 +95,13 @@ export default function LibraryPage(props:Props){
    let catalogRevision=start?.catalogRevision??'';
    let membershipRevision=start?.membershipRevision??'';
    for(let index=start?.pages??0;index<pages;index++){
-    let page:Page;
-    do {
-     const query=new URLSearchParams(scopeQuery);
-     query.set('limit','50');
-     if(next)query.set('cursor',next);
-     page=await api<Page>(`/library?${query}`,{signal:controller.signal});
-     controller.signal.throwIfAborted();
-     if(page.summary_state==='retrying'||(page.summary_state==='pending'&&pending==='ready'))pending=page.summary_state;
-     next=page.next_cursor??null;
-    } while(sparse&&!page.items.length&&next);
+    const query=new URLSearchParams(scopeQuery);
+    query.set('limit','50');
+    if(next)query.set('cursor',next);
+    const page=await api<Page>(`/library?${query}`,{signal:controller.signal});
+    controller.signal.throwIfAborted();
+    if(page.summary_state==='retrying'||(page.summary_state==='pending'&&pending==='ready'))pending=page.summary_state;
+    next=page.next_cursor??null;
     catalogRevision=page.catalog_revision;membershipRevision=page.membership_revision;
     found=[...found,...page.items];
     if(isCurrent()&&(!previous||start)){
@@ -140,7 +135,7 @@ export default function LibraryPage(props:Props){
 
   const timer=setTimeout(async()=>{
    try{
-    if(previous&&background&&!sparse){
+    if(previous&&background){
      let updated;
      try{updated=await refreshRows(previous);}
      catch(error){if(!isApiRequestError(error)||error.code!=='revision_conflict')throw error;}
@@ -179,7 +174,7 @@ export default function LibraryPage(props:Props){
    }finally{if(isCurrent())setBusy(false);}
   },180);
   return()=>{clearTimeout(timer);controller.abort();generation.current++;};
- },[userId,collection,search,sort,filter,refresh,localRefresh,importPoll,pages,chosenFilter?.sparse]);
+ },[userId,collection,search,sort,filter,refresh,localRefresh,importPoll,pages]);
 
  // Expanding or closing a row keeps the page where it is. Opening a row
  // below an open one closes that one, which would pull the chosen row up by
@@ -217,7 +212,6 @@ export default function LibraryPage(props:Props){
  useEffect(()=>{if(!quiet)return;const pending=props.restore.current;onNavigate({item:''},true);props.restore.current=pending;},[quiet]);
  const narrowed=!!search||filter!=='all';
 
- const statusHeading=libraryType?libraryType.statusHeading:(()=>{const headings=[...new Set(items.map(item=>collectionType(item.module).statusHeading))];return headings.length===1?headings[0]:'Checks / identity';})();
  const countText=`${items.length}${cursor?'+':''} ${items.length===1&&!cursor?'entry':'entries'}`;
  useEffect(()=>props.onCount(countText),[countText]);
  const canAddHere=props.canAddAnywhere&&(!selectedCollection||selectedCollection.content_permissions.can_edit);
@@ -230,9 +224,8 @@ export default function LibraryPage(props:Props){
   {settled&&!quiet&&<p className="notice">{cursor?'That entry isn’t among the rows loaded so far.':narrowed?'That entry isn’t in this list: the search or filter leaves it out.':'That entry isn’t in this list.'} <button type="button" onClick={()=>props.onOpenEntry(route.item,'overview',collection)}>Open it</button>{narrowed&&<> <button type="button" onClick={()=>onNavigate({search:'',filter:'all'},true)}>Show all entries</button></>} <button type="button" onClick={()=>toggle(route.item)}>Dismiss</button></p>}
   <section className="entry-list" aria-label="Collection entries" aria-busy={busy}>
    <LibrarySelection rows={items}/>
-   {items.length>0&&<div className="list-heading"><span>Title / edition</span><span>{statusHeading}</span></div>}
    {!items.length&&!busy&&!listFailed&&summaryState==='ready'?<EmptyState search={search||(filter!=='all'?'filtered':'')} noCollections={props.noCollections} canAdminister={canAdminister} canCurate={canAddHere} nouns={libraryType?.nouns.entry.many} onCreate={props.onCreateCollection} onAdd={props.onAdd}/>
-   :items.map(item=><LibraryRowView key={item.id} row={item} collectionTypes={collectionTypes} expanded={route.item===item.id} onToggle={()=>toggle(item.id)} onOpen={()=>props.onOpenEntry(item.id,'overview',item.collection_id)} onOpenFiles={curation&&item.can_edit&&!item.deleted?()=>props.onOpenEntry(item.id,'files',item.collection_id):undefined} onAddTrackToList={curation&&item.can_edit&&!item.deleted?(source,track)=>props.onAddTrackToList({id:item.id,collection_id:item.collection_id,title:item.title,module:item.module},source,track):undefined} onSessionExpired={props.onSessionExpired}/>)}
+   :items.map(item=><LibraryRowView key={item.id} row={item} collectionTypes={collectionTypes} expanded={route.item===item.id} onToggle={()=>toggle(item.id)} onOpen={()=>props.onOpenEntry(item.id,'overview',item.collection_id)} onAddTrackToList={curation&&item.can_edit&&!item.deleted?(source,track)=>props.onAddTrackToList({id:item.id,collection_id:item.collection_id,title:item.title,module:item.module},source,track):undefined} onSessionExpired={props.onSessionExpired}/>)}
    {listFailed&&<div className="empty"><h2>Entries could not be loaded</h2><button onClick={()=>setLocalRefresh(v=>v+1)}>Retry loading entries</button></div>}{cursor&&<MoreButton className="load-more" loading={busy} loadingText="Loading entries…" onClick={()=>{if(cursor&&!busy)props.onPages(pages+1);}}>Load more</MoreButton>}{busy&&<p role="status" className="muted">Loading entries…</p>}
   </section>
  </>;

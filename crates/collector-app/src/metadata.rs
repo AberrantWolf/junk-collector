@@ -529,6 +529,14 @@ pub struct MetadataHealthInput<'a> {
 
 /// Whether an entry's original files hold nothing its collection type can
 /// play or check, with a short count of what they are. Names only.
+/// Whether any import of the entry holds original files. Names only.
+pub fn entry_has_originals(item: &Item) -> bool {
+    item.captures
+        .iter()
+        .flat_map(|capture| &capture.representations)
+        .any(|representation| representation.source.is_none() && !representation.files.is_empty())
+}
+
 pub fn entry_missing_audio(item: &Item) -> Option<(ReviewReason, String)> {
     let names = item
         .captures

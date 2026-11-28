@@ -5059,6 +5059,7 @@ export interface components {
             metadata_provisional?: boolean;
             metadata_tentative: boolean;
             module: components["schemas"]["ModuleId"];
+            needs_you?: components["schemas"]["RowNeedsYou"] | null;
             preparation?: components["schemas"]["PreparationReadiness"][];
             subtitle: string;
             summary_state: components["schemas"]["LibrarySummaryState"];
@@ -7006,6 +7007,16 @@ export interface components {
         Role: "viewer" | "curator" | "owner";
         /** @enum {string} */
         Route: "lan" | "tailnet" | "public";
+        /**
+         * @description What a Library row says needs a person: the most urgent open reason, in
+         *     the same words Review uses, and how many others there are.
+         */
+        RowNeedsYou: {
+            label: string;
+            /** Format: int32 */
+            others: number;
+            sentence: string;
+        };
         /**
          * @description Editable inventory fields. Revision, timestamps, deletion state, metadata
          *     observations, Evidence, Assets, and Capture representations are server-owned.
@@ -12209,7 +12220,7 @@ export interface operations {
         parameters: {
             query?: {
                 sort?: "title" | "recently_added" | "artist" | "platform";
-                filter?: "all" | "wishlist" | "files_attached" | "playable" | "needs_attention" | "album_playback_needs_attention" | "removed";
+                filter?: "all" | "wishlist" | "files_attached" | "playable" | "removed";
                 collection_id?: components["schemas"]["CollectionId"];
                 search?: string;
                 cursor?: string;
@@ -14955,7 +14966,7 @@ export interface operations {
         parameters: {
             query?: {
                 sort?: "title" | "recently_added" | "artist" | "platform";
-                filter?: "all" | "wishlist" | "files_attached" | "playable" | "needs_attention" | "album_playback_needs_attention" | "removed";
+                filter?: "all" | "wishlist" | "files_attached" | "playable" | "removed";
                 collection_id?: components["schemas"]["CollectionId"];
                 search?: string;
                 cursor?: string;
@@ -15120,7 +15131,7 @@ export interface operations {
             query?: {
                 collection_id?: components["schemas"]["CollectionId"];
                 search?: string;
-                filter?: "all" | "wishlist" | "files_attached" | "playable" | "needs_attention" | "album_playback_needs_attention" | "removed";
+                filter?: "all" | "wishlist" | "files_attached" | "playable" | "removed";
             };
             header?: never;
             path?: never;

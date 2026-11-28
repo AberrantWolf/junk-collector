@@ -6744,3 +6744,124 @@ async fn review_routes_return_the_types_reasons_with_words_and_ways_out() {
         );
     }
 }
+
+/// The Library's Needs you mark comes from the listener: a curator browsing
+/// through the public listener without curation gets plain rows, never
+/// Review's reasons; the private listener marks the same entry.
+#[tokio::test]
+async fn library_needs_you_follows_the_listener_not_only_the_role() {
+    let (_root, state) = state();
+    let owner = state
+        .store
+        .create_user("needs-you-owner", "a long owner password", true)
+        .unwrap();
+    let actor = Principal {
+        user_id: owner,
+        administrator: true,
+        device_id: None,
+    };
+    let collection = state
+        .service
+        .create_collection(
+            &test_authentication(&actor),
+            typed_collection("Needs you"),
+            &command(),
+        )
+        .unwrap();
+    // Two copies of the same track: the album can't play as a whole, which
+    // Review lists under Needs you.
+    let audio = include_bytes!("../../collector-store/tests/fixtures/digital-audio/01.flac");
+    let plan = state
+        .service
+        .plan_ingest(
+            &actor,
+            collector_app::PlanIngestCommand {
+                collection_id: collection.id,
+                packages: vec![collector_app::IngestPackageSelection {
+                    album_tracks: None,
+                    purchase: None,
+                    source: collector_app::ImportSourceSummary {
+                        kind: collector_app::ImportSourceKind::Browser,
+                        label: None,
+                        package_name: "Two copies".into(),
+                    },
+                    anchor_file_index: None,
+                    files: ["01.flac", "alternate.flac"]
+                        .into_iter()
+                        .map(|name| UploadFile {
+                            name: name.into(),
+                            bytes: ByteLength(audio.len() as u64),
+                            sha256: None,
+                            visibility: None,
+                        })
+                        .collect(),
+                }],
+            },
+        )
+        .unwrap();
+    let accepted = state
+        .service
+        .start_ingest(
+            &actor,
+            collector_app::StartIngestCommand {
+                purchase: None,
+                clean_reimport: None,
+                plan,
+                analysis: collector_app::IngestAnalysisPolicy::Automatic,
+                enrichment: collector_app::IngestEnrichmentPolicy::None,
+                prepare_music: false,
+                audio_preparation: None,
+                destination: None,
+            },
+            &command(),
+        )
+        .unwrap();
+    let import = accepted.imports[0].import_id;
+    for index in 0..2 {
+        state
+            .service
+            .stage_provisional_import_chunk(&actor, import, index, 0, audio)
+            .unwrap();
+    }
+    for _ in 0..64 {
+        if !state.service.run_next_job("needs-you-fixture").unwrap() {
+            break;
+        }
+    }
+    state.service.resume_guided_ingests().unwrap();
+    while state.service.rebuild_next_library_entry().unwrap() {}
+    let (token, _) = state.store.issue_session(owner, "browser").unwrap();
+    let mut marks = Vec::new();
+    for ingress in [Ingress::Public, Ingress::Private] {
+        let mut listener = state.clone();
+        listener.ingress = ingress;
+        listener.exposure.public_curation = false;
+        let response = router(listener)
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/library?collection_id={}", collection.id))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 256 * 1024)
+            .await
+            .unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        marks.push(page["items"][0].get("needs_you").cloned());
+    }
+    assert_eq!(
+        marks[0], None,
+        "the browsing listener sent Review's reasons"
+    );
+    assert!(
+        marks[1]
+            .as_ref()
+            .is_some_and(|mark| mark["sentence"].is_string()),
+        "the curation listener lost the mark"
+    );
+}

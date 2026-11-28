@@ -22,10 +22,7 @@ type Collection=S['PresentedCollection'];
 type BrowseQuery=NonNullable<operations['browse']['parameters']['query']>;
 export type LibrarySort=NonNullable<BrowseQuery['sort']>;
 export type LibraryFilter=NonNullable<BrowseQuery['filter']>;
-export type Choice<Id extends string=string>={id:Id;label:string;description?:string;
- // A filter the server applies page by page, so a page can come back empty
- // while later pages still match; the Library keeps reading.
- sparse?:boolean};
+export type Choice<Id extends string=string>={id:Id;label:string;description?:string};
 // A word in its two forms, such as album / albums.
 export type Noun={one:string;many:string};
 
@@ -55,12 +52,13 @@ export type CollectionTypeParts={
  nouns:{entry:Noun;parts:Noun[]};
  // Second line of a Library row.
  rowFacts:(row:LibraryRow)=>string[];
- // Heading over the Library's status column (which renders RowStatus).
- statusHeading:string;
- // Library sorts and "Show" filters beyond the ones every type has.
+ // Library sorts and "Show" filters beyond the ones every type has. The
+ // Show filter is about what you own and what plays; what needs fixing is
+ // Review's.
  sorts:Choice<LibrarySort>[];
  filters:Choice<LibraryFilter>[];
- searchPlaceholder:string;
+ // What Library search matches besides the title, such as artist.
+ searchFields:string[];
  // What a list holds when a whole entry is added, and when one of its parts is.
  lists:{whole:S['CollectionListKind'];parts:S['CollectionListKind']};
  // Physical copy part kinds this type offers, in order.
@@ -87,9 +85,6 @@ export type CollectionTypeParts={
   ImportNotes?:React.ComponentType<{item:Item;capture:S['PresentedCapture']}>;
   // Type-specific notices in the entry page's problem strip.
   Problems?:React.ComponentType<{item:Item}>;
-  // Library row: status column, and a notice under the title.
-  RowStatus?:React.ComponentType<{row:LibraryRow;onOpen?:()=>void}>;
-  RowNotice?:React.ComponentType<{row:LibraryRow}>;
   // Sections this type adds to Settings → This collection.
   settings?:CollectionSettingsSection[];
  };
@@ -99,11 +94,11 @@ const allParts:Choice<S['ComponentKind']>[]=[{id:'cartridge',label:'Cartridge'},
 const parts=(...ids:S['ComponentKind'][])=>ids.map(id=>allParts.find(part=>part.id===id)!);
 const plainRowFacts=(row:LibraryRow)=>[row.subtitle,row.context].filter(Boolean);
 
-export const fallback:CollectionTypeParts={key:'other',nouns:{entry:{one:'entry',many:'entries'},parts:[{one:'part',many:'parts'}]},rowFacts:plainRowFacts,statusHeading:'Identity',sorts:[],filters:[],searchPlaceholder:'Find a title',lists:{whole:'items',parts:'items'},partKinds:allParts,identifiedBy:'Named by hand or by an online match.',add:{asksFolderLayout:false},purchasesCreateEntries:false,components:{}};
+export const fallback:CollectionTypeParts={key:'other',nouns:{entry:{one:'entry',many:'entries'},parts:[{one:'part',many:'parts'}]},rowFacts:plainRowFacts,sorts:[],filters:[],searchFields:[],lists:{whole:'items',parts:'items'},partKinds:allParts,identifiedBy:'Named by hand or by an online match.',add:{asksFolderLayout:false},purchasesCreateEntries:false,components:{}};
 
 const registry=new Map<string,CollectionTypeParts>([
- ['org.junk.music',{key:'music',nouns:{entry:{one:'album',many:'albums'},parts:[{one:'disc',many:'discs'},{one:'track',many:'tracks'}]},rowFacts:plainRowFacts,statusHeading:'AccurateRip',sorts:[{id:'artist',label:'Artist'}],filters:[{id:'playable',label:'Playable audio'},{id:'album_playback_needs_attention',label:'Album playback needs attention',sparse:true,description:'Albums with missing discs or tracks that are not ready to play.'}],searchPlaceholder:'Find a title or artist',lists:{whole:'music_tracks',parts:'music_tracks'},partKinds:parts('optical_disc','tape','case','booklet','insert','other_physical'),identifiedBy:'Identified by an online lookup, the disc ID and the files’ tags.',add:{asksFolderLayout:true},purchasesCreateEntries:false,components:{}}],
- ['org.junk.games',{key:'games',nouns:{entry:{one:'game',many:'games'},parts:[{one:'cartridge or disc',many:'cartridges and discs'},{one:'track',many:'tracks'}]},rowFacts:plainRowFacts,statusHeading:'Identity',sorts:[{id:'platform',label:'Platform'}],filters:[],searchPlaceholder:'Find a title or platform',lists:{whole:'items',parts:'music_tracks'},partKinds:allParts,identifiedBy:'Identified by checksums against your game catalogs.',add:{asksFolderLayout:false},purchasesCreateEntries:true,components:{}}],
+ ['org.junk.music',{key:'music',nouns:{entry:{one:'album',many:'albums'},parts:[{one:'disc',many:'discs'},{one:'track',many:'tracks'}]},rowFacts:plainRowFacts,sorts:[{id:'artist',label:'Artist'}],filters:[{id:'playable',label:'Playable audio'}],searchFields:['artist'],lists:{whole:'music_tracks',parts:'music_tracks'},partKinds:parts('optical_disc','tape','case','booklet','insert','other_physical'),identifiedBy:'Identified by an online lookup, the disc ID and the files’ tags.',add:{asksFolderLayout:true},purchasesCreateEntries:false,components:{}}],
+ ['org.junk.games',{key:'games',nouns:{entry:{one:'game',many:'games'},parts:[{one:'cartridge or disc',many:'cartridges and discs'},{one:'track',many:'tracks'}]},rowFacts:plainRowFacts,sorts:[{id:'platform',label:'Platform'}],filters:[],searchFields:['platform'],lists:{whole:'items',parts:'music_tracks'},partKinds:allParts,identifiedBy:'Identified by checksums against your game catalogs.',add:{asksFolderLayout:false},purchasesCreateEntries:true,components:{}}],
 ]);
 
 export function collectionType(id:string|undefined|null):CollectionTypeParts{return (id&&registry.get(id))||fallback;}
@@ -125,4 +120,10 @@ export function typeLabel(collection:Pick<Collection,'binding'>):string{
 }
 // Every sort and filter some registered type offers, for reading addresses.
 export function knownSorts():LibrarySort[]{return ['title','recently_added',...new Set(knownCollectionTypes().flatMap(type=>type.sorts.map(sort=>sort.id)))];}
-export function knownFilters():LibraryFilter[]{return ['all','wishlist','files_attached','needs_attention','removed',...new Set(knownCollectionTypes().flatMap(type=>type.filters.map(filter=>filter.id)))];}
+export function knownFilters():LibraryFilter[]{return ['all','wishlist','files_attached','removed',...new Set(knownCollectionTypes().flatMap(type=>type.filters.map(filter=>filter.id)))];}
+// The Library search box's hint, from what the given types' search matches
+// ("Find a title or artist"). All collections passes every known type.
+export function searchPlaceholder(types:CollectionTypeParts[]):string{
+ const fields=[...new Set(types.flatMap(type=>type.searchFields))];
+ return fields.length?`Find a title${fields.length>1?', '+fields.slice(0,-1).join(', '):''} or ${fields[fields.length-1]}`:'Find a title';
+}

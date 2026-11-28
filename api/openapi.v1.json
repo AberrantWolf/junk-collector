@@ -5341,8 +5341,6 @@
                 "wishlist",
                 "files_attached",
                 "playable",
-                "needs_attention",
-                "album_playback_needs_attention",
                 "removed"
               ]
             }
@@ -8441,8 +8439,6 @@
                 "wishlist",
                 "files_attached",
                 "playable",
-                "needs_attention",
-                "album_playback_needs_attention",
                 "removed"
               ]
             }
@@ -8777,8 +8773,6 @@
                 "wishlist",
                 "files_attached",
                 "playable",
-                "needs_attention",
-                "album_playback_needs_attention",
                 "removed"
               ]
             }
@@ -17739,6 +17733,17 @@
           "module": {
             "$ref": "#/components/schemas/ModuleId"
           },
+          "needs_you": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RowNeedsYou",
+                "description": "Set when Review lists this entry under Needs you: the Library row\nshows one small mark that says what and leads to the entry's problem\nstrip. Worked out on every read from recorded reasons and work state\n(never the files), and only for curators; absent for viewers and\nremoved entries."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "preparation": {
             "type": "array",
             "items": {
@@ -25498,6 +25503,28 @@
           "tailnet",
           "public"
         ]
+      },
+      "RowNeedsYou": {
+        "type": "object",
+        "description": "What a Library row says needs a person: the most urgent open reason, in\nthe same words Review uses, and how many others there are.",
+        "required": [
+          "label",
+          "sentence",
+          "others"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "others": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "sentence": {
+            "type": "string"
+          }
+        }
       },
       "SaveItemCommand": {
         "type": "object",

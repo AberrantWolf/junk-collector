@@ -3015,36 +3015,14 @@ impl CollectionService {
                 },
             )?;
         }
-        let attention = query.filter == BrowseFilter::AlbumPlaybackNeedsAttention;
-        let limit = usize::from(query.limit.unwrap_or(50).clamp(1, 200));
-        let mut query = query;
-        let mut items = Vec::new();
-        let mut examined = 0;
-        let next_cursor = loop {
-            query.limit = Some((limit - items.len()).min(200 - examined) as u16);
-            let page = self.reader.browse(actor.user_id, query.clone())?;
-            examined += page.items.len();
-            for item in page.items {
-                let role = self.authorize(actor, item.collection_id, Action::Browse)?;
-                let effective_metadata = self.effective_metadata_for_user(&item, actor.user_id)?;
-                let view = self.presented(item, role, actor, effective_metadata)?;
-                if !attention
-                    || (!view.import_in_progress
-                        && matches!(
-                            view.album_playback,
-                            Some(
-                                collector_api_types::AlbumPlaybackReadiness::NeedsAttention { .. }
-                            )
-                        ))
-                {
-                    items.push(view);
-                }
-            }
-            if !attention || items.len() == limit || examined >= 200 || page.next_cursor.is_none() {
-                break page.next_cursor;
-            }
-            query.cursor = page.next_cursor;
-        };
+        let page = self.reader.browse(actor.user_id, query)?;
+        let mut items = Vec::with_capacity(page.items.len());
+        for item in page.items {
+            let role = self.authorize(actor, item.collection_id, Action::Browse)?;
+            let effective_metadata = self.effective_metadata_for_user(&item, actor.user_id)?;
+            items.push(self.presented(item, role, actor, effective_metadata)?);
+        }
+        let next_cursor = page.next_cursor;
         Ok(Page { items, next_cursor })
     }
     pub fn item_presented(&self, actor: &Principal, id: ItemId) -> Result<PresentedItem> {
@@ -3072,10 +3050,13 @@ impl CollectionService {
         let import_in_progress = !item.deleted
             && item.domain.module.0 == "org.junk.music"
             && self.provisional_imports.item_has_active_ingest(item.id)?;
-        // Files with nothing to play have no album to play; their entry says
-        // "No audio" instead.
+        // An entry with no imported files (a wishlist or hand-entered
+        // album) has no album to play, and nothing about its playback is
+        // wrong. Files with nothing to play have none either; their entry
+        // says "No audio" instead.
         let album_playback = if !item.deleted
             && item.domain.module.0 == "org.junk.music"
+            && crate::entry_has_originals(&item)
             && crate::entry_missing_audio(&item).is_none()
         {
             Some(self.album_playback_readiness(actor, &item)?)

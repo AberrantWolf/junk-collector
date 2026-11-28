@@ -369,7 +369,7 @@ and the status heading it replaces from `collection-types.ts`.
 | E1 Overview | `entry-overview.tsx`, `curation-overview.tsx`, `type-overview-parts.tsx`, `music-tracks.tsx`, `music-tracks.css`, `track-edits.ts` | Also the header (Play, facts, problem strip parts) and L4's "game header like albums". |
 | E2 Identity | `entry-identity.tsx`, `curation-identity.tsx`, `metadata-review.tsx`, `identity-model.ts`, `identity-compare.tsx`, `identity-cover.tsx`, `details-form.tsx`, `digital-album-matching.tsx`, `musicbrainz-disc-submission.tsx` | |
 | E3 Copies | `entry-copies.tsx`, `curation-copies.tsx`, `inventory-editor.tsx`, `copies-model.ts`, `purchase-details.tsx`, `purchase-fields.tsx` | |
-| E4 Files | `entry-files.tsx`, `entry-stored-files.tsx`, `curation-files.tsx`, `type-files-parts.tsx`, `extra-formats.tsx`, `extra-formats-model.ts`, `processing-workspace.tsx`, `import-workspace.tsx`, `clean-reimport.tsx`, `accuraterip-check.tsx`, `audio-check-status.tsx`, `saved-formats.tsx`, `library-preparation.tsx` | `import-workspace.tsx` is used only by Activity (an import left without an entry). `entry-stored-files.tsx` is the read-only Files tab for readers who cannot edit; it is in the main bundle. |
+| E4 Files | `entry-files.tsx`, `entry-stored-files.tsx`, `curation-files.tsx`, `type-files-parts.tsx`, `extra-formats.tsx`, `extra-formats-model.ts`, `processing-workspace.tsx`, `import-workspace.tsx`, `clean-reimport.tsx`, `accuraterip-check.tsx`, `saved-formats.tsx`, `library-preparation.tsx` | `import-workspace.tsx` is used only by Activity (an import left without an entry). `entry-stored-files.tsx` is the read-only Files tab for readers who cannot edit; it is in the main bundle. |
 | E5 Attachments | `entry-attachments.tsx`, `curation-attachments.tsx`, `asset-editor.tsx`, `asset-upload.tsx`, `document-attachments.tsx`, `attachments-model.ts`, `assets.css` | |
 | E6 Clean-up | `curation.tsx`, `curation-part.ts`, `remove-entry.tsx`, `entry-problems.ts` | `entry-problems.ts` decides what each problem strip button does. |
 | S1 Collections | `settings-collections.tsx`, `settings-collections-page.tsx` | The page loads from `curation.js`. |
@@ -384,7 +384,7 @@ and the status heading it replaces from `collection-types.ts`.
 | R2 Row actions | `album-grouping.tsx`, `guided-ingest.tsx`, `review-row-fixes.tsx`, `problem-actions.ts` | `problem-actions.ts` sends the one-step fixes (accept, retry, check again, discard) for the problem strip, Review rows and Review's panel; `entry-problems.ts` decides which way out is which, so they never disagree. |
 | R3 Queue bar | `review-queue-bar.tsx` | Mounted on the entry page opened from Review; shows nothing yet. |
 | L1 Album rows | `library-rows.tsx` | |
-| L2 Row status and filters | `library-filters.tsx`, `type-row-parts.tsx` | |
+| L2 Row status and filters | `library-filters.tsx` | A row's one Needs you mark is in `library-rows.tsx`. |
 | L3 Multi-select | `library-selection.tsx`, `collection-list-chooser.tsx` | Mounted in the list; shows nothing yet. |
 | L4 Page shell | `library-page.tsx` | |
 | Lists (no chunk) | `collection-lists.tsx` | |
@@ -402,17 +402,20 @@ What a type supplies (`CollectionTypeParts`):
 - `key`: path-safe name; its Settings sections live at `/settings/<key>/<id>`.
 - `nouns`: the entry and its parts, each with singular and plural (music: album;
   disc, track). Lists name an added part with these words.
-- Library: `rowFacts`, `statusHeading`, `sorts` and `filters` (`{id, label}`;
-  `sparse` marks a filter whose pages can come back empty), `searchPlaceholder`,
-  and `lists` (what a list holds for a whole entry or a part). The Library offers
-  only the selected collection's sorts and filters and corrects others.
+- Library: `rowFacts`, `sorts` and `filters` (`{id, label}`), `searchFields`
+  (what search matches besides the title; `searchPlaceholder()` words the
+  search box from them) and `lists` (what a list holds for a whole entry or a
+  part). The Library offers only the selected collection's sorts and filters
+  and corrects others. Show filters are about what you own and what plays;
+  what needs fixing is Review's. A row's status is not a type part: the server
+  marks a row that Review lists under Needs you (`needs_you`, curators only),
+  and a healthy row shows nothing.
 - `partKinds` for physical copies, `identifiedBy`, `add` (whether Add asks for a
   folder layout) and `purchasesCreateEntries`. The Review reasons a type can
   have, and their words, come from the server (`/review/reasons`), not from here.
 - `components`: `facts`, `HeaderActions` (such as Play), `Overview`,
   `Identity` and `Problems` (problem strip), attached by
-  `type-overview-parts.tsx`; `FilesExtras`, by `type-files-parts.tsx`; `RowStatus` and `RowNotice` (Library row), by
-  `type-row-parts.tsx`; and `settings` (sections under Settings → This
+  `type-overview-parts.tsx`; `FilesExtras`, by `type-files-parts.tsx`; and `settings` (sections under Settings → This
   collection, each with the role it `requires` and the Review ways out it
   `fixes`, which the entry page's problem strip opens it for), by `type-settings-parts.tsx`.
 

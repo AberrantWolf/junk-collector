@@ -128,14 +128,76 @@ fn live_attention() -> String {
 }
 
 /// An entry Review lists under Needs you (parameter 1 is the user): it has a
-/// blocked or decision reason and no import of it is still working. The
-/// Library's "Needs my attention" filter uses the same rule for curators.
+/// blocked or decision reason and no import of it is still working. A
+/// curator's Library row is marked by the same rule.
 pub(crate) fn needs_you_condition() -> String {
     format!(
         "((EXISTS(SELECT 1 FROM metadata_health nh WHERE nh.item_id=i.id AND nh.needs_attention=1) OR {}) AND NOT {})",
         live_attention(),
         import_working()
     )
+}
+/// Which of `ids` Review lists under Needs you for `user`, each with its
+/// most urgent reason in Review's words. Recorded reasons and work state
+/// only; nothing is read from the files.
+fn needs_you_among(
+    db: &Connection,
+    user: UserId,
+    ids: &[ItemId],
+) -> Result<std::collections::HashMap<ItemId, collector_app::RowNeedsYou>> {
+    let mut found = std::collections::HashMap::new();
+    if ids.is_empty() {
+        return Ok(found);
+    }
+    let sql = format!(
+        "SELECT i.id,json_extract(b.record,'$.module'),COALESCE(h.reasons,'[]'),h.details FROM items i JOIN library_entry_basics b ON b.item_id=i.id LEFT JOIN metadata_health h ON h.item_id=i.id WHERE i.id IN (SELECT value FROM json_each(?2)) AND i.deleted=0 AND {}",
+        needs_you_condition()
+    );
+    let mut stmt = db.prepare(&sql).map_err(storage)?;
+    let rows = stmt
+        .query_map(
+            params![
+                user.to_string(),
+                serde_json::to_string(ids).map_err(storage)?
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )
+        .map_err(storage)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(storage)?;
+    drop(stmt);
+    for (id, module, stored, details) in rows {
+        let id: ItemId = id.parse().map_err(storage)?;
+        let reasons = entry_reasons(db, user, id, &module, &stored, details.as_deref())?;
+        // Nice-to-haves and setup notices are not Needs you.
+        let urgent = reasons
+            .iter()
+            .filter(|reason| {
+                matches!(
+                    reason.level,
+                    collector_app::ReviewLevel::Blocked | collector_app::ReviewLevel::Decision
+                )
+            })
+            .collect::<Vec<_>>();
+        if let Some(first) = urgent.first() {
+            found.insert(
+                id,
+                collector_app::RowNeedsYou {
+                    label: first.label.clone(),
+                    sentence: first.sentence.clone(),
+                    others: (urgent.len() - 1).try_into().unwrap_or(u16::MAX),
+                },
+            );
+        }
+    }
+    Ok(found)
 }
 /// Entries of one batch import (`intake_id`): those its imports went into.
 const INTAKE_MEMBER: &str = "EXISTS(SELECT 1 FROM private.guided_ingest_intents gm WHERE gm.target_item_id=i.id AND json_extract(gm.bulk_context,'$.intake_id')=?{intake})";
@@ -214,17 +276,11 @@ impl LibraryCarePort for Store {
     fn library_revision(&self) -> Result<String> {
         crate::library::revision(&*self.read_db()?)
     }
-    fn library_read_revisions(&self, filter: BrowseFilter) -> Result<(String, String)> {
+    fn library_read_revisions(&self) -> Result<(String, String)> {
         let db = self.read_db()?;
         let tx = db.unchecked_transaction().map_err(storage)?;
-        let mut catalog = crate::library::revision(&tx)?;
-        let membership = crate::library::cursor_revision(&tx, filter)?;
-        if matches!(
-            filter,
-            BrowseFilter::NeedsAttention | BrowseFilter::AlbumPlaybackNeedsAttention
-        ) {
-            catalog.push_str(&membership);
-        }
+        let catalog = crate::library::revision(&tx)?;
+        let membership = crate::library::cursor_revision(&tx)?;
         Ok((catalog, membership))
     }
     fn library_count(
@@ -264,13 +320,22 @@ impl LibraryCarePort for Store {
         namespace: &str,
         language: &str,
         ids: Option<&[ItemId]>,
+        needs_you: bool,
     ) -> Result<Page<collector_app::LibraryEntrySource>> {
         let db = self.read_db()?;
         let tx = db.unchecked_transaction().map_err(storage)?;
         let page = browse::rows(&tx, user, query, Some((namespace, language)), ids)?;
+        // Read in the same transaction, so the mark matches the rows.
+        let curated = page
+            .items
+            .iter()
+            .filter(|row| needs_you && row.role >= Role::Curator)
+            .map(|row| row.id)
+            .collect::<Vec<_>>();
+        let mut needs_you = needs_you_among(&tx, user, &curated)?;
         drop(tx);
         drop(db);
-        crate::library::sources(page)
+        crate::library::sources(page, &mut needs_you)
     }
     fn cache_library_entry(
         &self,

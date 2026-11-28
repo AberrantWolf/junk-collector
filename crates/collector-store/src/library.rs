@@ -176,27 +176,26 @@ fn install_cursor_clocks(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn cursor_revision(db: &Connection, filter: BrowseFilter) -> Result<String> {
-    let sql = match filter {
-        BrowseFilter::AlbumPlaybackNeedsAttention => {
-            "SELECT a.token||b.token||w.token||p.token||q.token FROM main.library_cursor_clock a,private.library_cursor_clock b,private.library_work_clock w,main.library_clock p,private.library_clock q"
-        }
-        BrowseFilter::NeedsAttention => {
-            "SELECT a.token||b.token||w.token FROM main.library_cursor_clock a,private.library_cursor_clock b,private.library_work_clock w"
-        }
-        _ => {
-            "SELECT a.token||b.token FROM main.library_cursor_clock a,private.library_cursor_clock b"
-        }
-    };
-    db.query_row(sql, [], |r| r.get(0)).map_err(storage)
+pub(crate) fn cursor_revision(db: &Connection) -> Result<String> {
+    db.query_row(
+        "SELECT a.token||b.token FROM main.library_cursor_clock a,private.library_cursor_clock b",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(storage)
 }
 
-pub(crate) fn sources(page: Page<browse::BrowseRow>) -> Result<Page<LibraryEntrySource>> {
+/// `needs_you`: the rows Review lists under Needs you for the reader.
+pub(crate) fn sources(
+    page: Page<browse::BrowseRow>,
+    needs_you: &mut std::collections::HashMap<ItemId, collector_app::RowNeedsYou>,
+) -> Result<Page<LibraryEntrySource>> {
     let items = page
         .items
         .into_iter()
         .map(|row| {
             Ok(LibraryEntrySource {
+                needs_you: needs_you.remove(&row.id),
                 id: row.id,
                 collection_id: row.collection_id,
                 role: row.role,
@@ -833,8 +832,6 @@ mod tests {
             BrowseFilter::Wishlist,
             BrowseFilter::FilesAttached,
             BrowseFilter::Playable,
-            BrowseFilter::NeedsAttention,
-            BrowseFilter::AlbumPlaybackNeedsAttention,
             BrowseFilter::Removed,
         ] {
             service
@@ -856,21 +853,6 @@ mod tests {
                 },
             )
             .unwrap();
-        let attention = service
-            .library_entries(
-                &actor,
-                BrowseQuery {
-                    filter: BrowseFilter::AlbumPlaybackNeedsAttention,
-                    ..query.clone()
-                },
-            )
-            .unwrap();
-        assert!(attention.items.is_empty());
-        assert_eq!(
-            attention.summary_state,
-            State::Pending,
-            "empty filtered pages lost pending work"
-        );
         allow_details(&store);
         drain(&service);
         deny_details(&store);
@@ -1377,6 +1359,7 @@ mod tests {
                 query.clone(),
                 vec![first.id],
                 &old.membership_revision,
+                true,
             )
             .unwrap();
         assert_eq!(
@@ -1400,7 +1383,8 @@ mod tests {
                 &actor,
                 query.clone(),
                 vec![first.id],
-                &old.membership_revision
+                &old.membership_revision,
+                true
             ),
             Err(Error::Conflict)
         ));

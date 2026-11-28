@@ -1,7 +1,6 @@
 import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,startMusicTracks,addMusicTracks,registerTypeComponents,registerFallbackComponents,type EntryPartProps} from './runtime';
 import type {components} from './generated/api';
 import MusicTracks,{albumQueueTracks,requestTrackEditing} from './music-tracks';
-import {AlbumPlaybackNotice} from './type-row-parts';
 import {headerPlayback} from './album-playback';
 
 // Entry-page parts each collection type supplies for the header, the
@@ -10,6 +9,14 @@ import {headerPlayback} from './album-playback';
 // Only app.js loads this file; curator-only parts load from curation.js.
 
 type Item=components['schemas']['PresentedItem'];
+
+// An album that will not play as a whole says why in the entry page's
+// problem strip.
+function AlbumPlaybackNotice({item}:{item:Pick<Item,'album_playback'>}){
+ const state=item.album_playback;
+ if(state?.status!=='needs_attention')return null;
+ return <span className="album-playback-notice" title={state.reason}><span aria-hidden="true">⚠ </span><strong>Album playback needs attention</strong><span>{state.reason}</span></span>;
+}
 
 // ---- Music ----
 
@@ -57,7 +64,7 @@ registerTypeComponents('org.junk.music',{
  facts:item=>[item.subtitle].filter(Boolean),
  HeaderActions:AlbumPlayback,
  Overview:Tracks,
- Problems:({item})=><AlbumPlaybackNotice item={item} detail/>,
+ Problems:({item})=><AlbumPlaybackNotice item={item}/>,
 });
 
 // ---- Games ----

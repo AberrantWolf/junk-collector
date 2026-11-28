@@ -8,8 +8,8 @@ import {albumQueueTracks,discTitle,groupDiscs,playableTrack,queueTrack,trackKey,
 // One Library row. A row whose type plays expands in place to list its
 // tracks, each with Play, Play next and Add to queue; the row itself offers
 // the whole entry's Play and Add to queue, and Open leads to the entry page,
-// where everything else happens. The row's status column and notice come
-// from the type (type-row-parts.tsx).
+// where everything else happens. A healthy row shows no status; one that
+// needs a person shows a single mark (NeedsYouMark).
 //
 // Browsing reads only the row summaries. An entry's tracks are read when its
 // row is expanded, from the same viewer-safe track summaries the entry page
@@ -49,14 +49,14 @@ export function rowExpands(row:Pick<LibraryRow,'deleted'|'album_playback'>){retu
 
 type RowProps={
  row:LibraryRow;collectionTypes:CollectionType[];expanded:boolean;
- onToggle:()=>void;onOpen:()=>void;onOpenFiles?:()=>void;
+ onToggle:()=>void;onOpen:()=>void;
  // Offered to curators: adds one track to a list.
  onAddTrackToList?:(source:string,track:number)=>void;
  onSessionExpired:()=>void;
 };
 
-export function LibraryRowView({row,collectionTypes,expanded,onToggle,onOpen,onOpenFiles,onAddTrackToList,onSessionExpired}:RowProps){
- const descriptor=collectionTypes.find(value=>value.id===row.module);const type=collectionType(row.module);const {RowStatus,RowNotice}=type.components;
+export function LibraryRowView({row,collectionTypes,expanded,onToggle,onOpen,onAddTrackToList,onSessionExpired}:RowProps){
+ const descriptor=collectionTypes.find(value=>value.id===row.module);const type=collectionType(row.module);
  const expands=rowExpands(row);const regionId=`row-tracks-${row.id}`;
  const [busy,setBusy]=useState(false);const [message,setMessage]=useState<Message>();const request=useRef<AbortController|null>(null);
  useEffect(()=>()=>request.current?.abort(),[]);
@@ -77,13 +77,13 @@ export function LibraryRowView({row,collectionTypes,expanded,onToggle,onOpen,onO
   finally{if(request.current===controller){request.current=null;setBusy(false);}}
  }
  const noun=type.nouns.entry.one;
- const text=<><Artwork item={row}/><span className="row-text"><strong>{row.title}</strong><span>{type.rowFacts(row).join(' · ')||'No edition details'}</span><small>{descriptor?.collection_type_label||`Unavailable type · ${row.module}`}{row.wishlist?' · Wishlist':''}</small>{row.import_in_progress?<ImportProgress/>:RowNotice&&<RowNotice row={row}/>}</span></>;
+ const text=<><Artwork item={row}/><span className="row-text"><strong>{row.title}</strong><span>{type.rowFacts(row).join(' · ')||'No edition details'}</span><small>{descriptor?.collection_type_label||`Unavailable type · ${row.module}`}{row.wishlist?' · Wishlist':''}</small>{row.import_in_progress&&<ImportProgress/>}</span></>;
  return <div className={`collection-entry ${expanded?'expanded':''}`} onKeyDown={event=>{if(event.key==='Escape'&&expanded&&!event.defaultPrevented&&(event.target as HTMLElement).closest('.row-tracks')&&!document.querySelector(':popover-open')){event.preventDefault();onToggle();event.currentTarget.querySelector<HTMLElement>('.collection-row')?.focus();}}}>
   <div className="collection-entry-main">
    {expands
     ?<button type="button" className="collection-row" aria-expanded={expanded} aria-controls={expanded?regionId:undefined} onClick={onToggle}><span className="row-chevron" aria-hidden="true"/>{text}</button>
     :<div className="collection-row" onClick={onOpen}><span className="row-chevron none" aria-hidden="true"/>{text}</div>}
-   {row.summary_state!=='ready'?<span className="audio-check-status">{row.summary_state==='retrying'?'Summary unavailable · retrying…':'Updating summary…'}</span>:RowStatus?<RowStatus row={row} onOpen={onOpenFiles}/>:<span className={`identity ${row.identity}`}>{row.identity==='tentative'?'Suggested match':row.identity==='unidentified'?'Unidentified':row.identity==='confirmed'?'Confirmed':'Selected match'}</span>}
+   {row.needs_you&&!row.import_in_progress&&<NeedsYouMark row={row} needsYou={row.needs_you} onOpen={onOpen}/>}
    <div className="row-actions">
     {expands&&<><button type="button" className="primary" disabled={busy} title="Replaces your queue" aria-label={`Play ${noun}: ${row.title}`} onClick={()=>void playWhole('play')}>Play {noun}</button><button type="button" disabled={busy} aria-label={`Add ${noun} to queue: ${row.title}`} onClick={()=>void playWhole('queue')}><span className="wide-label">Add {noun} to queue</span><span className="narrow-label" aria-hidden="true">Queue</span></button></>}
     <button type="button" data-item-id={row.id} aria-label={`Open ${row.title}`} onClick={onOpen}>Open</button>
@@ -92,6 +92,14 @@ export function LibraryRowView({row,collectionTypes,expanded,onToggle,onOpen,onO
   {message&&<RowMessage key={message.text+message.playing} row={row.id} message={message} onGone={()=>setMessage(undefined)}/>}
   {expanded&&expands&&<RowTracks id={regionId} row={row} onMessage={setMessage} onOpen={onOpen} onAddTrackToList={onAddTrackToList} onSessionExpired={onSessionExpired}/>}
  </div>;
+}
+
+// The one mark a row carries, only when Review lists the entry under Needs
+// you (the server says so for curators). Its name says what is wrong, in
+// Review's words; it opens the entry, whose problem strip offers the fix.
+function NeedsYouMark({row,needsYou,onOpen}:{row:LibraryRow;needsYou:NonNullable<LibraryRow['needs_you']>;onOpen:()=>void}){
+ const more=needsYou.others?` ${needsYou.others===1?'One more thing':`${needsYou.others} more things`} too.`:'';
+ return <button type="button" className="row-mark" title={needsYou.sentence+more} aria-label={`Needs you: ${needsYou.sentence}${more} Open ${row.title} to fix it.`} onClick={onOpen}><span className="row-mark-icon" aria-hidden="true">!</span><span className="wide-label" aria-hidden="true">{needsYou.label}</span></button>;
 }
 
 function RowMessage({row,message,onGone}:{row:string;message:Message;onGone:()=>void}){

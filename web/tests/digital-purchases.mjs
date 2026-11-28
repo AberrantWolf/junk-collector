@@ -238,8 +238,7 @@ try{
  await page.goto(`${origin}/entry/${alternate}`);
  await expect(page.locator('.album-playback-notice')).toBeVisible();
  await expect(tracks.locator('.music-track')).not.toHaveCount(0);
- const attentionBefore=await page.evaluate(async collection=>(await(await fetch(`/api/v1/items?collection_id=${collection}&filter=album_playback_needs_attention`)).json()).items.map(item=>item.id),collection);
- assert.ok(attentionBefore.includes(alternate),'ambiguous purchase missing from playback attention results');
+ assert.equal(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).album_playback?.status,alternate),'needs_attention','ambiguous purchase does not report album playback');
 
  const beforeAmbiguous=await page.evaluate(()=>Object.entries(localStorage).filter(([key])=>key.startsWith('collector.music-queue.v1.')));
  // The server refuses album playback until a version of each track is chosen,
@@ -260,8 +259,7 @@ try{
  await expect(trackForm).toHaveCount(0);
  // The entry page's problem strip no longer reports album playback.
  await expect(page.locator('.album-playback-notice')).toHaveCount(0);
- const attentionAfter=await page.evaluate(async collection=>(await(await fetch(`/api/v1/items?collection_id=${collection}&filter=album_playback_needs_attention`)).json()).items.map(item=>item.id),collection);
- assert.ok(!attentionAfter.includes(alternate),'repaired purchase remains in playback attention results');
+ assert.equal(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).album_playback?.status,alternate),'ready','repaired purchase still reports album playback');
  await page.reload();
  await page.locator('.entry-actions').getByRole('button',{name:'Play',exact:true}).click();
  await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');if(audio){audio.loop=true;return !audio.paused&&audio.currentTime>.02&&audio.currentSrc.endsWith('/0');}return false;});

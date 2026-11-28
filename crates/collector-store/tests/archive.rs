@@ -8552,22 +8552,16 @@ fn ingest_activity_distinguishes_upload_wait_queue_claim_and_cancellation() {
     use collector_app::IngestWorkState;
     let (_root, store, actor, service, collection) = setup();
     let target = store.save(item(collection.id), Revision(0)).unwrap();
+    // Whether the entry reports anything about playing it as an album.
     let attention = || {
         service
-            .browse_presented(
-                &actor,
-                BrowseQuery {
-                    collection_id: Some(collection.id),
-                    filter: BrowseFilter::AlbumPlaybackNeedsAttention,
-                    ..Default::default()
-                },
-            )
+            .item_presented(&actor, target.id)
             .unwrap()
-            .items
-            .iter()
-            .any(|item| item.id == target.id)
+            .album_playback
+            .is_some()
     };
-    assert!(attention());
+    // An entry with no files has no album to play, so nothing to fix.
+    assert!(!attention());
     let plan = service
         .plan_ingest(
             &actor,
@@ -8686,10 +8680,9 @@ fn ingest_activity_distinguishes_upload_wait_queue_claim_and_cancellation() {
             .unwrap()
             .import_in_progress
     );
-    assert!(
-        attention(),
-        "A blocked import must not display progress forever"
-    );
+    // The failed import is Review's reason, not a playback problem: the
+    // entry still has no files.
+    assert!(!attention(), "a failed import left no files to play");
     service
         .retry_ingest(
             &actor,
@@ -8717,7 +8710,7 @@ fn ingest_activity_distinguishes_upload_wait_queue_claim_and_cancellation() {
             .unwrap()
             .import_in_progress
     );
-    assert!(attention());
+    assert!(!attention());
     assert!(
         service
             .ingest_detail(&actor, id)
@@ -16781,49 +16774,6 @@ fn browse_keysets_filters_effective_titles_and_creation_order_survive_reindex() 
         collect(BrowseSort::Title, BrowseFilter::All)[0],
         saved[1].id
     );
-    let other = store
-        .create_user("browse-viewer", "a long viewer password", false)
-        .unwrap();
-    store.grant(collection.id, other, Role::Viewer).unwrap();
-    let job = JobSpec {
-        id: JobId::new(),
-        user_id: actor.user_id,
-        collection_id: Some(collection.id),
-        item_id: Some(saved[0].id),
-        kind: "integrity_verification".into(),
-        phase: "queued".into(),
-        total_units: 1,
-        request: serde_json::json!({}),
-        frozen_input: None,
-    };
-    store.enqueue_job(job).unwrap();
-    let claim = store.claim_job("fx01", 30).unwrap().unwrap();
-    store
-        .fail_job(claim.id, &claim.claim_token, "fixture failure")
-        .unwrap();
-    assert_eq!(
-        collect(BrowseSort::Title, BrowseFilter::NeedsAttention),
-        vec![saved[0].id]
-    );
-    let viewer = Principal {
-        user_id: other,
-        administrator: false,
-        device_id: None,
-    };
-    assert!(
-        service
-            .browse_presented(
-                &viewer,
-                BrowseQuery {
-                    listening_only: false,
-                    filter: BrowseFilter::NeedsAttention,
-                    ..Default::default()
-                }
-            )
-            .unwrap()
-            .items
-            .is_empty()
-    );
     let stranger = store
         .create_user("browse-stranger", "a long stranger password", true)
         .unwrap();
@@ -22034,17 +21984,6 @@ fn collection_lists_block_partial_disc_expansion_when_originals_are_missing() {
             readiness,
             collector_app::AlbumPlaybackReadiness::Ready
         ));
-        let page = service
-            .browse_presented(
-                &actor,
-                BrowseQuery {
-                    collection_id: Some(collection.id),
-                    filter: BrowseFilter::AlbumPlaybackNeedsAttention,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        assert!(!page.items.iter().any(|entry| entry.id == album.id));
         let pcm: Vec<u8> = (0..5 * 588)
             .flat_map(|i| [i as u8, 0x80, 0xff, 0x7f])
             .collect();
@@ -25961,17 +25900,6 @@ fn same_codec_alternates_require_selection_without_retargeting_tracks() {
         .is_none(),
         "choosing what plays clears it"
     );
-    let attention = service
-        .browse_presented(
-            &actor,
-            BrowseQuery {
-                collection_id: Some(collection.id),
-                filter: BrowseFilter::AlbumPlaybackNeedsAttention,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    assert!(!attention.items.iter().any(|entry| entry.id == item));
     assert_eq!(
         service
             .album_playback_snapshot(&actor, item, None)
@@ -28826,70 +28754,6 @@ fn automatic_disc_grouping_does_not_restore_explicit_choices_cleared_by_inventor
 }
 
 #[test]
-fn album_attention_is_paginated_authorized_and_recomputed_after_reindex() {
-    let (_root, store, actor, service, collection) = setup();
-    let mut expected = Vec::new();
-    for title in ["Attention A", "Attention B", "Attention C"] {
-        let mut input = item(collection.id);
-        input.title = title.into();
-        expected.push(
-            save_inventory(&service, &actor, input, Revision(0))
-                .unwrap()
-                .id,
-        );
-    }
-    let query = BrowseQuery {
-        collection_id: Some(collection.id),
-        filter: BrowseFilter::AlbumPlaybackNeedsAttention,
-        limit: Some(1),
-        ..Default::default()
-    };
-    let mut cursor = None;
-    let mut found = Vec::new();
-    loop {
-        let page = service
-            .browse_presented(
-                &actor,
-                BrowseQuery {
-                    cursor,
-                    ..query.clone()
-                },
-            )
-            .unwrap();
-        found.extend(page.items.into_iter().map(|view| {
-            assert!(matches!(
-                view.album_playback,
-                Some(collector_app::AlbumPlaybackReadiness::NeedsAttention { .. })
-            ));
-            view.id
-        }));
-        cursor = page.next_cursor;
-        if cursor.is_none() {
-            break;
-        }
-    }
-    assert_eq!(found, expected);
-    let outsider = Principal {
-        user_id: UserId::new(),
-        administrator: false,
-        device_id: None,
-    };
-    assert!(matches!(
-        service.browse_presented(&outsider, query.clone()),
-        Err(Error::Forbidden)
-    ));
-    assert!(matches!(
-        service.item_presented(&outsider, expected[0]),
-        Err(Error::Forbidden)
-    ));
-    store.reindex().unwrap();
-    assert_eq!(
-        service.browse_presented(&actor, query).unwrap().items[0].id,
-        expected[0]
-    );
-}
-
-#[test]
 fn album_playback_uses_available_discs_while_release_media_remain_missing() {
     let (_root, store, actor, service, collection) = setup();
     let (items, release) =
@@ -28947,20 +28811,25 @@ fn cd_album_plays_from_originals_and_stays_ready_with_opus_only_tracks() {
     let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
     let attention_query = BrowseQuery {
         collection_id: Some(collection.id),
-        filter: BrowseFilter::AlbumPlaybackNeedsAttention,
         ..Default::default()
+    };
+    let row_ready = |service: &CollectionService| {
+        matches!(
+            service
+                .library_entries(&actor, attention_query.clone())
+                .unwrap()
+                .items
+                .iter()
+                .find(|entry| entry.id == album.id)
+                .unwrap()
+                .album_playback,
+            Some(collector_app::AlbumPlaybackReadiness::Ready)
+        )
     };
     rebuild_library_summaries(&service);
     // The CD originals play through live conversion before any saved copy
-    // exists, so the album is neither flagged nor missing from Playable.
-    assert_eq!(
-        service
-            .library_entries(&actor, attention_query.clone())
-            .unwrap()
-            .items
-            .len(),
-        0
-    );
+    // exists, so the album's row is ready and not missing from Playable.
+    assert!(row_ready(&service));
     assert!(
         service
             .library_entries(
@@ -29025,15 +28894,7 @@ fn cd_album_plays_from_originals_and_stays_ready_with_opus_only_tracks() {
                 .iter()
                 .any(|entry| entry.id == album.id)
         );
-        assert_eq!(
-            service
-                .library_entries(&actor, attention_query.clone())
-                .unwrap()
-                .items
-                .iter()
-                .any(|entry| entry.id == album.id),
-            !ready
-        );
+        assert_eq!(row_ready(&service), ready);
     }
     let snapshot = service
         .album_playback_snapshot(&actor, album.id, None)
@@ -29080,14 +28941,7 @@ fn cd_album_plays_from_originals_and_stays_ready_with_opus_only_tracks() {
             .album_playback,
         Some(collector_app::AlbumPlaybackReadiness::Ready)
     );
-    assert!(
-        !service
-            .library_entries(&actor, attention_query)
-            .unwrap()
-            .items
-            .iter()
-            .any(|entry| entry.id == album.id)
-    );
+    assert!(row_ready(&service));
 }
 
 #[test]
@@ -30508,7 +30362,7 @@ fn library_row_cache_reuses_compact_rows_and_fences_edits_roles_restart_and_rein
         })
         .unwrap();
     let sources = store
-        .library_entry_sources(actor.user_id, query.clone(), &namespace, "en", None)
+        .library_entry_sources(actor.user_id, query.clone(), &namespace, "en", None, false)
         .unwrap();
     assert!(sources.items.iter().all(|source| source.cached.is_some()));
     let before = sources
@@ -30533,7 +30387,7 @@ fn library_row_cache_reuses_compact_rows_and_fences_edits_roles_restart_and_rein
         )
         .unwrap();
     let sources = store
-        .library_entry_sources(actor.user_id, query.clone(), &namespace, "en", None)
+        .library_entry_sources(actor.user_id, query.clone(), &namespace, "en", None, false)
         .unwrap();
     assert!(
         sources
@@ -30632,7 +30486,7 @@ fn library_row_cache_reuses_compact_rows_and_fences_edits_roles_restart_and_rein
     service.library_entries(&actor, query.clone()).unwrap();
     assert!(
         store
-            .library_entry_sources(actor.user_id, query.clone(), &namespace, "ja", None)
+            .library_entry_sources(actor.user_id, query.clone(), &namespace, "ja", None, false)
             .unwrap()
             .items
             .iter()
@@ -30651,7 +30505,7 @@ fn library_row_cache_reuses_compact_rows_and_fences_edits_roles_restart_and_rein
     let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
     assert!(
         store
-            .library_entry_sources(actor.user_id, query.clone(), &namespace, "ja", None)
+            .library_entry_sources(actor.user_id, query.clone(), &namespace, "ja", None, false)
             .unwrap()
             .items
             .iter()
@@ -30670,7 +30524,7 @@ fn library_row_cache_reuses_compact_rows_and_fences_edits_roles_restart_and_rein
     store.reindex().unwrap();
     assert!(
         store
-            .library_entry_sources(actor.user_id, query.clone(), &namespace, "ja", None)
+            .library_entry_sources(actor.user_id, query.clone(), &namespace, "ja", None, false)
             .unwrap()
             .items
             .iter()
@@ -35162,8 +35016,8 @@ fn folders_without_playable_audio_get_a_truthful_reason_on_their_entry() {
 
 /// The states the Library or an entry flags are reasons on that entry, read
 /// from the classification table; superseded failures are not; and the
-/// Library's "Needs my attention" lists exactly Review's Needs you for a
-/// curator, while a viewer sees only their own work.
+/// Library marks exactly the rows Review lists under Needs you for a
+/// curator, and none for a viewer.
 #[test]
 fn warning_states_follow_the_classification_table() {
     use collector_app::review_states::{Class, State, classify};
@@ -35259,19 +35113,22 @@ fn warning_states_follow_the_classification_table() {
             .any(|reason| reason.code == collector_app::review_reasons::WORK_FAILED),
         "a superseded failure is not a reason"
     );
+    // The Library marks exactly the rows Review lists under Needs you.
     let library = |principal: &Principal| {
         service
-            .browse_presented(
+            .library_entries_for_listener(
                 principal,
                 BrowseQuery {
-                    filter: BrowseFilter::NeedsAttention,
+                    limit: Some(200),
                     ..Default::default()
                 },
+                true,
             )
             .unwrap()
             .items
             .into_iter()
-            .map(|item| item.id)
+            .filter(|row| row.needs_you.is_some())
+            .map(|row| row.id)
             .collect::<std::collections::BTreeSet<_>>()
     };
     let review = service
@@ -35283,7 +35140,7 @@ fn warning_states_follow_the_classification_table() {
         .collect::<std::collections::BTreeSet<_>>();
     assert!(review.contains(&lookup) && review.contains(&check) && !review.contains(&replaced));
     assert_eq!(library(&actor), review);
-    // A viewer never sees curators' reasons through the Library filter.
+    // A viewer never sees curators' reasons on Library rows.
     let viewer_id = store
         .create_user("attention-viewer", "a long viewer password", false)
         .unwrap();
@@ -37520,4 +37377,127 @@ fn a_folder_waiting_its_turn_in_a_batch_upload_is_not_interrupted() {
     ten_minutes_pass();
     assert!(interrupted(imports[0]));
     assert!(interrupted(imports[1]));
+}
+
+#[test]
+fn library_rows_mark_exactly_what_review_lists_under_needs_you() {
+    let (_root, store, actor, service, collection) = setup();
+    // A hand-entered (wishlist) album has nothing to play, so nothing about
+    // its playback can be wrong.
+    let entered = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
+    // Two copies of the same track: the album can't play as a whole until
+    // one is chosen, which Review lists under Needs you.
+    let flac: &[u8] = include_bytes!("fixtures/digital-audio/01.flac");
+    let blocked = admit_digital_test_package(
+        &service,
+        &actor,
+        collection.id,
+        &["01.flac", "alternate.flac"],
+        &[flac, flac],
+    )
+    .summary
+    .target_item_id
+    .unwrap();
+    rebuild_library_summaries(&service);
+    assert_eq!(
+        service
+            .item_presented(&actor, entered.id)
+            .unwrap()
+            .album_playback,
+        None
+    );
+    let query = BrowseQuery {
+        collection_id: Some(collection.id),
+        ..Default::default()
+    };
+    let rows = service
+        .library_entries_for_listener(&actor, query.clone(), true)
+        .unwrap()
+        .items;
+    assert_eq!(rows.len(), 2);
+    // A listener without curation (the browsing one) gets plain rows.
+    assert!(
+        service
+            .library_entries_for_listener(&actor, query.clone(), false)
+            .unwrap()
+            .items
+            .iter()
+            .all(|row| row.needs_you.is_none())
+    );
+    let entered_row = rows.iter().find(|row| row.id == entered.id).unwrap();
+    assert_eq!(entered_row.album_playback, None);
+    // The same rule and words as Review: a row is marked exactly when Review
+    // lists it, with Review's most urgent reason.
+    let review = service
+        .metadata_care(
+            &actor,
+            collector_app::MetadataCareQuery {
+                collection_id: Some(collection.id),
+                search: String::new(),
+                reason: None,
+                level: None,
+                needs_attention: true,
+                setup_system: None,
+                intake_id: None,
+                include_polish: false,
+                module: None,
+                cursor: None,
+                limit: Some(200),
+            },
+        )
+        .unwrap()
+        .items;
+    for row in &rows {
+        let urgent = review
+            .iter()
+            .find(|entry| entry.id == row.id)
+            .map(|entry| {
+                entry
+                    .reasons
+                    .iter()
+                    .filter(|reason| {
+                        matches!(
+                            reason.level,
+                            collector_app::ReviewLevel::Blocked
+                                | collector_app::ReviewLevel::Decision
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            row.needs_you,
+            urgent.first().map(|first| collector_app::RowNeedsYou {
+                label: first.label.clone(),
+                sentence: first.sentence.clone(),
+                others: (urgent.len() - 1) as u16,
+            }),
+            "{}",
+            row.title
+        );
+    }
+    let marked = rows.iter().find(|row| row.id == blocked).unwrap();
+    assert!(
+        marked.needs_you.is_some(),
+        "an album that can't play is not marked"
+    );
+    // Viewers can't fix anything, and never see curation reasons.
+    let viewer_id = store
+        .create_user("needs-you-viewer", "another long test password", false)
+        .unwrap();
+    store.grant(collection.id, viewer_id, Role::Viewer).unwrap();
+    let viewer = Principal {
+        user_id: viewer_id,
+        administrator: false,
+        device_id: None,
+    };
+    rebuild_library_summaries(&service);
+    assert!(
+        service
+            .library_entries_for_listener(&viewer, query, true)
+            .unwrap()
+            .items
+            .iter()
+            .all(|row| row.needs_you.is_none())
+    );
 }
