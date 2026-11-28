@@ -950,6 +950,7 @@ fn curation_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(update_asset, tombstone_asset))
         .routes(routes!(purge_asset))
         .routes(routes!(hidden_attachments))
+        .routes(routes!(hidden_covers))
         .routes(routes!(chunk).layer(DefaultBodyLimit::max(8 * 1024 * 1024)))
         .routes(routes!(cover).layer(DefaultBodyLimit::max(20 * 1024 * 1024)))
 }
@@ -3167,6 +3168,20 @@ async fn hidden_attachments(
     let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.hidden_attachments(&actor, id)).await?,
+    ))
+}
+
+/// An entry's covers hidden with the older archive action, still taking
+/// space. Curators only.
+#[utoipa::path(get, path = "/api/v1/items/{id}/hidden-covers", params(("id" = ItemId, Path)), responses((status = 200, body = Vec<collector_app::HiddenAttachment>), (status = 403), (status = 404)))]
+async fn hidden_covers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<ItemId>,
+) -> ApiResult<Json<Vec<collector_app::HiddenAttachment>>> {
+    let actor = principal(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || state.service.hidden_covers(&actor, id)).await?,
     ))
 }
 

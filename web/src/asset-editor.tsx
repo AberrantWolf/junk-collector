@@ -106,6 +106,11 @@ function EditDetails({item,asset,saved,fail,onClose}:{item:Item;asset:Asset;save
 function DeleteDialog({item,asset,onClose,onDeleted,saved,fail}:{item:Item;asset:Asset;onClose:()=>void;onDeleted:()=>void;saved:Props['saved'];fail:Props['fail']}){
  const [busy,setBusy]=useState(false);const [error,setError]=useState('');const dialog=useDialogDismiss(()=>{if(!busy)onClose();});const headingId=useId();
  const name=attachmentName(asset);const isCover=item.primary_artwork===asset.id;
+ // A picture chosen as the cover (on the Identity tab) can't be deleted until
+ // another cover is chosen; the server refuses it too. The choice is read
+ // when the dialog opens.
+ const [chosenCover,setChosenCover]=useState(false);
+ useEffect(()=>{if(asset.kind==='document')return;const controller=new AbortController();api<components['schemas']['MetadataReviewView']>(`/items/${encodeURIComponent(item.id)}/metadata`,{signal:controller.signal}).then(review=>{if(!controller.signal.aborted)setChosenCover(review.authority.artwork_choice===asset.id);}).catch(()=>{/* The server still refuses a chosen cover. */});return()=>controller.abort();},[item.id,asset.id]);
  async function remove(){
   setBusy(true);setError('');
   try{
@@ -127,9 +132,9 @@ function DeleteDialog({item,asset,onClose,onDeleted,saved,fail}:{item:Item;asset
   <div className="attachment-delete-subject">{asset.kind==='document'?<DocumentIcon asset={asset}/>:<PictureThumbnail collection={item.collection_id} asset={asset}/>}<div className="attachment-copy"><strong>{name}</strong><AttachmentFacts item={item} asset={asset}/></div></div>
   <p><strong>You can't undo this.</strong> Its stored file is deleted too, which frees the space; backups you made keep their own copy. To have it here again, add the file again.</p>
   {sharedWithOtherEntries(asset.subject)&&<p className="notice">It belongs to the release this entry is linked to, so it also goes from the other entries linked to that release.</p>}
-  {isCover&&<p className="notice">It is this entry's cover. The entry goes back to its automatic cover.</p>}
+  {chosenCover?<p className="notice" role="note">It is the cover you chose for this entry, so it can't be deleted yet. Choose another cover on the <a href={`/entry/${encodeURIComponent(item.id)}/identity`}>Identity tab</a> first.</p>:isCover&&<p className="notice">It is the cover shown now. Afterwards the entry shows its next cover, or none.</p>}
   {error&&<p className="notice error" role="alert">{error}</p>}
-  <div className="button-row"><button type="button" disabled={busy} onClick={dialog.dismiss}>Cancel</button><button type="button" className="danger" disabled={busy} onClick={()=>void remove()}>{busy?'Deleting…':'Delete'}</button></div>
+  <div className="button-row"><button type="button" disabled={busy} onClick={dialog.dismiss}>Cancel</button><button type="button" className="danger" disabled={busy||chosenCover} onClick={()=>void remove()}>{busy?'Deleting…':'Delete'}</button></div>
  </section></div>;
 }
 

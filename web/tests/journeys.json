@@ -44,5 +44,6 @@
   "account-actions": "account-actions-model",
   "sources-model": "sources-model",
   "copies-model": "copies-model",
-  "attachments-model": "attachments-model"
+  "attachments-model": "attachments-model",
+  "identity-model": "identity-model"
 }

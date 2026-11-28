@@ -27364,10 +27364,12 @@ fn automatic_group_sources(
                 collector_modules::music::MusicBrainzTrackObservation {
                     position: 1,
                     title: "Opening".into(),
+                    length_ms: None,
                 },
                 collector_modules::music::MusicBrainzTrackObservation {
                     position: 2,
                     title: "Finale".into(),
+                    length_ms: None,
                 },
             ],
         });
@@ -35262,6 +35264,7 @@ fn a_disc_that_does_not_fit_the_release_is_a_reason() {
         .push(collector_modules::music::MusicBrainzTrackObservation {
             position: 3,
             title: "A track this disc doesn't have".into(),
+            length_ms: None,
         });
     choose_release(&service, &actor, item, &release);
     assert_eq!(
@@ -36081,6 +36084,7 @@ fn boxed_release(
                         |position| collector_modules::music::MusicBrainzTrackObservation {
                             position,
                             title: format!("Track {position}"),
+                            length_ms: None,
                         },
                     )
                     .into(),
@@ -36241,6 +36245,150 @@ fn disc_match_reason_clears_when_placed(
             collector_modules::music::DISC_MATCH_ISSUE
         )
         .is_none()
+    );
+}
+
+#[test]
+fn refreshing_a_chosen_release_that_now_lists_lengths_keeps_it_chosen_with_lengths() {
+    let (_root, store, actor, service, collection) = setup();
+    let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0]);
+    let (_, id) = &discs[0];
+    // Chosen from a snapshot saved before lengths were kept.
+    let old = boxed_release(&[&[id]], "1");
+    choose_release(&service, &actor, item, &old);
+    let chosen = service
+        .metadata_view(&actor, item)
+        .unwrap()
+        .authority
+        .selected_candidate
+        .unwrap();
+    // The same release read again, now with lengths.
+    let mut fresh = old.clone();
+    for medium in &mut fresh.media {
+        for track in &mut medium.tracks {
+            track.length_ms = Some(180_000 + u32::from(track.position));
+        }
+    }
+    let identity = MetadataCandidateIdentity {
+        provider: ModuleId(collector_modules::music::MUSICBRAINZ_PROVIDER_ID.into()),
+        provider_record_id: fresh.release_id.clone(),
+        provider_record_version: Some(Digest::sha256(&serde_json::to_vec(&fresh).unwrap()).hex),
+    };
+    service
+        .refresh_metadata(
+            &actor,
+            item,
+            RefreshMetadataCommand {
+                source_import: None,
+                expected_revision: service.metadata_view(&actor, item).unwrap().revision,
+                observation: MetadataRefreshObservation {
+                    id: ObservationId::new(),
+                    outcome: MetadataRefreshOutcome::Candidates,
+                    candidates: vec![MetadataCandidateObservation {
+                        identity: identity.clone(),
+                        title: MetadataText {
+                            value: fresh.title.clone(),
+                            language: Some(LanguageTag::new("en").unwrap()),
+                        },
+                        subtitle: None,
+                        artwork: None,
+                        complete_identity: true,
+                        strength: MatchStrength::Identifier,
+                        provider_priority: 1,
+                        observation: RawJson::from_value(serde_json::to_value(&fresh).unwrap()),
+                    }],
+                    raw_observation: RawJson::from_value(
+                        serde_json::json!({"fixture":"MusicBrainz refresh"}),
+                    ),
+                    observed_at: chrono::Utc::now(),
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    let view = service.metadata_view(&actor, item).unwrap();
+    assert_ne!(chosen, identity, "the fixture versions should differ");
+    assert_eq!(
+        view.authority.selected_candidate,
+        Some(identity.clone()),
+        "the choice stayed on the version without lengths"
+    );
+    let candidate = view
+        .candidates
+        .iter()
+        .find(|candidate| candidate.identity == identity)
+        .unwrap();
+    let release: collector_modules::music::MusicBrainzReleaseObservation =
+        candidate.observation.parse().unwrap();
+    assert_eq!(release.media[0].tracks[0].length_ms, Some(180_001));
+    // The older version is still stored.
+    assert!(
+        view.candidates
+            .iter()
+            .any(|candidate| candidate.identity == chosen)
+    );
+}
+
+#[test]
+fn a_release_that_changed_beyond_lengths_does_not_take_over_the_choice() {
+    let (_root, store, actor, service, collection) = setup();
+    let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0]);
+    let (_, id) = &discs[0];
+    let old = boxed_release(&[&[id]], "1");
+    choose_release(&service, &actor, item, &old);
+    let chosen = service
+        .metadata_view(&actor, item)
+        .unwrap()
+        .authority
+        .selected_candidate;
+    let mut fresh = boxed_release(&[&[id]], "2");
+    fresh.media[0].tracks[0].length_ms = Some(1000);
+    service
+        .refresh_metadata(
+            &actor,
+            item,
+            RefreshMetadataCommand {
+                source_import: None,
+                expected_revision: service.metadata_view(&actor, item).unwrap().revision,
+                observation: MetadataRefreshObservation {
+                    id: ObservationId::new(),
+                    outcome: MetadataRefreshOutcome::Candidates,
+                    candidates: vec![MetadataCandidateObservation {
+                        identity: MetadataCandidateIdentity {
+                            provider: ModuleId(
+                                collector_modules::music::MUSICBRAINZ_PROVIDER_ID.into(),
+                            ),
+                            provider_record_id: fresh.release_id.clone(),
+                            provider_record_version: Some("renamed".into()),
+                        },
+                        title: MetadataText {
+                            value: fresh.title.clone(),
+                            language: Some(LanguageTag::new("en").unwrap()),
+                        },
+                        subtitle: None,
+                        artwork: None,
+                        complete_identity: true,
+                        strength: MatchStrength::Identifier,
+                        provider_priority: 1,
+                        observation: RawJson::from_value(serde_json::to_value(&fresh).unwrap()),
+                    }],
+                    raw_observation: RawJson::from_value(
+                        serde_json::json!({"fixture":"MusicBrainz refresh"}),
+                    ),
+                    observed_at: chrono::Utc::now(),
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    assert_eq!(
+        service
+            .metadata_view(&actor, item)
+            .unwrap()
+            .authority
+            .selected_candidate,
+        chosen,
+        "a renamed release took over the person's choice"
     );
 }
 

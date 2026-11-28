@@ -248,6 +248,8 @@ pub struct MetadataMediumLayout {
 pub struct MetadataTrackTitle {
     pub position: u16,
     pub title: String,
+    /// The length the provider lists, when it lists one.
+    pub length_ms: Option<u32>,
 }
 fn music_layout(candidate: &MetadataCandidateObservation) -> Option<MetadataMusicLayout> {
     if candidate.identity.provider.0 != collector_modules::music::MUSICBRAINZ_PROVIDER_ID {
@@ -275,6 +277,7 @@ fn music_layout(candidate: &MetadataCandidateObservation) -> Option<MetadataMusi
                     .map(|track| MetadataTrackTitle {
                         position: track.position,
                         title: track.title,
+                        length_ms: track.length_ms,
                     })
                     .collect(),
             })
@@ -2804,6 +2807,7 @@ impl CollectionService {
                     .find(|incoming| {
                         metadata_candidates_equivalent(&previous, incoming)
                             || metadata_candidate_adds_artwork(&previous, incoming)
+                            || metadata_candidate_adds_track_lengths(&previous, incoming)
                     })
                     .map(|incoming| incoming.identity.clone())
                     .unwrap_or(previous.identity),
@@ -3337,6 +3341,48 @@ fn metadata_candidate_adds_artwork(
     let mut enriched = previous.clone();
     enriched.artwork = incoming.artwork;
     metadata_candidates_equivalent(&enriched, incoming)
+}
+
+// A release read again from a newer MusicBrainz snapshot can differ from the
+// accepted version only by the track lengths the older snapshot didn't keep.
+// That is the same release, so the choice moves to the version with lengths
+// (artwork may be filled in at the same time). Both versions stay stored.
+fn metadata_candidate_adds_track_lengths(
+    previous: &MetadataCandidateObservation,
+    incoming: &MetadataCandidateObservation,
+) -> bool {
+    fn strip(value: &mut serde_json::Value) -> bool {
+        let mut removed = false;
+        if let Some(media) = value.get_mut("media").and_then(|m| m.as_array_mut()) {
+            for medium in media {
+                if let Some(tracks) = medium.get_mut("tracks").and_then(|t| t.as_array_mut()) {
+                    for track in tracks {
+                        if let Some(track) = track.as_object_mut() {
+                            removed |= track.remove("length_ms").is_some();
+                        }
+                    }
+                }
+            }
+        }
+        removed
+    }
+    if previous.identity.provider.0 != collector_modules::music::MUSICBRAINZ_PROVIDER_ID {
+        return false;
+    }
+    let (Ok(mut old), Ok(mut new)) = (
+        previous.observation.parse::<serde_json::Value>(),
+        incoming.observation.parse::<serde_json::Value>(),
+    ) else {
+        return false;
+    };
+    // The accepted version must have had no lengths, and the new one some.
+    if strip(&mut old) || !strip(&mut new) || old != new {
+        return false;
+    }
+    let mut enriched = previous.clone();
+    enriched.observation = incoming.observation.clone();
+    metadata_candidates_equivalent(&enriched, incoming)
+        || metadata_candidate_adds_artwork(&enriched, incoming)
 }
 
 fn safe_candidate_details(candidate: &MetadataCandidateObservation) -> Option<serde_json::Value> {

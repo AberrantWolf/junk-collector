@@ -6033,6 +6033,43 @@
         }
       }
     },
+    "/api/v1/items/{id}/hidden-covers": {
+      "get": {
+        "summary": "An entry's covers hidden with the older archive action, still taking\nspace. Curators only.",
+        "operationId": "hidden_covers",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HiddenAttachment"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        }
+      }
+    },
     "/api/v1/items/{id}/identify-game": {
       "post": {
         "operationId": "identify_game_entry",
@@ -19730,6 +19767,15 @@
           "title"
         ],
         "properties": {
+          "length_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The length the provider lists, when it lists one.",
+            "minimum": 0
+          },
           "position": {
             "type": "integer",
             "format": "int32",

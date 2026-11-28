@@ -69,7 +69,7 @@ try{
  // A tab the person cannot see is corrected in the address.
  await page.goto(`${origin}/entry/${blueTrain}/no-such-tab`);await page.getByRole('heading',{level:1,name:'Blue Train'}).waitFor();await expect.poll(()=>new URL(page.url()).pathname).toBe(`/entry/${blueTrain}`);
  // Leaving with a half-typed name asks; declining Back keeps the page and the draft, and Forward history is not rewritten.
- await page.goto(`${origin}/entry/${blueTrain}/identity`);const draftTitle=page.locator('section[aria-labelledby=entry-details-heading]').getByLabel('Title',{exact:true});await draftTitle.fill('Half-typed title');
+ await page.goto(`${origin}/entry/${blueTrain}/identity`);const draftTitle=page.getByRole('region',{name:'Name',exact:true}).getByLabel('Title',{exact:true});await draftTitle.fill('Half-typed title');
  const refused=page.waitForEvent('dialog').then(dialog=>dialog.dismiss());await nav.getByRole('button',{name:'Lists',exact:true}).click();await refused;await expect(draftTitle).toHaveValue('Half-typed title');
  const keptOnBack=page.waitForEvent('dialog').then(dialog=>dialog.dismiss());await page.evaluate(()=>history.back());await keptOnBack;await expect.poll(()=>new URL(page.url()).pathname).toBe(`/entry/${blueTrain}/identity`);await expect(draftTitle).toHaveValue('Half-typed title');
  // Closing or reloading the tab asks too.

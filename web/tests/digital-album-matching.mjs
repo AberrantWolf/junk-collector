@@ -12,6 +12,8 @@ async function includeAllAlbumFiles(imports){
  await showAlbumFiles(imports);
  await imports.getByLabel('Use folder for album playback: All files',{exact:true}).check();
 }
+// The cover-from-another-release field sits behind a disclosure on the Identity tab.
+async function otherReleaseCover(){const disclosure=page.locator('details.identity-other-release');if(!await disclosure.evaluate(element=>element.open))await disclosure.locator('summary').click();return page.getByLabel('MusicBrainz release ID',{exact:true});}
 const root=path.resolve(import.meta.dirname,'../..');const scratch=await mkdtemp(path.join(tmpdir(),'collector-digital-matching-'));const origin='https://localhost:19893';const password=randomBytes(24).toString('hex');
 const release='00000000-0000-4000-8000-000000000090';const id=n=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
 const partial=true;const fingerprints=new Map();const requests=[];const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
@@ -86,7 +88,7 @@ try{
  const itemUrl=`**/api/v1/items/${item}`;
  // The page may cancel a superseded read while it is held here.
  await page.route(itemUrl,async route=>{const response=await route.fetch().catch(()=>null);if(!response)return;const data=await response.json();data.revision+=1;refreshed=true;await route.fulfill({json:data}).catch(()=>{});});
- await page.getByRole('button',{name:'Refresh panel',exact:true}).click();await expect.poll(()=>refreshed,{timeout:15000}).toBe(true);
+ await page.getByRole('button',{name:'Reload',exact:true}).click();await expect.poll(()=>refreshed,{timeout:15000}).toBe(true);
  await expect(matching.getByRole('button',{name:'Use this album and track mapping'})).toBeVisible({timeout:90000});await expect(matching.getByRole('button',{name:'Use this album and track mapping'})).toBeDisabled();
  await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'stale matching notice overflows mobile');await page.setViewportSize({width:1440,height:1000});
  assert.deepEqual(await page.evaluate(()=>window.matchingAlerts),[],'obsolete discovery request surfaced an error after refresh');
@@ -218,17 +220,17 @@ try{
  await page.setViewportSize({width:390,height:844});await sourceEditor.scrollIntoViewIfNeeded();
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'digital source overflows mobile');
  
- await page.getByRole('button',{name:'Refresh panel',exact:true}).click();await expect(sourceEditor.getByLabel('Source',{exact:true})).toHaveValue('Steam');
+ await page.getByRole('button',{name:'Reload',exact:true}).click();await expect(sourceEditor.getByLabel('Source',{exact:true})).toHaveValue('Steam');
  await sourceEditor.getByRole('button',{name:'Clear source',exact:true}).click();await expect(sourceEditor.getByLabel('Source',{exact:true})).toHaveValue('');
  await sourceEditor.getByLabel('Source',{exact:true}).fill('Steam');await sourceEditor.getByRole('button',{name:'Save source',exact:true}).click();await expect(sourceEditor.getByText('Steam',{exact:true})).toBeVisible();
  // A different release supplies artwork without being adopted as album metadata.
- await page.getByLabel('MusicBrainz artwork release ID',{exact:true}).fill(id(92));
- await page.getByRole('button',{name:'Find artwork only',exact:true}).click();
+ await (await otherReleaseCover()).fill(id(92));
+ await page.getByRole('button',{name:'Find covers for that release',exact:true}).click();
  await expect.poll(()=>artworkStarted,{timeout:60000}).toBe(true);
  const pendingArt=await page.evaluate(async item=>(await(await fetch(`/api/v1/items/${item}/metadata/resolutions`)).json()).find(value=>value.stage==='artwork_listing'),item);
  assert.ok(['queued','running'].includes(pendingArt.job.state));
  await page.reload();
- await expect(page.getByRole('region',{name:'Metadata review'})).toBeVisible();
+ await expect(page.getByRole('region',{name:'Name, match and cover'})).toBeVisible();
  await expect(page.locator('.artwork-options')).toHaveCount(0);
  releaseArtwork();
  await expect(page.locator('.artwork-options').getByRole('button',{name:'Front cover',exact:false})).toBeEnabled({timeout:60000});
@@ -242,8 +244,8 @@ try{
  assert.equal(artOnly.display.title.value,sourceAfter.display.title.value);
  const artItem=await page.evaluate(async item=>await(await fetch(`/api/v1/items/${item}`)).json(),item);
  assert.ok(artItem.assets.find(asset=>asset.id===artOnly.authority.artwork_choice).alt_text.includes(id(92)));
- await page.getByLabel('MusicBrainz artwork release ID',{exact:true}).fill(id(93));
- await page.getByRole('button',{name:'Find artwork only',exact:true}).click();
+ await (await otherReleaseCover()).fill(id(93));
+ await page.getByRole('button',{name:'Find covers for that release',exact:true}).click();
  await expect.poll(()=>page.evaluate(async({item,previous})=>{const response=await fetch(`/api/v1/items/${item}/metadata/resolutions`);if(!response.ok)return null;const job=(await response.json()).find(value=>value.stage==='artwork_listing'&&value.job.id!==previous);return job?[job.job.state,job.result?.artwork_options.length]:null;},{item,previous:pendingArt.job.id}),{timeout:60000}).toEqual(['completed',0]);
  await expect(page.locator('.artwork-options')).toHaveCount(0);
  const reopenedArtHistory=page.waitForResponse(response=>response.ok()&&response.request().method()==='GET'&&new URL(response.url()).pathname===`/api/v1/items/${item}/metadata/resolutions`);
@@ -265,7 +267,7 @@ try{
  await matching.getByRole('button',{name:'Use this album and track mapping'}).click();
  const nextAdoptionJob=(await(await nextAdoptionResponse).json()).job_id;
  await expect.poll(async()=>page.evaluate(async id=>(await(await fetch(`/api/v1/jobs/${id}`)).json()).state,nextAdoptionJob),{timeout:60000}).toBe('completed');
- await page.getByRole('button',{name:'Refresh panel',exact:true}).click();
+ await page.getByRole('button',{name:'Reload',exact:true}).click();
  await expect(sourceEditor.getByLabel('Source',{exact:true})).toHaveValue('Steam');
  const refreshedChoices=await metadataReview(item);
  assert.equal(refreshedChoices.authority.artwork_choice,artOnly.authority.artwork_choice,'release adoption must retain the manually chosen alternate cover');

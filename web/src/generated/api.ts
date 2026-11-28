@@ -1858,6 +1858,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/items/{id}/hidden-covers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An entry's covers hidden with the older archive action, still taking
+         *     space. Curators only.
+         */
+        get: operations["hidden_covers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/items/{id}/identify-game": {
         parameters: {
             query?: never;
@@ -5584,6 +5604,11 @@ export interface components {
             value: string;
         };
         MetadataTrackTitle: {
+            /**
+             * Format: int32
+             * @description The length the provider lists, when it lists one.
+             */
+            length_ms?: number | null;
             /** Format: int32 */
             position: number;
             title: string;
@@ -12737,6 +12762,42 @@ export interface operations {
         };
     };
     hidden_attachments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["ItemId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HiddenAttachment"][];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    hidden_covers: {
         parameters: {
             query?: never;
             header?: never;

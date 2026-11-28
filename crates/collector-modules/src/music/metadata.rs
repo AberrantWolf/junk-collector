@@ -11,7 +11,10 @@ pub const MUSICBRAINZ_ACQUIRE_OPERATION: &str = "org.junk.providers.musicbrainz.
 pub const COVER_ART_ARCHIVE_PROVIDER_ID: &str = "org.junk.providers.cover-art-archive";
 pub const COVER_ART_ARCHIVE_ACQUIRE_OPERATION: &str =
     "org.junk.providers.cover-art-archive.acquire";
-pub const MUSICBRAINZ_SNAPSHOT_SCHEMA_VERSION: u32 = 2;
+/// 3 adds track lengths to the normalized releases. Snapshots saved under an
+/// older version keep reading the way they were saved, so the releases they
+/// describe (and the candidate versions worked out from them) never change.
+pub const MUSICBRAINZ_SNAPSHOT_SCHEMA_VERSION: u32 = 3;
 pub const COVER_ART_ARCHIVE_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 pub const MUSICBRAINZ_PROVIDER_PRIORITY: u16 = 20;
 
@@ -129,7 +132,7 @@ impl MusicBrainzSnapshotObservation {
         self.query.validate()?;
         if !matches!(self.http_status, 200 | 404)
             || (self.http_status == 404 && self.outcome != MetadataProviderOutcome::NoMatch)
-            || !matches!(self.schema_version, 1 | 2)
+            || !matches!(self.schema_version, 1..=3)
             || (matches!(self.outcome, MetadataProviderOutcome::Candidates)
                 != (self.release_count > 0))
             || self.release_count > 128
@@ -171,6 +174,9 @@ pub struct MusicBrainzMediumObservation {
 pub struct MusicBrainzTrackObservation {
     pub position: u16,
     pub title: String,
+    /// The track's length as MusicBrainz lists it, from snapshot schema 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_ms: Option<u32>,
 }
 
 impl MusicBrainzReleaseObservation {

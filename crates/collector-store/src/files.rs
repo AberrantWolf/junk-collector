@@ -1613,7 +1613,9 @@ impl Store {
         revision: Revision,
     ) -> Result<(PathBuf, String, Digest, String)> {
         let record = self.asset_record_v3(asset_id)?;
-        if record.deleted {
+        // A hidden picture's thumbnail is still readable here; the caller
+        // decides who may see it (curators deciding whether to delete it).
+        if record.deleted && !thumbnail {
             return Err(Error::NotFound);
         }
         if record.revision != revision {

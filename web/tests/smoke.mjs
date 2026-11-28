@@ -192,7 +192,7 @@ try{
  const primaryItem=()=>getJson(`/items/${primaryId}`);
  const referenceCopy=async()=>(await primaryItem()).specimens.find(value=>value.label==='Reference copy');
  const curator=page.locator('.entry-page');
- const details=page.locator('section[aria-labelledby=entry-details-heading]');
+ const details=page.getByRole('region',{name:'Name',exact:true});
  // Leaving the entry page guards drafts and keeps the page when declined.
  await entryTab(page,'identity');
  await details.getByLabel('Title',{exact:true}).fill('Unsaved album title');
@@ -304,7 +304,8 @@ try{
  page.once('dialog',dialog=>dialog.accept());
  await clickAction(page,'Open in Review');
  await curator.waitFor({state:'detached'});
- const metadataReview=page.getByRole('region',{name:'Metadata review'});
+ const metadataReview=page.getByRole('region',{name:'Name, match and cover'});
+ const nameField=label=>metadataReview.getByRole('region',{name:'Name',exact:true}).getByLabel(label,{exact:true});
  // Runs one metadata/artwork lookup through the UI and returns its recorded resolution once the page has settled.
  async function runLookup(button){
   const [response]=await Promise.all([page.waitForResponse(response=>response.request().method()==='POST'&&response.url().endsWith('/metadata/resolutions')),button.click()]);
@@ -317,10 +318,6 @@ try{
   assert.ok(resolution?.result,'lookup completed without a recorded result');
   return resolution;
  }
- // Escape dismisses optional help without leaving the metadata review.
- const metadataHelp=metadataReview.getByRole('button',{name:'About metadata',exact:true});
- await metadataHelp.click();await expect(metadataReview.getByRole('note')).toBeVisible();
- await page.keyboard.press('Escape');await expect(metadataReview.getByRole('note')).toBeHidden();
  await expect(metadataReview).toBeVisible();
  assert.match(page.url(),/\/review\?/);
  const sourceSelect=metadataReview.getByRole('combobox',{name:'Search method'});
@@ -341,20 +338,16 @@ try{
  await metadataReview.locator('.candidate.current').first().waitFor();
  assert.equal(await metadataReview.locator('.candidate').count(),3,'provider alternatives were not shown');
  assert.equal(await metadataReview.locator('.candidate.current').count(),3,'fresh search candidates were not current');
- await metadataReview.locator('.candidate').first().locator('.candidate-inspect > summary').click();
- await expect(metadataReview.locator('.candidate').first().locator('.candidate-inspect dd').filter({hasText:new RegExp(`^(${Object.values(releaseIds).join('|')})$`)}).first()).toBeVisible();
- await metadataReview.locator('.candidate').nth(0).getByRole('button',{name:'Compare',exact:true}).click();
- await metadataReview.locator('.candidate').nth(1).getByRole('button',{name:'Compare',exact:true}).click();
- await metadataReview.getByRole('region',{name:'Compare album matches'}).waitFor();
+ // Each match is set beside the entry's own files.
+ await expect(metadataReview.locator('.candidate').first().locator('.match-fit-summary')).toBeVisible();
  await page.setViewportSize({width:390,height:844});
- await metadataReview.getByRole('region',{name:'Compare album matches'}).scrollIntoViewIfNeeded();
+ await metadataReview.locator('.candidate').first().scrollIntoViewIfNeeded();
  await page.screenshot({path:path.join(root,'web/test-results/metadata-compare-mobile.png'),fullPage:true});
  await page.setViewportSize({width:1440,height:1000});
  const japaneseCandidate=metadataReview.locator('.candidate').filter({hasText:'試験盤'});
  await japaneseCandidate.getByRole('button',{name:'Use this album release',exact:true}).click();
- await metadataReview.getByRole('button',{name:'Use detected title',exact:true}).click();
- await metadataReview.getByRole('button',{name:'Use detected subtitle',exact:true}).click();
- await metadataReview.locator('.effective-metadata').getByText('試験盤',{exact:true}).waitFor();
+ await metadataReview.getByRole('button',{name:'Use the match’s name',exact:true}).click();
+ await expect(nameField('Title')).toHaveValue('試験盤');
  await sourceSelect.selectOption('custom-search');
  await metadataReview.getByLabel('Search value').fill('unmatched fixture');
  assert.equal((await runLookup(metadataReview.getByRole('button',{name:'Find possible albums',exact:true}))).result.outcome,'no_match');
@@ -362,26 +355,17 @@ try{
  assert.equal(await metadataReview.locator('.candidate').count(),3,'no-match lookup lost selectable observation history');
  await expect(metadataReview.locator('.candidate.in-use')).toHaveCount(1);
  await expect(metadataReview.locator('.candidate.in-use')).toContainText('試験盤');
- await metadataReview.getByLabel('Title mode',{exact:true}).selectOption('manual');
- const titleAuthority=metadataReview.getByLabel('Displayed title',{exact:true});
+ const titleAuthority=nameField('Title');
  await titleAuthority.fill('Draft survives metadata conflict');
  await page.evaluate(async()=>{const id=localStorage.getItem('primary-music-item-id');const review=await(await fetch(`/api/v1/items/${id}/metadata`)).json();const response=await fetch(`/api/v1/items/${id}/metadata`,{method:'PUT',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify({expected_revision:review.revision,change:{change:'set_field_override',field:'subtitle',value:'Concurrent metadata edit',language:null}})});if(!response.ok)throw new Error(`concurrent metadata edit: ${response.status} ${await response.text()}`);});
- await metadataReview.getByRole('button',{name:'Save title',exact:true}).click();
+ await metadataReview.getByRole('button',{name:'Save name',exact:true}).click();
  await metadataReview.getByRole('alert').waitFor();
  assert.equal(await titleAuthority.inputValue(),'Draft survives metadata conflict');
- await metadataReview.getByRole('button',{name:'Save title',exact:true}).click();
- await metadataReview.locator('.effective-metadata').getByText('Draft survives metadata conflict',{exact:true}).waitFor();
- const clearDraftTitle=metadataReview.getByRole('button',{name:'Use detected title',exact:true});
- await clearDraftTitle.click();await expect(metadataReview.getByLabel('Title mode',{exact:true})).toHaveValue('automatic');
+ await metadataReview.getByRole('button',{name:'Save name',exact:true}).click();
+ await metadataReview.getByRole('status').filter({hasText:'Name saved.'}).waitFor();
+ await expect(metadataReview.getByRole('region',{name:'Name',exact:true})).toContainText('Typed by you');
+ await metadataReview.getByRole('button',{name:'Use the match’s name',exact:true}).click();
  await expect(titleAuthority).toHaveValue('試験盤');
- await metadataReview.getByRole('radio',{name:'Private archival cover',exact:true}).check();
- const archivedPreview=metadataReview.getByRole('img',{name:'Preview: Private archival cover',exact:true});
- await archivedPreview.scrollIntoViewIfNeeded();
- await page.waitForFunction(()=>{const image=document.querySelector('img[alt="Preview: Private archival cover"]');return image?.complete&&image.naturalWidth>0;});
- const useArtwork=metadataReview.getByRole('button',{name:'Use selected artwork',exact:true});
- await useArtwork.waitFor({state:'visible'});await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(button=>button.textContent?.trim()==='Use selected artwork'&&!button.disabled));await useArtwork.click();
- const clearArtwork=metadataReview.getByRole('button',{name:'Clear artwork choice',exact:true});
- await clearArtwork.waitFor();await clearArtwork.click();await clearArtwork.waitFor({state:'detached'});
  await japaneseCandidate.getByRole('button',{name:'Find cover art',exact:true}).click();
  await metadataReview.getByRole('button',{name:/Front cover/}).waitFor();
  const providerPreview=metadataReview.getByRole('img',{name:'Front cover preview',exact:true});
@@ -480,14 +464,14 @@ try{
  assert.equal((await runLookup(metadataReview.getByRole('button',{name:'Look up all album tracks',exact:true}))).result.outcome,'candidates');
  const automaticChoice=metadataReview.getByRole('button',{name:'Use automatic album matching',exact:true});
  if(await automaticChoice.count())await automaticChoice.click();
- await metadataReview.locator('.effective-metadata').getByText('試験盤',{exact:true}).waitFor();
+ await expect(nameField('Title')).toHaveValue('試験盤');
  await page.setViewportSize({width:390,height:844});
  await metadataReview.scrollIntoViewIfNeeded();
  await page.screenshot({path:path.join(root,'web/test-results/metadata-mobile.png'),fullPage:true});
  await page.setViewportSize({width:1440,height:1000});
- // The cover picked above was never applied; leaving Review asks, and the person agrees.
- const leaveReview=dialog=>void dialog.accept();page.once('dialog',leaveReview);
- await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Library',exact:true}).click();page.off('dialog',leaveReview);
+ // Covers are used as soon as they are picked, so Review has nothing unsaved.
+ await expect(metadataReview).toHaveAttribute('data-unsaved','false');
+ await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Library',exact:true}).click();
  await page.getByRole('heading',{name:'Library',exact:true}).waitFor();
  // Search is asynchronous: a fixed delay can inspect the cleared old scope.
  // Hold one actual response past the former 350 ms wait, then require its row.
@@ -506,12 +490,10 @@ try{
  assert.equal(await metadataReview.locator('.candidate').count(),1,'reopening metadata review exposed old search history by default');
  await metadataReview.getByRole('checkbox',{name:'Show text-search suggestions and earlier results'}).check();
  assert.ok(await metadataReview.locator('.candidate').count()>=3,'reopening metadata review lost immutable candidate history');
- await metadataReview.getByLabel('Title mode',{exact:true}).selectOption('manual');
- await metadataReview.getByLabel('Displayed title',{exact:true}).fill('A test pressing');
- await metadataReview.getByRole('button',{name:'Save title',exact:true}).click();
- await metadataReview.getByLabel('Subtitle mode',{exact:true}).selectOption('manual');
- await metadataReview.getByLabel('Displayed artist / edition',{exact:true}).fill('Japan · CD');
- await metadataReview.getByRole('button',{name:'Save artist / edition',exact:true}).click();
+ await nameField('Title').fill('A test pressing');
+ await nameField('Artist / edition').fill('Japan · CD');
+ await metadataReview.getByRole('button',{name:'Save name',exact:true}).click();
+ await metadataReview.getByRole('status').filter({hasText:'Name saved.'}).waitFor();
  // Both saves have landed before leaving, so Review has nothing unsaved.
  await expect(metadataReview).toHaveAttribute('data-unsaved','false');
  await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Library',exact:true}).click();

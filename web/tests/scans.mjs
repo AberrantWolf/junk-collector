@@ -49,7 +49,7 @@ try{
  const accepted=page.waitForResponse(r=>new URL(r.url()).pathname===`/api/v1/captures/${fixture.capture}/operations`&&r.request().method()==='POST');
  await docket.getByRole('button',{name:'Run check',exact:true}).click();const job=(await(await accepted).json()).job_id;
  await running(docket);assert.equal(await docket.getByRole('button',{name:'Run check',exact:true}).count(),0);
- await entryTab(page,'identity');assert.equal(await editor.locator('section[aria-labelledby=entry-details-heading]').getByLabel('Title',{exact:true}).isEnabled(),true,'scan locked unrelated editor fields');await entryTab(page,'files');await openChecks(editor);
+ await entryTab(page,'identity');assert.equal(await editor.getByRole('region',{name:'Name',exact:true}).getByLabel('Title',{exact:true}).isEnabled(),true,'scan locked unrelated editor fields');await entryTab(page,'files');await openChecks(editor);
  const joined=await page.evaluate(async f=>{
   const body={operation:'org.junk.games.hash',operation_version:1,representation_id:f.representation,snapshot_id:null,selection:{profile:'raw'}};
   return Promise.all([1,2].map(async()=>{const response=await fetch(`/api/v1/captures/${f.capture}/operations`,{method:'POST',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify(body)});if(!response.ok)throw new Error(await response.text());return response.json();}));

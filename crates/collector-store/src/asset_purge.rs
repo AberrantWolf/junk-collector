@@ -149,6 +149,17 @@ fn named_elsewhere(db: &Connection, asset: AssetId, folder: &str) -> Result<BTre
     Ok(named)
 }
 
+/// Whether any entry of the collection has this picture as its chosen cover.
+fn chosen_as_cover(db: &Connection, collection: CollectionId, asset: AssetId) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM metadata_authorities WHERE collection_id=?
+           AND json_extract(record,'$.authority.artwork_choice')=?)",
+        [collection.to_string(), asset.to_string()],
+        |row| row.get(0),
+    )
+    .map_err(storage)
+}
+
 fn plan(
     db: &Connection,
     archive: &Path,
@@ -354,6 +365,18 @@ impl Store {
             return Err(Error::Conflict);
         }
         let mut db = lock(&self.db)?;
+        // A picture an entry has chosen as its cover stays until another
+        // cover is chosen, so deleting never leaves a choice behind. Choices
+        // are saved under the writer lock held here, but the check that a
+        // newly chosen picture still exists runs before that lock, so a
+        // choice saved at the same moment as this delete can still name the
+        // deleted picture. The entry then shows its automatic cover, since
+        // presentation skips artwork that no longer exists.
+        if chosen_as_cover(&db, collection_id, asset)? {
+            return Err(Error::Invalid(
+                "This picture is chosen as an entry's cover. On that entry's Identity tab, choose another cover or the automatic cover first, then delete it.".into(),
+            ));
+        }
         let plan = plan(&db, &self.archive, &record)?;
         let (files, freed) = removed_files(&self.archive, &plan)?;
         faults::point("asset.unlist")?;
@@ -627,6 +650,78 @@ mod tests {
         ));
         assert!(fixture.whole(&store, RECEIPT));
     }
+
+    #[test]
+    fn a_cover_chosen_for_an_entry_is_not_deleted_until_the_choice_changes() {
+        let fixture = fixture(RECEIPT);
+        let store = Arc::new(fixture.open());
+        let actor = store
+            .login("owner", "a long test password", "cover test")
+            .unwrap()
+            .1;
+        let service = CollectionService::new(
+            store.clone(),
+            Arc::new(collector_modules::Registry::builtins()),
+        );
+        let cover = service
+            .create_asset(
+                &actor.principal,
+                collector_app::CreateAssetCommand {
+                    collection_id: fixture.collection,
+                    subject: AssetSubject::Item {
+                        item_id: fixture.item,
+                    },
+                    kind: AssetKind::Cover,
+                    visibility: Visibility::Shared,
+                    alt_text: String::new(),
+                },
+                PNG,
+                &context(),
+            )
+            .unwrap();
+        let change = |change, expected| {
+            service
+                .update_metadata_authority(
+                    &actor.principal,
+                    fixture.item,
+                    collector_app::UpdateMetadataAuthorityCommand {
+                        expected_revision: expected,
+                        change,
+                    },
+                    &context(),
+                )
+                .unwrap()
+        };
+        let chosen = change(
+            collector_app::MetadataAuthorityChange::SetArtworkChoice { asset_id: cover.id },
+            Revision(0),
+        );
+        assert!(matches!(
+            store.purge_asset_record(fixture.collection, cover.id, cover.revision),
+            Err(Error::Invalid(_))
+        ));
+        assert!(
+            store
+                .asset_state(cover.id)
+                .is_ok_and(|state| !state.deleted)
+        );
+        change(
+            collector_app::MetadataAuthorityChange::ClearArtworkChoice,
+            chosen.revision,
+        );
+        store
+            .purge_asset_record(fixture.collection, cover.id, cover.revision)
+            .unwrap();
+        assert!(matches!(store.asset_state(cover.id), Err(Error::NotFound)));
+    }
+
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x04, 0x00, 0x00, 0x00, 0xb5,
+        0x1c, 0x0c, 0x02, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x64,
+        0xf8, 0x0f, 0x00, 0x01, 0x05, 0x01, 0x01, 0x27, 0x18, 0xe3, 0x66, 0x00, 0x00, 0x00, 0x00,
+        0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
 
     #[test]
     fn a_file_another_record_still_names_stays_on_disk() {

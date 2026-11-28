@@ -126,7 +126,12 @@ anchor. Q-subchannel errors alone are acceptable for ordinary music CDs; run
 The sidebar has five places: **Library**, **Lists**, **Add**, **Review** and
 **Settings**. Each entry has its own page (choose **Open** on it) with the tabs
 **Overview**, **Identity**, **Copies**, **Files** and **Attachments**; viewers see
-Overview and Attachments. **Copies** records the physical copies you own (with
+Overview and Attachments. **Identity** shows the name in use and where it came
+from (typing a new one makes it yours; **Use the match's name** puts it back),
+the chosen match set beside your own files (track counts, track lengths and the
+disc ID), other matches, a MusicBrainz search, and the cover. An uploaded cover
+is used at once; a cover you no longer want can be deleted for good, except the
+one you chose, until you choose another. **Copies** records the physical copies you own (with
 their parts, such as discs, case and booklet), who has one on loan (a loan's
 name and dates can be corrected later), copies you sold, gave away or lost
 (kept under **Past copies**), and purchase details: a copy's own, and under

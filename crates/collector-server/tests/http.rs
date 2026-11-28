@@ -4536,14 +4536,12 @@ async fn asset_routes_filter_metadata_and_bytes_before_role_aware_artwork_select
         serde_json::from_slice::<serde_json::Value>(&body).unwrap()["archived"],
         true
     );
+    // The thumbnail stays readable for curators (checked below, with a hidden
+    // cover), so they can see what they would delete.
     for path in [
         format!("/api/v1/collections/{}/assets/{asset_id}", collection.id),
         format!(
             "/api/v1/collections/{}/assets/{asset_id}/original",
-            collection.id
-        ),
-        format!(
-            "/api/v1/collections/{}/assets/{asset_id}/thumbnail",
             collection.id
         ),
         format!("/api/v1/items/{}/assets/{asset_id}", item.id),
@@ -4776,6 +4774,111 @@ async fn asset_routes_filter_metadata_and_bytes_before_role_aware_artwork_select
         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
         serde_json::json!([])
     );
+
+    // A cover hidden the same way is listed with the covers, not with the
+    // photos, scans and documents.
+    let response = app
+        .clone()
+        .oneshot(send(
+            "POST",
+            format!(
+                "/api/v1/collections/{}/assets?subject_kind=item&subject_id={}&kind=cover&visibility=shared",
+                collection.id, item.id
+            ),
+            &owner_token,
+            "http-hidden-cover",
+            Body::from(png.to_vec()),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let cover: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let cover = cover["id"].as_str().unwrap().to_owned();
+    let response = app
+        .clone()
+        .oneshot(send(
+            "POST",
+            format!(
+                "/api/v1/collections/{}/assets/{cover}/archive?expected_revision=1",
+                collection.id
+            ),
+            &owner_token,
+            "http-hide-cover",
+            Body::empty(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let covers = |token: &str| {
+        Request::builder()
+            .uri(format!("/api/v1/items/{}/hidden-covers", item.id))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let response = app.clone().oneshot(covers(&viewer_token)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = app.clone().oneshot(covers(&owner_token)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let listed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let listed = listed.as_array().unwrap();
+    // Covers hidden earlier in this test are listed too; every one is a
+    // hidden cover.
+    assert!(
+        listed
+            .iter()
+            .any(|row| row["asset"]["id"] == cover.as_str())
+    );
+    assert!(
+        listed
+            .iter()
+            .all(|row| row["asset"]["kind"] == "cover" && row["asset"]["archived"] == true)
+    );
+    let response = app.clone().oneshot(list(&owner_token)).await.unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        serde_json::json!([]),
+        "a hidden cover was listed with the attachments"
+    );
+    // Curators can see a hidden cover's thumbnail before deleting it; its
+    // original stays hidden, and a viewer sees nothing.
+    let read = |file: &str, token: &str| {
+        Request::builder()
+            .uri(format!(
+                "/api/v1/collections/{}/assets/{cover}/{file}",
+                collection.id
+            ))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let response = app
+        .clone()
+        .oneshot(read("thumbnail", &owner_token))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = app
+        .clone()
+        .oneshot(read("original", &owner_token))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = app
+        .clone()
+        .oneshot(read("thumbnail", &viewer_token))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

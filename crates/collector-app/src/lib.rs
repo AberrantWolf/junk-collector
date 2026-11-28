@@ -4326,7 +4326,15 @@ impl CollectionService {
         expected_revision: Option<Revision>,
     ) -> Result<MediaResource> {
         let state = self.content.asset_state(asset_id)?;
-        if state.collection_id != collection_id || state.deleted {
+        if state.collection_id != collection_id {
+            return Err(Error::NotFound);
+        }
+        // A picture hidden with the older archive action stays hidden, except
+        // its thumbnail for curators, so they can see what they are about to
+        // delete. Anyone else is told it doesn't exist.
+        if state.deleted
+            && !(thumbnail && self.authorize(actor, collection_id, Action::Curate).is_ok())
+        {
             return Err(Error::NotFound);
         }
         let role = self.asset_read_role(actor, collection_id, state.asset.subject)?;
@@ -4414,6 +4422,24 @@ impl CollectionService {
         actor: &Principal,
         item_id: ItemId,
     ) -> Result<Vec<HiddenAttachment>> {
+        self.hidden_assets(actor, item_id, false)
+    }
+    /// Covers of an entry hidden with the older archive action, still taking
+    /// space, so curators can delete them from the Identity tab. Curators
+    /// only.
+    pub fn hidden_covers(
+        &self,
+        actor: &Principal,
+        item_id: ItemId,
+    ) -> Result<Vec<HiddenAttachment>> {
+        self.hidden_assets(actor, item_id, true)
+    }
+    fn hidden_assets(
+        &self,
+        actor: &Principal,
+        item_id: ItemId,
+        covers: bool,
+    ) -> Result<Vec<HiddenAttachment>> {
         let item = self.reader.item(item_id)?;
         let role = self.authorize(actor, item.collection_id, Action::Curate)?;
         self.content
@@ -4422,7 +4448,7 @@ impl CollectionService {
             .filter(|state| {
                 state.deleted
                     && state.collection_id == item.collection_id
-                    && state.asset.kind != AssetKind::Cover
+                    && (state.asset.kind == AssetKind::Cover) == covers
             })
             .map(|state| {
                 let frees_bytes = self.content.asset_purge_bytes(state.asset.id)?;
