@@ -125,13 +125,8 @@ pub trait LibraryCarePort: Send + Sync {
         query: &crate::SavedFormatsQuery,
     ) -> Result<crate::SavedFormatsPage>;
     /// Entry counts per review level across collections the user curates,
-    /// optionally only for one batch import.
-    fn review_counts(
-        &self,
-        user: UserId,
-        collection: Option<CollectionId>,
-        intake: Option<JobId>,
-    ) -> Result<ReviewCounts>;
+    /// under the same filters the Review lists use.
+    fn review_counts(&self, user: UserId, query: &ReviewCountsQuery) -> Result<ReviewCounts>;
     fn album_group_proposals(
         &self,
         user: UserId,
@@ -214,6 +209,10 @@ pub struct MetadataCareQuery {
     /// nice-to-haves (Polish).
     #[serde(default)]
     pub include_polish: bool,
+    /// Only entries of collections of this type, so a reason shared by
+    /// several types can be filtered for one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<ModuleId>,
     pub cursor: Option<String>,
     pub limit: Option<u16>,
 }
@@ -395,6 +394,29 @@ pub struct ReviewCounts {
     pub setup_systems: Vec<SetupSystemCount>,
 }
 
+/// The filters Review's lists share, so each count is read under the same
+/// filters as the rows it counts. Search and reason narrow both the entries
+/// and the imports that never became an entry (by folder name and by the
+/// import's own reason); a catalog wait is about entries only, so it leaves
+/// those imports out.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub struct ReviewCountsQuery {
+    pub collection_id: Option<CollectionId>,
+    /// Only entries and imports of one batch import.
+    pub intake_id: Option<JobId>,
+    /// Words in the entry's name (or an entry-less import's folder name), as
+    /// the Needs you list matches them.
+    #[serde(default)]
+    pub search: String,
+    pub reason: Option<MetadataReviewReason>,
+    /// Only entries waiting for this game catalog (a `SetupSystemCount` key).
+    pub setup_system: Option<String>,
+    /// Only entries and imports of collections of this type.
+    pub module: Option<ModuleId>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
 #[serde(deny_unknown_fields)]
 #[into_params(parameter_in = Query)]
@@ -404,6 +426,15 @@ pub struct ReviewDoneQuery {
     pub intake_id: Option<JobId>,
     pub cursor: Option<String>,
     pub limit: Option<u16>,
+}
+
+/// The reasons one collection type offers to Review's reason filter.
+#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
+pub struct ReviewReasonGroup {
+    pub module: ModuleId,
+    /// The type's name, such as Music, to head the group.
+    pub label: String,
+    pub reasons: Vec<crate::ReviewReasonOption>,
 }
 
 /// One entry under Done recently. A grouped two-disc album is one row.
@@ -470,30 +501,65 @@ impl CollectionService {
     pub fn review_counts(
         &self,
         actor: &Principal,
-        collection: Option<CollectionId>,
-        intake: Option<JobId>,
+        query: ReviewCountsQuery,
     ) -> Result<ReviewCounts> {
-        if let Some(collection) = collection {
+        if let Some(collection) = query.collection_id {
             self.authorize(actor, collection, Action::Curate)?;
         }
-        if let Some(intake) = intake {
+        if let Some(intake) = query.intake_id {
             self.intake(actor, intake)?;
         }
-        self.care.review_counts(actor.user_id, collection, intake)
+        self.care.review_counts(actor.user_id, &query)
     }
 
-    /// The reasons Review may filter by in one collection, from its type, so
-    /// a games collection never offers album reasons.
+    /// The reasons Review may filter by, grouped by collection type: for one
+    /// collection only its own type's reasons, so a games collection never
+    /// offers album reasons; across collections one group for each type the
+    /// person curates, by type name.
     pub fn review_reason_options(
         &self,
         actor: &Principal,
-        collection: CollectionId,
-    ) -> Result<Vec<crate::ReviewReasonOption>> {
-        self.authorize(actor, collection, Action::Curate)?;
-        Ok(match self.reader.collection(collection)?.binding {
-            CollectionBinding::Assigned { module } => crate::review_reason_options(&module.0),
-            CollectionBinding::LegacyUnassigned => vec![],
-        })
+        collection: Option<CollectionId>,
+    ) -> Result<Vec<ReviewReasonGroup>> {
+        let modules = match collection {
+            Some(collection) => {
+                self.authorize(actor, collection, Action::Curate)?;
+                match self.reader.collection(collection)?.binding {
+                    CollectionBinding::Assigned { module } => vec![module],
+                    CollectionBinding::LegacyUnassigned => vec![],
+                }
+            }
+            None => {
+                let mut modules = std::collections::BTreeSet::new();
+                for collection in self.reader.collections(actor.user_id)? {
+                    if let CollectionBinding::Assigned { module } = collection.binding
+                        && self
+                            .reader
+                            .role(actor.user_id, collection.id)?
+                            .allows(Action::Curate)
+                    {
+                        modules.insert(module);
+                    }
+                }
+                modules.into_iter().collect()
+            }
+        };
+        let descriptors = self.modules.descriptors();
+        let mut groups = modules
+            .into_iter()
+            .map(|module| ReviewReasonGroup {
+                label: descriptors
+                    .iter()
+                    .find(|value| value.id == module)
+                    .map(|value| value.collection_type_label.clone())
+                    .unwrap_or_else(|| module.0.clone()),
+                reasons: crate::review_reason_options(&module.0),
+                module,
+            })
+            .filter(|group| !group.reasons.is_empty())
+            .collect::<Vec<_>>();
+        groups.sort_by(|a, b| a.label.cmp(&b.label));
+        Ok(groups)
     }
 
     /// Entries whose imports finished recently and need nothing.

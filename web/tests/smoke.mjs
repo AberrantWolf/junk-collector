@@ -331,7 +331,7 @@ try{
  assert.equal(settled.display.title.value,'A test pressing','a text search overwrote a manual title');
  assert.deepEqual(clientCompletionCalls,[],'the browser composed metadata publication');
  await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Review',exact:true}).click();
- await page.getByRole('region',{name:'Review workspace'}).getByRole('button',{name:'All entries',exact:true}).click();
+ await page.getByRole('region',{name:'Review workspace'}).getByRole('switch',{name:/Also show nice-to-haves/}).check();
  await page.getByRole('button',{name:/A test pressing/}).first().click();
  // Fresh text suggestions require disclosure after reopening; they are not disc matches.
  assert.equal(await metadataReview.locator('.candidate').count(),0,'text suggestions cluttered default album matches');

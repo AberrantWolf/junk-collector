@@ -43,12 +43,12 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
  await nav.getByRole('button',{name:'Review',exact:true}).click();
  await page.getByRole('searchbox',{name:'Search collection'}).fill('Bulk resolved album');
  const metadata=page.getByRole('region',{name:'Review workspace'});
- await metadata.getByRole('button',{name:'All entries',exact:true}).click();
+ await metadata.getByRole('switch',{name:/Also show nice-to-haves/}).check();
  await metadata.locator(`[data-item-id="${ids[0]}"]`).click();
  await metadata.getByRole('region',{name:'Review selected entry'}).getByRole('heading',{name:'Bulk resolved album',exact:true}).waitFor();
  await metadata.getByRole('button',{name:'Back to the list',exact:true}).click();
  await expect(metadata.locator(`[data-item-id="${ids[0]}"]`)).toBeFocused();
- await expect(metadata.getByRole('button',{name:'All entries',exact:true})).toHaveAttribute('aria-current','page');
+ await expect(metadata.getByRole('switch',{name:/Also show nice-to-haves/})).toBeChecked();
  for(const id of ids){const row=metadata.locator(`[data-item-id="${id}"]`).locator('..');await row.getByRole('checkbox').check();}
  await metadata.getByRole('button',{name:'Group into one album',exact:true}).click();
  const grouping=page.getByRole('region',{name:'Review album grouping'});
@@ -136,7 +136,7 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
   await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});
   const playing=await player.locator('audio').getAttribute('data-representation-id');
   await nav.getByRole('button',{name:'Review',exact:true}).click();
-  await expect(page.getByRole('region',{name:'Review workspace'}).getByRole('button',{name:'All entries',exact:true})).toHaveAttribute('aria-current','page');
+  await expect(page.getByRole('region',{name:'Review workspace'}).getByRole('switch',{name:/Also show nice-to-haves/})).toBeChecked();
   await page.waitForTimeout(300);assert.equal(await player.locator('audio').getAttribute('data-representation-id'),playing);
   assert.equal(await player.locator('audio').evaluate(a=>a.paused),false,'Workspace navigation stopped actual playback');
   await player.getByRole('button',{name:'Pause',exact:true}).click();

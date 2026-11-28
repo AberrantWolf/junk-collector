@@ -2077,41 +2077,31 @@ async fn remove_saved_format(
     ))
 }
 
-#[derive(Deserialize)]
-struct ReviewCountsQuery {
-    collection_id: Option<CollectionId>,
-    intake_id: Option<JobId>,
-}
-
-#[utoipa::path(get, path = "/api/v1/review/counts", params(("collection_id" = Option<CollectionId>, Query), ("intake_id" = Option<JobId>, Query, description = "only entries and imports of one batch import")), responses((status = 200, body = collector_app::ReviewCounts), (status = 401), (status = 403)))]
+#[utoipa::path(get, path = "/api/v1/review/counts", params(collector_app::ReviewCountsQuery), responses((status = 200, body = collector_app::ReviewCounts), (status = 401), (status = 403), (status = 422)))]
 async fn review_counts(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(query): Query<ReviewCountsQuery>,
+    Query(query): Query<collector_app::ReviewCountsQuery>,
 ) -> ApiResult<Json<collector_app::ReviewCounts>> {
     let actor = principal(&state, &headers).await?;
     Ok(Json(
-        blocking(move || {
-            state
-                .service
-                .review_counts(&actor, query.collection_id, query.intake_id)
-        })
-        .await?,
+        blocking(move || state.service.review_counts(&actor, query)).await?,
     ))
 }
 
 #[derive(Deserialize)]
 struct ReviewReasonsQuery {
-    collection_id: CollectionId,
+    collection_id: Option<CollectionId>,
 }
 
-/// The reasons a Review filter may offer for one collection, from its type.
-#[utoipa::path(get, path = "/api/v1/review/reasons", params(("collection_id" = CollectionId, Query)), responses((status = 200, body = Vec<collector_app::ReviewReasonOption>), (status = 401), (status = 403)))]
+/// The reasons a Review filter may offer, grouped by collection type: one
+/// collection's own type, or every type the person curates.
+#[utoipa::path(get, path = "/api/v1/review/reasons", params(("collection_id" = Option<CollectionId>, Query)), responses((status = 200, body = Vec<collector_app::ReviewReasonGroup>), (status = 401), (status = 403)))]
 async fn review_reasons(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<ReviewReasonsQuery>,
-) -> ApiResult<Json<Vec<collector_app::ReviewReasonOption>>> {
+) -> ApiResult<Json<Vec<collector_app::ReviewReasonGroup>>> {
     let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || {
@@ -3831,6 +3821,7 @@ async fn preparation_care(
         setup_system: None,
         intake_id: None,
         include_polish: false,
+        module: None,
         cursor: query.cursor,
         limit: query.limit,
     };
@@ -4298,11 +4289,15 @@ struct IngestPageQuery {
     collection_id: Option<CollectionId>,
     status: Option<collector_app::IngestListStatus>,
     intake_id: Option<JobId>,
+    #[serde(default)]
+    search: String,
+    reason: Option<collector_app::MetadataReviewReason>,
+    module: Option<ModuleId>,
     cursor: Option<String>,
     limit: Option<u16>,
 }
 
-#[utoipa::path(get, path = "/api/v1/ingests", params(("collection_id" = Option<CollectionId>, Query), ("status" = Option<String>, Query, description = "active, attention, added or inbox_files (finished imports whose server folder files are still there)"), ("intake_id" = Option<JobId>, Query), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<IngestSummary>), (status = 403), (status = 422)))]
+#[utoipa::path(get, path = "/api/v1/ingests", params(("collection_id" = Option<CollectionId>, Query), ("status" = Option<String>, Query, description = "active, attention, added or inbox_files (finished imports whose server folder files are still there)"), ("intake_id" = Option<JobId>, Query), ("search" = Option<String>, Query, description = "with status=attention: words in the folder name"), ("reason" = Option<collector_app::MetadataReviewReason>, Query, description = "with status=attention: only imports with this Review reason"), ("module" = Option<ModuleId>, Query, description = "with status=attention: only imports into collections of this type"), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<IngestSummary>), (status = 403), (status = 422)))]
 async fn list_ingests(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -4337,6 +4332,9 @@ async fn list_ingests(
                     collection: query.collection_id,
                     status: query.status,
                     intake: query.intake_id,
+                    search: query.search,
+                    reason: query.reason,
+                    module: query.module,
                 },
                 cursor,
                 query.limit.unwrap_or(50),

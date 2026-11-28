@@ -2974,7 +2974,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The reasons a Review filter may offer for one collection, from its type. */
+        /**
+         * The reasons a Review filter may offer, grouped by collection type: one
+         *     collection's own type, or every type the person curates.
+         */
         get: operations["review_reasons"];
         put?: never;
         post?: never;
@@ -5469,6 +5472,7 @@ export interface components {
             level?: components["schemas"]["ReviewLevel"] | null;
             /** Format: int32 */
             limit?: number | null;
+            module?: components["schemas"]["ModuleId"] | null;
             needs_attention?: boolean;
             reason?: components["schemas"]["ReviewReason"] | null;
             search?: string;
@@ -6948,6 +6952,13 @@ export interface components {
          * @enum {string}
          */
         ReviewReason: "album_ambiguity" | "album_playback" | "audio_check_mismatch" | "catalog_ambiguity" | "cd_image_without_sheet" | "cds_need_placing" | "disc_match_issue" | "discs_need_numbers" | "grouping_proposal" | "import_failed" | "import_waiting" | "incomplete_provider_information" | "integrity_mismatch" | "lookup_failed" | "manual_conflict" | "missing_artwork" | "missing_name" | "needs_main_file" | "no_audio" | "no_catalog" | "no_match" | "partial_saved_format" | "tracks_not_read" | "unsupported_audio" | "unsupported_format" | "upload_interrupted" | "weak_catalog_match" | "work_failed";
+        /** @description The reasons one collection type offers to Review's reason filter. */
+        ReviewReasonGroup: {
+            /** @description The type's name, such as Music, to head the group. */
+            label: string;
+            module: components["schemas"]["ModuleId"];
+            reasons: components["schemas"]["ReviewReasonOption"][];
+        };
         /** @description Reasons, in the type's order, that a Review filter may offer. */
         ReviewReasonOption: {
             code: components["schemas"]["ReviewReason"];
@@ -11361,6 +11372,12 @@ export interface operations {
                 /** @description active, attention, added or inbox_files (finished imports whose server folder files are still there) */
                 status?: string;
                 intake_id?: components["schemas"]["JobId"];
+                /** @description with status=attention: words in the folder name */
+                search?: string;
+                /** @description with status=attention: only imports with this Review reason */
+                reason?: components["schemas"]["ReviewReason"];
+                /** @description with status=attention: only imports into collections of this type */
+                module?: components["schemas"]["ModuleId"];
                 cursor?: string;
                 limit?: number;
             };
@@ -16135,8 +16152,18 @@ export interface operations {
         parameters: {
             query?: {
                 collection_id?: components["schemas"]["CollectionId"];
-                /** @description only entries and imports of one batch import */
+                /** @description Only entries and imports of one batch import. */
                 intake_id?: components["schemas"]["JobId"];
+                /**
+                 * @description Words in the entry's name (or an entry-less import's folder name), as
+                 *     the Needs you list matches them.
+                 */
+                search?: string;
+                reason?: components["schemas"]["ReviewReason"];
+                /** @description Only entries waiting for this game catalog (a `SetupSystemCount` key). */
+                setup_system?: string;
+                /** @description Only entries and imports of collections of this type. */
+                module?: components["schemas"]["ModuleId"];
             };
             header?: never;
             path?: never;
@@ -16162,6 +16189,13 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unprocessable Entity */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16218,8 +16252,8 @@ export interface operations {
     };
     review_reasons: {
         parameters: {
-            query: {
-                collection_id: components["schemas"]["CollectionId"];
+            query?: {
+                collection_id?: components["schemas"]["CollectionId"];
             };
             header?: never;
             path?: never;
@@ -16233,7 +16267,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ReviewReasonOption"][];
+                    "application/json": components["schemas"]["ReviewReasonGroup"][];
                 };
             };
             /** @description Unauthorized */

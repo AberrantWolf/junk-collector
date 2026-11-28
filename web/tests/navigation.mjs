@@ -85,8 +85,8 @@ try{
  let releasePoll;
  const holdPoll=new Promise(resolve=>{releasePoll=resolve;});
  await page.route(metadataApi,async route=>{
-  // Only the All entries list is modelled; Needs you reads pass through.
-  if(new URL(route.request().url()).searchParams.get('needs_attention')!=='false')return route.continue();
+  // Only the list with nice-to-haves is modelled; other reads pass through.
+  if(new URL(route.request().url()).searchParams.get('include_polish')!=='true')return route.continue();
   const read=++metadataReads;
   const response=await route.fetch();
   const result=await response.json();
@@ -100,7 +100,7 @@ try{
  await page.setViewportSize({width:1360,height:425});
  await nav.getByRole('button',{name:'Review',exact:true}).click();
  const metadata=page.getByRole('region',{name:'Review workspace'});
- await metadata.getByRole('button',{name:'All entries',exact:true}).click();
+ await metadata.getByRole('switch',{name:/Also show nice-to-haves/}).check();
  const row=metadata.locator('[data-item-id]').last();
  await expect(row).toBeVisible();
  await row.scrollIntoViewIfNeeded();

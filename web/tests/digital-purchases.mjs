@@ -664,8 +664,8 @@ try{
  const savedImports=steamImports.getByRole('region',{name:'Unfinished imports'});
  await expect(savedImports.locator('button.collection-row')).toHaveCount(0);
  await savedImports.getByRole('button',{name:'See finished imports in Review',exact:true}).click();
- const added=page.getByRole('region',{name:'Added recently',exact:true});
- // Added recently lists entries under their own names, newest first, and an
+ const added=page.getByRole('region',{name:'Done recently',exact:true});
+ // Done recently lists entries under their own names, newest first, and an
  // entry that needs you is under Needs you instead. The FLAC album is the
  // newest entry that needs nothing; its name comes from its file tags.
  const steamTitle=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).title,flacMember.import.target_item_id);

@@ -353,14 +353,58 @@ pub(crate) fn import_status_condition(status: &str) -> String {
         "attention" => format!(
             "EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.cancelled=0 AND {failed})"
         ),
-        "attention_without_entry" => format!(
-            "EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.cancelled=0 AND {failed} AND NOT EXISTS(SELECT 1 FROM main.items it WHERE it.id=g.target_item_id AND it.deleted=0))"
-        ),
+        "attention_without_entry" => attention_without_entry(None),
         _ => format!(
             "imports.phase='published' AND EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=1 AND g.cancelled=0 AND NOT {failed})"
         ),
     }
 }
+/// The one Review reason an import that needs the user carries, as a
+/// condition over `imports` and its intent `g`, in this order: an
+/// interrupted upload, then a wait for a choice, then a stopped step. `None`
+/// for a reason no import carries. Entry rows (through their imports) and
+/// rows of imports without an entry both use it, so they agree.
+pub(crate) fn import_reason_condition(
+    reason: collector_app::MetadataReviewReason,
+) -> Option<String> {
+    use collector_app::review_reasons as R;
+    match reason {
+        R::UPLOAD_INTERRUPTED => Some(UPLOAD_INTERRUPTED_ROW.into()),
+        R::IMPORT_WAITING => Some(format!(
+            "{IMPORT_WAITING_ROW} AND NOT {UPLOAD_INTERRUPTED_ROW}"
+        )),
+        R::IMPORT_FAILED => Some(format!(
+            "{IMPORT_NEEDS_YOU} AND NOT {IMPORT_WAITING_ROW} AND NOT {UPLOAD_INTERRUPTED_ROW}"
+        )),
+        _ => None,
+    }
+}
+
+/// An import that needs the user and never became a live entry (over a row
+/// named `imports`), optionally only with one Review reason.
+pub(crate) fn attention_without_entry(
+    reason: Option<collector_app::MetadataReviewReason>,
+) -> String {
+    let failed =
+        format!("({IMPORT_NEEDS_YOU} OR {IMPORT_WAITING_ROW} OR {UPLOAD_INTERRUPTED_ROW})");
+    let reason = match reason {
+        None => "1".to_string(),
+        Some(reason) => import_reason_condition(reason).unwrap_or_else(|| "0".into()),
+    };
+    format!(
+        "EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.cancelled=0 AND {failed} AND ({reason}) AND NOT EXISTS(SELECT 1 FROM main.items it WHERE it.id=g.target_item_id AND it.deleted=0))"
+    )
+}
+
+/// The import went into a collection of the type in parameter `{module}`
+/// (over a row named `imports`).
+pub(crate) const IMPORT_COLLECTION_TYPE: &str = "EXISTS(SELECT 1 FROM main.collections ct WHERE ct.id=imports.collection_id AND json_extract(ct.record,'$.binding.module')=?{module})";
+
+/// Search words over an import's folder name (parameter `{search}`; an empty
+/// value matches every import), as Review's Needs you search reads them.
+pub(crate) const IMPORT_NAME_SEARCH: &str =
+    "(?{search}='' OR instr(lower(imports.package_name),lower(?{search}))>0)";
+
 /// An import from a server folder whose files are still there (over a row
 /// named `imports`): saved and settled, and no removal of its folder has
 /// finished or is queued or running. Matches what may be asked of
@@ -1266,9 +1310,12 @@ impl ProvisionalImportPort for Store {
             }
             // An import that became an entry is a reason on that entry, so
             // only imports without one are listed here.
+            // Review's search and reason filters narrow these rows the way
+            // its counts do.
             Some(Status::Attention) => sql.push_str(&format!(
-                " AND {}",
-                import_status_condition("attention_without_entry")
+                " AND {} AND (?='' OR instr(lower(imports.package_name),lower(?))>0) AND (? IS NULL OR {})",
+                attention_without_entry(filter.reason),
+                IMPORT_COLLECTION_TYPE.replace("{module}", "")
             )),
             Some(Status::Added) => {
                 sql.push_str(&format!(" AND {}", import_status_condition("added")))
@@ -1296,6 +1343,13 @@ impl ProvisionalImportPort for Store {
         }
         if let Some(intake) = filter.intake {
             values.push(Box::new(intake.to_string()));
+        }
+        if status == Some(Status::Attention) {
+            values.push(Box::new(filter.search.clone()));
+            values.push(Box::new(filter.search.clone()));
+            let module = filter.module.as_ref().map(|module| module.0.clone());
+            values.push(Box::new(module.clone()));
+            values.push(Box::new(module));
         }
         if let Some(cursor) = cursor {
             values.push(Box::new(cursor.to_string()));

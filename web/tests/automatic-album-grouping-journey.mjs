@@ -86,7 +86,7 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  await expect.poll(()=>new URL(page.url()).searchParams.has('item')).toBe(false);
  await restartServer();await page.reload({waitUntil:'domcontentloaded'});
  const metadata=page.getByRole('region',{name:'Review workspace'});
- await metadata.getByRole('button',{name:'All entries',exact:true}).click();
+ await metadata.getByRole('switch',{name:/Also show nice-to-haves/}).check();
  await page.getByRole('searchbox',{name:'Search collection'}).fill('Bulk resolved album');
  await expect(metadata.locator('[data-item-id]')).toHaveCount(separated);
  assert.equal(new Set((await members()).map(member=>member.import.target_item_id)).size,separated);

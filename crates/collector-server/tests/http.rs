@@ -6576,6 +6576,7 @@ async fn review_routes_return_the_types_reasons_with_words_and_ways_out() {
             .as_array()
             .unwrap()
             .iter()
+            .flat_map(|group| group["reasons"].as_array().unwrap())
             .map(|option| option["code"].as_str().unwrap().to_string())
             .collect::<Vec<_>>()
     };
@@ -6601,6 +6602,26 @@ async fn review_routes_return_the_types_reasons_with_words_and_ways_out() {
         );
     }
     assert!(game_codes.contains(&"no_catalog".into()));
+    // Across collections, each type the person curates is its own group.
+    let (status, groups) = get("/api/v1/review/reasons".into(), owner_token.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let groups = groups.as_array().unwrap();
+    assert_eq!(groups.len(), 2, "{groups:?}");
+    for group in groups {
+        let own = codes(&serde_json::Value::Array(vec![group.clone()]));
+        if group["module"] == "org.junk.games" {
+            assert_eq!(own, game_codes);
+        } else {
+            assert_eq!(own, music_codes);
+        }
+        assert!(!group["label"].as_str().unwrap().is_empty());
+    }
+    let (status, groups) = get("/api/v1/review/reasons".into(), viewer_token.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        groups.as_array().unwrap().is_empty(),
+        "a viewer curates nothing"
+    );
     // Rows carry each reason's level, words and ways out.
     let (status, page) = get(
         format!(
@@ -6645,6 +6666,65 @@ async fn review_routes_return_the_types_reasons_with_words_and_ways_out() {
     assert_eq!(counts["needs_you_with_polish"], 1);
     assert_eq!(counts["working"], 0);
     assert_eq!(counts["done_recently"], 0);
+    // Counts follow the list's filters: a search or reason that leaves the
+    // entry out leaves it out of the count too.
+    for (filter, nice) in [
+        ("search=no-such-words", 0),
+        ("reason=missing_artwork", 1),
+        ("reason=grouping_proposal", 0),
+    ] {
+        let (status, counts) = get(
+            format!("/api/v1/review/counts?collection_id={}&{filter}", music.id),
+            owner_token.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{filter}");
+        assert_eq!(counts["nice_to_haves"], nice, "{filter}");
+        let (_, page) = get(
+            format!(
+                "/api/v1/library-care/metadata?collection_id={}&needs_attention=true&include_polish=true&{filter}",
+                music.id
+            ),
+            owner_token.clone(),
+        )
+        .await;
+        assert_eq!(
+            page["items"].as_array().unwrap().len() as u64,
+            counts["needs_you_with_polish"].as_u64().unwrap(),
+            "{filter}"
+        );
+    }
+    // Across collections, a reason is filtered for one type: the music
+    // entry's missing cover is not listed or counted for video games.
+    for (module, rows) in [("org.junk.music", 1), ("org.junk.games", 0)] {
+        let (status, counts) = get(
+            format!("/api/v1/review/counts?reason=missing_artwork&module={module}"),
+            owner_token.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{counts}");
+        assert_eq!(counts["needs_you_with_polish"], rows, "{module}");
+        let (status, page) = get(
+            format!(
+                "/api/v1/library-care/metadata?needs_attention=true&include_polish=true&reason=missing_artwork&module={module}"
+            ),
+            owner_token.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["items"].as_array().unwrap().len(), rows, "{module}");
+    }
+    // Imports without an entry take the same search and reason filters.
+    let (status, page) = get(
+        format!(
+            "/api/v1/ingests?collection_id={}&status=attention&search=folder&reason=import_waiting",
+            music.id
+        ),
+        owner_token.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page["items"].as_array().unwrap().is_empty());
     let (status, done) = get(
         format!("/api/v1/review/done?collection_id={}", music.id),
         owner_token.clone(),

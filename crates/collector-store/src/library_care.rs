@@ -53,9 +53,21 @@ const PREPARATION_ROWS: &str = "FROM items i
 
 /// The newest metadata lookup for the entry failed.
 const FAILED_LOOKUP: &str = "EXISTS(SELECT 1 FROM private.jobs j WHERE j.item_id=i.id AND j.user_id=?1 AND j.kind='metadata_resolution' AND j.state='failed' AND NOT EXISTS(SELECT 1 FROM private.jobs later WHERE later.item_id=j.item_id AND later.user_id=j.user_id AND later.kind=j.kind AND (later.created_at,later.id)>(j.created_at,j.id)))";
-/// Review lists put entries that are blocked first, then sort by title. The
-/// cursor carries this whole key, so the order holds across pages.
-const REVIEW_ORDER: &str = "(CASE WHEN h.blocked=1 OR EXISTS(SELECT 1 FROM review_derived rd JOIN library_entry_versions rv ON rv.item_id=rd.item_id AND rv.token=rd.token WHERE rd.item_id=i.id AND rd.blocked=1) THEN '0' ELSE '1' END||COALESCE(d.title_key,h.title_key))";
+/// Review lists put entries that are blocked first, then sort by title. With
+/// nice-to-haves shown, entries that need you come before those that only
+/// could be better. The cursor carries this whole key, so the order holds
+/// across pages.
+fn review_order(query: &MetadataCareQuery) -> String {
+    let blocked = "h.blocked=1 OR EXISTS(SELECT 1 FROM review_derived rd JOIN library_entry_versions rv ON rv.item_id=rd.item_id AND rv.token=rd.token WHERE rd.item_id=i.id AND rd.blocked=1)";
+    if query.include_polish {
+        format!(
+            "(CASE WHEN {blocked} THEN '0' WHEN {} THEN '1' ELSE '2' END||COALESCE(d.title_key,h.title_key))",
+            needs_you_condition()
+        )
+    } else {
+        format!("(CASE WHEN {blocked} THEN '0' ELSE '1' END||COALESCE(d.title_key,h.title_key))")
+    }
+}
 /// Another live entry shares a proposed album identity, and the two were
 /// not marked as separate.
 const GROUPING_PROPOSAL: &str = "EXISTS(SELECT 1 FROM album_group_members own JOIN album_group_members peer ON peer.collection_id=own.collection_id AND peer.album_id=own.album_id AND peer.item_id<>own.item_id JOIN items sibling ON sibling.id=peer.item_id AND sibling.deleted=0 WHERE own.item_id=i.id AND NOT EXISTS(SELECT 1 FROM album_group_separations s WHERE s.item_id=own.item_id AND s.peer_id=peer.item_id))";
@@ -379,6 +391,7 @@ impl LibraryCarePort for Store {
                 &query.setup_system,
                 query.intake_id,
                 query.include_polish,
+                &query.module,
             ))
             .map_err(storage)?,
         )
@@ -398,8 +411,8 @@ impl LibraryCarePort for Store {
         } else {
             None
         };
-        let order = REVIEW_ORDER;
-        let filter = review_filter(query, 10, 11);
+        let order = review_order(query);
+        let filter = review_filter(query, 10, 11, 12);
         let db = self.read_db()?;
         let sql = format!(
             "SELECT i.record,{order} FROM metadata_health h JOIN items i ON i.id=h.item_id LEFT JOIN metadata_language_display d ON d.item_id=i.id AND d.language=?9 JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 WHERE i.deleted=0 AND {filter} AND (?4='' OR instr(lower(COALESCE(d.title,i.title)||' '||COALESCE(d.subtitle,i.subtitle)),lower(?4))>0) AND (?5=0 OR ({order},i.id)>(?6,?7)) ORDER BY {order},i.id LIMIT ?8"
@@ -417,7 +430,8 @@ impl LibraryCarePort for Store {
                 u32::from(limit) + 1,
                 language,
                 query.setup_system,
-                query.intake_id.map(|id| id.to_string())
+                query.intake_id.map(|id| id.to_string()),
+                query.module.as_ref().map(|module| module.0.as_str())
             ])
             .map_err(storage)?;
         let mut items = Vec::new();
@@ -449,17 +463,49 @@ impl LibraryCarePort for Store {
     fn review_counts(
         &self,
         user: UserId,
-        collection: Option<CollectionId>,
-        intake: Option<JobId>,
+        filter: &collector_app::ReviewCountsQuery,
     ) -> Result<collector_app::ReviewCounts> {
-        let live = live_attention();
-        let working = import_working();
+        let collection = filter.collection_id;
+        let intake = filter.intake_id;
         let member = INTAKE_MEMBER.replace("{intake}", "3");
         let done = done_recently_condition();
+        let live = live_attention();
+        let language = self
+            .metadata_preferences(user)?
+            .language
+            .as_str()
+            .split('-')
+            .next()
+            .unwrap_or("en")
+            .to_ascii_lowercase();
+        // The Needs you rows are counted under the very conditions the list
+        // reads them with (`review_filter` and the same name search), with
+        // and without nice-to-haves, so a count never disagrees with its rows.
+        let list = MetadataCareQuery {
+            collection_id: collection,
+            search: filter.search.clone(),
+            reason: filter.reason,
+            level: None,
+            needs_attention: true,
+            setup_system: filter.setup_system.clone(),
+            intake_id: intake,
+            include_polish: false,
+            module: filter.module.clone(),
+            cursor: None,
+            limit: None,
+        };
+        let entry_scope = review_scope(&list, 6, 3, 7);
+        let needs = review_attention(&list);
+        let with_polish = review_attention(&MetadataCareQuery {
+            include_polish: true,
+            ..list.clone()
+        });
         let db = self.read_db()?;
-        // Each entry's conditions are worked out once, then counted.
         let sql = format!(
-            "WITH f AS MATERIALIZED (SELECT (h.needs_attention=1 OR {live}) AS reason,{working} AS working,h.polish AS polish,h.setup AS setup FROM metadata_health h JOIN items i ON i.id=h.item_id JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 WHERE i.deleted=0 AND (?2 IS NULL OR h.collection_id=?2) AND (?3 IS NULL OR {member})),e AS MATERIALIZED (SELECT reason AND NOT working AS needs,polish AND NOT reason AND NOT working AS nice,setup FROM f) SELECT COALESCE(sum(needs),0),COALESCE(sum(nice),0),COALESCE(sum(setup),0) FROM e"
+            "WITH f AS MATERIALIZED (SELECT {needs} AS needs,{with_polish} AS wide FROM metadata_health h JOIN items i ON i.id=h.item_id LEFT JOIN metadata_language_display d ON d.item_id=i.id AND d.language=?5 JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 JOIN library_entry_basics b ON b.item_id=i.id WHERE i.deleted=0 AND {entry_scope} AND (?4='' OR instr(lower(COALESCE(d.title,i.title)||' '||COALESCE(d.subtitle,i.subtitle)),lower(?4))>0)) SELECT COALESCE(sum(needs),0),COALESCE(sum(wide AND NOT needs),0) FROM f"
+        );
+        let setup_sql = format!(
+            "SELECT COALESCE(sum(h.setup),0) FROM metadata_health h JOIN items i ON i.id=h.item_id JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 WHERE i.deleted=0 AND (?2 IS NULL OR h.collection_id=?2) AND (?3 IS NULL OR {member})"
         );
         let done_sql = format!(
             "SELECT count(*) FROM metadata_health h JOIN items i ON i.id=h.item_id JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 WHERE i.deleted=0 AND (?2 IS NULL OR h.collection_id=?2) AND (?3 IS NULL OR {member}) AND NOT (h.needs_attention=1 OR {live}) AND {done}"
@@ -471,12 +517,49 @@ impl LibraryCarePort for Store {
             intake.map(|id| id.to_string()),
             now - DONE_RECENTLY_SECONDS
         ];
-        let imports = |status: &str| -> Result<u64> {
+        let imports = |condition: &str, search: &str, module: Option<&str>| -> Result<u64> {
             db.query_row(
                 &format!(
-                    "SELECT count(*) FROM private.imports imports WHERE imports.user_id=?1 AND (?2 IS NULL OR imports.collection_id=?2) AND (?3 IS NULL OR EXISTS(SELECT 1 FROM private.intake_members m WHERE m.import_id=imports.id AND m.intake_id=?3)) AND {IMPORT_SHOWN} AND {}",
-                    crate::provisional_imports::import_status_condition(status)
+                    "SELECT count(*) FROM private.imports imports WHERE imports.user_id=?1 AND (?2 IS NULL OR imports.collection_id=?2) AND (?3 IS NULL OR EXISTS(SELECT 1 FROM private.intake_members m WHERE m.import_id=imports.id AND m.intake_id=?3)) AND {IMPORT_SHOWN} AND {condition} AND {} AND (?5 IS NULL OR {})",
+                    crate::provisional_imports::IMPORT_NAME_SEARCH.replace("{search}", "4"),
+                    crate::provisional_imports::IMPORT_COLLECTION_TYPE.replace("{module}", "5")
                 ),
+                params![
+                    user.to_string(),
+                    collection.map(|id| id.to_string()),
+                    intake.map(|id| id.to_string()),
+                    search,
+                    module
+                ],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|value| value.max(0) as u64)
+            .map_err(storage)
+        };
+        // Imports that never became an entry follow the search (by folder
+        // name) and the reason filter (by their own reason), as their rows
+        // do; a catalog wait is about entries only.
+        let lone_imports = if filter.setup_system.is_some() {
+            0
+        } else {
+            imports(
+                &crate::provisional_imports::attention_without_entry(filter.reason),
+                &filter.search,
+                filter.module.as_ref().map(|module| module.0.as_str()),
+            )?
+        };
+        let working = imports(
+            &crate::provisional_imports::import_status_condition("active"),
+            "",
+            None,
+        )?;
+        let done_recently = db
+            .query_row(&done_sql, scope, |row| row.get::<_, i64>(0))
+            .map_err(storage)?
+            .max(0) as u64;
+        let setup = db
+            .query_row(
+                &setup_sql,
                 params![
                     user.to_string(),
                     collection.map(|id| id.to_string()),
@@ -484,13 +567,6 @@ impl LibraryCarePort for Store {
                 ],
                 |row| row.get::<_, i64>(0),
             )
-            .map(|value| value.max(0) as u64)
-            .map_err(storage)
-        };
-        let lone_imports = imports("attention_without_entry")?;
-        let working = imports("active")?;
-        let done_recently = db
-            .query_row(&done_sql, scope, |row| row.get::<_, i64>(0))
             .map_err(storage)?
             .max(0) as u64;
         db.query_row(
@@ -498,7 +574,11 @@ impl LibraryCarePort for Store {
             params![
                 user.to_string(),
                 collection.map(|id| id.to_string()),
-                intake.map(|id| id.to_string())
+                intake.map(|id| id.to_string()),
+                filter.search,
+                language,
+                filter.setup_system,
+                filter.module.as_ref().map(|module| module.0.as_str())
             ],
             |row| {
                 let entries = row.get::<_, i64>(0)?.max(0) as u64;
@@ -509,7 +589,7 @@ impl LibraryCarePort for Store {
                     needs_you_imports: lone_imports,
                     nice_to_haves: nice,
                     needs_you_with_polish: entries + nice + lone_imports,
-                    setup: row.get::<_, i64>(2)?.max(0) as u64,
+                    setup,
                     working,
                     done_recently,
                     setup_systems: vec![],
@@ -980,6 +1060,7 @@ impl LibraryCarePort for Store {
                 &query.setup_system,
                 query.intake_id,
                 query.include_polish,
+                &query.module,
             ))
             .map_err(storage)?,
         )
@@ -999,8 +1080,8 @@ impl LibraryCarePort for Store {
         } else {
             None
         };
-        let order = REVIEW_ORDER;
-        let filter = review_filter(query, 12, 13);
+        let order = review_order(query);
+        let filter = review_filter(query, 12, 13, 14);
         let db = self.read_db()?;
         let sql = format!(
             "SELECT COALESCE(c.record,json_set(b.record,'$.title',COALESCE(d.title,i.title),'$.subtitle',COALESCE(d.subtitle,i.subtitle))),{order},g.role,(SELECT json_object('id',j.id,'state',j.state,'phase',j.phase) FROM private.jobs j WHERE j.user_id=?1 AND j.item_id=i.id AND j.kind='digital_album_matching' ORDER BY j.created_at DESC,j.id DESC LIMIT 1),h.reasons,h.details FROM metadata_health h JOIN items i ON i.id=h.item_id LEFT JOIN metadata_language_display d ON d.item_id=i.id AND d.language=?9 JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 JOIN library_entry_basics b ON b.item_id=i.id LEFT JOIN library_entry_versions v ON v.item_id=i.id LEFT JOIN library_entries c ON c.item_id=i.id AND c.token=v.token AND c.namespace=?10 AND c.language=?11 AND c.role=g.role WHERE i.deleted=0 AND {filter} AND (?4='' OR instr(lower(COALESCE(d.title,i.title)||' '||COALESCE(d.subtitle,i.subtitle)),lower(?4))>0) AND (?5=0 OR ({order},i.id)>(?6,?7)) ORDER BY {order},i.id LIMIT ?8"
@@ -1020,7 +1101,8 @@ impl LibraryCarePort for Store {
                 namespace,
                 full_language,
                 query.setup_system,
-                query.intake_id.map(|id| id.to_string())
+                query.intake_id.map(|id| id.to_string()),
+                query.module.as_ref().map(|module| module.0.as_str())
             ])
             .map_err(storage)?;
         let mut items = Vec::new();
@@ -1398,21 +1480,14 @@ fn reason_filter(reason: Option<collector_app::MetadataReviewReason>) -> String 
         None => "1".into(),
         Some(R::LOOKUP_FAILED) => FAILED_LOOKUP.into(),
         Some(R::GROUPING_PROPOSAL) => GROUPING_PROPOSAL.into(),
-        // Each import row carries one reason, in this order (see live_reasons).
-        Some(R::UPLOAD_INTERRUPTED) => {
-            import_rows(crate::provisional_imports::UPLOAD_INTERRUPTED_ROW)
+        // Each import row carries one reason (see live_reasons); the import
+        // list's own filter reads the same conditions.
+        Some(reason @ (R::UPLOAD_INTERRUPTED | R::IMPORT_WAITING | R::IMPORT_FAILED)) => {
+            import_rows(
+                &crate::provisional_imports::import_reason_condition(reason)
+                    .expect("an import reason"),
+            )
         }
-        Some(R::IMPORT_WAITING) => import_rows(&format!(
-            "{} AND NOT {}",
-            crate::provisional_imports::IMPORT_WAITING_ROW,
-            crate::provisional_imports::UPLOAD_INTERRUPTED_ROW
-        )),
-        Some(R::IMPORT_FAILED) => import_rows(&format!(
-            "{} AND NOT {} AND NOT {}",
-            crate::provisional_imports::IMPORT_NEEDS_YOU,
-            crate::provisional_imports::IMPORT_WAITING_ROW,
-            crate::provisional_imports::UPLOAD_INTERRUPTED_ROW
-        )),
         Some(R::WORK_FAILED) => WORK_FAILED.into(),
         Some(R::INTEGRITY_MISMATCH) => INTEGRITY_MISMATCH.into(),
         // Worked out once the tracks are read: saved for the entry's
@@ -1442,16 +1517,28 @@ fn done_recently_condition() -> String {
     )
 }
 
-/// The WHERE conditions a Review list query shares: collection, Needs you
-/// (with or without nice-to-haves), reason, level, catalog wait and batch.
-/// `system` and `intake` are the positions of those parameters.
-fn review_filter(query: &MetadataCareQuery, system: usize, intake: usize) -> String {
+/// Which entries a Review list shows by level: Needs you, with or without
+/// nice-to-haves. Filtering by one game catalog's wait also shows the entries
+/// waiting for it, since that wait is what the filter asks about.
+fn review_attention(query: &MetadataCareQuery) -> String {
     let needs_you = needs_you_condition();
     let attention = if query.include_polish {
         format!("({needs_you} OR (h.polish=1 AND NOT {}))", import_working())
     } else {
         needs_you
     };
+    if query.setup_system.is_some() {
+        format!("({attention} OR h.setup=1)")
+    } else {
+        attention
+    }
+}
+
+/// The WHERE conditions a Review list query and its count share apart from
+/// the level: collection, reason, level filter, catalog wait, batch and
+/// collection type. `system`, `intake` and `module` are the positions of
+/// those parameters.
+fn review_scope(query: &MetadataCareQuery, system: usize, intake: usize, module: usize) -> String {
     let reason = reason_filter(query.reason);
     let level = match query.level {
         Some(collector_app::ReviewLevel::Polish) => "h.polish=1",
@@ -1460,7 +1547,17 @@ fn review_filter(query: &MetadataCareQuery, system: usize, intake: usize) -> Str
     };
     let member = INTAKE_MEMBER.replace("{intake}", &intake.to_string());
     format!(
-        "(?2 IS NULL OR h.collection_id=?2) AND (?3=0 OR {attention}) AND ({reason}) AND ({level}) AND (?{system} IS NULL OR h.setup_system=?{system}) AND (?{intake} IS NULL OR {member})"
+        "(?2 IS NULL OR h.collection_id=?2) AND ({reason}) AND ({level}) AND (?{system} IS NULL OR h.setup_system=?{system}) AND (?{intake} IS NULL OR {member}) AND (?{module} IS NULL OR EXISTS(SELECT 1 FROM collections ct WHERE ct.id=h.collection_id AND json_extract(ct.record,'$.binding.module')=?{module}))"
+    )
+}
+
+/// The WHERE conditions a Review list query shares: `review_scope`, and the
+/// level (parameter 3 says whether to apply it).
+fn review_filter(query: &MetadataCareQuery, system: usize, intake: usize, module: usize) -> String {
+    format!(
+        "{} AND (?3=0 OR {})",
+        review_scope(query, system, intake, module),
+        review_attention(query)
     )
 }
 

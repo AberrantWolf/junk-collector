@@ -4722,6 +4722,7 @@ fn imports_with_inbox_files_left_are_listed_until_their_removal_finishes() {
                     collection: None,
                     status: Some(collector_app::IngestListStatus::InboxFiles),
                     intake: None,
+                    ..Default::default()
                 },
                 None,
                 50,
@@ -4782,6 +4783,7 @@ fn imports_with_inbox_files_left_are_listed_until_their_removal_finishes() {
                     collection: None,
                     status: Some(collector_app::IngestListStatus::InboxFiles),
                     intake: None,
+                    ..Default::default()
                 },
                 None,
                 50,
@@ -9144,6 +9146,7 @@ fn guided_optional_provider_failure_preserves_master_and_manual_title_authority(
                     collection: Some(collection.id),
                     status: Some(status),
                     intake: None,
+                    ..Default::default()
                 },
                 None,
                 50,
@@ -14838,6 +14841,7 @@ fn preparation_readiness_requires_recorded_coverage_for_a_partially_prepared_cd(
                     setup_system: None,
                     intake_id: None,
                     include_polish: false,
+                    module: None,
                     cursor: None,
                     limit: Some(1),
                 },
@@ -19214,6 +19218,7 @@ fn durable_metadata_resolution_preserves_language_receipts_manual_fields_and_reo
         setup_system: None,
         intake_id: None,
         include_polish: false,
+        module: None,
         cursor: None,
         limit: Some(1),
     };
@@ -19249,13 +19254,13 @@ fn durable_metadata_resolution_preserves_language_receipts_manual_fields_and_reo
         .len() as u64;
     assert_eq!(
         service
-            .review_counts(&actor, Some(collection.id), None)
+            .review_counts(&actor, review_counts_query(collection.id, None))
             .unwrap()
             .needs_you,
         all
     );
     assert!(matches!(
-        service.review_counts(&stranger, Some(collection.id), None),
+        service.review_counts(&stranger, review_counts_query(collection.id, None)),
         Err(Error::Forbidden)
     ));
     assert!(matches!(
@@ -20184,6 +20189,7 @@ fn bulk_preparation_freezes_filter_membership_reuses_outputs_and_retries_only_fa
         setup_system: None,
         intake_id: None,
         include_polish: false,
+        module: None,
         cursor: None,
         limit: Some(1),
     };
@@ -20329,6 +20335,7 @@ fn bulk_preparation_freezes_filter_membership_reuses_outputs_and_retries_only_fa
                     setup_system: None,
                     intake_id: None,
                     include_polish: false,
+                    module: None,
                     cursor: None,
                     limit: None
                 },
@@ -30210,6 +30217,7 @@ fn automatic_and_one_click_cd_checks_confirm_only_matching_audio_and_recover() {
                         setup_system: None,
                         intake_id: None,
                         include_polish: false,
+                        module: None,
                         cursor: None,
                         limit: Some(200),
                     },
@@ -33877,6 +33885,7 @@ fn a_finished_inbox_copy_is_not_reported_failed_or_repeated_after_a_lost_claim()
                     collection: None,
                     status: Some(status),
                     intake: None,
+                    ..Default::default()
                 },
                 None,
                 50,
@@ -34228,6 +34237,7 @@ fn review_lists_blocked_entries_first_across_pages() {
         setup_system: None,
         intake_id: None,
         include_polish: false,
+        module: None,
         cursor,
         limit: Some(1),
     };
@@ -34254,7 +34264,7 @@ fn review_lists_blocked_entries_first_across_pages() {
         &[("Middle/game.cue", cue), ("Middle/disc.bin", &[0_u8; 2352])],
     );
     let counts = service
-        .review_counts(&actor, Some(collection.id), None)
+        .review_counts(&actor, review_counts_query(collection.id, None))
         .unwrap();
     assert_eq!(counts.setup, 1, "{counts:?}");
     assert_eq!(counts.setup_systems.len(), 1);
@@ -34277,6 +34287,33 @@ fn review_lists_blocked_entries_first_across_pages() {
         listed.items.iter().map(|i| i.id).collect::<Vec<_>>(),
         vec![waiting]
     );
+    // Filtering Needs you by that catalog shows the entry waiting for it,
+    // and the count is exactly that row.
+    let shown = service
+        .metadata_care(
+            &actor,
+            collector_app::MetadataCareQuery {
+                setup_system: Some("ps1,saturn,segacd".into()),
+                limit: Some(10),
+                ..query(None)
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        shown.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+        vec![waiting]
+    );
+    let filtered = service
+        .review_counts(
+            &actor,
+            collector_app::ReviewCountsQuery {
+                setup_system: Some("ps1,saturn,segacd".into()),
+                ..review_counts_query(collection.id, None)
+            },
+        )
+        .unwrap();
+    assert_eq!(filtered.needs_you, 1, "{filtered:?}");
+    assert_eq!(filtered.needs_you_imports, 0);
 }
 
 #[test]
@@ -34487,6 +34524,17 @@ fn import_folders_titled(
 
 const WAV: &[u8] = include_bytes!("fixtures/digital-audio/03.wav");
 
+fn review_counts_query(
+    collection: CollectionId,
+    intake: Option<JobId>,
+) -> collector_app::ReviewCountsQuery {
+    collector_app::ReviewCountsQuery {
+        collection_id: Some(collection),
+        intake_id: intake,
+        ..Default::default()
+    }
+}
+
 fn review_query(collection: CollectionId) -> collector_app::MetadataCareQuery {
     collector_app::MetadataCareQuery {
         collection_id: Some(collection),
@@ -34497,6 +34545,7 @@ fn review_query(collection: CollectionId) -> collector_app::MetadataCareQuery {
         setup_system: None,
         intake_id: None,
         include_polish: false,
+        module: None,
         cursor: None,
         limit: None,
     }
@@ -34538,7 +34587,12 @@ fn assert_views_agree(
     assert_eq!(words(&row.reasons), words(&own), "row and entry disagree");
     // Review's reason filter finds the entry under each reason it carries,
     // and under no other reason its type offers.
-    for option in service.review_reason_options(actor, collection).unwrap() {
+    for option in service
+        .review_reason_options(actor, Some(collection))
+        .unwrap()
+        .into_iter()
+        .flat_map(|group| group.reasons)
+    {
         let listed = service
             .metadata_care(
                 actor,
@@ -34619,7 +34673,7 @@ fn grouped_disc_folders_without_disc_tags_play_as_one_album() {
     assert_eq!(done.items[0].id, item);
     assert_eq!(done.items[0].imports, 2);
     let counts = service
-        .review_counts(&actor, Some(collection.id), Some(intake))
+        .review_counts(&actor, review_counts_query(collection.id, Some(intake)))
         .unwrap();
     assert_eq!(counts.working, 0);
     assert_eq!(counts.done_recently, 1);
@@ -34630,6 +34684,7 @@ fn grouped_disc_folders_without_disc_tags_play_as_one_album() {
             &actor,
             collector_app::MetadataCareQuery {
                 include_polish: true,
+                module: None,
                 intake_id: Some(intake),
                 ..review_query(collection.id)
             },
@@ -34714,7 +34769,7 @@ fn ambiguous_disc_folders_ask_for_numbers_with_a_form_and_refuse_duplicates() {
         .unwrap();
     assert!(done.items.is_empty(), "not also listed as added");
     let counts = service
-        .review_counts(&actor, Some(collection.id), Some(intake))
+        .review_counts(&actor, review_counts_query(collection.id, Some(intake)))
         .unwrap();
     assert_eq!(
         (counts.needs_you, counts.done_recently),
@@ -34852,6 +34907,7 @@ fn folders_without_playable_audio_get_a_truthful_reason_on_their_entry() {
                     collection: Some(collection.id),
                     status: Some(IngestListStatus::Attention),
                     intake: None,
+                    ..Default::default()
                 },
                 None,
                 50,
@@ -34885,7 +34941,7 @@ fn folders_without_playable_audio_get_a_truthful_reason_on_their_entry() {
             .is_empty()
     );
     let counts = service
-        .review_counts(&actor, Some(collection.id), None)
+        .review_counts(&actor, review_counts_query(collection.id, None))
         .unwrap();
     assert_eq!(counts.needs_you, 2, "{counts:?}");
     // Done recently pages one entry at a time without repeats.
@@ -35048,9 +35104,10 @@ fn warning_states_follow_the_classification_table() {
     assert!(library(&viewer).is_empty());
     // A collection is only offered the reasons its type uses.
     let options = service
-        .review_reason_options(&actor, collection.id)
+        .review_reason_options(&actor, Some(collection.id))
         .unwrap()
         .into_iter()
+        .flat_map(|group| group.reasons)
         .map(|option| option.code)
         .collect::<Vec<_>>();
     assert!(options.contains(&collector_app::review_reasons::DISCS_NEED_NUMBERS));
@@ -35071,7 +35128,7 @@ fn review_counts_and_listing_scale() {
     let started = std::time::Instant::now();
     for _ in 0..10 {
         service
-            .review_counts(&actor, Some(collection.id), None)
+            .review_counts(&actor, review_counts_query(collection.id, None))
             .unwrap();
     }
     let counts = started.elapsed() / 10;
@@ -35773,6 +35830,7 @@ fn a_waiting_import_is_a_reason_with_and_without_its_entry() {
                     collection: Some(collection.id),
                     status: Some(status),
                     intake: None,
+                    ..Default::default()
                 },
                 None,
                 50,
@@ -35800,9 +35858,126 @@ fn a_waiting_import_is_a_reason_with_and_without_its_entry() {
         "The import of “Unlinked” is waiting for a choice."
     );
     let counts = service
-        .review_counts(&actor, Some(collection.id), None)
+        .review_counts(&actor, review_counts_query(collection.id, None))
         .unwrap();
     assert!(counts.needs_you_imports >= 1, "{counts:?}");
+    // Review's search and reason filters narrow the import without an entry
+    // as they narrow entries: by its folder name and its own reason. Each
+    // count equals the rows listed under the same filter.
+    use collector_app::review_reasons as R;
+    for (search, reason, lone_listed) in [
+        ("", Some(R::IMPORT_WAITING), true),
+        ("unlinked", None, true),
+        ("Unlinked", Some(R::IMPORT_WAITING), true),
+        ("", Some(R::IMPORT_FAILED), false),
+        ("", Some(R::MISSING_ARTWORK), false),
+        ("no-such-folder", None, false),
+    ] {
+        let filter = collector_app::ReviewCountsQuery {
+            search: search.into(),
+            reason,
+            ..review_counts_query(collection.id, None)
+        };
+        let counts = service.review_counts(&actor, filter.clone()).unwrap();
+        let import_rows = service
+            .ingest_page(
+                &actor,
+                IngestListFilter {
+                    collection: Some(collection.id),
+                    status: Some(IngestListStatus::Attention),
+                    search: search.into(),
+                    reason,
+                    ..Default::default()
+                },
+                None,
+                50,
+            )
+            .unwrap()
+            .items;
+        assert_eq!(
+            import_rows.iter().any(|row| row.import_id == imports[1]),
+            lone_listed,
+            "{filter:?}"
+        );
+        assert_eq!(
+            counts.needs_you_imports,
+            import_rows.len() as u64,
+            "{filter:?}"
+        );
+        let entry_rows = service
+            .metadata_care(
+                &actor,
+                collector_app::MetadataCareQuery {
+                    search: filter.search.clone(),
+                    reason: filter.reason,
+                    ..review_query(collection.id)
+                },
+            )
+            .unwrap()
+            .items
+            .len() as u64;
+        assert_eq!(counts.needs_you_entries, entry_rows, "{filter:?}");
+        assert_eq!(
+            counts.needs_you,
+            entry_rows + import_rows.len() as u64,
+            "{filter:?}"
+        );
+    }
+    // A catalog wait is about entries only.
+    let counts = service
+        .review_counts(
+            &actor,
+            collector_app::ReviewCountsQuery {
+                setup_system: Some("gb".into()),
+                ..review_counts_query(collection.id, None)
+            },
+        )
+        .unwrap();
+    assert_eq!(counts.needs_you_imports, 0);
+    // With nice-to-haves shown, entries that need you come first, even when
+    // a nice-to-have sorts before them by name.
+    let mut polish = item(collection.id);
+    polish.title = "Aaa cover still missing".into();
+    polish.subtitle = "Example Band".into();
+    polish.wishlist = false;
+    polish.identity = IdentityState::Tentative;
+    let polish_id = polish.id;
+    service
+        .save_item(
+            &actor,
+            polish_id,
+            SaveItemCommand::from(polish),
+            Revision(0),
+            &command(),
+        )
+        .unwrap();
+    let rows = service
+        .metadata_care(
+            &actor,
+            collector_app::MetadataCareQuery {
+                include_polish: true,
+                ..review_query(collection.id)
+            },
+        )
+        .unwrap()
+        .items;
+    let nice_only = rows
+        .iter()
+        .map(|row| {
+            row.reasons
+                .iter()
+                .all(|reason| reason.level == collector_app::ReviewLevel::Polish)
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        nice_only.contains(&true) && nice_only.contains(&false),
+        "{nice_only:?}"
+    );
+    assert!(
+        nice_only.windows(2).all(|pair| !pair[0] || pair[1]),
+        "a nice-to-have came before an entry that needs you: {:?}",
+        rows.iter().map(|row| &row.title).collect::<Vec<_>>()
+    );
     // Making the choice clears both.
     for import in &imports {
         let record = store.import_record(*import).unwrap();
@@ -35908,6 +36083,7 @@ fn an_interrupted_upload_is_a_reason_until_the_files_arrive() {
                     collection: Some(collection.id),
                     status: Some(IngestListStatus::Attention),
                     intake: None,
+                    ..Default::default()
                 },
                 None,
                 50,
@@ -37123,6 +37299,7 @@ fn a_folder_waiting_its_turn_in_a_batch_upload_is_not_interrupted() {
                     collection: Some(collection.id),
                     status: Some(IngestListStatus::Attention),
                     intake: None,
+                    ..Default::default()
                 },
                 None,
                 50,

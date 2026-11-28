@@ -4342,6 +4342,33 @@
             }
           },
           {
+            "name": "search",
+            "in": "query",
+            "description": "with status=attention: words in the folder name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "description": "with status=attention: only imports with this Review reason",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ReviewReason"
+            }
+          },
+          {
+            "name": "module",
+            "in": "query",
+            "description": "with status=attention: only imports into collections of this type",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ModuleId"
+            }
+          },
+          {
             "name": "cursor",
             "in": "query",
             "required": false,
@@ -9676,10 +9703,45 @@
           {
             "name": "intake_id",
             "in": "query",
-            "description": "only entries and imports of one batch import",
+            "description": "Only entries and imports of one batch import.",
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/JobId"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Words in the entry's name (or an entry-less import's folder name), as\nthe Needs you list matches them.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ReviewReason"
+            }
+          },
+          {
+            "name": "setup_system",
+            "in": "query",
+            "description": "Only entries waiting for this game catalog (a `SetupSystemCount` key).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "module",
+            "in": "query",
+            "description": "Only entries and imports of collections of this type.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ModuleId"
             }
           }
         ],
@@ -9699,6 +9761,9 @@
           },
           "403": {
             "description": "Forbidden"
+          },
+          "422": {
+            "description": "Unprocessable Entity"
           }
         }
       }
@@ -9769,13 +9834,13 @@
     },
     "/api/v1/review/reasons": {
       "get": {
-        "summary": "The reasons a Review filter may offer for one collection, from its type.",
+        "summary": "The reasons a Review filter may offer, grouped by collection type: one\ncollection's own type, or every type the person curates.",
         "operationId": "review_reasons",
         "parameters": [
           {
             "name": "collection_id",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
               "$ref": "#/components/schemas/CollectionId"
             }
@@ -9789,7 +9854,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/ReviewReasonOption"
+                    "$ref": "#/components/schemas/ReviewReasonGroup"
                   }
                 }
               }
@@ -19235,6 +19300,17 @@
             "format": "int32",
             "minimum": 0
           },
+          "module": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ModuleId",
+                "description": "Only entries of collections of this type, so a reason shared by\nseveral types can be filtered for one of them."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "needs_attention": {
             "type": "boolean"
           },
@@ -25269,6 +25345,30 @@
           "weak_catalog_match",
           "work_failed"
         ]
+      },
+      "ReviewReasonGroup": {
+        "type": "object",
+        "description": "The reasons one collection type offers to Review's reason filter.",
+        "required": [
+          "module",
+          "label",
+          "reasons"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "The type's name, such as Music, to head the group."
+          },
+          "module": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewReasonOption"
+            }
+          }
+        }
       },
       "ReviewReasonOption": {
         "type": "object",

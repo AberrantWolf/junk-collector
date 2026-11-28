@@ -274,8 +274,8 @@ Phase 0.
 
 Unit tests check:
 
-- Each tab sends the filters it claims: "Polish" asks for polish level only, and
-  "Needs you" asks for `needs_attention=true`.
+- Each tab's count is the rows its list shows; Needs you counts nice-to-haves
+  only while the switch shows them.
 - The Reason filter never offers a reason the tab can't show.
 - Lookup-failed, needs-main-file, no-catalog and grouping-proposal reasons are
   never auto-accepted.

@@ -51,7 +51,7 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
   const review=page.getByRole('region',{name:'Selected import',exact:true});
   const reviewedPackage=review.locator('.ingest-detail > summary');
   await expect(reviewedPackage).toContainText(names[0]);
-  await expect(page.getByRole('region',{name:'Imports in progress',exact:true}).locator('.review-row').first()).toBeVisible();
+  await expect(page.getByRole('region',{name:'Working',exact:true}).locator('.review-row').first()).toBeVisible();
   // Every workflow step reported by the server is listed, including the inbox copy.
   const steps=(await page.evaluate(async id=>(await(await fetch(`/api/v1/ingests/${id}`)).json()).steps,rows[0].import_id));
   assert.ok(steps.some(step=>step.step==='staging'));
@@ -77,7 +77,7 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
   await confirmDiscard(()=>back.click(),true);
   await expect(review).toHaveCount(0);
   await page.setViewportSize({width:390,height:844});
-  await page.getByRole('region',{name:'Imports in progress',exact:true}).locator('.review-row-main').filter({hasText:names[1]}).click();
+  await page.getByRole('region',{name:'Working',exact:true}).locator('.review-row-main').filter({hasText:names[1]}).click();
   await expect(reviewedPackage).toContainText(names[1]);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Import review overflows on mobile');
   await page.screenshot({path:path.join(scratch,'active-import-review-mobile.png')});

@@ -161,10 +161,10 @@ export async function intakeReviewJourney(page,{scratch,startProviderFixture,res
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Review panel overflows on mobile');
    await page.screenshot({path:path.resolve(import.meta.dirname,'../test-results/review-entry-mobile.png'),fullPage:true});
    await page.setViewportSize({width:1440,height:1000});
-   // Added recently, for this batch, lists exactly the entries the batch's
+   // Done recently, for this batch, lists exactly the entries the batch's
    // summary on Add counts as added (an album that needs you is not one).
    await page.goto(`${reviewBase}&tab=added&intake=${intakeId}`);
-   const addedList=page.getByRole('region',{name:'Added recently',exact:true});
+   const addedList=page.getByRole('region',{name:'Done recently',exact:true});
    await addedList.getByText(/entries shown|Nothing has been added yet/).first().waitFor();
    const batch=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/review-summary`)).json()),intakeId);
    await expect(addedList.locator('.review-row')).toHaveCount(batch.added_count);

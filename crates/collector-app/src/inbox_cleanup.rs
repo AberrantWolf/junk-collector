@@ -46,10 +46,11 @@ impl CollectionService {
             collection,
             status: Some(crate::IngestListStatus::InboxFiles),
             intake,
+            ..Default::default()
         };
         let mut items = Vec::new();
         for _ in 0..20 {
-            let page = self.ingest_page(actor, filter, cursor, limit)?;
+            let page = self.ingest_page(actor, filter.clone(), cursor, limit)?;
             for summary in page.items {
                 let record = self.provisional_imports.import_record(summary.import_id)?;
                 if !present(summary.import_id, &record.view.source) {

@@ -688,12 +688,20 @@ pub enum IngestListStatus {
 }
 
 /// Filters for listing guided imports. Each is optional.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct IngestListFilter {
     pub collection: Option<CollectionId>,
     pub status: Option<IngestListStatus>,
     /// Only packages from this batch import.
     pub intake: Option<JobId>,
+    /// With `Attention`: words in the folder name, as Review's Needs you
+    /// search matches them.
+    pub search: String,
+    /// With `Attention`: only imports carrying this Review reason. A reason
+    /// an import can never carry lists none.
+    pub reason: Option<MetadataReviewReason>,
+    /// With `Attention`: only imports into collections of this type.
+    pub module: Option<ModuleId>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]

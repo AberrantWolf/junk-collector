@@ -663,6 +663,7 @@ mod tests {
             setup_system: None,
             intake_id: None,
             include_polish: false,
+            module: None,
             cursor: None,
             limit: Some(1),
         };
@@ -747,6 +748,7 @@ mod tests {
                     setup_system: None,
                     intake_id: None,
                     include_polish: false,
+                    module: None,
                     cursor: None,
                     limit: Some(50),
                 },
@@ -1266,6 +1268,7 @@ mod tests {
                 setup_system: None,
                 intake_id: None,
                 include_polish: false,
+                module: None,
                 cursor: None,
                 limit: Some(50),
             },

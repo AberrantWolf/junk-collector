@@ -243,9 +243,9 @@ Settings page instead of dialogs.
 ```
 Review                                   Collection: Shelf & stereo ▾
 ┌──────────────────────────────────────────────────────────────────┐
-│ Needs you 12 │ In progress 23 │ Added recently 140 │ Polish 31   │
+│ Needs you 12 │ Working 23 │ Done recently 140                     │
 └──────────────────────────────────────────────────────────────────┘
-From: [All imports ▾]   Reason: [Any ▾]   Search: [            ]
+Reason: [Any ▾]   [ ] Also show nice-to-haves (31)
 
 ■ BLOCKED
  ▢ [art] Live at the Hall (disc 2)    ⚠ Upload stopped     [Resume upload]
@@ -258,12 +258,19 @@ From: [All imports ▾]   Reason: [Any ▾]   Search: [            ]
 ```
 
 - The tabs are counts from the server, so you see at a glance whether anything
-  is still running, without opening batches.
-- **In progress** updates by itself, has one progress bar per running import
+  is still running, without opening batches. Each count is read under the
+  same filters as its list (search, reason, catalog wait, one import), so the
+  number always matches the rows.
+- **Needs you** is one list: an import that never became an entry is its own
+  row; any other import's trouble is a reason on its entry's row. Nice-to-haves
+  join it behind a switch. The reason filter offers the collection type's own
+  reasons, one group per type across collections.
+- "Showing one import only" (from Add) narrows every list and count on the page.
+- **Working** updates by itself, has one progress bar per running import
   and per entry, and drops entries into **Added** or **Needs you** as they
   finish. It never needs paging because it only holds what's moving.
-- **Added recently** is the reassurance list: what came in cleanly, with links
-  into the Library.
+- **Done recently** is the reassurance list: the entries that came in cleanly,
+  a grouped album as one row, each opening its entry page.
 - Rows show the reason and one main action, so most fixes are a single click.
 - Selecting several rows allows bulk actions: retry lookup, accept as is, group
   into one album.
