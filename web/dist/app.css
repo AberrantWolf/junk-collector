@@ -511,6 +511,33 @@ div.collection-row{cursor:pointer}
 .review-row-fixes small{color:var(--muted)}
 .review-row-error{flex-basis:100%;margin:0;color:var(--danger);font-size:.85rem}
 
+/* Library ticks and the bar for the ticked entries (library-selection.tsx).
+   The bar and its notice sit after the last row and stick to the bottom of
+   the screen above the player (or the saved-queue buttons), so ticking a row
+   never pushes the rows down and the bar never covers the last row. */
+.row-tick{flex:none;display:flex;align-items:center;margin:0;padding:0 2px 0 12px;cursor:pointer}
+.row-tick input{width:20px;height:20px;min-width:20px;min-height:20px;margin:0;cursor:pointer}
+.collection-entry.ticked>.collection-entry-main{background:var(--accent)}
+.library-selection-dock{position:sticky;bottom:0;z-index:4;margin-top:8px;box-shadow:0 -2px 8px var(--shadow)}
+.has-music-dock .library-selection-dock{bottom:var(--music-dock-height,140px)}
+body:has(.resume-queue) .library-selection-dock{bottom:68px}
+.library-selection{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 12px;background:var(--paper);border-top:1px solid var(--line);font-size:13px}
+.library-selection strong{font-size:15px}
+.library-selection-actions{display:flex;flex-wrap:wrap;gap:6px}
+.library-selection button{padding:6px 12px;font-size:13px;white-space:nowrap}
+.library-selection small{flex-basis:100%}
+.library-selection-dock .library-selection-notice{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0}
+.library-selection-notice>span{flex:1 1 16rem}
+.selection-spoken{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.remove-entries-list{margin:.5rem 0;padding-left:1.2rem;max-height:12rem;overflow:auto}
+@media(max-width:700px){
+ .collection-entry-main.has-tick .collection-row{flex-basis:calc(100% - 146px)}
+ .collection-entry-main.has-tick .row-actions{padding-left:46px}
+ .row-tick{padding-left:10px}
+ .library-selection{padding:8px 10px}
+ .library-selection button{padding:6px 9px}
+}
+
 .art-placeholder {
   display: grid;
   place-items: center;

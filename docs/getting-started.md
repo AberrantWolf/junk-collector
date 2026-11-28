@@ -145,7 +145,12 @@ with play, **Play next** and **Add to queue**. Other rows, such as games, open
 their page when chosen. A row shows no status while all is well; when Review
 lists the entry under **Needs you**, the row carries one small mark naming
 what is wrong, which opens the entry. **Show** narrows the list by what you
-own and what plays; finding what needs fixing is Review's job. Each entry has its own page (choose **Open** on it) with the tabs
+own and what plays; finding what needs fixing is Review's job. Curators can
+tick rows to act on several entries at once: **Add to list**, **Group as one
+album** (for types whose entries combine, such as music) and **Remove**, which
+hides them; **Undo** or **Removed entries** brings them back. Deleting for good
+is only on each entry's page. A new collection, search or filter clears the
+ticks. Each entry has its own page (choose **Open** on it) with the tabs
 **Overview**, **Identity**, **Copies**, **Files** and **Attachments**; viewers see
 Overview, Files (the saved files to download, and the recorded checks) and
 Attachments. **Identity** shows the name in use and where it came

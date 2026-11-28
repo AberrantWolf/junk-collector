@@ -8,6 +8,9 @@ type Item=components['schemas']['PresentedItem'];
 type Purge=components['schemas']['ItemPurgeResult'];
 type Choice='hide'|'files'|'everything';
 
+// What hiding does, in the same words for one entry and for several.
+const hideDetail='The entry is hidden and its running work stops. You can restore it later.';
+const hideSeveralDetail='They are hidden and their running work stops. You can restore them later from Removed entries. Deleting for good is on each entry’s own page, under Remove or delete.';
 const combinedNote='This album was combined from other entries. After this, that combine can no longer be undone.';
 
 function originalBytes(item:Item,captures?:string[]){
@@ -72,7 +75,7 @@ export function RemoveEntryDialog({item,onClose,onDone,onSessionExpired}:{item:I
   <h2 id="remove-entry-title">{already?`Delete “${item.title}” permanently?`:`Remove “${item.title}”?`}</h2>
   {already?<p>The entry, its files{size?` (${bytes(size)})`:''}, saved copies, covers, copy records, metadata and import history are deleted for good. Works, editions and lists it appeared in are kept.</p>:
   <div className="remove-entry-choices" role="radiogroup" aria-label="What to remove">
-   {option('hide','Hide it','The entry is hidden and its running work stops. You can restore it later.')}
+   {option('hide','Hide it',hideDetail)}
    {option('files','Delete its files, keep the entry',`Its original files${size?` (${bytes(size)})`:''}, saved FLAC and Opus copies and check results are deleted for good. The entry and its physical copy records stay, for example after giving a copy away.`,item.captures.length===0||!!removedHere)}
    {option('everything','Delete everything',`The entry, its files${size?` (${bytes(size)})`:''}, saved copies, covers, copy records, metadata and import history are deleted for good. Use this for an entry imported by mistake. Works, editions and lists it appeared in are kept.`)}
   </div>}
@@ -123,6 +126,55 @@ export function DeleteFilesDialog({item,captureId,title,onClose,onDone,onSession
   <div className="button-row">
    <button disabled={busy} onClick={dialog.dismiss}>Cancel</button>
    <button className="danger" disabled={busy} onClick={()=>void confirm()}>{busy?'Deleting…':'Delete files permanently'}</button>
+  </div>
+ </section></div>;
+}
+
+// Removes (hides) several entries ticked in the Library. It never deletes:
+// deleting for good is on each entry's page. Each entry is removed on its
+// own, so one that fails (changed elsewhere, say) leaves the others removed
+// and restorable, and the dialog says which.
+type Entry={id:string;title:string};
+// `already`: ticked entries someone else had removed before this ran; they
+// are not this action's to undo.
+export type RemovedEntries={removed:Item[];already:Entry[];failed:{entry:Entry;message:string}[]};
+export function RemoveEntriesDialog({entries,noun,onClose,onDone,onSessionExpired}:{entries:Entry[];noun:{one:string;many:string};onClose:()=>void;onDone:(result:RemovedEntries)=>void;onSessionExpired:()=>void}){
+ const [busy,setBusy]=useState(false);
+ const [done,setDone]=useState(0);
+ const [result,setResult]=useState<RemovedEntries>();
+ const finish=()=>{if(result)onDone(result);else onClose();};
+ const dialog=useDialogDismiss(()=>{if(!busy)finish();});
+ const count=entries.length;const name=count===1?`“${entries[0].title}”`:`${count} ${noun.many}`;
+ async function confirm(){
+  setBusy(true);
+  const removed:Item[]=[];const already:Entry[]=[];const failed:RemovedEntries['failed']=[];
+  for(const entry of entries){
+   try{
+    const current=await api<Item>(`/items/${encodeURIComponent(entry.id)}`);
+    if(current.deleted)already.push(entry);
+    else removed.push(await api<Item>(`/items/${encodeURIComponent(entry.id)}/remove`,{method:'POST',body:JSON.stringify({expected_revision:current.revision})}));
+   }catch(failure){
+    if(isApiRequestError(failure)&&failure.code==='unauthenticated'){setBusy(false);if(removed.length)onDone({removed,already,failed});onSessionExpired();return;}
+    failed.push({entry,message:requestErrorMessage(failure)});
+   }
+   setDone(value=>value+1);
+  }
+  setBusy(false);
+  if(!failed.length){onDone({removed,already,failed});return;}
+  setResult({removed,already,failed});
+ }
+ return <div className="modal-backdrop"><section ref={dialog.ref} className="modal remove-entry" role="dialog" aria-modal="true" aria-labelledby="remove-entries-title" aria-busy={busy}>
+  <button className="close" aria-label="Close" disabled={busy} onClick={dialog.dismiss}>×</button>
+  <h2 id="remove-entries-title">Remove {name}?</h2>
+  {count>1&&<ul className="remove-entries-list">{entries.slice(0,8).map(entry=><li key={entry.id}>{entry.title}</li>)}{count>8&&<li>and {count-8} more</li>}</ul>}
+  <p>{count===1?hideDetail:hideSeveralDetail}</p>
+  {busy&&<p role="status">Removing {Math.min(done+1,count)} of {count}…</p>}
+  {result&&<div role="alert" className="notice error"><p>Removed {result.removed.length} of {count}. {result.failed.length===1?'This one was':'These were'} not removed:</p><ul>{result.failed.map(({entry,message})=><li key={entry.id}><strong>{entry.title}</strong>: {message}</li>)}</ul></div>}
+  <div className="button-row">
+   {result?<button className="primary" onClick={finish}>Close</button>:<>
+    <button disabled={busy} onClick={dialog.dismiss}>Cancel</button>
+    <button className="primary" disabled={busy} onClick={()=>void confirm()}>{busy?'Removing…':count===1?'Remove entry':`Remove ${count} ${noun.many}`}</button>
+   </>}
   </div>
  </section></div>;
 }

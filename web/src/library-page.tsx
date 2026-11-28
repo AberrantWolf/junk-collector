@@ -4,7 +4,7 @@ import {useBrowseScrollRestore,type ScrollTarget} from './browse-scroll-restore'
 import MoreButton from './more-button';
 import {LibraryRowView,resetRowTrackCache} from './library-rows';
 import LibraryFilters from './library-filters';
-import LibrarySelection from './library-selection';
+import LibrarySelection,{LibraryGrouping,useLibrarySelection} from './library-selection';
 import type {BrowseLocation} from './browse-navigation';
 import type {EntryTab} from './entry-tab';
 
@@ -17,6 +17,9 @@ import type {EntryTab} from './entry-tab';
 // names the expanded row, so coming back from an entry's page shows it
 // still open. Expanding replaces the address instead of adding to history,
 // and keeps the scroll where it is.
+//
+// Curators can tick rows to act on several at once; while the address names
+// ticked entries to combine (`group`), the grouping screen replaces the list.
 
 type Collection=components['schemas']['PresentedCollection'];
 type CollectionType=components['schemas']['ModuleDescriptor'];
@@ -211,10 +214,15 @@ export default function LibraryPage(props:Props){
  // A pending Back or reload position is kept, not replaced by this.
  useEffect(()=>{if(!quiet)return;const pending=props.restore.current;onNavigate({item:''},true);props.restore.current=pending;},[quiet]);
  const narrowed=!!search||filter!=='all';
+ // Ticks belong to the list they were made in: a new collection, search or
+ // filter clears them; a new sort keeps them.
+ const selection=useLibrarySelection({scope:JSON.stringify([userId,collection,search,filter]),rows:items,curation:curation&&canCurate,settled:!busy&&!listFailed&&pageCache?.scope===scopeOf()});
+ const selectionProps={selection,userId,onNavigate,onRefresh:props.onRefresh,onSessionExpired:props.onSessionExpired};
 
  const countText=`${items.length}${cursor?'+':''} ${items.length===1&&!cursor?'entry':'entries'}`;
  useEffect(()=>props.onCount(countText),[countText]);
  const canAddHere=props.canAddAnywhere&&(!selectedCollection||selectedCollection.content_permissions.can_edit);
+ if(curation&&canCurate&&route.group)return <LibraryGrouping ids={route.group} {...selectionProps}/>;
  return <>
   <LibraryFilters sort={sort} filter={filter} search={search} sortChoices={sortChoices} filterChoices={filterChoices} canCurate={canCurate} onNavigate={onNavigate}/>
   {libraryTotal!==null&&<p role="status" className="muted">{libraryLoaded} of {libraryTotal} entries loaded{busy?'…':''}</p>}
@@ -223,9 +231,9 @@ export default function LibraryPage(props:Props){
   {error&&<div role="alert" className="notice error">{error}<button onClick={()=>setError('')} aria-label="Dismiss error">×</button></div>}
   {settled&&!quiet&&<p className="notice">{cursor?'That entry isn’t among the rows loaded so far.':narrowed?'That entry isn’t in this list: the search or filter leaves it out.':'That entry isn’t in this list.'} <button type="button" onClick={()=>props.onOpenEntry(route.item,'overview',collection)}>Open it</button>{narrowed&&<> <button type="button" onClick={()=>onNavigate({search:'',filter:'all'},true)}>Show all entries</button></>} <button type="button" onClick={()=>toggle(route.item)}>Dismiss</button></p>}
   <section className="entry-list" aria-label="Collection entries" aria-busy={busy}>
-   <LibrarySelection rows={items}/>
    {!items.length&&!busy&&!listFailed&&summaryState==='ready'?<EmptyState search={search||(filter!=='all'?'filtered':'')} noCollections={props.noCollections} canAdminister={canAdminister} canCurate={canAddHere} nouns={libraryType?.nouns.entry.many} onCreate={props.onCreateCollection} onAdd={props.onAdd}/>
-   :items.map(item=><LibraryRowView key={item.id} row={item} collectionTypes={collectionTypes} expanded={route.item===item.id} onToggle={()=>toggle(item.id)} onOpen={()=>props.onOpenEntry(item.id,'overview',item.collection_id)} onAddTrackToList={curation&&item.can_edit&&!item.deleted?(source,track)=>props.onAddTrackToList({id:item.id,collection_id:item.collection_id,title:item.title,module:item.module},source,track):undefined} onSessionExpired={props.onSessionExpired}/>)}
+   :items.map(item=><LibraryRowView key={item.id} row={item} collectionTypes={collectionTypes} expanded={route.item===item.id} tick={selection.offers(item)?{checked:selection.ids.has(item.id),onChange:on=>selection.toggle(item,on)}:undefined} onToggle={()=>toggle(item.id)} onOpen={()=>props.onOpenEntry(item.id,'overview',item.collection_id)} onAddTrackToList={curation&&item.can_edit&&!item.deleted?(source,track)=>props.onAddTrackToList({id:item.id,collection_id:item.collection_id,title:item.title,module:item.module},source,track):undefined} onSessionExpired={props.onSessionExpired}/>)}
+   <LibrarySelection {...selectionProps}/>
    {listFailed&&<div className="empty"><h2>Entries could not be loaded</h2><button onClick={()=>setLocalRefresh(v=>v+1)}>Retry loading entries</button></div>}{cursor&&<MoreButton className="load-more" loading={busy} loadingText="Loading entries…" onClick={()=>{if(cursor&&!busy)props.onPages(pages+1);}}>Load more</MoreButton>}{busy&&<p role="status" className="muted">Loading entries…</p>}
   </section>
  </>;

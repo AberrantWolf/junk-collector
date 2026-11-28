@@ -153,6 +153,11 @@ pub enum CollectionListChange {
         source_representation_id: Option<RepresentationId>,
         track_position: Option<u16>,
     },
+    /// Adds several whole entries, in this order, as one change: either all
+    /// of them are added or none are.
+    AppendEntries {
+        item_ids: Vec<ItemId>,
+    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]

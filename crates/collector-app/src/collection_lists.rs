@@ -70,6 +70,8 @@ pub trait CollectionListPort: Send + Sync {
         sources: Vec<ListSourceRevision>,
     ) -> Result<CollectionListSummary>;
 }
+/// How many entries one change may add at once (Library multi-select).
+pub const MAX_APPENDED_ENTRIES: usize = 200;
 fn summary(list: &CollectionList, can_edit: bool) -> CollectionListSummary {
     CollectionListSummary {
         id: list.id,
@@ -194,49 +196,40 @@ impl CollectionService {
                         item_id,
                         source_representation_id,
                         track_position,
-                    } => {
-                        let item = self.reader.item(*item_id)?;
-                        if item.collection_id != collection {
-                            return Err(Error::Forbidden);
+                    } => self.append_to_list(
+                        actor,
+                        collection,
+                        &mut list,
+                        &mut sources,
+                        *item_id,
+                        *source_representation_id,
+                        *track_position,
+                    )?,
+                    CollectionListChange::AppendEntries { item_ids } => {
+                        if item_ids.is_empty() || item_ids.len() > MAX_APPENDED_ENTRIES {
+                            return Err(Error::Invalid(format!(
+                                "Add 1 to {MAX_APPENDED_ENTRIES} entries at a time."
+                            )));
                         }
-                        if item.deleted {
-                            return Err(Error::NotFound);
-                        }
-                        sources.push(ListSourceRevision {
-                            item_id: item.id,
-                            item_revision: item.revision,
-                            metadata_revision: self
-                                .processing
-                                .metadata_authority(item.collection_id, item.id)?
-                                .map_or(Revision(0), |record| record.revision),
-                            captures: item.captures.iter().map(|c| (c.id, c.revision)).collect(),
-                        });
-                        let targets = if list.kind == CollectionListKind::Items {
-                            if source_representation_id.is_some() || track_position.is_some() {
-                                return Err(Error::Invalid(
-                                    "This list contains collection entries.".into(),
-                                ));
-                            }
-                            vec![ListTarget::Item { item_id: item.id }]
-                        } else {
-                            self.list_music_targets(
-                                actor,
-                                &item,
-                                *source_representation_id,
-                                *track_position,
-                            )?
-                        };
-                        if list.entries.len() + targets.len() > MAX_LIST_ENTRIES {
+                        if item_ids.iter().collect::<BTreeSet<_>>().len() != item_ids.len() {
                             return Err(Error::Invalid(
-                                "Lists can hold at most 5,000 entries.".into(),
+                                "Each entry can be added only once per change.".into(),
                             ));
                         }
-                        list.entries.extend(targets.into_iter().map(|target| {
-                            CollectionListEntry {
-                                id: ListEntryId::new(),
-                                target,
-                            }
-                        }));
+                        // Every entry is checked and added to the same copy
+                        // of the list, which is published once: a refusal
+                        // for any entry leaves the list unchanged.
+                        for item_id in item_ids {
+                            self.append_to_list(
+                                actor,
+                                collection,
+                                &mut list,
+                                &mut sources,
+                                *item_id,
+                                None,
+                                None,
+                            )?;
+                        }
                     }
                 }
                 list.revision = Revision(list.revision.0.checked_add(1).ok_or(Error::Conflict)?);
@@ -249,6 +242,57 @@ impl CollectionService {
                 )
             },
         )
+    }
+    /// Adds one entry (or one of its sources or tracks) to `list`, and
+    /// records the entry's revisions so publishing refuses if it changed.
+    #[allow(clippy::too_many_arguments)]
+    fn append_to_list(
+        &self,
+        actor: &Principal,
+        collection: CollectionId,
+        list: &mut CollectionList,
+        sources: &mut Vec<ListSourceRevision>,
+        item_id: ItemId,
+        source_representation_id: Option<RepresentationId>,
+        track_position: Option<u16>,
+    ) -> Result<()> {
+        let item = self.reader.item(item_id)?;
+        if item.collection_id != collection {
+            return Err(Error::Forbidden);
+        }
+        if item.deleted {
+            return Err(Error::NotFound);
+        }
+        sources.push(ListSourceRevision {
+            item_id: item.id,
+            item_revision: item.revision,
+            metadata_revision: self
+                .processing
+                .metadata_authority(item.collection_id, item.id)?
+                .map_or(Revision(0), |record| record.revision),
+            captures: item.captures.iter().map(|c| (c.id, c.revision)).collect(),
+        });
+        let targets = if list.kind == CollectionListKind::Items {
+            if source_representation_id.is_some() || track_position.is_some() {
+                return Err(Error::Invalid(
+                    "This list contains collection entries.".into(),
+                ));
+            }
+            vec![ListTarget::Item { item_id: item.id }]
+        } else {
+            self.list_music_targets(actor, &item, source_representation_id, track_position)?
+        };
+        if list.entries.len() + targets.len() > MAX_LIST_ENTRIES {
+            return Err(Error::Invalid(
+                "Lists can hold at most 5,000 entries.".into(),
+            ));
+        }
+        list.entries
+            .extend(targets.into_iter().map(|target| CollectionListEntry {
+                id: ListEntryId::new(),
+                target,
+            }));
+        Ok(())
     }
     pub(super) fn list_music_targets(
         &self,

@@ -21793,6 +21793,107 @@ fn collection_lists_generic_items_and_music_source_choices_remain_distinct() {
 }
 
 #[test]
+fn collection_lists_append_several_entries_all_or_none() {
+    use collector_app::{
+        CollectionListChange as Change, CollectionListPort, CreateCollectionList,
+        UpdateCollectionList,
+    };
+    let (_root, store, actor, service, collection) = setup();
+    let games = service
+        .create_collection(
+            &store
+                .login("owner", "a long test password", "lists")
+                .unwrap()
+                .1,
+            CreateCollectionCommand {
+                name: "Games".into(),
+                module: ModuleId("org.junk.games".into()),
+            },
+            &command(),
+        )
+        .unwrap();
+    let game = |title: &str| {
+        let mut game = item(games.id);
+        game.title = title.into();
+        game.domain = ModuleData {
+            module: ModuleId("org.junk.games".into()),
+            schema_version: 1,
+            payload: RawJson::from_json("{}").unwrap(),
+        };
+        save_inventory(&service, &actor, game, Revision(0)).unwrap()
+    };
+    let (first, second, third) = (game("First"), game("Second"), game("Third"));
+    let elsewhere = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
+    let removed = game("Removed");
+    // The removal is what matters here; presenting the removed entry
+    // afterwards is outside this test.
+    let _ = service.set_item_removed(&actor, removed.id, removed.revision, true, &command());
+    assert!(Catalog::item(&*store, removed.id).unwrap().deleted);
+    let list = service
+        .create_collection_list(
+            &actor,
+            games.id,
+            CreateCollectionList {
+                kind: None,
+                name: "Backlog".into(),
+            },
+            &command(),
+        )
+        .unwrap();
+    let append = |revision: Revision, item_ids: Vec<ItemId>| {
+        service.update_collection_list(
+            &actor,
+            games.id,
+            list.id,
+            UpdateCollectionList {
+                expected_revision: revision,
+                change: Change::AppendEntries { item_ids },
+            },
+            &command(),
+        )
+    };
+    // One entry that can't be added refuses the whole change, wherever it
+    // sits in the selection: the list keeps its revision and entries.
+    for refused in [
+        vec![first.id, removed.id, second.id],
+        vec![first.id, second.id, elsewhere.id],
+        vec![first.id, ItemId::new()],
+        vec![first.id, second.id, first.id],
+        vec![],
+    ] {
+        assert!(append(list.revision, refused).is_err());
+        let record = store.collection_list(list.id).unwrap();
+        assert_eq!(record.revision, list.revision);
+        assert!(record.entries.is_empty());
+    }
+    let too_many = (0..=collector_app::MAX_APPENDED_ENTRIES)
+        .map(|_| ItemId::new())
+        .collect();
+    assert!(matches!(
+        append(list.revision, too_many),
+        Err(Error::Invalid(_))
+    ));
+    let added = append(list.revision, vec![third.id, first.id, second.id]).unwrap();
+    assert_eq!(added.entry_count, 3);
+    assert_eq!(added.revision, Revision(list.revision.0 + 1));
+    let record = store.collection_list(list.id).unwrap();
+    let order: Vec<ItemId> = record
+        .entries
+        .iter()
+        .map(|entry| match entry.target {
+            ListTarget::Item { item_id } => item_id,
+            _ => panic!("a games list holds whole entries"),
+        })
+        .collect();
+    assert_eq!(order, vec![third.id, first.id, second.id]);
+    // A stale revision is a conflict, not a second copy.
+    assert!(matches!(
+        append(list.revision, vec![first.id]),
+        Err(Error::Conflict)
+    ));
+}
+
+#[test]
 fn collection_lists_follow_merged_capture_ownership_and_guarded_undo() {
     use collector_app::{
         AlbumGroupChoices, CollectionListChange as Change, ConfirmAlbumGroup, CreateCollectionList,

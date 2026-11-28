@@ -14,7 +14,8 @@ import {attachmentsSections} from './curation-attachments';
 // with LazyManagement. Owned by chunk E6.
 export {TrackEditor} from './curation-overview';
 export {IdentityReview} from './curation-identity';
-export {RemoveEntryDialog} from './remove-entry';
+export {RemoveEntryDialog,RemoveEntriesDialog} from './remove-entry';
+export {default as AlbumGrouping} from './album-grouping';
 export {CdSettings} from './library-settings';
 export {CollectionsSettings} from './settings-collections-page';
 

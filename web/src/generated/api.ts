@@ -3954,6 +3954,10 @@ export interface components {
             source_representation_id?: components["schemas"]["RepresentationId"] | null;
             /** Format: int32 */
             track_position?: number | null;
+        } | {
+            /** @enum {string} */
+            action: "append_entries";
+            item_ids: components["schemas"]["ItemId"][];
         };
         /** Format: uuid */
         CollectionListId: string;

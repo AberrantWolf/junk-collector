@@ -13437,6 +13437,28 @@
                 "minimum": 0
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Adds several whole entries, in this order, as one change: either all\nof them are added or none are.",
+            "required": [
+              "item_ids",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "append_entries"
+                ]
+              },
+              "item_ids": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ItemId"
+                }
+              }
+            }
           }
         ]
       },

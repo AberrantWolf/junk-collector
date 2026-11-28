@@ -17,13 +17,15 @@ assert.equal(proposesGrouping(undefined,[grouping]),true,'the list row stands in
 assert.equal(proposesGrouping(undefined,undefined),false,'no information means no proposal');
 assert.equal(proposesGrouping([cover],undefined),false,'other reasons never open grouping');
 
+// The registry decides which types combine entries; here only music does.
+const combines=module=>module==='org.junk.music';
 const music=(count,collection=()=> 'c1')=>Array.from({length:count},(_,index)=>({module:'org.junk.music',collection_id:collection(index)}));
-assert.equal(groupingAllowed(music(1)),false,'one entry cannot be grouped');
-assert.equal(groupingAllowed(music(2)),true);
-assert.equal(groupingAllowed(music(maxGroupedAlbums)),true,'the server limit itself is allowed');
-assert.equal(groupingAllowed(music(maxGroupedAlbums+1)),false,'the button must match the server limit');
-assert.equal(groupingAllowed(music(2,index=>'c'+index)),false,'entries from different collections cannot be grouped');
-assert.equal(groupingAllowed([...music(1),{module:'org.junk.games',collection_id:'c1'}]),false,'only music entries can be grouped');
+assert.equal(groupingAllowed(music(1),combines),false,'one entry cannot be grouped');
+assert.equal(groupingAllowed(music(2),combines),true);
+assert.equal(groupingAllowed(music(maxGroupedAlbums),combines),true,'the server limit itself is allowed');
+assert.equal(groupingAllowed(music(maxGroupedAlbums+1),combines),false,'the button must match the server limit');
+assert.equal(groupingAllowed(music(2,index=>'c'+index),combines),false,'entries from different collections cannot be grouped');
+assert.equal(groupingAllowed([...music(1),{module:'org.junk.games',collection_id:'c1'}],combines),false,'only types that combine entries can be grouped');
 
 // Three lists; the nice-to-haves switch rides on the tab, and old links open Needs you.
 for(const tab of ['needs','polish','progress','added'])assert.equal(reviewTab(tab),tab);

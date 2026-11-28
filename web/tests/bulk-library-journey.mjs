@@ -52,7 +52,7 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
  await expect(metadata.locator(`[data-item-id="${ids[0]}"]`)).toBeFocused();
  await expect(metadata.getByRole('switch',{name:/Also show nice-to-haves/})).toBeChecked();
  for(const id of ids){const row=metadata.locator(`[data-item-id="${id}"]`).locator('..');await row.getByRole('checkbox').check();}
- await metadata.getByRole('button',{name:'Group into one album',exact:true}).click();
+ await metadata.getByRole('button',{name:'Group as one album',exact:true}).click();
  const grouping=page.getByRole('region',{name:'Review album grouping'});
  await grouping.getByLabel('Destination album',{exact:true}).selectOption(ids[1]);
  for(const field of ['Title','Artist / edition text','Match','Album information','Cover'])await grouping.getByLabel(field,{exact:true}).selectOption(ids[1]);

@@ -385,7 +385,7 @@ and the status heading it replaces from `collection-types.ts`.
 | R3 Queue bar | `review-queue-bar.tsx` | Mounted on the entry page opened from Review; shows nothing yet. |
 | L1 Album rows | `library-rows.tsx` | |
 | L2 Row status and filters | `library-filters.tsx` | A row's one Needs you mark is in `library-rows.tsx`. |
-| L3 Multi-select | `library-selection.tsx`, `collection-list-chooser.tsx` | Mounted in the list; shows nothing yet. |
+| L3 Multi-select | `library-selection.tsx`, `library-selection-model.ts`, `collection-list-chooser.tsx` | Ticks on Library rows for curators. Each action reuses the single-entry path: the list dialog (`append_entries` adds every ticked entry in one change), the grouping screen from `album-grouping.tsx` (loaded from `curation.js`), and the remove request (`RemoveEntriesDialog` in `remove-entry.tsx`, hide only). |
 | L4 Page shell | `library-page.tsx` | |
 | Lists (no chunk) | `collection-lists.tsx` | |
 | Player (no chunk) | `music-player.tsx`, `media-dock.tsx`, `music-queue.ts`, `local-playback.ts`, `music-media-session.ts`, `playback-sw.ts`, `playback-format.tsx`, `digital-submissions.ts` | |
@@ -405,7 +405,8 @@ What a type supplies (`CollectionTypeParts`):
 - Library: `rowFacts`, `sorts` and `filters` (`{id, label}`), `searchFields`
   (what search matches besides the title; `searchPlaceholder()` words the
   search box from them) and `lists` (what a list holds for a whole entry or a
-  part). The Library offers only the selected collection's sorts and filters
+  part), and `albumGroups` (whether several entries can be combined into one;
+  only then do Library ticks offer Group as one album). The Library offers only the selected collection's sorts and filters
   and corrects others. Show filters are about what you own and what plays;
   what needs fixing is Review's. A row's status is not a type part: the server
   marks a row that Review lists under Needs you (`needs_you`, curators only),

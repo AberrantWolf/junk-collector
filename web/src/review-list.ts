@@ -15,11 +15,12 @@ export function proposesGrouping(reviewReasons:readonly ReviewReasonView[]|undef
 
 type Selected={module:string;collection_id:string};
 
-// Whether "Group into one album" can act on the selection: 2 to 32 music
-// entries, all from one collection.
-export function groupingAllowed(selection:readonly Selected[]):boolean{
+// Whether "Group as one album" can act on the selection: 2 to 32 entries
+// whose type combines entries into one (`combines`, the type registry's
+// `albumGroups`), all from one collection.
+export function groupingAllowed(selection:readonly Selected[],combines:(module:string)=>boolean):boolean{
  return selection.length>=2&&selection.length<=maxGroupedAlbums
-  &&selection.every(item=>item.module==='org.junk.music')
+  &&selection.every(item=>combines(item.module))
   &&new Set(selection.map(item=>item.collection_id)).size===1;
 }
 
