@@ -17403,6 +17403,39 @@ fn history_filters_dismissal_clear_recovery_and_authorization() {
             .len(),
         1
     );
+    // An entry's import history lists imports only, cleared or not.
+    let imports = service
+        .work_history(
+            &actor,
+            WorkQuery {
+                kind: "import".into(),
+                include_archived: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(imports.items.len(), 3);
+    assert!(imports.items.iter().any(|entry| entry.archived));
+    assert!(
+        imports
+            .items
+            .iter()
+            .all(|entry| matches!(entry.target, WorkTarget::Import(_)))
+    );
+    assert!(
+        service
+            .work_history(
+                &actor,
+                WorkQuery {
+                    kind: "accuraterip_check".into(),
+                    include_archived: true,
+                    ..Default::default()
+                }
+            )
+            .unwrap()
+            .items
+            .is_empty()
+    );
     assert!(Catalog::capture(&*store, second.capture_id).is_ok());
     assert!(
         service
@@ -17768,6 +17801,14 @@ fn clean_reimport_reuses_validated_originals_preserves_authority_and_survives_re
     );
     assert_eq!(
         service
+            .item_presented(&actor, original.id)
+            .unwrap()
+            .reimport_import_id,
+        Some(id),
+        "a replacement under way is presented"
+    );
+    assert_eq!(
+        service
             .start_ingest(&actor, request.clone(), &key)
             .unwrap()
             .imports[0]
@@ -17790,6 +17831,14 @@ fn clean_reimport_reuses_validated_originals_preserves_authority_and_survives_re
     let replaced = store.item(original.id).unwrap();
     assert_eq!(replaced.captures.len(), 1);
     assert_ne!(replaced.captures[0].id, old.id);
+    assert_eq!(
+        service
+            .item_presented(&actor, original.id)
+            .unwrap()
+            .reimport_import_id,
+        None,
+        "a finished replacement is no longer presented as under way"
+    );
     assert_eq!(
         replaced.captures[0].representations[0].files[0].digest,
         Digest::sha256(b"data")
@@ -33920,6 +33969,28 @@ fn saved_formats_list_their_origin_and_can_be_removed_without_touching_originals
     assert_eq!(page.totals.len(), 1);
     assert_eq!(page.totals[0].albums, 1);
     assert_eq!(page.totals[0].bytes, flac.bytes);
+    // The Files tab asks for one entry: that entry only, totals included.
+    let one = service
+        .saved_formats(
+            &actor,
+            collector_app::SavedFormatsQuery {
+                item_id: Some(album.id),
+                ..query.clone()
+            },
+        )
+        .unwrap();
+    assert_eq!(one.items.len(), 1);
+    assert_eq!(one.totals[0].bytes, flac.bytes);
+    let other = service
+        .saved_formats(
+            &actor,
+            collector_app::SavedFormatsQuery {
+                item_id: Some(collector_core::ItemId::new()),
+                ..query.clone()
+            },
+        )
+        .unwrap();
+    assert!(other.items.is_empty() && other.totals.is_empty());
     let stranger = Principal {
         user_id: store
             .create_user("formats-stranger", "a long stranger password", false)

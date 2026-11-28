@@ -46,5 +46,6 @@
   "copies-model": "copies-model",
   "attachments-model": "attachments-model",
   "identity-model": "identity-model",
-  "after-import-model": "after-import-model"
+  "after-import-model": "after-import-model",
+  "extra-formats-model": "extra-formats-model"
 }

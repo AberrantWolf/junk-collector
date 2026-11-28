@@ -56,23 +56,36 @@ try{
  await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});
  // Replacing files happens on the entry page's Files tab.
  await openEntry(page,null,'files');
- const clean=page.getByRole('region',{name:'Replace original files',exact:true});
- await clean.getByLabel('Analyze and look up metadata automatically').uncheck();
- assert.equal(await clean.getByLabel('Clear my saved metadata').isChecked(),false);assert.equal(await clean.getByLabel('Clear my artwork choice').isChecked(),false);
- await clean.getByRole('button',{name:'Review replacement',exact:true}).click();await clean.getByRole('region',{name:'Review replacement',exact:true}).waitFor();
- await clean.getByRole('button',{name:'Start replacement',exact:true}).click();
+ // Each import's menu offers running it again from the saved originals or
+ // replacing it with new files.
+ const importAction=async name=>{await page.getByRole('button',{name:'Import 1 actions',exact:true}).click();await page.getByRole('button',{name,exact:true}).click();return page.getByRole('region',{name,exact:true});};
+ let clean=await importAction('Run this import again');
+ await clean.getByLabel('Analyze and look up the name automatically').uncheck();
+ assert.equal(await clean.getByLabel('Clear the name and details I typed').isChecked(),false);assert.equal(await clean.getByLabel('Clear my cover choice').isChecked(),false);
+ await clean.getByRole('button',{name:'Check what will change',exact:true}).click();await clean.getByRole('region',{name:'What will change',exact:true}).waitFor();
+ await clean.getByRole('button',{name:'Run it again',exact:true}).click();
  await waitItem(item=>item.captures.length===1&&item.captures[0].id!==first.captures[0].id);
  const second=await readItem();assert.equal(second.id,first.id);assert.equal(second.inventory_title,first.inventory_title);assert.equal(second.inventory_subtitle,first.inventory_subtitle);assert.equal(second.wishlist,true);assert.equal(second.domain.payload.artist,'Existing artist');
  // Cross the independent player's periodic access recheck after replacement.
  await page.waitForTimeout(5500);assert.equal(await player.locator('audio').evaluate(element=>element.paused),false);assert.equal(await player.locator('audio').getAttribute('data-representation-id'),first.captures[0].representations[0].id);
- await clean.getByRole('button',{name:'Plan another replacement'}).waitFor();await clean.getByRole('button',{name:'Plan another replacement'}).click();await clean.getByLabel('Package source').selectOption('upload');await clean.getByLabel('Replacement package files').setInputFiles(packageFiles);await clean.getByLabel('Analyze and look up metadata automatically').uncheck();await clean.getByRole('button',{name:'Review replacement',exact:true}).click();
- await page.route('**/api/v1/imports/*/files/*',route=>route.fulfill({status:503,json:{error:{code:'unavailable',message:'Interrupted replacement upload'}}}),{times:1});
- await clean.getByRole('button',{name:'Start replacement',exact:true}).click();await clean.getByRole('alert').filter({hasText:'Interrupted replacement upload'}).waitFor();
+ clean=await importAction('Replace with new files');await clean.getByLabel('Replacement files').setInputFiles(packageFiles);await clean.getByLabel('Analyze and look up the name automatically').uncheck();await clean.getByRole('button',{name:'Check what will change',exact:true}).click();
+ // Hold the upload: while it runs there is one view of the replacement (this
+ // card), no resume form, and no way to start a second replacement.
+ let releaseUpload;const uploadHeld=new Promise(resolve=>{releaseUpload=resolve;});let uploadReached;const reached=new Promise(resolve=>{uploadReached=resolve;});
+ await page.route('**/api/v1/imports/*/files/*',async route=>{uploadReached();await uploadHeld;await route.fulfill({status:503,json:{error:{code:'unavailable',message:'Interrupted replacement upload'}}});},{times:1});
+ await clean.getByRole('button',{name:'Start replacement',exact:true}).click();await reached;
+ await clean.getByRole('progressbar').waitFor();
+ assert.equal(await page.getByRole('region',{name:'Replacement in progress',exact:true}).count(),0,'a running upload was shown a second time');
+ assert.equal(await page.getByRole('form',{name:'Resume guided package'}).count(),0,'a running upload was offered as resumable');
+ await page.getByRole('button',{name:'Import 1 actions',exact:true}).click();assert.equal(await page.getByRole('button',{name:'Replace with new files',exact:true}).count(),0,'a second replacement could start during the upload');await page.keyboard.press('Escape');
+ releaseUpload();await clean.getByRole('alert').filter({hasText:'Interrupted replacement upload'}).waitFor();
+ // Once the upload has stopped, the one panel offers to resume it.
+ await page.getByRole('region',{name:'Replacement in progress',exact:true}).getByRole('form',{name:'Resume guided package'}).waitFor();
  assert.equal((await readItem()).captures[0].id,second.captures[0].id,'failed upload displaced usable capture');
- await page.getByRole('button',{name:'‹ Library',exact:true}).click();await openEntry(page,null,'files');await clean.getByLabel('Resume original package files').setInputFiles(packageFiles);await clean.getByRole('button',{name:'Resume upload',exact:true}).click();
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();await openEntry(page,null,'files');clean=page.getByRole('region',{name:'Replacement in progress',exact:true});await clean.getByLabel('Resume original package files').setInputFiles(packageFiles);await clean.getByRole('button',{name:'Resume upload',exact:true}).click();
  await waitItem(item=>item.captures.length===1&&item.captures[0].id!==second.captures[0].id);
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
- await page.setViewportSize({width:390,height:844});await openEntry(page,null,'files');await clean.getByRole('button',{name:'Plan another replacement'}).click();await clean.getByRole('button',{name:'Review replacement',exact:true}).click();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.screenshot({path:'/tmp/fx05-mobile-review.png',fullPage:true});
+ await page.setViewportSize({width:390,height:844});await openEntry(page,null,'files');clean=await importAction('Run this import again');await clean.getByRole('button',{name:'Check what will change',exact:true}).click();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.screenshot({path:'/tmp/fx05-mobile-review.png',fullPage:true});
  await clean.getByRole('button',{name:'Back to options',exact:true}).click();await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  await clickAction(page,'Remove or delete…');await page.getByRole('dialog',{name:/^Remove /}).getByRole('button',{name:'Remove entry',exact:true}).click();await page.getByRole('button',{name:'Restore',exact:true,includeHidden:true}).waitFor({state:'attached'});await page.waitForFunction(()=>document.querySelector('.music-player audio')?.paused===true);await clickAction(page,'Restore');await page.getByRole('button',{name:'Remove or delete…',exact:true,includeHidden:true}).waitFor({state:'attached'});await player.getByRole('button',{name:'Play',exact:true}).click();await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});
  assert.deepEqual(errors,[]);console.log('FX-05 browser passed: retained reuse, reviewed defaults, same identity, upload failure/reopen/resume, uninterrupted historical playback, mobile review, removal/restoration.');

@@ -6,7 +6,7 @@ import {mkdtemp,mkdir,writeFile,copyFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import {settingsSection,openEntry,entryTab} from './shell.mjs';
+import {settingsSection,openEntry,entryTab,openExpert} from './shell.mjs';
 import {randomBytes,createHash,X509Certificate} from 'node:crypto';
 import {clickAction} from './actions.mjs';
 import {showFolderDetails,showAlbumFiles} from './support/check-step.mjs';
@@ -333,7 +333,7 @@ try{
  // The strict WAV reader plays the declared 24-bit segment before any FLAC is prepared.
  // Nothing is playing after navigation, so the format is chosen in Account.
  const playbackSettings=await settingsSection(page,'Playback');
- await playbackSettings.getByLabel('Playback format').selectOption('high_bandwidth');
+ await playbackSettings.getByRole('radio',{name:/^High Bandwidth/}).check();
  // Settings sections add their own history entry, so return by address.
  await page.goto(`${origin}/?collection=${collection}&item=${laterItem}`);
  const liveWav=page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('/music-stream/')&&r.url().includes('mode=high_bandwidth'));
@@ -345,12 +345,14 @@ try{
  await player.getByRole('button',{name:'Pause',exact:true}).click();
  await player.getByLabel('Playback format').selectOption('high_bandwidth');
  await openEntry(page,null,'files');
- const prepareLater=editor.getByRole('region',{name:'Prepare album',exact:true});
- await expect(prepareLater.getByLabel('Include this original',{exact:true})).toBeChecked();
- await prepareLater.getByRole('button',{name:'Prepare missing FLAC tracks',exact:true}).click();
+ // Extra formats on the Files tab: one Add for the whole album.
+ const prepareLater=editor.getByRole('region',{name:'Extra formats',exact:true});
+ await prepareLater.getByLabel('Add a format').selectOption('flac');
+ await prepareLater.getByRole('button',{name:'Add',exact:true}).click();
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/music-tracks`)).json())[0]?.state.status,laterItem),{timeout:45000}).toBe('available');
  // Cached track availability may need two five-second refresh cycles after
  // the worker publishes; backend availability alone does not refresh the UI.
+ await entryTab(page,'overview');
  const preparedPlay=editor.getByRole('button',{name:'Play track 1: 03.wav',exact:true});
  await expect(preparedPlay).toBeEnabled({timeout:15000});
  await preparedPlay.click();
@@ -363,9 +365,9 @@ try{
  // Saved formats lists the FLAC copy made from the album's preparation tools,
  // with what it was made for; the original is not listed.
  await page.goto(`${origin}/library-care/music-preparation?collection=${collection}`);
- const savedFormats=page.getByRole('region',{name:'Saved formats',exact:true});
+ const savedFormats=page.getByRole('region',{name:'Extra formats',exact:true});
  await expect(savedFormats.locator('.saved-format').filter({hasText:'Made for an album'}).first()).toContainText('FLAC');
- await expect(savedFormats.getByLabel('Space used by saved formats')).toContainText('FLAC');
+ await expect(savedFormats.getByLabel('Space used by extra formats')).toContainText('FLAC');
  await page.screenshot({path:path.resolve(import.meta.dirname,'../test-results/saved-formats-desktop.png'),fullPage:true});
  // Trailing INFO/ID3 supplies real metadata/artwork; downloads are portable tagged FLACs.
  const taggedFile=path.join(root,'crates/collector-store/tests/fixtures/digital-audio/03-tagged.wav');
@@ -390,10 +392,10 @@ try{
  assert.ok((await readFile(picturePath)).length>0);
  // Refresh the existing retained source without another upload or replacing the capture.
  const beforeAnalysis=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),taggedItem);
- await openEntry(page,null,'files');
- await editor.getByRole('button',{name:/Analyze retained digital audio/}).click();
- const analysis=editor.getByRole('region',{name:'Digital audio analysis',exact:true});
- const run=analysis.getByRole('button',{name:'Analyze audio',exact:true});
+ // Expert checks, closed at the bottom of the Files tab, run the analysis.
+ await openEntry(page,null);
+ const analysis=await openExpert(page);
+ const run=analysis.getByRole('button',{name:'Analyze audio',exact:true}).first();
  await expect(run).toBeEnabled();
  const analysisPost=page.waitForResponse(response=>response.url().endsWith('/operations')&&response.request().method()==='POST').then(async response=>({ok:response.ok(),body:await response.json()})).catch(error=>({ok:false,error:String(error)}));
  await run.click();
@@ -403,6 +405,7 @@ try{
  let analysisObservation;
  await expect.poll(async()=>{const history=await page.evaluate(async({capture,representation})=>(await(await fetch(`/api/v1/captures/${capture}/operations?representation_id=${representation}&limit=100`)).json()).items,{capture:beforeAnalysis.captures[0].id,representation:analyzedSource.id});analysisObservation=history.find(summary=>Array.isArray(summary.result?.file_tracks?.tracks));return analysisObservation?.result.file_tracks.tracks.length;},{timeout:45000}).toBe(1);
  await expect(analysis.locator(`[id="processing-result-${analysisObservation.observation_id}"]`)).toBeVisible({timeout:45000});
+ await entryTab(page,'overview');
  await expect(editor.locator('.music-track .track-title strong[title="WAV title"]')).toBeVisible();
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  const afterAnalysis=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),taggedItem);
@@ -760,11 +763,11 @@ try{
  await expect(removeDialog).toContainText('combine can no longer be undone');
  await removeDialog.getByRole('button',{name:'Cancel',exact:true}).click();
  await expect(removeDialog).toHaveCount(0);
- // One copy of the combined album is deleted from its disc menu on the Files tab; the album keeps the other.
+ // One copy of the combined album is deleted from its import's menu on the Files tab; the album keeps the other.
  const beforeCaptures=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).captures.map(capture=>capture.id),combined);
  assert.equal(beforeCaptures.length,2);
- const combinedFiles=(await openEntry(page,null,'files')).locator('.music-preparation, .album-tracks');
- await combinedFiles.getByRole('button',{name:/^Disc 1 actions$|^Other copy 1 actions$/}).first().click();
+ const combinedFiles=await openEntry(page,null,'files');
+ await combinedFiles.getByRole('button',{name:'Import 1 actions',exact:true}).click();
  await page.getByRole('button',{name:'Delete these files…',exact:true}).click();
  const filesDialog=page.getByRole('dialog',{name:/^Delete /});
  await expect(filesDialog).toContainText('stays');

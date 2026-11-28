@@ -54,7 +54,7 @@ try{
  await trackForm.locator('.track-edit-row[data-track-position="2"]').getByLabel(/^Title of /).fill('Game theme');await trackForm.getByRole('button',{name:'Save tracks',exact:true}).click();
  await expect(trackForm).toHaveCount(0);await expect(editor.locator('.music-track[data-track-position="2"] .track-title strong')).toHaveAttribute('title','Game theme');
  await entryTab(page,'files');
- await editor.getByRole('button',{name:'Prepare missing FLAC tracks',exact:true}).click();await expect.poll(async()=>{const rows=await page.evaluate(async id=>{
+ const formats=editor.getByRole('region',{name:'Extra formats'});await formats.getByLabel('Add a format').selectOption('flac');await formats.getByRole('button',{name:'Add',exact:true}).click();await expect.poll(async()=>{const rows=await page.evaluate(async id=>{
   const rows=[];let cursor,revision;
   do {const query=new URLSearchParams();if(cursor!==undefined)query.set('cursor',String(cursor));if(revision)query.set('revision',revision);
    const response=await fetch(`/api/v1/items/${id}/client-tracks?${query}`);if(response.status===409||response.status===503)return [];if(!response.ok)throw Error(`Track page failed: ${response.status}`);

@@ -5702,6 +5702,16 @@ export interface components {
             source_representation_id: components["schemas"]["RepresentationId"];
             /** Format: int32 */
             track_count: number;
+            /**
+             * @description Tracks from this source that can never be made in the format, grouped
+             *     by the reason (for example a 32-bit float WAV can't become FLAC
+             *     without changing it).
+             */
+            unavailable: components["schemas"]["MusicAlbumUnavailableTracks"][];
+        };
+        MusicAlbumUnavailableTracks: {
+            reason: string;
+            track_positions: number[];
         };
         MusicAudioFormat: {
             /** Format: int32 */
@@ -16246,6 +16256,7 @@ export interface operations {
         parameters: {
             query?: {
                 collection_id?: components["schemas"]["CollectionId"];
+                item_id?: components["schemas"]["ItemId"];
                 search?: string;
                 /** @description flac or opus:<kbps> */
                 format?: string;
@@ -16808,7 +16819,14 @@ export interface operations {
                 unattached?: boolean;
                 search?: string;
                 status?: string;
+                /**
+                 * @description Only entries of this kind (`import`, or a job kind such as
+                 *     `accuraterip_check`); empty for every kind.
+                 */
+                kind?: string;
                 archived?: boolean;
+                /** @description List cleared and uncleared entries together; `archived` is then ignored. */
+                include_archived?: boolean;
                 after?: number;
                 before?: number;
                 cursor?: string;

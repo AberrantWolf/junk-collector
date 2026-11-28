@@ -15,7 +15,8 @@ export async function goToPlace(page,name){
 export async function settingsSection(page,label){
  await goToPlace(page,'Settings');
  await page.getByRole('navigation',{name:'Settings sections'}).getByRole('button',{name:label,exact:true}).click();
- const region=page.getByRole('region',{name:label,exact:true});await region.waitFor();return region;
+ // The section's page and a form inside it can share the name; the page holds both.
+ const region=page.getByRole('region',{name:label,exact:true}).first();await region.waitFor();return region;
 }
 export async function openActivity(page){
  const section=await settingsSection(page,'Activity');

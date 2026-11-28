@@ -2412,6 +2412,8 @@ pub struct PresentedItem {
     pub workflow_generation: u64,
     pub merged_into: Option<ItemId>,
     pub merge_group: Option<TransactionId>,
+    /// The viewer's own replacement of this entry's files that is still under
+    /// way (not swapped in yet and not cancelled).
     pub reimport_import_id: Option<ImportId>,
     pub id: ItemId,
     pub collection_id: CollectionId,
@@ -3217,10 +3219,16 @@ impl CollectionService {
                 item.lifecycle
                     .reimport
                     .as_ref()
+                    // Only a replacement still under way: not yet swapped in,
+                    // and not cancelled.
+                    .filter(|value| !value.completed)
                     .filter(|value| {
                         self.provisional_imports
                             .import_record(value.import_id)
-                            .is_ok_and(|record| record.user_id == user)
+                            .is_ok_and(|record| {
+                                record.user_id == user
+                                    && record.view.phase != ImportPhase::Cancelled
+                            })
                     })
                     .map(|value| value.import_id)
             } else {

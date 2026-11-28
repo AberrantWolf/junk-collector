@@ -23,6 +23,16 @@ pub struct MusicAlbumSourcePlan {
     pub already_available: u16,
     pub preparing: u16,
     pub eligible: u16,
+    /// Tracks from this source that can never be made in the format, grouped
+    /// by the reason (for example a 32-bit float WAV can't become FLAC
+    /// without changing it).
+    pub unavailable: Vec<MusicAlbumUnavailableTracks>,
+}
+
+#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
+pub struct MusicAlbumUnavailableTracks {
+    pub reason: String,
+    pub track_positions: Vec<u16>,
 }
 
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
@@ -1086,9 +1096,10 @@ fn album_plan_from_rows(
     for (capture_id, sources) in grouped {
         let ambiguous = sources.len() > 1;
         if ambiguous {
-            blockers.push(format!(
-                "Captured disc {capture_id} has alternative preservation sources; choose one before preparing it."
-            ));
+            blockers.push(
+                "A disc has more than one set of original files; choose one before making this format."
+                    .into(),
+            );
         }
         let mut source_plans = Vec::new();
         for (source_representation_id, tracks) in sources {
@@ -1112,12 +1123,18 @@ fn album_plan_from_rows(
                     matches!(state, MusicTrackAvailabilityState::Available { .. })
                 }),
                 preparing: count(|state| matches!(state, MusicTrackAvailabilityState::Preparing)),
+                // Tracks still to make: a track already saved or being made
+                // counts above, not here.
                 eligible: tracks
                     .iter()
-                    .filter(|row| row.can_prepare)
+                    .filter(|row| {
+                        row.can_prepare
+                            && matches!(row.state, MusicTrackAvailabilityState::Unavailable { .. })
+                    })
                     .count()
                     .try_into()
                     .unwrap_or(u16::MAX),
+                unavailable: unavailable_tracks(&tracks),
             });
         }
         discs.push(MusicAlbumDiscPlan {
@@ -1162,6 +1179,39 @@ fn album_plan_from_rows(
         can_submit,
         maximum_members: MAX_ALBUM_PREPARATION_MEMBERS as u16,
     }
+}
+
+/// Why a track can't be made, said as a reason. A stored track reason may be
+/// advice for playback instead (and must keep its wording), so the plan
+/// words that case itself.
+fn plan_reason(reason: &str) -> String {
+    if reason == crate::file_music::FLOAT_WAV_NO_SAVED_FLAC {
+        "A 32-bit float WAV can't be saved as FLAC without changing it, because FLAC stores only whole-number samples. It still plays, converted as it streams.".into()
+    } else {
+        reason.into()
+    }
+}
+
+/// Tracks that can't be made, grouped by reason in the order first seen.
+fn unavailable_tracks(tracks: &[&MusicTrackAvailability]) -> Vec<MusicAlbumUnavailableTracks> {
+    let mut groups: Vec<MusicAlbumUnavailableTracks> = Vec::new();
+    for row in tracks {
+        let MusicTrackAvailabilityState::Unavailable { reason } = &row.state else {
+            continue;
+        };
+        if row.can_prepare {
+            continue;
+        }
+        let reason = plan_reason(reason);
+        match groups.iter_mut().find(|group| group.reason == reason) {
+            Some(group) => group.track_positions.push(row.track_position),
+            None => groups.push(MusicAlbumUnavailableTracks {
+                reason,
+                track_positions: vec![row.track_position],
+            }),
+        }
+    }
+    groups
 }
 
 /// The id a batch's member for one track must have; `validate` checks it.
@@ -1258,5 +1308,59 @@ mod tests {
         let oversized = album_plan_from_rows(item, &oversized, &ConversionProfile::Flac);
         assert_eq!(oversized.maximum_members, 256);
         assert!(!oversized.blockers.is_empty());
+    }
+
+    #[test]
+    fn album_plan_says_why_each_remaining_track_cannot_be_made() {
+        let item = collector_core::ItemId::new();
+        let capture = CaptureId::new();
+        let source = RepresentationId::new();
+        let row = |track_position, state, can_prepare| MusicTrackAvailability {
+            can_stream_original: false,
+            album_selection: collector_api_types::MusicAlbumSelection::Included,
+            display_position: None,
+            audio_format: None,
+            source_label: "Original".into(),
+            disc_position: Some(1),
+            capture_id: capture,
+            source_representation_id: source,
+            track_position,
+            start_frame: PcmFrame(0),
+            frame_count: PcmFrame(588),
+            title: format!("Track {track_position:02}"),
+            profile: Some(ConversionProfile::Flac),
+            state,
+            can_prepare,
+        };
+        let float = || MusicTrackAvailabilityState::Unavailable {
+            reason: crate::file_music::FLOAT_WAV_NO_SAVED_FLAC.into(),
+        };
+        let rows = [
+            row(
+                1,
+                MusicTrackAvailabilityState::Unavailable {
+                    reason: "not prepared".into(),
+                },
+                true,
+            ),
+            row(2, float(), false),
+            row(3, float(), false),
+            // Being made already: preparable, but not still to make.
+            row(4, MusicTrackAvailabilityState::Preparing, true),
+        ];
+        let plan = album_plan_from_rows(item, &rows, &ConversionProfile::Flac);
+        let source = &plan.discs[0].sources[0];
+        assert_eq!(source.eligible, 1);
+        assert_eq!(source.preparing, 1);
+        assert_eq!(source.unavailable.len(), 1);
+        // The stored float WAV text is playback advice; the plan says why.
+        assert!(
+            source.unavailable[0]
+                .reason
+                .contains("can't be saved as FLAC")
+        );
+        assert_eq!(source.unavailable[0].track_positions, vec![2, 3]);
+        // A track that can still be made is not listed as unavailable.
+        assert!(plan.can_submit);
     }
 }

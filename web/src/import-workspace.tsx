@@ -2,21 +2,20 @@ import {presentationLabel} from './presentation-labels';
 import {uploadPackage,type UploadProgress} from './package-upload';
 import {WorkProgress,UploadMeter} from './work-progress';
 import React,{useEffect,useState,useRef,api,isApiRequestError,requestErrorMessage} from '@collector/runtime';
-import InboxPackageChooser from './inbox-package-chooser';
 import type {components} from './generated/api';
 
 type Item=components['schemas']['PresentedItem'];
 type ImportView=components['schemas']['ImportView'];
-type InboxSource=components['schemas']['InboxSourceView'];
 type JobView=components['schemas']['JobView'];
 type Association=components['schemas']['CaptureAssociation'];
-type Props={initialImportId?:string;item:Item;onPublished:(item:Item)=>void;onError:(error:unknown)=>void};
+// One manual import (an upload not started from Add), finished from its
+// work in Activity: resume the upload, review it and save its originals.
+type Props={initialImportId:string;item:Item;onPublished:(item:Item)=>void;onError:(error:unknown)=>void};
 
 const terminal=new Set<JobView['state']>(['completed','failed','cancelled']);
 const phaseLabel:Record<ImportView['phase'],string>={staging:'Uploading files',analyzing:'Upload complete · analysis needed',awaiting_review:'Analysis complete · review needed',publishing:'Saving originals',published:'Originals saved',cancelled:'Import cancelled'};
 
 function fileName(file:File){return file.webkitRelativePath||file.name;}
-function packageName(files:File[]){const first=files[0]&&fileName(files[0]);return first?.includes('/')?first.split('/')[0]:'Browser package';}
 function percent(done:number,total:number){return total?Math.min(100,Math.round(done/total*100)):100;}
 function jobsChanged(){window.dispatchEvent(new Event('collector-jobs-updated'));}
 
@@ -41,9 +40,7 @@ export default function ImportWorkspace({initialImportId,item,onPublished,onErro
  function finish(){if(!lifecycle.current.signal.aborted){setBusy(false);setUploadProgress(undefined);setActivity('');}}
  useEffect(()=>{if(!uploadProgress)return;const warn=(event:BeforeUnloadEvent)=>{event.preventDefault();event.returnValue='';};window.addEventListener('beforeunload',warn);return()=>window.removeEventListener('beforeunload',warn);},[!!uploadProgress]);
  useEffect(()=>{lifecycle.current=new AbortController();return()=>{lifecycle.current.abort();setBusy(false);};},[item.id]);
- const [source,setSource]=useState<'browser'|'inbox'>('browser');
- const [files,setFiles]=useState<File[]>([]);const [inboxes,setInboxes]=useState<InboxSource[]>([]);
- const [label,setLabel]=useState('');const [inboxPackage,setInboxPackage]=useState('');
+ const [files,setFiles]=useState<File[]>([]);
  const [record,setRecord]=useState<ImportView>();const [job,setJob]=useState<JobView>();
  const [editingReview,setEditingReview]=useState(false);
  const checkingFiles=uploadProgress?.phase==='checking';
@@ -57,26 +54,11 @@ export default function ImportWorkspace({initialImportId,item,onPublished,onErro
  const candidates=record?.candidates||[];
  const storageKey=`collector.import.${item.id}`;
 
- useEffect(()=>{let active=true;request<InboxSource[]>(`/collections/${item.collection_id}/inboxes?packages=false`).then(value=>{if(!active)return;setInboxes(value);setLabel(current=>current||value[0]?.label||'');}).catch(report);return()=>{active=false;};},[item.collection_id]);
- useEffect(()=>{const id=initialImportId||localStorage.getItem(storageKey);if(id)request<ImportView>(`/imports/${id}`).then(setRecord).catch(error=>{if(isApiRequestError(error)&&(error.status===404||error.status===403))localStorage.removeItem(storageKey);report(error);});},[storageKey,initialImportId]);
+ useEffect(()=>{const id=initialImportId;if(id)request<ImportView>(`/imports/${id}`).then(setRecord).catch(error=>{if(isApiRequestError(error)&&(error.status===404||error.status===403))localStorage.removeItem(storageKey);report(error);});},[storageKey,initialImportId]);
  useEffect(()=>{if(record)localStorage.setItem(storageKey,record.id);},[record?.id,storageKey]);
  useEffect(()=>{setItemRevision(item.revision);},[item.revision]);
  useEffect(()=>{const refresh=()=>{if(record)request<ImportView>(`/imports/${record.id}`).then(setRecord).catch(report);};window.addEventListener('online',refresh);window.addEventListener('collector-jobs-updated',refresh);return()=>{window.removeEventListener('online',refresh);window.removeEventListener('collector-jobs-updated',refresh);};},[record?.id]);
 
- function reset(){setEditingReview(false);localStorage.removeItem(storageKey);setRecord(undefined);setJob(undefined);setConflict('');setFiles([]);setIdentity('unidentified');setAttach(true);setSpecimen('');setComponent('');setCarrier('');}
- async function stage(){
-  setBusy(true);setActivity('Preparing upload…');setJob(undefined);
-  try{
-   if(source==='browser'){
-    const created=await request<ImportView>('/imports',{method:'POST',body:JSON.stringify({collection_id:item.collection_id,package_name:packageName(files),files:files.map(file=>({name:fileName(file),bytes:file.size,sha256:null}))})});
-    setRecord(created);
-    await uploadPackage(created,files,false,lifecycle.current.signal,setUploadProgress,setRecord);
-   }else{
-    const staged=await request<{import:ImportView;job_id:string}>(`/collections/${item.collection_id}/inboxes/${encodeURIComponent(label)}/stage`,{method:'POST',body:JSON.stringify({package:inboxPackage})});
-    setRecord(staged.import);jobsChanged();await waitForJob(staged.job_id,setJob,lifecycle.current.signal);jobsChanged();setRecord(await request<ImportView>(`/imports/${staged.import.id}`));
-   }
-  }catch(error){report(error);}finally{finish();}
- }
  async function resume(){
   if(!record)return;setBusy(true);setActivity('Checking upload…');
   try{
@@ -130,16 +112,9 @@ export default function ImportWorkspace({initialImportId,item,onPublished,onErro
   }catch(error){report(error);try{setRecord(await request<ImportView>(`/imports/${record.id}`));}catch(refreshError){report(new Error(`${requestErrorMessage(error)} Status refresh also failed: ${requestErrorMessage(refreshError)}`));}}finally{finish();}
  }
 
- const canStage=source==='browser'?files.length>0:!!label&&!!inboxPackage;
- return <section data-uploading={!!uploadProgress} data-unsaved={(!record&&files.length>0)||editingReview||(record?.phase==='awaiting_review'&&!record.review&&(identity!=='unidentified'||!attach||!!specimen||!!component||!!carrier))} className="import-workspace" aria-labelledby="import-heading">
-  <div className="section-heading"><div><h3 id="import-heading">Manual import</h3></div>{record&&!initialImportId&&<button disabled={busy} onClick={reset}>Import more files</button>}</div>
-  {initialImportId&&!record&&<p role="status">Loading saved import…</p>}
-  {!record&&!initialImportId&&<form aria-label="Upload files" onSubmit={event=>{event.preventDefault();void stage();}}>
-   <fieldset className="source-choice"><legend>Package source</legend><label><input type="radio" name="import-source" checked={source==='browser'} onChange={()=>setSource('browser')}/> This browser</label><label><input type="radio" name="import-source" checked={source==='inbox'} onChange={()=>setSource('inbox')}/> Server inbox</label></fieldset>
-   {source==='browser'?<label>Original files<input aria-label="Original files" type="file" disabled={busy} multiple onChange={event=>setFiles(Array.from(event.target.files||[]))}/></label>:inboxes.length?<div><label>Inbox<select value={label} disabled={busy} onChange={event=>setLabel(event.target.value)}>{inboxes.map(value=><option key={value.label}>{value.label}</option>)}</select></label><InboxPackageChooser collectionId={item.collection_id} label={label} selected={inboxPackage?[inboxPackage]:[]} onSelect={value=>setInboxPackage(value[0]||'')} disabled={busy}/></div>:<p className="notice">No inbox packages found. Choose files from this browser instead.</p>}
-   {source==='browser'&&files.length>0&&<div className="package-files compact" role="list">{files.map(file=><div role="listitem" key={fileName(file)}><span>{fileName(file)}</span><small>{file.size.toLocaleString()} bytes</small></div>)}</div>}
-   <button className="primary" disabled={busy||!canStage}>Upload files</button>
-  </form>}
+ return <section data-uploading={!!uploadProgress} data-unsaved={editingReview||(record?.phase==='awaiting_review'&&!record.review&&(identity!=='unidentified'||!attach||!!specimen||!!component||!!carrier))} className="import-workspace" aria-labelledby="import-heading">
+  <div className="section-heading"><div><h3 id="import-heading">Manual import</h3></div></div>
+  {!record&&<p role="status">Loading saved import…</p>}
   {uploadProgress?<UploadMeter value={uploadProgress}/>:job&&!terminal.has(job.state)?<WorkProgress label={presentationLabel(job.phase)} completed={job.total_units?job.completed_units:undefined} total={job.total_units} detail="Processing continues when you close this window."/>:activity&&<WorkProgress label={activity}/>}
   {record&&<div className="import-docket">
    <header><div><span className="docket-phase">{record.phase==='awaiting_review'&&record.review?'Review saved · ready to save originals':phaseLabel[record.phase]}</span><strong className="docket-title">{record.source.package_name}</strong></div><span>Upload {percent(done,total)}%</span></header>

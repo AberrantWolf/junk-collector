@@ -79,8 +79,10 @@ export type CollectionTypeParts={
   Overview?:React.ComponentType<EntryPartProps>;
   // Identity tab body. Absent means the generic name, match and cover panel.
   Identity?:React.ComponentType<EntryPartProps>;
-  // Shown at the top of the Files tab.
+  // Shown on the Files tab after the imports (extra formats, for example).
   FilesExtras?:React.ComponentType<EntryPartProps>;
+  // Lines under one import on the Files tab, such as which album disc it is.
+  ImportNotes?:React.ComponentType<{item:Item;capture:S['PresentedCapture']}>;
   // Type-specific notices in the entry page's problem strip.
   Problems?:React.ComponentType<{item:Item}>;
   // Library row: status column, and a notice under the title.

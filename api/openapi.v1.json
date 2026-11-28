@@ -9817,6 +9817,14 @@
             }
           },
           {
+            "name": "item_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          },
+          {
             "name": "search",
             "in": "query",
             "required": false,
@@ -10482,8 +10490,26 @@
             }
           },
           {
+            "name": "kind",
+            "in": "query",
+            "description": "Only entries of this kind (`import`, or a job kind such as\n`accuraterip_check`); empty for every kind.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "archived",
             "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "include_archived",
+            "in": "query",
+            "description": "List cleared and uncleared entries together; `archived` is then ignored.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -20119,7 +20145,8 @@
           "default_selected",
           "already_available",
           "preparing",
-          "eligible"
+          "eligible",
+          "unavailable"
         ],
         "properties": {
           "already_available": {
@@ -20150,6 +20177,33 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "unavailable": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MusicAlbumUnavailableTracks"
+            },
+            "description": "Tracks from this source that can never be made in the format, grouped\nby the reason (for example a 32-bit float WAV can't become FLAC\nwithout changing it)."
+          }
+        }
+      },
+      "MusicAlbumUnavailableTracks": {
+        "type": "object",
+        "required": [
+          "reason",
+          "track_positions"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "track_positions": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
           }
         }
       },
@@ -22565,7 +22619,8 @@
                 "reimport_import_id": {
                   "oneOf": [
                     {
-                      "$ref": "#/components/schemas/ImportId"
+                      "$ref": "#/components/schemas/ImportId",
+                      "description": "The viewer's own replacement of this entry's files that is still under\nway (not swapped in yet and not cancelled)."
                     },
                     {
                       "type": "null"
@@ -23882,7 +23937,8 @@
           "reimport_import_id": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/ImportId"
+                "$ref": "#/components/schemas/ImportId",
+                "description": "The viewer's own replacement of this entry's files that is still under\nway (not swapped in yet and not cancelled)."
               },
               {
                 "type": "null"

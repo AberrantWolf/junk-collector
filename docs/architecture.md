@@ -280,12 +280,11 @@ only curators or administrators use ship as separate files (`curation.js`,
 are allowed; the shell loads them on demand (`lazy-management.tsx`). The
 Remove or delete dialog, file deletion, purchase details and the AccurateRip
 check load from `curation.js` this way; each entry tab's editing parts are in
-`curation-<tab>.tsx`, and `curation.tsx` only mounts them. One curator piece
-is still in `app.js`: the extra-format controls inside the shared track list
-(`music-tracks.tsx`), which viewers' track list shares state with; chunk E4
-moves them out. The track list's "Edit tracks" form is already a curation
-part (`TrackEditor` in `curation-overview.tsx`); what it saves is worked out
-in `track-edits.ts`.
+`curation-<tab>.tsx`, and `curation.tsx` only mounts them. The shared track
+list (`music-tracks.tsx`) is for listening only; extra formats are made and
+removed on the Files tab (`extra-formats.tsx`, in `curation.js`). The track
+list's "Edit tracks" form is a curation part (`TrackEditor` in
+`curation-overview.tsx`); what it saves is worked out in `track-edits.ts`.
 
 A lazy file imports shared code from `@collector/runtime`, which resolves to
 `app.js`, so there is one React, one play queue, one upload list and one
@@ -334,7 +333,6 @@ Sequenced edits:
 - `entry-page.tsx`: E6 → R2 → R3
 - `library-page.tsx`: L1 → L2 → L3 → L4
 - `library-imports.tsx`: A1 → A2 → A3 → A4
-- `music-tracks.tsx`: E1 → E4
 - `library-metadata.tsx`: R1 → R2
 - `library-rows.tsx`: L1 → L2 → L3
 - `asset-upload.tsx`: E5 → E2
@@ -349,8 +347,7 @@ bar's opener keeps `from=review`, but the address does not yet carry the
 Review list's settings that "N of M" needs: R3 adds them in `app.tsx` and
 `browse-navigation.ts`); E6, then R2, make the problem strip's buttons act
 (`EntryProblems` in `entry-page.tsx`); A2 to A4 change their own state and
-handlers in the `useImportsPage` hook; E4 moves the extra-format controls out
-of `music-tracks.tsx`; R2 moves the row actions out of `library-metadata.tsx`;
+handlers in the `useImportsPage` hook; R2 moves the row actions out of `library-metadata.tsx`;
 S1 and S2 move Collections and Game catalogs out of `administration.tsx`.
 
 One exception to "additive only": L2 may remove the Library filter entries
@@ -363,7 +360,7 @@ and the status heading it replaces from `collection-types.ts`.
 | E1 Overview | `entry-overview.tsx`, `curation-overview.tsx`, `type-overview-parts.tsx`, `music-tracks.tsx`, `music-tracks.css`, `track-edits.ts` | Also the header (Play, facts, problem strip parts) and L4's "game header like albums". |
 | E2 Identity | `entry-identity.tsx`, `curation-identity.tsx`, `metadata-review.tsx`, `identity-model.ts`, `identity-compare.tsx`, `identity-cover.tsx`, `details-form.tsx`, `digital-album-matching.tsx`, `musicbrainz-disc-submission.tsx` | |
 | E3 Copies | `entry-copies.tsx`, `curation-copies.tsx`, `inventory-editor.tsx`, `copies-model.ts`, `purchase-details.tsx`, `purchase-fields.tsx` | |
-| E4 Files | `entry-files.tsx`, `curation-files.tsx`, `type-files-parts.tsx`, `processing-workspace.tsx`, `import-workspace.tsx`, `clean-reimport.tsx`, `accuraterip-check.tsx`, `audio-check-status.tsx`, `saved-formats.tsx`, `library-preparation.tsx` | Removes "Manual import review" from Expert checks and moves the smoke journey's import steps onto the Files tab. |
+| E4 Files | `entry-files.tsx`, `curation-files.tsx`, `type-files-parts.tsx`, `extra-formats.tsx`, `extra-formats-model.ts`, `processing-workspace.tsx`, `import-workspace.tsx`, `clean-reimport.tsx`, `accuraterip-check.tsx`, `audio-check-status.tsx`, `saved-formats.tsx`, `library-preparation.tsx` | `import-workspace.tsx` is used only by Activity (an import left without an entry). |
 | E5 Attachments | `entry-attachments.tsx`, `curation-attachments.tsx`, `asset-editor.tsx`, `asset-upload.tsx`, `document-attachments.tsx`, `attachments-model.ts`, `assets.css` | |
 | E6 Clean-up | `curation.tsx`, `curation-part.ts`, `remove-entry.tsx` | |
 | S1 Collections | `settings-collections.tsx`, `settings-collections-page.tsx` | The page loads from `curation.js`. |

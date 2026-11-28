@@ -2,7 +2,7 @@ import {useBrowseScrollRestore,type BrowseRestore} from './browse-scroll-restore
 import MoreButton from './more-button';
 import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage} from '@collector/runtime';
 import type {components} from './generated/api';
-import MusicTracks from './music-tracks';
+import ExtraFormats from './extra-formats';
 import BulkReview,{type Summary} from './bulk-library-review';
 import {PreparationFormat,conversionProfile,preparationPreset,preparationQuery,profileLabel,type PreparationPreset} from './audio-profiles';
 import SavedFormats from './saved-formats';
@@ -16,7 +16,7 @@ const endpoint='/library-care/music-preparation';
 
 export type Props={restore:BrowseRestore;navigationRevision:number;pages:number;onMore:()=>void;userId:string;collection:string;search:string;attention:boolean;preset:PreparationPreset;itemId:string;batchId:string;onQuery:(v:{item?:string;batch?:string;attention?:boolean;collection?:string;preparationPreset?:PreparationPreset})=>void;onMetadata:(item:string,collection:string)=>void;onChanged:()=>void;onSessionExpired:()=>void};
 
-export default function Preparation({restore,navigationRevision,pages,onMore,userId,collection,search,attention,preset,itemId,batchId,onQuery,onMetadata,onChanged,onSessionExpired}:Props){
+export default function Preparation({restore,navigationRevision,pages,onMore,userId,collection,search,attention,preset,itemId,batchId,onQuery,onChanged,onSessionExpired}:Props){
  const scope=JSON.stringify([userId,collection,search,attention,preset]);
  const draftKey=`collector:preparation-selection:${userId}`;
  const [draft,setDraft]=useState<{key:string;value:Selection}>();
@@ -138,7 +138,7 @@ export default function Preparation({restore,navigationRevision,pages,onMore,use
  }
  // Saved formats is the default view; the preparation tools are one action in it.
  if(mode==='saved'&&!itemId&&!batchId)return <SavedFormats collection={collection} search={search} onOpenAlbum={item=>{setMode('add');setOpenedFromSaved(true);onQuery({item});}} onAddFormat={()=>{setOpenedFromSaved(false);setMode('add');}} onSessionExpired={onSessionExpired}/>;
- return <section className={`care-workspace ${itemId||batchId?'care-review-open':''}`} aria-label="Prepare audio workspace"><button className="care-return" onClick={()=>{setMode('saved');onQuery({item:'',batch:''});}}>Back to saved formats</button>
+ return <section className={`care-workspace ${itemId||batchId?'care-review-open':''}`} aria-label="Prepare audio workspace"><button className="care-return" onClick={()=>{setMode('saved');onQuery({item:'',batch:''});}}>Back to extra formats</button>
   <div className="care-list">
    {!itemId&&<PreparationFormat value={preset} disabled={starting} onChange={preparationPreset=>onQuery({preparationPreset,item:'',batch:''})}/>}
    <label>Show<select aria-label="Show" value={attention?'missing':'all'} disabled={starting} onChange={e=>onQuery({attention:e.target.value==='missing',item:'',batch:''})}>
@@ -169,10 +169,9 @@ export default function Preparation({restore,navigationRevision,pages,onMore,use
    <BulkReview key={batchId} id={batchId} onOpen={(item,collection,_kind,profile)=>onQuery({item,collection,batch:'',preparationPreset:preparationPreset(profile?.codec==='opus'?String(profile.bitrate_kbps):null)})} onChanged={onChanged} onSessionExpired={onSessionExpired}/>
   </div>:itemId&&<section className="care-review" tabIndex={-1} aria-label="Album preparation">
    <button className="care-return" onClick={()=>onQuery({item:''})}>Back to preparation results</button>
-   {item?.id===itemId?<><h2>{item.title}</h2><MusicTracks key={item.id} item={item} canPrepare={item.content_permissions.can_edit}
-    preparationPreset={preset} onPreparationPreset={preparationPreset=>onQuery({preparationPreset})}
-    preparationSources={selection.sources[item.id]} onPreparationSources={sources=>updateSelection(v=>({...v,sources:{...v.sources,[item.id]:sources}}))}
-    onPrepared={saved=>{setItem(saved);callbacks.current.onChanged();}} onOpenMetadata={()=>onMetadata(item.id,item.collection_id)} onSessionExpired={onSessionExpired}/></>:<p role="status">Opening album…</p>}
+   {item?.id===itemId?<><h2>{item.title}</h2><section aria-label="Extra formats"><ExtraFormats key={item.id} item={item}
+    sources={selection.sources[item.id]} onSources={sources=>updateSelection(v=>({...v,sources:{...v.sources,[item.id]:sources}}))}
+    onChanged={saved=>{setItem(saved);callbacks.current.onChanged();}} onSessionExpired={onSessionExpired}/></section></>:<p role="status">Opening album…</p>}
   </section>}
  </section>;
 }

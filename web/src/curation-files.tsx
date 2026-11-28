@@ -1,18 +1,93 @@
-import React from '@collector/runtime';
-import ImportWorkspace from './import-workspace';
+import React,{useEffect,useState,api,isApiRequestError,requestErrorMessage,collectionType} from '@collector/runtime';
+import type {components} from './generated/api';
+import ActionMenu from './action-menu';
 import ProcessingWorkspace from './processing-workspace';
-import MusicTracks from './music-tracks';
 import CleanReimport from './clean-reimport';
-import type {CuratorSections} from './curation-part';
+import GuidedIngest from './guided-ingest';
+import ExtraFormats from './extra-formats';
+import AccurateRipCheck from './accuraterip-check';
+import {DeleteFilesDialog} from './remove-entry';
+import {presentationLabel} from './presentation-labels';
+import {bytes} from './work-progress';
+import type {CuratorSections,CuratorPartProps} from './curation-part';
 
 // Curator parts for the Files tab, loaded from curation.js. Owned by chunk E4.
-export {default as AccurateRipCheck} from './accuraterip-check';
-export {DeleteFilesDialog} from './remove-entry';
+// Each import is listed with its original files, what is known about it
+// (which album disc, the AccurateRip result) and its actions. Integrity
+// hashes, structure checks and catalog checks stay apart under Expert
+// checks; nothing here reads a file's bytes.
+
+type S=components['schemas'];
+type Item=S['PresentedItem'];
+type Capture=S['PresentedCapture'];
+type Work=S['WorkEntry'];
+
+const dateText=(value:string|number)=>new Date(value).toLocaleDateString(undefined,{dateStyle:'medium'});
+
+function originals(capture:Capture){return capture.representations.filter(value=>value.role==='preservation_master');}
+
+function ImportCard({item,capture,index,busy,setBusy,saved,fail,onSessionExpired,replacing,onUploading}:CuratorPartProps&{capture:Capture;index:number;replacing:boolean;onUploading:(importId:string|undefined)=>void}){
+ const [action,setAction]=useState<'retained'|'upload'|'delete'>();const [notice,setNotice]=useState('');
+ const masters=originals(capture);const files=masters.flatMap(value=>value.files.map(file=>({file,representation:value})));
+ const size=files.reduce((sum,{file})=>sum+file.bytes,0);
+ const {ImportNotes}=collectionType(item.domain.module).components;
+ const checks=(item.accuraterip||[]).filter(check=>masters.some(master=>master.id===check.source_id));
+ const name=`Import ${index+1}`;
+ const reload=async()=>{try{saved(await api<Item>(`/items/${item.id}`));}catch(e){fail(e);}};
+ return <article className="entry-import" aria-label={name}>
+  <header><div><h4>{name}</h4><small>{files.length===1?'1 file':`${files.length} files`} · {bytes(size)} · imported {dateText(capture.created_at)}{capture.purchase?' · purchase':''}</small></div>
+   {!item.deleted&&<ActionMenu label={`${name} actions`}>
+    {masters.length>0&&!replacing&&<button type="button" onClick={()=>setAction('retained')}>Run this import again</button>}
+    {!replacing&&<button type="button" onClick={()=>setAction('upload')}>Replace with new files</button>}
+    <button type="button" onClick={()=>setAction('delete')}>Delete these files…</button>
+   </ActionMenu>}
+  </header>
+  {ImportNotes&&<ImportNotes item={item} capture={capture}/>}
+  {checks.map(check=><AccurateRipCheck key={check.source_id} itemId={item.id} sourceId={check.source_id} status={check.status} onComplete={()=>void reload()}/>)}
+  {notice&&<p role="status" className="notice">{notice}</p>}
+  {files.length>0?<details className="entry-import-files"><summary>{files.length===1?'Original file':`${files.length} original files`}</summary><ul>{files.map(({file,representation})=><li key={`${representation.id}/${file.index}`}>{item.deleted?<span>{file.name}</span>:<a href={`/api/v1/items/${item.id}/representations/${representation.id}/${file.index}`} download={file.name}>{file.name}</a>}<small>{bytes(file.bytes)}</small></li>)}</ul></details>:<p className="muted">No original files are saved for this import.</p>}
+  {(action==='retained'||action==='upload')&&<CleanReimport key={action} item={item} capture={capture.id} source={action} busy={busy} setBusy={setBusy} onPublished={next=>saved(next)} onUploading={onUploading} onError={fail} onClose={()=>setAction(undefined)}/>}
+  {action==='delete'&&<DeleteFilesDialog item={item} captureId={capture.id} title={`the files of ${name.toLowerCase()}`} onClose={()=>setAction(undefined)} onSessionExpired={onSessionExpired} onDone={(freed:number)=>{setAction(undefined);setNotice(`Deleted the files and freed ${bytes(freed)}.`);void reload();}}/>}
+ </article>;
+}
+
+// The imports this person started for the entry, newest first, including
+// ones cleared from Activity. The server filters by kind, so other work on
+// the entry (checks, extra formats) never crowds imports off the page. Each
+// opens in Activity, where its whole story is.
+const historyPage=(item:string,cursor?:string)=>`/work?item_id=${encodeURIComponent(item)}&kind=import&include_archived=true&limit=25${cursor?`&cursor=${encodeURIComponent(cursor)}`:''}`;
+function ImportHistory({item,open,onSessionExpired}:CuratorPartProps){
+ const [entries,setEntries]=useState<Work[]>();const [next,setNext]=useState<string|null>(null);const [more,setMore]=useState(false);const [error,setError]=useState('');const [retry,setRetry]=useState(0);
+ const failed=(e:unknown)=>{if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setError(requestErrorMessage(e));};
+ useEffect(()=>{const controller=new AbortController();setError('');api<S['Page_WorkEntry']>(historyPage(item.id),{signal:controller.signal,operation:'Read import history'}).then(page=>{if(controller.signal.aborted)return;setEntries(page.items);setNext(page.next_cursor??null);}).catch(e=>{if(!controller.signal.aborted)failed(e);});return()=>controller.abort();},[item.id,item.revision,retry]);
+ async function showMore(){if(!next)return;setMore(true);setError('');try{const page=await api<S['Page_WorkEntry']>(historyPage(item.id,next),{operation:'Read import history'});setEntries(current=>[...(current||[]),...page.items.filter(entry=>!current?.some(seen=>seen.target.id===entry.target.id))]);setNext(page.next_cursor??null);}catch(e){failed(e);}finally{setMore(false);}}
+ if(error&&!entries)return <p role="alert" className="notice error">Import history could not be loaded. {error} <button type="button" onClick={()=>setRetry(v=>v+1)}>Retry</button></p>;
+ if(!entries)return <p role="status">Loading import history…</p>;
+ return <>{entries.length?<ul className="entry-import-history">{entries.map(entry=><li key={entry.target.id}><span><strong>{entry.name}</strong><small>{presentationLabel(entry.status)} · {new Date(entry.created_at*1000).toLocaleString()}{entry.archived?' · cleared from Activity':''}</small></span><a href={`/activity?work=${encodeURIComponent(`${entry.target.kind}:${entry.target.id}`)}`}>Open in Activity</a></li>)}</ul>:<p className="muted">You haven’t started any imports for this entry. The imports above include everyone’s.</p>}
+  {next&&<p><button type="button" disabled={more} onClick={()=>void showMore()}>Show older imports</button></p>}
+  {error&&<p role="alert" className="notice error">{error}</p>}
+  <p className="muted">Shows the imports you started, including ones cleared from Activity. <button type="button" onClick={()=>open('collector-open-work')}>All activity</button></p></>;
+}
+
+// One view of a replacement at a time. While a card uploads the new files
+// it shows that upload, and the "Replacement in progress" panel stays hidden
+// so it cannot offer to resume an upload that is still running. Once the
+// upload ends, the panel follows the import (and offers resume only if the
+// upload stopped short). No new replacement can start while one uploads.
+function Imports(props:CuratorPartProps){
+ const {item,busy,setBusy,saved,fail,open}=props;const [uploading,setUploading]=useState<string>();
+ const panel=item.reimport_import_id&&item.reimport_import_id!==uploading?item.reimport_import_id:undefined;
+ const replacing=!!uploading;
+ return <>
+  {panel&&<section className="entry-replacement" aria-label="Replacement in progress"><h4>Replacement in progress</h4><GuidedIngest key={panel} initialImportId={panel} collectionId={item.collection_id} busy={busy} setBusy={setBusy} onPublished={next=>saved(next)} onError={fail}/></section>}
+  {item.captures.length?item.captures.map((capture,index)=><ImportCard key={capture.id} {...props} capture={capture} index={index} replacing={replacing} onUploading={setUploading}/>):<p className="muted">No files are imported for this entry yet.</p>}
+  {!item.deleted&&<p className="entry-add-files"><button type="button" onClick={()=>open('collector-open-imports',{collection:item.collection_id,attach:item.id})}>Add files</button> <small className="muted">Opens Add with this entry chosen; it checks the files before importing them.</small></p>}
+ </>;
+}
+
 export const filesSections:CuratorSections={
- 'add-files':({item,open})=><p>Another import for this entry goes through Add, which checks the files and follows the import in Review. <button type="button" onClick={()=>open('collector-open-imports',{collection:item.collection_id,attach:item.id})}>Add files</button></p>,
- 'extra-formats':({item,saved,open,onAnalysis,onSessionExpired})=><MusicTracks key={item.id} item={item} canPrepare onPrepared={next=>saved(next)} onOpenMetadata={()=>open('collector-open-metadata',{item:item.id,collection:item.collection_id})} onOpenAnalysis={(sourceId,operation)=>onAnalysis?.({sourceId,operation})} onOpenHistory={()=>open('collector-open-work')} onSessionExpired={onSessionExpired}/>,
- // "Manual import review" stays until the chunk named in docs/architecture.md
- // (File ownership) replaces it.
- expert:({item,busy,setBusy,saved,fail,analysis})=><><ProcessingWorkspace item={item} busy={busy} setBusy={setBusy} onError={fail} onChanged={next=>saved(next)} focusSourceId={analysis?.sourceId} focusOperation={analysis?.operation}/><details><summary>Manual import review</summary><ImportWorkspace key={item.id} item={item} onPublished={next=>saved(next,'Original files saved.')} onError={fail}/></details></>,
- reimport:({item,busy,setBusy,saved,fail})=><CleanReimport key={item.id} item={item} busy={busy} setBusy={setBusy} onPublished={next=>saved(next)} onError={fail}/>,
+ imports:props=><Imports {...props}/>,
+ 'extra-formats':({item,saved,onSessionExpired})=><ExtraFormats key={item.id} item={item} onChanged={next=>saved(next)} onSessionExpired={onSessionExpired}/>,
+ history:props=><ImportHistory {...props}/>,
+ expert:props=>{const {item,busy,setBusy,saved,fail,analysis}=props;return <><ProcessingWorkspace item={item} busy={busy} setBusy={setBusy} onError={fail} onChanged={next=>saved(next)} focusSourceId={analysis?.sourceId} focusOperation={analysis?.operation}/></>;},
 };

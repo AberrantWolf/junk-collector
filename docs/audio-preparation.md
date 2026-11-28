@@ -15,30 +15,37 @@
 
 Preparation can be cancelled and retried, and resumes after a restart.
 
-## Saved formats
+## Extra formats
 
 Every supported original plays without a saved copy: the server converts CD audio,
 WAV and the other originals to FLAC or Opus while it streams. A missing FLAC or Opus
 copy is therefore not a problem, and albums are not flagged for it.
 
-**Saved formats** lists the albums that have extra saved copies, with the space each
+**Extra formats** lists the albums that have extra formats, with the space each
 format uses. Filter by format, by what the copy was made for (one track, an album, a
 bulk selection or the import setting), by copies that cover only some tracks, or by
 albums with several Opus bitrates. Copies made before the reason was recorded say so.
 
-- **Remove** takes a saved format off an album after a confirmation that shows its
+- **Remove** takes an extra format off an album after a confirmation that shows its
   size, and deletes its files to free the space. Only copies this server made can
   be removed; files that came with the import (a FLAC and an MP3 set, for
   example) are originals and go only when the whole entry is removed. Those
   tracks play from the originals again, and the format can be made again later.
   The recipe and validation records of the removed copy stay in the archive.
-- **Fix** opens a partly made format, where each missing track shows why it wasn't
-  made (for example, a 32-bit float WAV can't be saved as FLAC without changing it).
-  Finish it, remove it, or accept it as it is in **Review**.
+- **Fix** opens a partly made format with **Finish** and **Remove**. Tracks that
+  can't be made say why (for example, a 32-bit float WAV can't be saved as FLAC
+  without changing it). Finish it, remove it, or accept it as it is in **Review**.
 - **Add a format…** opens the preparation tools below.
 
+An album's **Files** tab has the same controls for that album, one line per extra
+format: how many of the album's tracks it covers and its size, **Finish** when
+tracks can still be made, **Remove**, and **Stop** or **Retry unfinished tracks** while
+or after it is made. Tracks that can't be made are listed with the reason. **Add a format** makes a new one for the whole album; when
+the format can't be made (for example, no encoder is set up) it says why once.
+If a disc has more than one set of original files, the tab asks which to use.
+
 A format that covers only some of an album's tracks also appears in **Review** as
-*A saved format is only partly made*. Accepting it keeps what worked.
+*An extra format is only partly made*. Accepting it keeps what worked.
 
 ## Prepare one album or a batch
 
@@ -47,7 +54,7 @@ audio**, choose **FLAC** or **Opus**; for Opus choose 96, 128 or 192 kbps VBR.
 **Albums without Opus** uses the selected bitrate, so an album with a ready
 96 kbps copy still appears when you ask for 128 kbps.
 
-Open an album to choose its sources and prepare missing tracks, or select albums
+Open an album to choose its sources and make missing tracks, or select albums
 and choose **Start preparation**. **Select all matching results** includes albums
 on later pages, up to 10,000 per batch. If a disc has alternate captures, open the
 album and choose the original before starting.

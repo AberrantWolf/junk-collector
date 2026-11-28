@@ -55,6 +55,8 @@ pub struct SavedFormatsPage {
 #[serde(deny_unknown_fields)]
 pub struct SavedFormatsQuery {
     pub collection_id: Option<CollectionId>,
+    /// Only this entry: its Files tab lists its extra formats.
+    pub item_id: Option<ItemId>,
     #[serde(default)]
     pub search: String,
     /// "flac" or "opus:<kbps>".

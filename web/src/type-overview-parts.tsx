@@ -48,8 +48,8 @@ function AlbumPlayback({item,canEdit,onOpenFiles,onSessionExpired,words={play:'P
 
 // The track list. The header offers Play for the whole entry, so the list
 // offers only single tracks and discs. Curators get its "Edit tracks" switch.
-function Tracks({item,canEdit,onAddToList,onOpenFiles,onOpenActivity,onChanged,onSessionExpired}:EntryPartProps){
- return <MusicTracks key={item.id} item={item} albumPlayback={false} canEditTracks={canEdit} onPrepared={onChanged} onAddToList={onAddToList} canPrepare={false} onOpenFiles={onOpenFiles} onOpenAnalysis={()=>onOpenFiles()} onOpenHistory={onOpenActivity} onSessionExpired={onSessionExpired}/>;
+function Tracks({item,canEdit,onAddToList,onOpenFiles,onChanged,onSessionExpired}:EntryPartProps){
+ return <MusicTracks key={item.id} item={item} albumPlayback={false} canEditTracks={canEdit} onPrepared={onChanged} onAddToList={onAddToList} onOpenFiles={onOpenFiles} onSessionExpired={onSessionExpired}/>;
 }
 
 

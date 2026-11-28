@@ -6,7 +6,7 @@ import path from 'node:path';
 import https from 'node:https';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
-import {openEntry} from './shell.mjs';
+import {openEntry,entryTab} from './shell.mjs';
 import {clickAction} from './actions.mjs';
 const fixture=JSON.parse(await readFile(process.argv[2],'utf8'));
 const scratch=await mkdtemp(path.join(tmpdir(),'collector-container-browser-'));
@@ -42,18 +42,22 @@ try{
   const openPreparation=async()=>{
    await openEntry(page,null,'files');
    const curator=page.locator('.entry-page');
-   const preparation=curator.getByRole('region',{name:'Prepare audio'});
-   const batch=fixture.batch_id?preparation.locator('.preparation-batches article').filter({hasText:fixture.batch_id}):null;
-   if(batch)await batch.waitFor();return {curator,preparation,batch};
+   // Extra formats on the Files tab: one line per format, holding its latest batch.
+   const preparation=curator.getByRole('region',{name:'Extra formats'});
+   let batch=null;
+   if(fixture.batch_id){const {profile}=await batchOutcome();batch=preparation.getByRole('listitem',{name:profile.codec==='flac'?'FLAC':`Opus ${profile.bitrate_kbps} kbps`});await batch.waitFor();}
+   return {curator,preparation,batch};
   };
-  let {curator,preparation,batch}=await openPreparation();
   const batchOutcome=async()=>{const response=await page.request.get(`${fixture.origin}/api/v1/music-preparation-batches/${fixture.batch_id}`);assert.equal(response.status(),200);return response.json();};
   const batchCounts=async()=>{const outcome=await batchOutcome();return {succeeded:outcome.succeeded,failed:outcome.failed,cancelled:outcome.cancelled,members:outcome.members.length};};
+  let {curator,preparation,batch}=await openPreparation();
   if(fixture.scenario.startsWith('prepare-opus-')||fixture.scenario.startsWith('restored-opus-')){
    assert.ok([64,96,128,160,192,256].includes(fixture.bitrate));
    const label=`Opus ${fixture.bitrate} kbps`;
-   if(fixture.scenario.startsWith('prepare-opus-'))await preparation.getByRole('button',{name:`Prepare ${label}`,exact:true}).click();
-   const link=preparation.getByRole('link',{name:new RegExp(`^Download ${label} ·`)});
+   if(fixture.scenario.startsWith('prepare-opus-')){await preparation.getByLabel('Add a format').selectOption(String(fixture.bitrate));await preparation.getByRole('button',{name:'Add',exact:true}).click();await expect(preparation.getByRole('listitem',{name:label})).toContainText(/(\d+) of \1 tracks?/,{timeout:60000});}
+   // Downloads are on the track list, on the Overview tab.
+   await entryTab(page,'overview');
+   const link=curator.getByRole('link',{name:new RegExp(`^Download ${label} ·`)});
    await link.waitFor({timeout:60000});
    const downloadEvent=page.waitForEvent('download');await link.click();const download=await downloadEvent;
    assert.equal(await download.failure(),null);
@@ -65,9 +69,9 @@ try{
    assert.equal(rows.some(value=>value.profile?.codec==='flac'&&value.state.status==='available'),false,'FLAC masked Opus-only playback');
    await page.getByRole('button',{name:'‹ Library',exact:true}).click();
   }else if(fixture.scenario==='cancel-preparation'){
-   await batch.getByRole('button',{name:'Cancel outstanding tracks',exact:true}).click();
+   await batch.getByRole('button',{name:'Stop',exact:true}).click();
    await expect.poll(async()=>(await batchCounts()).cancelled).toBe(1);
-   await expect(batch.getByRole('button',{name:'Cancel outstanding tracks',exact:true})).toHaveCount(0);
+   await expect(batch.getByRole('button',{name:'Stop',exact:true})).toHaveCount(0);
    const outcome=await batchOutcome();
    assert.equal(outcome.cancelled_by_user,true);assert.equal(outcome.cancelled,1);assert.equal(outcome.succeeded,0);
    await page.screenshot({path:path.join(scratch,'nas-cancelled-preparation.png'),fullPage:true});
@@ -77,8 +81,8 @@ try{
     await expect.poll(async()=>(await batchCounts()).failed).toBe(1);
     // The failed track's recorded error is shown in its track outcome.
     const failedMember=(await batchOutcome()).members.find(member=>member.state==='failed');assert.ok(failedMember?.error);
-    await batch.locator('details').filter({has:page.locator('.batch-member')}).locator(':scope > summary').click();
-    await expect(batch.locator('.batch-member small')).toHaveText([failedMember.error]);
+    await batch.locator('details.extra-format-failures > summary').click();
+    await expect(batch.locator('.extra-format-failures small')).toHaveText([` ${failedMember.error}`]);
     await page.getByRole('button',{name:'‹ Library',exact:true}).click();
     ({curator,preparation,batch}=await openPreparation());
     await expect(batch.getByRole('button',{name:'Retry unfinished tracks',exact:true})).toBeVisible();assert.equal((await batchCounts()).failed,1);
@@ -87,7 +91,7 @@ try{
    }else assert.equal(fixture.scenario,'restarted-preparation');
    if(fixture.scenario!=='restarted-preparation')await batch.getByRole('button',{name:'Retry unfinished tracks',exact:true}).click();
    await expect.poll(async()=>{const counts=await batchCounts();return [counts.succeeded,counts.members];},{timeout:60000}).toEqual([1,1]);
-   await expect(batch.getByRole('button',{name:'Retry unfinished tracks',exact:true})).toHaveCount(0);await expect(batch.getByRole('button',{name:'Cancel outstanding tracks',exact:true})).toHaveCount(0);
+   await expect(batch.getByRole('button',{name:'Retry unfinished tracks',exact:true})).toHaveCount(0);await expect(batch.getByRole('button',{name:'Stop',exact:true})).toHaveCount(0);
    await page.getByRole('button',{name:'‹ Library',exact:true}).click();
   }
  }

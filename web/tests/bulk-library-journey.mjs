@@ -82,7 +82,7 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
  if(hasFlac){
   // Extra formats are reached from Settings → Storage.
   const storage=await settingsSection(page,'Storage');await storage.getByRole('button',{name:'Open extra formats',exact:true}).click();
-  await page.getByRole('region',{name:'Saved formats',exact:true}).getByRole('button',{name:'Add a format…',exact:true}).click();
+  await page.getByRole('region',{name:'Extra formats',exact:true}).getByRole('button',{name:'Add a format…',exact:true}).click();
   const preparation=page.getByRole('region',{name:'Prepare audio workspace'});
   const row=preparation.locator(`[data-item-id="${destinationId}"]`).locator('..');await row.getByRole('checkbox').check();
   await preparation.getByRole('button',{name:'Start FLAC preparation',exact:true}).click();
@@ -101,7 +101,7 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
   await batch.waitFor();
   await expect.poll(async()=>{const s=await batchSummary();return [s.succeeded,s.failed,s.pending];},{timeout:60000}).toEqual([1,0,0]);
   await batch.getByRole('button',{name:'Open album preparation'}).click();
-  await page.getByRole('region',{name:'Album preparation'}).getByRole('link',{name:/FLAC/}).nth(1).waitFor();
+  await expect(page.getByRole('region',{name:'Album preparation'}).getByRole('listitem',{name:'FLAC'})).toContainText(/(\d+) of \1 tracks?/);
   await nav.getByRole('button',{name:'Library',exact:true}).click();
   await page.locator('.collection-row').filter({hasText:'Bulk resolved album'}).click();
   const album=page.getByRole('region',{name:'Album tracks'});

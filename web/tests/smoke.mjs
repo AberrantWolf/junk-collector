@@ -500,41 +500,46 @@ try{
  await page.getByRole('heading',{name:'Library',exact:true}).waitFor();
  await page.getByRole('searchbox',{name:'Search collection'}).fill('A test pressing');
  await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();
- await openEntry(page,null);
- await openExpert(page);
- await curator.getByText('Manual import review',{exact:true}).click();
- const importWorkspace=curator.getByRole('region',{name:'Manual import'});
- await importWorkspace.getByLabel('Server inbox').check();
- assert.equal(await importWorkspace.getByRole('combobox',{name:'Inbox',exact:true}).inputValue(),'Optical shelf');
- await importWorkspace.getByRole('radio',{name:'reference-disc'}).check();
- await importWorkspace.getByLabel('This browser').check();
- const stageForm=importWorkspace.getByRole('form',{name:'Upload files'});
+ // A manual import (an upload not started from Add) is finished from its
+ // work in Activity: choose the entry, then resume, review and save it.
+ // Creates one through the API, sending only the first `sent` bytes of each
+ // file, as an upload that stopped part way.
+ const stageImport=(name,files,sent=Infinity)=>page.evaluate(async({id,name,files,sent})=>{
+  const request=async(path,init={})=>{const response=await fetch(`/api/v1${path}`,{...init,headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID(),...init.headers}});if(!response.ok)throw new Error(`${path}: ${response.status} ${await response.text()}`);return response.json();};
+  const item=await request(`/items/${id}`,{method:'GET'});
+  const decoded=files.map(file=>({name:file.name,bytes:Uint8Array.from(atob(file.base64),c=>c.charCodeAt(0))}));
+  const staged=await request('/imports',{method:'POST',body:JSON.stringify({collection_id:item.collection_id,package_name:name,files:decoded.map(file=>({name:file.name,bytes:file.bytes.length,sha256:null}))})});
+  for(const [index,file] of decoded.entries())for(let offset=0;offset<Math.min(file.bytes.length,sent);offset+=4194304){
+   const end=Math.min(offset+4194304,file.bytes.length,sent);
+   const response=await fetch(`/api/v1/imports/${staged.id}/files/${index}?offset=${offset}`,{method:'PUT',headers:{'idempotency-key':crypto.randomUUID()},body:file.bytes.slice(offset,end)});
+   if(!response.ok)throw new Error(`upload: ${response.status} ${await response.text()}`);
+  }
+  return staged.id;
+ },{id:primaryId,name,files:files.map(file=>({name:file.name,base64:file.buffer.toString('base64')})),sent});
+ const importWork=page.getByRole('region',{name:'Selected work'});
+ const importWorkspace=importWork.getByRole('region',{name:'Manual import'});
+ async function openImportWork(id){
+  await page.goto(new URL(`/activity?work=${encodeURIComponent(`import:${id}`)}`,page.url()).href);
+  await importWork.waitFor();
+  const chooser=importWork.getByRole('region',{name:'Destination entry'});
+  await expect(chooser.or(importWorkspace).first()).toBeVisible();
+  if(!await importWorkspace.count()){
+   await chooser.getByRole('button',{name:'Search existing entries',exact:true}).click();
+   await chooser.getByLabel('Search existing entries').fill('A test pressing');
+   await chooser.getByRole('button',{name:/A test pressing/}).first().click();
+  }
+  await importWorkspace.waitFor();
+ }
  const uploadBytes=Buffer.alloc(4*1024*1024+17,37);
- let interrupted=false;let releaseUpload;const uploadHeld=new Promise(resolve=>{releaseUpload=resolve;});let heldUpload=false;
- await page.route('**/api/v1/imports/*/files/*',async route=>{
-  if(!heldUpload&&new URL(route.request().url()).searchParams.get('offset')==='0'){heldUpload=true;await uploadHeld;}
-  if(new URL(route.request().url()).searchParams.get('offset')==='4194304'){interrupted=true;await route.abort('failed');}else await route.continue();
- });
- await stageForm.getByLabel('Original files').setInputFiles({name:'browser-disc.bin',mimeType:'application/octet-stream',buffer:uploadBytes});
- await stageForm.getByRole('button',{name:'Upload files',exact:true}).click();
- await importWorkspace.getByRole('progressbar',{name:'Uploading files',exact:true}).waitFor();
- assert.equal(await importWorkspace.getByRole('form',{name:'Resume package'}).count(),0,'active upload was presented as interrupted');
- releaseUpload();
- const resumeForm=importWorkspace.getByRole('form',{name:'Resume package'});
- await resumeForm.getByRole('button',{name:'Resume upload',exact:true}).waitFor({state:'visible'});
- await page.waitForFunction(()=>!document.querySelector('form[aria-label="Resume package"] button')?.disabled);
- assert.equal(interrupted,true);
- await page.unroute('**/api/v1/imports/*/files/*');
- const interruptedId=await page.evaluate(()=>localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('collector.import.'))));
- await page.getByRole('button',{name:'‹ Library',exact:true}).click();
+ const interruptedId=await stageImport('browser-disc',[{name:'browser-disc.bin',buffer:uploadBytes}],4194304);
+ assert.equal((await getJson(`/imports/${interruptedId}`)).files[0].received_bytes,4194304);
  // FX-01 retains search on reload. Explicitly leave the old provider-title search
  // after overriding that title, so subsequent list selections use all entries.
+ await page.getByRole('button',{name:'Library',exact:true}).first().click();
  await page.getByRole('searchbox',{name:'Search collection'}).fill('');
  await page.reload();
- await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();
- await openEntry(page,null);
- await openExpert(page);
- await curator.getByText('Manual import review',{exact:true}).click();
+ await openImportWork(interruptedId);
+ const resumeForm=importWorkspace.getByRole('form',{name:'Resume package'});
  await resumeForm.waitFor();
  // A same-name/same-size different source must not append a mixed master.
  await resumeForm.getByLabel('Original files').setInputFiles({name:'browser-disc.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(uploadBytes.length,38)});
@@ -597,11 +602,11 @@ try{
  await page.setViewportSize({width:390,height:844});
  await page.screenshot({path:path.join(root,'web/test-results/jobs-mobile.png'),fullPage:true});
  // The entry's page by its address, as a bookmark would open it.
- await openEntry(page,primaryId);
- await openExpert(page);
- await curator.getByText('Manual import review',{exact:true}).click();
+ await openImportWork(interruptedId);
  await importWorkspace.scrollIntoViewIfNeeded();
  await page.screenshot({path:path.join(root,'web/test-results/import-mobile.png'),fullPage:true});
+ // The entry's page by its address, as a bookmark would open it.
+ await openEntry(page,primaryId);
  await page.setViewportSize({width:1440,height:1000});
  await entryTab(page,'copies');
  await copyRecord.getByRole('button',{name:'Record that it’s gone',exact:true}).click();
@@ -613,12 +618,8 @@ try{
  await disposalForm.getByRole('button',{name:'Move to past copies',exact:true}).click();
  await expect.poll(async()=>{const copy=await referenceCopy();return [copy.ownership.state,copy.ownership.date,(copy.loans||[]).map(loan=>loan.returned_at)];}).toEqual(['disposed','2026-09-12',['2026-09-11']]);
  await expect(copyRecord.getByRole('button',{name:'Edit copy',exact:true})).toHaveCount(0);
- await openExpert(page);
- await curator.getByText('Manual import review',{exact:true}).click();
- await importWorkspace.getByRole('button',{name:'Import more files',exact:true}).click();
- const conflictStage=importWorkspace.getByRole('form',{name:'Upload files'});
- await conflictStage.getByLabel('Original files').setInputFiles({name:'review-conflict.bin',mimeType:'application/octet-stream',buffer:Buffer.from('review conflict')});
- await conflictStage.getByRole('button',{name:'Upload files',exact:true}).click();
+ const conflictId=await stageImport('review-conflict',[{name:'review-conflict.bin',buffer:Buffer.from('review conflict')}]);
+ await openImportWork(conflictId);
  await expect.poll(async()=>{const value=await currentImport();return value&&[value.files.map(file=>file.name),value.phase];},{timeout:30000}).toEqual([['review-conflict.bin'],'analyzing']);
  await importWorkspace.getByRole('button',{name:'Review import',exact:true}).click();
  const conflictReview=importWorkspace.getByRole('form',{name:'Review import'});
@@ -647,15 +648,10 @@ try{
  const savedConflictImport=await currentImport();
  assert.equal(savedConflictImport.expected_item_revision,(await primaryItem()).revision);
  assert.equal(savedConflictImport.review.association.carrier_id,selectedCarrier);
- await page.getByRole('button',{name:'‹ Library',exact:true}).click();
- await page.locator('.collection-row').filter({hasText:'A test pressing'}).waitFor();
  await page.reload();
- await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();
- await openEntry(page,null);
+ await openImportWork(conflictId);
  const restoredCurator=page.locator('.entry-page');
- await openExpert(page);
- await restoredCurator.getByText('Manual import review',{exact:true}).click();
- const restoredImport=restoredCurator.getByRole('region',{name:'Manual import'});
+ const restoredImport=importWorkspace;
  await restoredImport.getByRole('button',{name:'Edit review',exact:true}).waitFor();
  await expect(restoredImport.getByRole('form',{name:'Review import'})).toHaveCount(0);
  await restoredImport.getByRole('button',{name:'Edit review',exact:true}).click();
@@ -669,12 +665,10 @@ try{
  await restoredImport.getByRole('button',{name:'Save originals',exact:true}).click();
  await expect.poll(async()=>(await getJson(`/imports/${conflictImport}`)).phase,{timeout:30000}).toBe('published');
  await expect(restoredImport.getByRole('button',{name:'Save originals',exact:true})).toHaveCount(0);
- await restoredImport.getByRole('button',{name:'Import more files',exact:true}).click();
  const cueBytes=Buffer.from('FILE "disc.bin" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 00:03:00\n');
  const pcmBytes=Buffer.alloc(frames*4);for(let index=0;index<frames;index++)pcmBytes[index*4]=1;
- const cdStage=restoredImport.getByRole('form',{name:'Upload files'});
- await cdStage.getByLabel('Original files').setInputFiles([{name:'disc.cue',mimeType:'text/plain',buffer:cueBytes},{name:'disc.bin',mimeType:'application/octet-stream',buffer:pcmBytes}]);
- await cdStage.getByRole('button',{name:'Upload files',exact:true}).click();
+ const cdStaged=await stageImport('disc',[{name:'disc.cue',buffer:cueBytes},{name:'disc.bin',buffer:pcmBytes}]);
+ await openImportWork(cdStaged);
  await restoredImport.getByRole('button',{name:'Review import',exact:true}).click();
  const cdReview=restoredImport.getByRole('form',{name:'Review import'});await cdReview.waitFor();
  await cdReview.getByLabel('Attach to A test pressing').check();
@@ -683,14 +677,17 @@ try{
  const cdImport=(await currentImport()).id;assert.notEqual(cdImport,conflictImport);
  await expect.poll(async()=>(await getJson(`/imports/${cdImport}`)).phase,{timeout:30000}).toBe('published');
  await expect(restoredImport.getByRole('button',{name:'Save originals',exact:true})).toHaveCount(0);
- await entryTab(page,'files');
- await restoredCurator.getByRole('region',{name:'Prepare audio'}).locator('.music-track').first().waitFor();
- await restoredCurator.locator('details.album-inspection > summary').click();
- await restoredCurator.getByRole('region',{name:'Album discs'}).waitFor();
- await restoredCurator.getByRole('region',{name:'Album discs'}).locator('.disc-source').first().waitFor();
+ // The CD import is on the entry's Files tab, with which album disc it is;
+ // its tracks are on Overview.
+ await openEntry(page,primaryId,'files');
+ const cdImportCard=restoredCurator.locator('.entry-import').filter({has:page.locator('a',{hasText:/^disc\.cue$/})});
+ await cdImportCard.locator('.disc-status').first().waitFor();
  await expect.poll(async()=>(await getJson(`/items/${primaryId}/music-disc-coverage`)).sources.some(source=>source.track_count===2)).toBe(true);
- assert.ok(await restoredCurator.getByRole('region',{name:'Album discs'}).getByRole('button',{name:'Inspect CD structure'}).count()>0,'missing structure lacks a next action');
- assert.equal(await restoredCurator.getByRole('region',{name:'Prepare audio'}).locator('.music-track').count(),2,'publication did not refresh tracks without reopening');
+ // An import without a recorded CD layout can be inspected under Expert checks.
+ const structureChecks=await openExpert(page);
+ await expect(structureChecks.locator('option',{hasText:'Inspect CD structure'}),'missing structure lacks a next action').not.toHaveCount(0);
+ await entryTab(page,'overview');
+ await expect(restoredCurator.getByRole('region',{name:'Album tracks'}).locator('.music-track')).toHaveCount(2);
  const musicItemId=await page.evaluate(()=>localStorage.getItem('primary-music-item-id'));
  // A release-ID lookup must apply track names before a Disc ID is registered.
  const submissionOriginalChoice=await page.evaluate(async id=>{const review=await(await fetch(`/api/v1/items/${id}/metadata`)).json();return review.authority.selected_candidate??review.display.candidate;},musicItemId);
@@ -709,9 +706,7 @@ try{
  async function openSubmissionTracks(){
   await page.goto(`https://localhost:${port}/?collection=${submissionCollection}`);
   await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();
-  await openEntry(page,null);
-  await entryTab(page,'files');
-  await restoredCurator.locator('details.album-inspection > summary').click();
+  await openEntry(page,null,'overview');
  }
  const submissionLink=submissionCandidate.getByRole('link',{name:'Submit Disc ID to MusicBrainz',exact:true});
  await expect(submissionLink).toHaveCount(1); // Only the complete CD source, never the uninspected original.
@@ -737,8 +732,8 @@ try{
  await page.unroute(coveragePath);
  await expect(submissionLink).toHaveCount(1,{timeout:10000});
  await openSubmissionTracks();
- await expect(restoredCurator.getByRole('region',{name:'Prepare audio'}).getByText(/Unregistered opening$/)).toBeVisible();
- await expect(restoredCurator.getByRole('region',{name:'Prepare audio'}).getByText(/Unregistered finale$/)).toBeVisible();
+ await expect(restoredCurator.getByRole('region',{name:'Album tracks'}).getByText(/Unregistered opening$/)).toBeVisible();
+ await expect(restoredCurator.getByRole('region',{name:'Album tracks'}).getByText(/Unregistered finale$/)).toBeVisible();
  await expect(restoredCurator.getByRole('link',{name:'Submit Disc ID to MusicBrainz',exact:true})).toHaveCount(0);
  const registeredDisc=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/music-disc-coverage`)).json()).sources.find(source=>source.recorded_disc_id)?.recorded_disc_id,musicItemId);
  assert.ok(registeredDisc);submissionRelease.media[0].discs=[{id:registeredDisc,'offset-count':2,offsets:[150,375],sectors:601}];
@@ -748,7 +743,7 @@ try{
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/music-disc-coverage`)).json()).sources.find(source=>source.recorded_disc_id)?.musicbrainz_submission_toc,musicItemId),{timeout:30000}).toBeNull();
  await expect(submissionReview.getByRole('link',{name:'Submit Disc ID to MusicBrainz',exact:true})).toHaveCount(0);
  await openSubmissionTracks();
- await expect(restoredCurator.getByRole('region',{name:'Prepare audio'}).getByText(/Unregistered opening$/)).toBeVisible();
+ await expect(restoredCurator.getByRole('region',{name:'Album tracks'}).getByText(/Unregistered opening$/)).toBeVisible();
  releases.splice(releases.indexOf(submissionRelease),1);
  // Restore this shared smoke fixture before the independent playback journey.
  await page.evaluate(async({id,candidate})=>{
@@ -774,23 +769,18 @@ try{
  const orderingSummary={tracks_revision:'ordering-fixture',total_items:orderedFixture.rows.length,pending:false};
  for(const [index,route] of orderingRoutes.entries())await page.route(route,handler=>handler.fulfill({json:[orderingSummary,{summary:orderingSummary,items:orderedFixture.rows,next_cursor:null},orderedFixture.coverage,orderedFixture.plan][index]}));
  await clickAction(restoredCurator,'Refresh tracks');
- await restoredCurator.getByText('Ordering fixture',{exact:false}).waitFor();
- // Only the fixture's medium positions are matched, so wording can change freely.
- await expect(restoredCurator.locator('.album-coverage .album-medium > strong')).toHaveText([/\b1$/,/\b2$/]);
- await expect(restoredCurator.locator('.album-preparation fieldset legend')).toHaveText([/\b1$/,/\b2$/]);
  await expect.poll(()=>restoredCurator.locator('.music-disc').evaluateAll(discs=>discs.map(disc=>disc.dataset.discKey))).toEqual([`${firstCapture}/${firstSource}`,`${originalRow.capture_id}/${originalRow.source_representation_id}`]);
  for(const route of orderingRoutes)await page.unroute(route);
  await clickAction(restoredCurator,'Refresh tracks');
- await restoredCurator.getByText('Ordering fixture',{exact:false}).waitFor({state:'hidden'});
+ await expect.poll(()=>restoredCurator.locator('.music-disc').evaluateAll(discs=>discs.map(disc=>disc.dataset.discKey))).not.toContain(`${firstCapture}/${firstSource}`);
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();
- await openEntry(page,null);await openExpert(page);
+ await openEntry(page,null,'files');
  const cdCurator=page.locator('.entry-page');
- const musicAnalysis=cdCurator.getByRole('region',{name:'Music CD checks'});await musicAnalysis.waitFor();
- const cdDocket=musicAnalysis.locator('.import-docket').filter({has:page.locator('option',{hasText:/^disc\.cue$/})});
- const cdCheck=cdDocket.getByRole('region',{name:'AccurateRip disc check'});
+ const cdDocket=cdCurator.locator('.entry-import').filter({has:page.locator('a',{hasText:/^disc\.cue$/})});await cdDocket.waitFor();
+ const cdCheck=cdDocket.getByRole('region',{name:'AccurateRip'});
  // The check control is idle again and reports no failure once the browser has caught up with the finished check.
- const cdCheckSettled=async()=>{await expect(cdCheck.getByRole('button').first()).toBeEnabled({timeout:15000});await expect(cdCheck.getByRole('alert')).toHaveCount(0);};
+ const cdCheckSettled=async()=>{await expect(cdCheck.getByRole('button',{name:'Check now',exact:true})).toBeEnabled({timeout:15000});await expect(cdCheck.getByRole('alert')).toHaveCount(0);};
  const verifiedChecks=async()=>(await getJson(`/items/${primaryId}/accuraterip-checks`)).filter(check=>check.job.state==='completed'&&check.result?.discs.some(disc=>disc.status==='verified')).length;
  // One command owns structure, acquisition and checksum comparison.
  const checkSettings=await page.evaluate(async()=>{
@@ -798,7 +788,7 @@ try{
   const value=await(await fetch(`/api/v1/collections/${item.collection_id}/cd-settings`)).json();
   const response=await fetch(`/api/v1/collections/${item.collection_id}/cd-settings`,{method:'PUT',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify({expected_revision:value.revision,check_accuraterip_on_ingest:false,maximum_offset:0})});if(!response.ok)throw Error(await response.text());return {collection:item.collection_id};
  });
- await cdDocket.getByRole('button',{name:'Check this disc with AccurateRip',exact:true}).click();
+ await cdDocket.getByRole('button',{name:'Check now',exact:true}).click();
  await expect.poll(verifiedChecks,{timeout:30000}).toBe(1);
  await cdCheckSettled();
  // Per-track outcomes come from the recorded verification, not the rendered summary.
@@ -821,8 +811,7 @@ try{
  const checkShortcut=page.locator('.collection-entry').filter({has:page.locator(`[data-item-id="${checkedAlbumId}"]`)}).locator('button.audio-check-status');
  await checkShortcut.waitFor();await checkShortcut.click();
  await expect(cdCurator).toBeVisible();await expect(page.locator('nav.entry-tabs').getByRole('button',{name:'Files',exact:true})).toHaveAttribute('aria-current','page');
- await openExpert(page);
- await expect(cdCurator.getByRole('button',{name:'Check this disc with AccurateRip',exact:true}).first()).toBeVisible();
+ await expect(cdCurator.getByRole('region',{name:'AccurateRip'}).getByRole('button',{name:'Check now',exact:true}).first()).toBeVisible();
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  await page.locator(`[data-item-id="${checkedAlbumId}"]`).click();
  await openEntry(page,null);
@@ -830,42 +819,41 @@ try{
  assert.equal(await cdCurator.getByRole('link',{name:'Open Private archival cover full size',exact:true}).count(),1,'music analysis displaced a picture from the Attachments tab');
  await entryTab(page,'files');
  if(hasFlac){
-  const preparation=cdCurator.getByRole('region',{name:'Prepare audio'});await preparation.waitFor();
-  await expect(preparation.locator('.music-track').first()).toBeVisible();
-  await showAction(preparation,'Refresh tracks');await page.keyboard.press('Escape');await expect(cdCurator).toBeVisible();await expect(preparation.getByRole('button',{name:'Album actions',exact:true})).toBeFocused();
-  await page.route('**/music-tracks/*/prepare',route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{code:'tools_unavailable',message:'Test encoder unavailable'}})}),{times:1});
-  await preparation.locator('.music-track').first().getByRole('button',{name:'Prepare FLAC',exact:true}).click();
-  await preparation.getByRole('alert').getByText('Test encoder unavailable',{exact:true}).waitFor();
+  // Extra formats on the Files tab: one line per format, made for the whole album.
+  const preparation=cdCurator.getByRole('region',{name:'Extra formats'});await preparation.waitFor();
+  // One refused request, matched by method: the page also reads the batches list.
+  let refused=false;
+  const refuse=route=>{if(refused||route.request().method()!=='POST')return route.fallback();refused=true;return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{code:'tools_unavailable',message:'Test encoder unavailable'}})});};
+  await page.route('**/music-preparation-batches',refuse);
+  await preparation.getByLabel('Add a format').selectOption('flac');
+  await preparation.getByRole('button',{name:'Add',exact:true}).click();
+  await preparation.getByRole('alert').getByText('Test encoder unavailable').waitFor();
   await page.waitForTimeout(250);
   assert.match(await preparation.getByRole('alert').innerText(),/Test encoder unavailable/,'preparation failure was erased by refresh');
-  await clickAction(preparation,'Refresh tracks');
+  await page.unroute('**/music-preparation-batches',refuse);
+  // The track list on Overview keeps its own refresh and failure notice.
+  const listening=await entryTab(page,'overview');const trackList=listening.getByRole('region',{name:'Album tracks'});
+  await expect(trackList.locator('.music-track').first()).toBeVisible();
+  await showAction(trackList,'Refresh tracks');await page.keyboard.press('Escape');await expect(cdCurator).toBeVisible();await expect(trackList.getByRole('button',{name:'Album actions',exact:true})).toBeFocused();
   const availabilityFailure=route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{code:'temporarily_unavailable',message:'Temporary availability failure'}})});
   await page.route('**/client-tracks/summary',availabilityFailure);
-  await clickAction(preparation,'Refresh tracks');
-  await preparation.getByRole('alert').getByText('Temporary availability failure',{exact:true}).waitFor();
+  await clickAction(trackList,'Refresh tracks');
+  await trackList.getByRole('alert').getByText('Temporary availability failure',{exact:true}).waitFor();
   await page.unroute('**/client-tracks/summary',availabilityFailure);
   await page.waitForResponse(response=>response.url().endsWith('/client-tracks/summary')&&response.status()===200,{timeout:15000});
-  const includeDisc=preparation.getByLabel('Include this disc');
-  await includeDisc.uncheck();
-  const refreshedPlan=page.waitForResponse(response=>response.url().endsWith('/music-preparation-plan')&&response.status()===200);
-  await clickAction(preparation,'Refresh tracks');
-  await refreshedPlan;await page.waitForTimeout(100);
-  assert.equal(await includeDisc.isChecked(),false,'polling restored a deliberately excluded disc');
-  await includeDisc.check();
-  // A separate track command remains available while album admission is independent.
-  await preparation.locator('.music-track').first().getByRole('button',{name:'Prepare FLAC',exact:true}).click();
-  await preparation.getByRole('button',{name:'Prepare missing FLAC tracks',exact:true}).click();
-  const albumBatch=preparation.getByRole('region',{name:'Album preparation progress'}).locator('article').first();await albumBatch.waitFor();
-  assert.equal(await (await showAction(preparation,'Refresh tracks')).isDisabled(),false,'accepted encoding blocked unrelated browsing controls');
-  assert.equal(await preparation.locator('.album-preparation > button.primary').isDisabled(),true,'active album still offers another preparation');
+  await entryTab(page,'files');
+  await preparation.getByLabel('Add a format').selectOption('flac');
+  await preparation.getByRole('button',{name:'Add',exact:true}).click();
+  const albumBatch=preparation.getByRole('listitem',{name:'FLAC'});await expect(albumBatch).toContainText('Making');
+  assert.equal(await preparation.getByLabel('Add a format').isDisabled(),false,'accepted encoding blocked unrelated controls');
+  await expect(albumBatch.getByRole('button',{name:'Finish'}),'active album still offers another preparation').toHaveCount(0);
   await entryTab(page,'identity');
   assert.equal(await cdCurator.getByLabel('Title',{exact:true}).isDisabled(),false,'accepted encoding blocked unrelated inventory editing');
   await entryTab(page,'files');
   // Both requested tracks may run for this account; provider IO has reserved capacity.
   await expect.poll(async()=>page.evaluate(async()=>((await(await fetch('/api/v1/jobs?limit=100')).json()).items).filter(job=>job.kind==='music_derivative'&&job.state==='running').length),{timeout:15000}).toBe(2);
   const beforeDownload=accurateRipRequests;accurateRipDelay=3000;
-  await openExpert(page);
-  const [providerRequest]=await Promise.all([page.waitForRequest(request=>request.method()==='POST'&&request.url().includes('/accuraterip-check')),cdDocket.getByRole('button',{name:'Check this disc with AccurateRip',exact:true}).click()]);
+  const [providerRequest]=await Promise.all([page.waitForRequest(request=>request.method()==='POST'&&request.url().includes('/accuraterip-check')),cdDocket.getByRole('button',{name:'Check now',exact:true}).click()]);
   // A separate low-level API owner shares the workflow's provider acquisition.
   const duplicate=await page.evaluate(async({item,source})=>{
    const {api}=await import('/app.js');
@@ -878,7 +866,7 @@ try{
   },{item:checkedAlbumId,source:JSON.parse(providerRequest.postData()).representation_id});
   await expect.poll(()=>accurateRipRequests,{timeout:3000}).toBe(beforeDownload+1);
   assert.equal(await page.evaluate(async()=>((await(await fetch('/api/v1/jobs?limit=100')).json()).items).filter(job=>job.kind==='music_derivative'&&job.state==='running').length),2,'provider download waited for encoding capacity');
-  await expect(cdDocket.getByRole('region',{name:'AccurateRip disc check'}).getByRole('button').first()).toBeDisabled();
+  await expect(cdCheck.getByRole('button',{name:'Check now',exact:true})).toHaveCount(0);
   const cancellationPage=await context.newPage();await cancellationPage.goto(localSetup?privateOrigin:`https://localhost:${port}`);
   await openActivity(cancellationPage);
   await cancellationPage.locator(`[data-work-open="job:${duplicate.job_id||duplicate.id}"]`).click();
@@ -886,7 +874,7 @@ try{
   await expect.poll(async()=>cancellationPage.evaluate(async id=>(await(await fetch('/api/v1/jobs/'+id)).json()).state,duplicate.job_id||duplicate.id),{timeout:30000}).toMatch(/^(cancel_requested|cancelled)$/);
   await cancellationPage.close();
   await page.getByRole('button',{name:'‹ Library',exact:true}).click();
-  await openEntry(page,null);await openExpert(page);
+  await openEntry(page,null,'files');
   await expect.poll(verifiedChecks,{timeout:30000}).toBe(2);
   await cdCheckSettled();
   await expect.poll(async()=>page.evaluate(async id=>(await(await fetch('/api/v1/jobs/'+id)).json()).state,duplicate.job_id||duplicate.id),{timeout:30000}).toBe('cancelled');
@@ -895,12 +883,13 @@ try{
   // Preparing publishes Capture outputs independently of an inventory save.
   const inventoryRevision=await page.evaluate(async()=>{const id=localStorage.getItem('primary-music-item-id');return (await(await fetch(`/api/v1/items/${id}`)).json()).revision;});
 
-  await preparation.getByRole('link',{name:/FLAC/}).first().waitFor({timeout:30000});
   assert.equal(await page.evaluate(async()=>{const id=localStorage.getItem('primary-music-item-id');return (await(await fetch(`/api/v1/items/${id}/music-preparation-batches`)).json()).some(batch=>batch.queued>0||batch.running>0);}),true,'all batch work settled before concurrent player acceptance could be observed');
   const concurrentPage=await context.newPage();await concurrentPage.goto(localSetup?privateOrigin:`https://localhost:${port}`);await concurrentPage.locator('.collection-scope summary').click();await concurrentPage.getByRole('button',{name:'Shelf & stereo',exact:true}).click();await concurrentPage.locator('.collection-row').filter({hasText:'A test pressing'}).click();await concurrentPage.locator('.detail-actions').getByRole('button',{name:'Add to queue',exact:true}).click();/* An album that cannot play whole is refused with the server's reason and a way out; nothing is queued. */await expect(concurrentPage.locator('.detail-actions [role=alert]')).toContainText('Play single tracks');assert.equal(await concurrentPage.getByRole('button',{name:/^Resume queue/}).count(),0);await concurrentPage.locator('.detail .track-play:not([disabled])').first().click();await concurrentPage.getByRole('region',{name:'Music player'}).waitFor();await concurrentPage.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});await concurrentPage.close();
   await expect.poll(async()=>(await getJson(`/items/${primaryId}/music-preparation-batches`)).some(batch=>batch.members.length===2&&batch.succeeded===2&&batch.queued===0&&batch.running===0),{timeout:30000}).toBe(true);
-  await expect(preparation.getByRole('button',{name:'Prepare missing FLAC tracks',exact:true}),'completed album still offers preparation').toHaveCount(0);
-  const prepared=preparation.getByRole('link',{name:/FLAC/});await prepared.nth(1).waitFor();assert.equal(await prepared.count(),2);
+  await expect(albumBatch).toContainText('2 of 2 tracks');
+  await expect(albumBatch.getByRole('button',{name:'Finish'}),'completed album still offers preparation').toHaveCount(0);
+  await entryTab(page,'overview');
+  const prepared=cdCurator.getByRole('region',{name:'Album tracks'}).getByRole('link',{name:/FLAC/});await prepared.nth(1).waitFor();assert.equal(await prepared.count(),2);
   const hrefs=await prepared.evaluateAll(links=>links.map(link=>link.getAttribute('href')));assert.ok(hrefs.every(href=>href?.startsWith('/api/v1/items/')));
   const media=await page.evaluate(async href=>{const full=await fetch(href);const bytes=new Uint8Array(await full.arrayBuffer());const partial=await fetch(href,{headers:{Range:'bytes=0-3'}});return {status:full.status,length:bytes.length,magic:String.fromCharCode(...bytes.slice(0,4)),etag:full.headers.get('etag'),partialStatus:partial.status,partialLength:(await partial.arrayBuffer()).byteLength};},hrefs[0]);
   assert.equal(media.status,200);assert.equal(media.magic,'fLaC');assert.ok(media.length>4);assert.match(media.etag,/^"[0-9a-f]{64}"$/);assert.equal(media.partialStatus,206);assert.equal(media.partialLength,4);
@@ -925,8 +914,8 @@ try{
   await page.getByRole('region',{name:'Album tracks'}).getByRole('link',{name:/FLAC/}).nth(1).waitFor();
   await openEntry(page,null);
   await cdCurator.waitFor();
-  await entryTab(page,'files');
-  await cdCurator.getByRole('region',{name:'Prepare audio'}).locator('.music-track').first().waitFor();
+  await entryTab(page,'overview');
+  await cdCurator.getByRole('region',{name:'Album tracks'}).locator('.music-track').first().waitFor();
 
  }
  await openExpert(page);

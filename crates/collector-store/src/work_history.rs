@@ -87,7 +87,7 @@ impl Store {
             .transpose()
             .map_err(|_| Error::Invalid("Invalid work cursor".into()))?;
         let sql = format!(
-            "{WORK} WHERE user_id=?1 AND (collection_id IS NULL OR EXISTS (SELECT 1 FROM private.grants g WHERE g.user_id=?1 AND g.collection_id=work.collection_id AND g.role>=1)) AND (?2 IS NULL OR collection_id=?2) AND (?3 IS NULL OR item_id=?3) AND (?4=0 OR item_id IS NULL) AND (?5='' OR instr(lower(name||' '||coalesce(item_title,'')||' '||search_files),lower(?5))>0) AND (?6='' OR status=?6) AND archived=?7 AND (?8 IS NULL OR created_at>=?8) AND (?9 IS NULL OR created_at<=?9) AND (?10 IS NULL OR created_at<?10 OR (created_at=?10 AND key<?11)) ORDER BY created_at DESC,key DESC LIMIT ?12"
+            "{WORK} WHERE user_id=?1 AND (collection_id IS NULL OR EXISTS (SELECT 1 FROM private.grants g WHERE g.user_id=?1 AND g.collection_id=work.collection_id AND g.role>=1)) AND (?2 IS NULL OR collection_id=?2) AND (?3 IS NULL OR item_id=?3) AND (?4=0 OR item_id IS NULL) AND (?5='' OR instr(lower(name||' '||coalesce(item_title,'')||' '||search_files),lower(?5))>0) AND (?6='' OR status=?6) AND (?13 OR archived=?7) AND (?14='' OR kind=?14) AND (?8 IS NULL OR created_at>=?8) AND (?9 IS NULL OR created_at<=?9) AND (?10 IS NULL OR created_at<?10 OR (created_at=?10 AND key<?11)) ORDER BY created_at DESC,key DESC LIMIT ?12"
         );
         let db = self.read_db()?;
         let mut statement = db.prepare(&sql).map_err(storage)?;
@@ -105,7 +105,9 @@ impl Store {
                     query.before,
                     cursor.as_ref().map(|v| v.0),
                     cursor.as_ref().map(|v| v.1.as_str()),
-                    u32::from(query.limit.unwrap_or(50)) + 1
+                    u32::from(query.limit.unwrap_or(50)) + 1,
+                    query.include_archived,
+                    query.kind
                 ],
                 |r| r.get::<_, String>(0),
             )

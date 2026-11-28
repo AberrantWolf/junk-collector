@@ -144,7 +144,15 @@ one you chose, until you choose another. **Copies** records the physical copies 
 their parts, such as discs, case and booklet), who has one on loan (a loan's
 name and dates can be corrected later), copies you sold, gave away or lost
 (kept under **Past copies**), and purchase details: a copy's own, and under
-**Bought as files** those of imported downloads. While imports or other work run, a line at the foot of
+**Bought as files** those of imported downloads. **Files** lists each import
+with its original files (each downloadable), which album disc a CD is, and its
+AccurateRip result with **Check now**. An import's **⋯** menu offers **Run
+this import again** (the saved originals, no upload), **Replace with new
+files** and **Delete these files…**; the first two show what will change
+before anything starts, and the current files stay until the replacement is
+stored. Below the imports are the album's extra formats, **Add files** (it
+opens Add with the entry chosen), the imports you started, and **Expert
+checks**, closed at the bottom. While imports or other work run, a line at the foot of
 the sidebar says so and opens **Activity**. Settings groups what is yours, what
 belongs to the chosen collection and, for administrators, the server.
 

@@ -24,7 +24,12 @@ pub struct WorkQuery {
     pub unattached: bool,
     pub search: String,
     pub status: String,
+    /// Only entries of this kind (`import`, or a job kind such as
+    /// `accuraterip_check`); empty for every kind.
+    pub kind: String,
     pub archived: bool,
+    /// List cleared and uncleared entries together; `archived` is then ignored.
+    pub include_archived: bool,
     pub after: Option<i64>,
     pub before: Option<i64>,
     pub cursor: Option<String>,
@@ -164,6 +169,7 @@ impl CollectionService {
     }
     pub fn work_history(&self, actor: &Principal, query: WorkQuery) -> Result<Page<WorkEntry>> {
         if query.search.len() > 200
+            || query.kind.len() > 64
             || query.cursor.as_ref().is_some_and(|c| c.len() > 512)
             || ![
                 "",

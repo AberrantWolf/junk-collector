@@ -372,6 +372,24 @@ button.audio-check-status:hover{text-decoration-color:currentColor}
 .entry-tab>section>h3,.entry-tab>details>summary{font-size:16px;font-weight:600}
 .entry-expert{border-top:1px solid var(--line);padding-top:16px}
 .entry-check-line{display:flex;gap:12px;align-items:center;margin:0}
+/* Files tab: one card per import, then one line per extra format. */
+.entry-import{border:1px solid var(--line);border-radius:8px;padding:12px 14px;display:grid;gap:8px;margin-bottom:12px;min-width:0}
+.entry-import>header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.entry-import h4{margin:0;font-size:15px}
+.entry-import>header small,.entry-import-files li small,.extra-format-name small,.entry-import-history small{display:block;color:var(--muted);font-size:12px}
+.entry-import .entry-check-line{flex-wrap:wrap;gap:8px 12px}
+.entry-import .entry-check-line button,.extra-format-line button{padding:4px 12px}
+.entry-import p,.accuraterip-check p{margin:0}
+.entry-import-files ul,.extra-format-lines,.entry-import-history{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:6px}
+.entry-import-files li{display:flex;justify-content:space-between;gap:12px;min-width:0}.entry-import-files li a{overflow-wrap:anywhere;min-width:0}
+.entry-import .guided-ingest{border-top:1px solid var(--line);padding-top:10px}
+.extra-format-line,.entry-import-history li{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 12px;padding:8px 0;border-bottom:1px solid var(--line)}
+.extra-format-line .button-row{display:flex;gap:8px;flex-wrap:wrap}
+.extra-format-failures,.extra-format-line>.notice{flex-basis:100%;margin:0}
+.extra-format-unavailable{flex-basis:100%;list-style:none;margin:0;padding:0;color:var(--muted)}
+.extra-format-add{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 12px;margin-top:12px}.extra-format-add .notice{flex-basis:100%;margin:0}
+.extra-format-sources{display:grid;gap:6px;margin:8px 0}
+.entry-add-files{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0}
 .entry-photos{display:flex;flex-wrap:wrap;gap:12px}
 .entry-photos img{width:140px;height:140px;object-fit:contain;background:var(--artwork-background);border:1px solid var(--line)}
 .detail .entry-open{margin-top:8px;padding:6px 18px}
