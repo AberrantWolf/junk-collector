@@ -30975,6 +30975,144 @@ fn digital_source_override_is_independent_validated_revision_fenced_and_reindexe
     assert_eq!(unchanged.display.subtitle, review.display.subtitle);
 }
 
+/// Albums named only by their own files: typing a name over them (one album,
+/// or the same artist on several the way "Edit selected" does) is the
+/// answer, not a new question. Entries saved with the old question lose it
+/// on the next start.
+#[test]
+fn typed_names_over_the_files_own_tags_do_not_ask() {
+    use collector_app::{MetadataAuthorityChange, UpdateMetadataAuthorityCommand};
+    let (root, store, actor, service, collection) = setup();
+    let bytes = include_bytes!("fixtures/digital-matching/01.flac");
+    let albums = (0..3)
+        .map(|_| {
+            admit_digital_test_package(&service, &actor, collection.id, &["01.flac"], &[bytes])
+                .summary
+                .target_item_id
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let conflict = |service: &CollectionService, item| {
+        service
+            .metadata_review(&actor, item)
+            .unwrap()
+            .review_reasons
+            .iter()
+            .any(|reason| reason.code == collector_app::review_reasons::MANUAL_CONFLICT)
+    };
+    let listed_conflicts = |service: &CollectionService| {
+        let mut query = review_query(collection.id);
+        query.include_polish = true;
+        service
+            .metadata_care(&actor, query)
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|row| {
+                row.reasons
+                    .iter()
+                    .any(|reason| reason.code == collector_app::review_reasons::MANUAL_CONFLICT)
+            })
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+    };
+    let edit = |item, title: Option<&str>, artist: Option<&str>| {
+        let review = service.metadata_review(&actor, item).unwrap();
+        // The only name proposed comes from the files themselves.
+        assert_eq!(
+            review
+                .display
+                .candidate
+                .as_ref()
+                .map(|c| c.provider.0.as_str()),
+            Some(collector_modules::music::FILE_TAGS_PROVIDER_ID)
+        );
+        service
+            .update_metadata_authority(
+                &actor,
+                item,
+                UpdateMetadataAuthorityCommand {
+                    expected_revision: review.revision,
+                    change: MetadataAuthorityChange::SetAlbumOverrides {
+                        title: title.map(Into::into),
+                        artist: artist.map(Into::into),
+                        digital_source: None,
+                    },
+                },
+                &command(),
+            )
+            .unwrap();
+    };
+    // "Edit selected": one artist across two albums.
+    for item in &albums[..2] {
+        edit(*item, None, Some("Typed artist"));
+    }
+    // One album edited on its own, title and artist.
+    edit(albums[2], Some("Typed album"), Some("Other artist"));
+    for item in &albums {
+        assert!(!conflict(&service, *item));
+        let typed = service.metadata_review(&actor, *item).unwrap();
+        assert!(
+            typed
+                .authority
+                .field_overrides
+                .iter()
+                .any(|field| field.field == collector_core::MetadataField::Subtitle),
+            "the typed artist is kept"
+        );
+    }
+    assert_eq!(listed_conflicts(&service), Vec::<ItemId>::new());
+
+    // A catalog saved while the old rule held still lists the question.
+    let reopen = || {
+        let store =
+            Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
+        let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+        (store, service)
+    };
+    drop(service);
+    drop(store);
+    // One start seals the catalog, so the next one reuses it as saved.
+    drop(reopen());
+    let catalog = rusqlite::Connection::open(root.path().join("state/catalog.sqlite")).unwrap();
+    catalog
+        .execute(
+            "UPDATE metadata_health SET reasons=?,needs_attention=1 WHERE item_id=?",
+            rusqlite::params![
+                serde_json::to_string(&[collector_app::review_reasons::MANUAL_CONFLICT]).unwrap(),
+                albums[0].to_string()
+            ],
+        )
+        .unwrap();
+    // Sealed as it was saved, so the next start reuses it rather than
+    // building every row again.
+    catalog
+        .execute(
+            "UPDATE catalog_checkpoint SET epoch=(SELECT epoch FROM catalog_index_state)",
+            [],
+        )
+        .unwrap();
+    drop(catalog);
+    let (store, service) = reopen();
+    assert!(store.catalog_reused_at_startup());
+    assert_eq!(listed_conflicts(&service), vec![albums[0]]);
+    drop(service);
+    drop(store);
+    // The once-per-catalog pass for the new rule works every saved reason
+    // out again.
+    let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
+    private
+        .execute(
+            "DELETE FROM settings WHERE key LIKE 'metadata_health_reasons_v5%'",
+            [],
+        )
+        .unwrap();
+    drop(private);
+    let (_store, service) = reopen();
+    assert_eq!(listed_conflicts(&service), Vec::<ItemId>::new());
+    assert!(!conflict(&service, albums[0]));
+}
+
 #[test]
 fn digital_album_matching_uses_real_audio_and_applies_reviewed_tracks_without_rewriting_masters() {
     digital_matching_full_workflow(false, false, DigitalDiscoveryScenario::Normal);
@@ -35452,7 +35590,7 @@ fn the_startup_pass_gives_every_existing_entry_its_reasons() {
     let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
     private
         .execute(
-            "DELETE FROM settings WHERE key LIKE 'metadata_health_reasons_v4%'",
+            "DELETE FROM settings WHERE key LIKE 'metadata_health_reasons_v5%'",
             [],
         )
         .unwrap();
@@ -35461,7 +35599,7 @@ fn the_startup_pass_gives_every_existing_entry_its_reasons() {
     ids.sort();
     private
         .execute(
-            "INSERT INTO settings(key,value) VALUES('metadata_health_reasons_v4_after',?)",
+            "INSERT INTO settings(key,value) VALUES('metadata_health_reasons_v5_after',?)",
             [ids[0].to_string()],
         )
         .unwrap();
@@ -35481,7 +35619,7 @@ fn the_startup_pass_gives_every_existing_entry_its_reasons() {
     let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
     private
         .execute(
-            "DELETE FROM settings WHERE key LIKE 'metadata_health_reasons_v4%'",
+            "DELETE FROM settings WHERE key LIKE 'metadata_health_reasons_v5%'",
             [],
         )
         .unwrap();

@@ -2248,12 +2248,13 @@ pub(crate) fn last_refresh_no_match(
 /// Work out every entry's saved review reasons again, once, after the reason
 /// rules changed (types scope their reasons; files with nothing to play,
 /// disc numbers, AccurateRip results and catalog systems became reasons or
-/// facts). Every entry is covered, in id order, 200 per step; the last id
-/// done is saved with each step, so an interrupted pass resumes there.
+/// facts; a typed name no longer conflicts with the files' own tags). Every
+/// entry is covered, in id order, 200 per step; the last id done is saved
+/// with each step, so an interrupted pass resumes there.
 /// Reads catalog and private rows only, never file contents.
 pub(crate) fn refresh_review_reasons(db: &Connection) -> Result<()> {
-    const DONE: &str = "metadata_health_reasons_v4";
-    const AFTER: &str = "metadata_health_reasons_v4_after";
+    const DONE: &str = "metadata_health_reasons_v5";
+    const AFTER: &str = "metadata_health_reasons_v5_after";
     let done: bool = db
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM private.settings WHERE key=?)",

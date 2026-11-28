@@ -409,7 +409,7 @@ pub fn metadata_candidate(
         .unwrap_or_else(|| fallback_title.to_owned());
     let mut candidate = MetadataCandidateObservation {
         identity: MetadataCandidateIdentity {
-            provider: ModuleId("org.junk.music.file-tags".into()),
+            provider: ModuleId(FILE_TAGS_PROVIDER_ID.into()),
             provider_record_id: source.to_string(),
             provider_record_version: None,
         },

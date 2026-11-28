@@ -634,7 +634,11 @@ pub fn metadata_health(input: MetadataHealthInput<'_>) -> Result<MetadataHealth>
     if input.last_lookup_no_match && !game_reason && !named_by_hand {
         reasons.push(crate::review_reasons::NO_MATCH);
     }
+    // A typed name only conflicts with a name from an outside source (a
+    // MusicBrainz release, a game catalog). The files' own tags are what the
+    // person is correcting, so differing from them asks nothing.
     if let Some(proposed) = proposed
+        && proposed.identity.provider.0 != collector_modules::music::FILE_TAGS_PROVIDER_ID
         && input
             .authority
             .field_overrides
@@ -4156,7 +4160,7 @@ pub fn automatic_metadata_candidate<'a>(
         .iter()
         .filter(|value| {
             // Preserved file tags supply descriptive defaults, never catalog identity.
-            value.identity.provider.0 == "org.junk.music.file-tags"
+            value.identity.provider.0 == collector_modules::music::FILE_TAGS_PROVIDER_ID
                 || (value.complete_identity && value.strength != MatchStrength::Name)
         })
         .collect::<Vec<_>>();
@@ -4716,6 +4720,152 @@ mod review_health_tests {
             checks: &[],
         })
         .unwrap()
+    }
+
+    fn proposal(provider: &str, title: &str, subtitle: &str) -> MetadataCandidateObservation {
+        MetadataCandidateObservation {
+            identity: MetadataCandidateIdentity {
+                provider: ModuleId(provider.into()),
+                provider_record_id: "record".into(),
+                provider_record_version: None,
+            },
+            title: MetadataText {
+                value: title.into(),
+                language: None,
+            },
+            subtitle: Some(MetadataText {
+                value: subtitle.into(),
+                language: None,
+            }),
+            artwork: None,
+            complete_identity: true,
+            strength: MatchStrength::Identifier,
+            provider_priority: 1,
+            observation: RawJson::from_value(serde_json::json!({})),
+        }
+    }
+
+    fn typed(title: Option<&str>, artist: Option<&str>) -> Vec<MetadataFieldOverride> {
+        [
+            (MetadataField::Title, title),
+            (MetadataField::Subtitle, artist),
+        ]
+        .into_iter()
+        .filter_map(|(field, value)| {
+            value.map(|value| MetadataFieldOverride {
+                field,
+                value: value.into(),
+                language: None,
+            })
+        })
+        .collect()
+    }
+
+    /// Whether "the name you typed differs" is raised for an entry whose
+    /// shown candidate is `candidate`, chosen by the person when `picked`.
+    fn conflicts(
+        module: &str,
+        candidate: &MetadataCandidateObservation,
+        picked: bool,
+        overrides: Vec<MetadataFieldOverride>,
+    ) -> bool {
+        let authority = MetadataAuthority {
+            selected_candidate: picked.then(|| candidate.identity.clone()),
+            field_overrides: overrides,
+            ..Default::default()
+        };
+        metadata_health(MetadataHealthInput {
+            module,
+            authority: &authority,
+            display: &display(Some(candidate.identity.clone())),
+            current_candidates: std::slice::from_ref(candidate),
+            language: "en",
+            has_cover: true,
+            last_lookup_no_match: false,
+            identification: None,
+            partial_saved_format: false,
+            missing_audio: None,
+            unnumbered_discs: None,
+            checks: &[],
+        })
+        .unwrap()
+        .reasons
+        .contains(&crate::review_reasons::MANUAL_CONFLICT)
+    }
+
+    #[test]
+    fn a_typed_name_never_conflicts_with_the_files_own_tags() {
+        let tags = proposal(
+            collector_modules::music::FILE_TAGS_PROVIDER_ID,
+            "Tagged album",
+            "Tagged artist",
+        );
+        // An artist set on its own (as "Edit selected" does), a title, or
+        // both: none of them asks, chosen automatically or not.
+        for picked in [false, true] {
+            for overrides in [
+                typed(None, Some("Another artist")),
+                typed(Some("Another album"), None),
+                typed(Some("Another album"), Some("Another artist")),
+            ] {
+                assert!(
+                    !conflicts("org.junk.music", &tags, picked, overrides.clone()),
+                    "{overrides:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_typed_name_that_differs_from_an_outside_match_still_asks() {
+        let release = proposal(
+            collector_modules::music::MUSICBRAINZ_PROVIDER_ID,
+            "Released album",
+            "Released artist",
+        );
+        let catalog = proposal("org.junk.providers.local-dat", "Catalog game", "Europe");
+        for picked in [false, true] {
+            assert!(conflicts(
+                "org.junk.music",
+                &release,
+                picked,
+                typed(None, Some("Another artist"))
+            ));
+            assert!(conflicts(
+                "org.junk.music",
+                &release,
+                picked,
+                typed(Some("Another album"), None)
+            ));
+            assert!(conflicts(
+                "org.junk.games",
+                &catalog,
+                picked,
+                typed(Some("Another game"), None)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_typed_name_that_matches_the_outside_match_does_not_ask() {
+        let release = proposal(
+            collector_modules::music::MUSICBRAINZ_PROVIDER_ID,
+            "Released album",
+            "Released artist",
+        );
+        let catalog = proposal("org.junk.providers.local-dat", "Catalog game", "Europe");
+        assert!(!conflicts(
+            "org.junk.music",
+            &release,
+            true,
+            typed(Some("Released album"), Some("Released artist"))
+        ));
+        assert!(!conflicts(
+            "org.junk.games",
+            &catalog,
+            true,
+            typed(Some("Catalog game"), None)
+        ));
     }
 
     #[test]

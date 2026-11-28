@@ -7,6 +7,10 @@ use collector_core::{
 use serde::{Deserialize, Serialize};
 
 pub const MUSICBRAINZ_PROVIDER_ID: &str = "org.junk.providers.musicbrainz";
+/// Names read from the files' own embedded tags (or, failing those, the
+/// folder name). They are defaults the files carry, not a match from an
+/// outside source.
+pub const FILE_TAGS_PROVIDER_ID: &str = "org.junk.music.file-tags";
 pub const MUSICBRAINZ_ACQUIRE_OPERATION: &str = "org.junk.providers.musicbrainz.acquire";
 pub const COVER_ART_ARCHIVE_PROVIDER_ID: &str = "org.junk.providers.cover-art-archive";
 pub const COVER_ART_ARCHIVE_ACQUIRE_OPERATION: &str =
