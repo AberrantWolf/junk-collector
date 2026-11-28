@@ -484,8 +484,8 @@ try{
  await expect(page.locator('.collection-row'),'effective metadata was not searchable').toHaveCount(1);
  await expect(page.locator('.collection-row').first()).toContainText('試験盤');
  assert.equal(delayedMetadataSearch,true,'metadata search must exercise a slow response');
- await page.getByRole('button',{name:/試験盤/}).click();
- await clickAction(page,'Open in Review');
+ await page.getByRole('button',{name:'Open 試験盤',exact:true}).click();await page.locator('h1#entry-title').waitFor();
+ await clickAction(page.locator('.entry-actions'),'Open in Review');
  await metadataReview.locator('.candidate.current').first().waitFor();
  assert.equal(await metadataReview.locator('.candidate.current').count(),1,'superseded versions became current after reopening metadata review');
  assert.equal(await metadataReview.locator('.candidate').count(),1,'reopening metadata review exposed old search history by default');
@@ -709,7 +709,7 @@ try{
  await expect(submissionCandidate.getByRole('button',{name:'Use this album release',exact:true})).toHaveCount(0);
  async function openSubmissionTracks(){
   await page.goto(`https://localhost:${port}/?collection=${submissionCollection}`);
-  await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();
+  await page.getByRole('button',{name:'Open A test pressing',exact:true}).click();
   await openEntry(page,null,'overview');
  }
  const submissionLink=submissionCandidate.getByRole('link',{name:'Submit Disc ID to MusicBrainz',exact:true});
@@ -778,7 +778,7 @@ try{
  await clickAction(restoredCurator,'Refresh tracks');
  await expect.poll(()=>restoredCurator.locator('.music-disc').evaluateAll(discs=>discs.map(disc=>disc.dataset.discKey))).not.toContain(`${firstCapture}/${firstSource}`);
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
- await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();
+ await page.getByRole('button',{name:'Open A test pressing',exact:true}).click();
  await openEntry(page,null,'files');
  const cdCurator=page.locator('.entry-page');
  const cdDocket=cdCurator.locator('.entry-import').filter({has:page.locator('a',{hasText:/^disc\.cue$/})});await cdDocket.waitFor();
@@ -877,7 +877,7 @@ try{
   await cancellationPage.getByRole('button',{name:'Cancel task',exact:true}).click();
   await expect.poll(async()=>cancellationPage.evaluate(async id=>(await(await fetch('/api/v1/jobs/'+id)).json()).state,duplicate.job_id||duplicate.id),{timeout:30000}).toMatch(/^(cancel_requested|cancelled)$/);
   await cancellationPage.close();
-  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
+  await page.getByRole('button',{name:'‹ Library',exact:true}).click();await page.getByRole('searchbox',{name:'Search collection'}).waitFor();
   await openEntry(page,null,'files');
   await expect.poll(verifiedChecks,{timeout:30000}).toBe(2);
   await cdCheckSettled();
@@ -888,7 +888,7 @@ try{
   const inventoryRevision=await page.evaluate(async()=>{const id=localStorage.getItem('primary-music-item-id');return (await(await fetch(`/api/v1/items/${id}`)).json()).revision;});
 
   assert.equal(await page.evaluate(async()=>{const id=localStorage.getItem('primary-music-item-id');return (await(await fetch(`/api/v1/items/${id}/music-preparation-batches`)).json()).some(batch=>batch.queued>0||batch.running>0);}),true,'all batch work settled before concurrent player acceptance could be observed');
-  const concurrentPage=await context.newPage();await concurrentPage.goto(localSetup?privateOrigin:`https://localhost:${port}`);await concurrentPage.locator('.collection-scope summary').click();await concurrentPage.getByRole('button',{name:'Shelf & stereo',exact:true}).click();await concurrentPage.locator('.collection-row').filter({hasText:'A test pressing'}).click();await concurrentPage.locator('.detail-actions').getByRole('button',{name:'Add to queue',exact:true}).click();/* An album that cannot play whole is refused with the server's reason and a way out; nothing is queued. */await expect(concurrentPage.locator('.detail-actions [role=alert]')).toContainText('Play single tracks');assert.equal(await concurrentPage.getByRole('button',{name:/^Resume queue/}).count(),0);await concurrentPage.locator('.detail .track-play:not([disabled])').first().click();await concurrentPage.getByRole('region',{name:'Music player'}).waitFor();await concurrentPage.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});await concurrentPage.close();
+  const concurrentPage=await context.newPage();await concurrentPage.goto(localSetup?privateOrigin:`https://localhost:${port}`);await concurrentPage.locator('.collection-scope summary').click();await concurrentPage.getByRole('button',{name:'Shelf & stereo',exact:true}).click();await concurrentPage.locator('.collection-entry').filter({hasText:'A test pressing'}).locator('button.collection-row').click();await concurrentPage.locator('.collection-entry.expanded').getByRole('button',{name:/^Add album to queue: /}).click();/* An album that cannot play whole is refused with the server's reason and a way out; nothing is queued. */await expect(concurrentPage.locator('.collection-entry.expanded .row-message[role=alert]')).toContainText('Play single tracks');assert.equal(await concurrentPage.getByRole('button',{name:/^Resume queue/}).count(),0);await concurrentPage.locator('.collection-entry.expanded .row-track-play:not([disabled])').first().click();await concurrentPage.getByRole('region',{name:'Music player'}).waitFor();await concurrentPage.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});await concurrentPage.close();
   await expect.poll(async()=>(await getJson(`/items/${primaryId}/music-preparation-batches`)).some(batch=>batch.members.length===2&&batch.succeeded===2&&batch.queued===0&&batch.running===0),{timeout:30000}).toBe(true);
   await expect(albumBatch).toContainText('2 of 2 tracks');
   await expect(albumBatch.getByRole('button',{name:'Finish'}),'completed album still offers preparation').toHaveCount(0);
@@ -899,8 +899,8 @@ try{
   assert.equal(media.status,200);assert.equal(media.magic,'fLaC');assert.ok(media.length>4);assert.match(media.etag,/^"[0-9a-f]{64}"$/);assert.equal(media.partialStatus,206);assert.equal(media.partialLength,4);
   await page.evaluate(values=>sessionStorage.setItem('prepared-flac-urls',JSON.stringify(values)),hrefs);
   assert.equal(await page.evaluate(async()=>{const id=localStorage.getItem('primary-music-item-id');return (await(await fetch(`/api/v1/items/${id}`)).json()).revision;}),inventoryRevision,'preparation unexpectedly needed an inventory revision');
-  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
-  const refreshedPlayer=page.getByRole('region',{name:'Album tracks'});
+  // The compact track list is the entry page's Overview.
+  const refreshedPlayer=cdCurator.getByRole('region',{name:'Album tracks'});
   await refreshedPlayer.getByRole('link',{name:/FLAC/}).nth(1).waitFor();
   await expect(refreshedPlayer.getByRole('region',{name:'Album discs',includeHidden:true})).toBeHidden();
   await expect(page.getByRole('heading',{name:'Stored files',exact:true,includeHidden:true})).toBeHidden();
@@ -912,10 +912,11 @@ try{
   }
   await page.setViewportSize({width:1440,height:1000});
   const more=refreshedPlayer.getByRole('button',{name:'Track 1 actions',exact:true});await more.focus();await page.keyboard.press('Enter');await refreshedPlayer.getByRole('button',{name:'Add to queue',exact:true}).waitFor();await page.keyboard.press('Escape');await expect(more).toBeFocused();
-  await page.reload();
+  await page.reload();await refreshedPlayer.getByRole('link',{name:/FLAC/}).nth(1).waitFor();
+  await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Library',exact:true}).click();
   await page.locator('.collection-scope summary').click();await page.getByRole('button',{name:'Shelf & stereo',exact:true}).click();
-  await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();
-  await page.getByRole('region',{name:'Album tracks'}).getByRole('link',{name:/FLAC/}).nth(1).waitFor();
+  const pressingRow=page.locator('.collection-entry').filter({hasText:'A test pressing'});if(await pressingRow.locator('button.collection-row').getAttribute('aria-expanded')!=='true')await pressingRow.locator('button.collection-row').click();
+  await pressingRow.getByRole('region',{name:'Tracks of A test pressing',exact:true}).locator('.row-track').nth(1).waitFor();
   await openEntry(page,null);
   await cdCurator.waitFor();
   await entryTab(page,'overview');
@@ -954,12 +955,20 @@ try{
   await playbackPage.goto(localSetup?privateOrigin:`https://localhost:${port}`);
   await playbackPage.evaluate(async({username,password})=>{const response=await fetch('/api/v1/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username,password,device_name:'Playback qualification'})});if(!response.ok)throw new Error(`viewer login: ${response.status} ${await response.text()}`);},{username:'playback-viewer',password:playbackPassword});
   if(localSetup){await playbackPage.goto(publicOrigin);await playbackPage.getByRole('note').first().waitFor();}else await playbackPage.reload();
-  await playbackPage.locator('.collection-scope summary').click();await playbackPage.getByRole('button',{name:'Shelf & stereo',exact:true}).click();await playbackPage.locator('.collection-row').filter({hasText:'A test pressing'}).click();
+  await playbackPage.locator('.collection-scope summary').click();await playbackPage.getByRole('button',{name:'Shelf & stereo',exact:true}).click();await playbackPage.getByRole('button',{name:'Open A test pressing',exact:true}).click();await playbackPage.locator('h1#entry-title').waitFor();
   const player=playbackPage.getByRole('region',{name:'Music player'});assert.equal(await player.count(),0,'an empty queue shows no player bar');const album=playbackPage.getByRole('region',{name:'Album tracks'});
-  const viewerArtwork=playbackPage.locator('.detail').getByRole('img',{name:/Cover Art Archive image/});await viewerArtwork.waitFor();
+  const viewerArtwork=playbackPage.locator('.entry-page').getByRole('img',{name:/Cover Art Archive image/});await viewerArtwork.waitFor();
   assert.equal(await viewerArtwork.count(),1,'viewer player did not receive the shared effective artwork');
   assert.equal(await player.getByRole('button',{name:/Prepare/}).count(),0,'viewer player exposed derivative preparation');
   assert.equal(await playbackPage.evaluate(()=>performance.getEntriesByType('resource').some(entry=>entry.name.endsWith('/curation.js'))),false,'viewer player imported the curation bundle');
+  // A viewer on the browsing address still gets the stored files to download and the recorded checks, read-only.
+  await playbackPage.locator('.entry-tabs').getByRole('button',{name:'Files',exact:true}).click();const savedFiles=playbackPage.getByRole('region',{name:'Saved files'});await savedFiles.getByRole('link').first().waitFor();
+  const listed=await savedFiles.getByRole('link').evaluateAll(links=>links.map(link=>link.getAttribute('href')));assert.ok(listed.length>0);
+  assert.deepEqual(await playbackPage.evaluate(async urls=>Promise.all(urls.map(async url=>{const response=await fetch(url,{headers:{range:'bytes=0-0'}});await response.body?.cancel();return response.ok;})),listed),listed.map(()=>true),'a file listed for the viewer could not be downloaded');
+  const recorded=playbackPage.getByRole('region',{name:'Recorded checks on this entry',exact:true});await recorded.locator('.evidence').first().waitFor();assert.equal(await recorded.getByRole('alert').count(),0);
+  assert.equal(await playbackPage.getByRole('button',{name:'Delete files…'}).count(),0,'the viewer Files tab offered a curator action');
+  assert.equal(await playbackPage.evaluate(()=>performance.getEntriesByType('resource').some(entry=>entry.name.endsWith('/curation.js'))),false,'the viewer Files tab imported the curation bundle');
+  await playbackPage.locator('.entry-tabs').getByRole('button',{name:'Overview',exact:true}).click();await album.waitFor();
   const expected=await playbackPage.evaluate(async id=>{const rows=await(await fetch(`/api/v1/items/${id}/music-tracks`)).json();return rows.filter(row=>row.profile.codec==='flac'&&row.state.status==='available').map(row=>({position:row.track_position,representation:row.state.representation_id,capture:row.capture_id,source:row.source_representation_id}));},playbackFixture.itemId);
   assert.equal(expected.length,2);assert.equal(new Set(expected.map(row=>`${row.capture}/${row.source}`)).size,1,'fixture unexpectedly crossed disc queue boundaries');
   await expect(album.locator('.music-disc')).toHaveCount(1);await expect(album.locator('.music-track')).toHaveCount(2);
@@ -974,7 +983,7 @@ try{
   await clickAction(album,'Refresh tracks');
   // The album's disc list is not known, so the header refuses the whole album
   // with the server's reason; each track still queues on its own, in order.
-  await playbackPage.locator('.detail-actions').getByRole('button',{name:'Add to queue',exact:true}).click();await expect(playbackPage.locator('.detail-actions [role=alert]')).toContainText('Play single tracks');
+  await playbackPage.locator('.entry-actions').getByRole('button',{name:'Add to queue',exact:true}).click();await expect(playbackPage.locator('.entry-actions [role=alert]')).toContainText('Play single tracks');
   for(const index of [0,1])await clickAction(album.locator('.music-track').nth(index),'Add to queue');
   // A queue with nothing playing shows only its buttons; Show queue opens the bar.
   await playbackPage.getByRole('button',{name:'Show queue',exact:true}).click();await player.waitFor();
@@ -1002,7 +1011,7 @@ try{
   await player.locator('audio').evaluate(element=>{element.currentTime=element.duration-0.25;});
   await playbackPage.waitForFunction(id=>{const audio=document.querySelector('.music-player audio');return audio?.dataset.representationId===id&&!audio.paused&&audio.currentTime>0.05;},expected[1].representation,{timeout:5000});
   await expect(player.getByRole('button',{name:'Pause',exact:true}),'natural media end did not keep playing the following track').toBeVisible();
-  await playbackPage.reload();await playbackPage.getByLabel('A test pressing details',{exact:true}).waitFor();const rebuiltPlayer=playbackPage.getByRole('region',{name:'Music player'});await playbackPage.getByRole('button',{name:'Show queue',exact:true}).click();await rebuiltPlayer.waitFor();
+  await playbackPage.reload();await playbackPage.locator('h1#entry-title').waitFor();const rebuiltPlayer=playbackPage.getByRole('region',{name:'Music player'});await playbackPage.getByRole('button',{name:'Show queue',exact:true}).click();await rebuiltPlayer.waitFor();
   await rebuiltPlayer.locator('.now-playing').waitFor();
   await expect(rebuiltPlayer.locator('audio')).toHaveAttribute('data-representation-id',expected[1].representation);await expect(rebuiltPlayer.getByRole('button',{name:'Play',exact:true})).toBeEnabled();assert.equal(await rebuiltPlayer.locator('audio').getAttribute('src'),null,'refresh retained stale playback state');
   const brokenMedia=`**/api/v1/items/${playbackFixture.itemId}/representations/${expected[1].representation}/*`;
@@ -1013,7 +1022,7 @@ try{
   await rebuiltPlayer.getByRole('button',{name:'Play',exact:true}).click();
   await playbackPage.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});
   const detachedAudio=await rebuiltPlayer.locator('audio').elementHandle();
-  await playbackPage.locator('.detail').getByRole('button',{name:'Close details'}).click();await rebuiltPlayer.waitFor();
+  await playbackPage.getByRole('button',{name:'‹ Library',exact:true}).click();await playbackPage.getByRole('searchbox',{name:'Search collection'}).waitFor();await rebuiltPlayer.waitFor();
   assert.deepEqual(await detachedAudio.evaluate(element=>({connected:element.isConnected,paused:element.paused})),{connected:true,paused:false},'closing album interrupted persistent playback');
   if(!(await rebuiltPlayer.getByRole('region',{name:'Currently playing list'}).isVisible()))await rebuiltPlayer.getByRole('button',{name:'Queue (2)',exact:true}).click();
   await rebuiltPlayer.getByRole('button',{name:'Remove Track 02 from queue',exact:true}).click();
@@ -1021,7 +1030,7 @@ try{
   await rebuiltPlayer.getByRole('button',{name:'Queue (1)',exact:true}).click();
   await rebuiltPlayer.getByRole('button',{name:'Play',exact:true}).click();
   await detachedAudio.dispose();
-  await playbackPage.locator('.collection-row').filter({hasText:'A test pressing'}).click();await rebuiltPlayer.waitFor();
+  await playbackPage.getByRole('button',{name:'Open A test pressing',exact:true}).click();await playbackPage.locator('h1#entry-title').waitFor();await rebuiltPlayer.waitFor();
   const expiredAudio=await rebuiltPlayer.locator('audio').elementHandle();
   await playbackContext.clearCookies();
   await playbackPage.getByLabel('Password',{exact:true}).waitFor();
@@ -1030,17 +1039,17 @@ try{
   await playbackPage.goto(localSetup?privateOrigin:`https://localhost:${port}`);
   await playbackPage.evaluate(async password=>{const response=await fetch('/api/v1/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'playback-viewer',password,device_name:'Playback reauthentication'})});if(!response.ok)throw new Error(`viewer reauthentication: ${response.status}`);},playbackPassword);
   if(localSetup)await playbackPage.goto(publicOrigin);else await playbackPage.reload();
-  await playbackPage.locator('.collection-scope summary').click();await playbackPage.getByRole('button',{name:'Shelf & stereo',exact:true}).click();await playbackPage.locator('.collection-row').filter({hasText:'A test pressing'}).click();
+  await playbackPage.locator('.collection-scope summary').click();await playbackPage.getByRole('button',{name:'Shelf & stereo',exact:true}).click();await playbackPage.getByRole('button',{name:'Open A test pressing',exact:true}).click();await playbackPage.locator('h1#entry-title').waitFor();
   await playbackPage.getByRole('button',{name:/^Resume queue/}).click();await rebuiltPlayer.waitFor();
 
   let releaseDirect;const heldDirect=new Promise(resolve=>{releaseDirect=resolve;});
   let directRequested;const requestedDirect=new Promise(resolve=>{directRequested=resolve;});
   await playbackPage.route(`**/api/v1/items/${playbackFixture.itemId}/client-playback*`,async route=>{directRequested();await heldDirect;await route.continue();},{times:1});
   const queueBeforeDenied=await playbackPage.evaluate(()=>Object.entries(localStorage).filter(([key])=>key.startsWith('collector.music-queue.v1.')));
-  /* The whole album is refused (its disc list is not known), so a disc's own Play makes the request. */await playbackPage.locator('.detail .music-disc header').getByRole('button',{name:/^Play /}).first().click();await deadline(requestedDirect,'album playback fixture request');
+  /* The whole album is refused (its disc list is not known), so a disc's own Play makes the request. */await playbackPage.locator('.entry-page .music-disc header').getByRole('button',{name:/^Play /}).first().click();await deadline(requestedDirect,'album playback fixture request');
   await page.evaluate(async({collectionId})=>{const grants=await(await fetch(`/api/v1/collections/${collectionId}/grants`)).json();const grant=grants.items.find(value=>value.username==='playback-viewer');const response=await fetch(`/api/v1/collections/${collectionId}/grants/playback-viewer?expected_revision=${grant.revision}`,{method:'DELETE',headers:{'idempotency-key':crypto.randomUUID()}});if(!response.ok)throw new Error(`grant revocation: ${response.status} ${await response.text()}`);},playbackFixture);
   releaseDirect();
-  await expect.poll(()=>playbackPage.locator('.detail').getByRole('alert').count()).toBeGreaterThan(0);
+  await expect.poll(()=>playbackPage.locator('.entry-page').getByRole('alert').count()).toBeGreaterThan(0);
   assert.deepEqual(await playbackPage.evaluate(()=>Object.entries(localStorage).filter(([key])=>key.startsWith('collector.music-queue.v1.'))),queueBeforeDenied,'Denied direct album Play changed the queue');
   await rebuiltPlayer.getByRole('alert').waitFor();
   assert.equal(await rebuiltPlayer.locator('audio').getAttribute('src'),null,'revoked viewer retained an active media request');assert.deepEqual(playbackErrors,[]);
@@ -1121,22 +1130,22 @@ try{
  // Folder intake needs no blank inventory form and handles every detected package.
  let importAudio;
  if(hasFlac){
-  await page.getByRole('button',{name:/Provider pressing/}).first().click();
+  const providerRow=page.locator('.collection-entry').filter({hasText:'Provider pressing'}).first().locator('button.collection-row');if(await providerRow.getAttribute('aria-expanded')!=='true')await providerRow.click();
   const player=page.getByRole('region',{name:'Music player'});
   if(!(await player.isVisible()))await page.getByRole('button',{name:'Show queue',exact:true}).click();
   if(!(await player.getByRole('region',{name:'Currently playing list'}).isVisible()))await player.getByRole('button',{name:/Queue \(/}).click();await player.getByRole('button',{name:'Clear queue',exact:true}).click();
-  await page.locator('.detail-actions').getByRole('button',{name:'Add to queue',exact:true}).click();
+  await page.locator('.collection-entry.expanded').getByRole('button',{name:/^Add album to queue: /}).click();
   importAudio=await player.locator('audio').elementHandle();await importAudio.evaluate(element=>{element.loop=true;});
   await player.getByRole('button',{name:'Play',exact:true}).click();
   await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});
  }
  // Queue playback remains the same element while browsing and adding another album.
  if(importAudio){
-  await page.getByRole('button',{name:'Back to results',exact:true}).click();
+  await page.locator('.collection-entry.expanded button.collection-row').click();
   await page.locator('.collection-row').filter({hasText:'A test pressing'}).click();
   assert.deepEqual(await importAudio.evaluate(element=>({connected:element.isConnected,paused:element.paused})),{connected:true,paused:false},'browsing another album stopped the queue');
   // This album cannot be queued whole (its disc list is not known); its tracks append one by one.
-  await page.locator('.detail .music-track').nth(1).waitFor();const pressingTracks=await page.locator('.detail .music-track').count();for(let index=0;index<pressingTracks;index++)await clickAction(page.locator('.detail .music-track').nth(index),'Add to queue');
+  const pressing=page.locator('.collection-entry.expanded').getByRole('region',{name:'Tracks of A test pressing',exact:true});await pressing.locator('.row-track').nth(1).waitFor();const pressingTracks=await pressing.locator('.row-track').count();for(let index=0;index<pressingTracks;index++)await pressing.locator('.row-track').nth(index).getByRole('button',{name:/^Add to queue: /}).click();
   const dock=page.getByRole('region',{name:'Music player'});
   if(!(await dock.isVisible()))await page.getByRole('button',{name:'Show queue',exact:true}).click();
   if(!(await dock.getByRole('region',{name:'Currently playing list'}).isVisible()))await dock.getByRole('button',{name:/Queue \(/}).click();const queue=dock.getByRole('region',{name:'Currently playing list'});
@@ -1230,7 +1239,7 @@ try{
   const response=await route.fetch();const item=await response.json();
   await route.fulfill({response,json:{...item,title:'Unsupported schema fixture',domain:{...item.domain,schema_version:99},effective_permissions:{...item.effective_permissions,can_curate:false},content_permissions:{can_edit:false,status:'item_schema_unsupported',message:'Unsupported stored schema fixture.'}}});
  });
- await fixturePage.goto(fixtureBase+'/');await fixturePage.getByRole('button',{name:/Unsupported schema fixture/}).click();assert.equal(await fixturePage.getByRole('button',{name:'Remove or delete…',exact:true,includeHidden:true}).count(),0);await clickAction(fixturePage,'Collection access');const readOnlyForm=fixturePage.getByRole('region',{name:'People',exact:true});await readOnlyForm.waitFor();assert.equal(await readOnlyForm.getByLabel('Title',{exact:true}).count(),0);await fixturePage.goBack();
+ await fixturePage.goto(fixtureBase+'/');await fixturePage.getByRole('button',{name:'Open Unsupported schema fixture',exact:true}).click();await fixturePage.locator('h1#entry-title').waitFor();assert.equal(await fixturePage.getByRole('button',{name:'Remove or delete…',exact:true,includeHidden:true}).count(),0);await clickAction(fixturePage,'Collection access');const readOnlyForm=fixturePage.getByRole('region',{name:'People',exact:true});await readOnlyForm.waitFor();assert.equal(await readOnlyForm.getByLabel('Title',{exact:true}).count(),0);await fixturePage.goBack();
  await fixturePage.unroute('**/api/v1/collection-types');await fixturePage.route('**/api/v1/collection-types',route=>route.fulfill({json:[]}));await fixturePage.reload();await fixturePage.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Settings',exact:true}).waitFor();assert.equal(await fixturePage.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Settings',exact:true}).isEnabled(),true);
  // Add says plainly that nothing can be recorded without a collection type.
  await fixturePage.goto(`${fixtureBase}/imports?collection=${fixtureCollection}`);await fixturePage.getByRole('region',{name:'Imports workspace'}).getByRole('radio',{name:'No files, just record it'}).check();await expect(fixturePage.getByRole('note').filter({hasText:'no collection types'})).toBeVisible();assert.equal(await fixturePage.getByRole('button',{name:'Add entry',exact:true}).count(),0,'no form that cannot be saved');
@@ -1254,15 +1263,15 @@ try{
  await page.locator('.collection-scope summary').click();await page.getByRole('button',{name:'Shelf & stereo',exact:true}).click();
  await page.getByRole('note').filter({hasText:'org.example.absent'}).waitFor();
  await page.getByRole('searchbox',{name:'Search collection'}).fill('Opaque module');await page.waitForTimeout(350);
- const opaqueRow=page.getByRole('button',{name:/Opaque module fixture/});await opaqueRow.waitFor();assert.match(await opaqueRow.innerText(),/org\.example\.absent/);await opaqueRow.click();
- await page.getByLabel('Opaque module fixture details',{exact:true}).waitFor();
+ const opaqueRow=page.locator('.collection-entry').filter({hasText:'Opaque module fixture'});await opaqueRow.waitFor();assert.match(await opaqueRow.innerText(),/org\.example\.absent/);await opaqueRow.getByRole('button',{name:/^Open /}).click();
+ await page.locator('h1#entry-title').waitFor();
  if(hasFlac){const retained=await page.evaluate(async()=>{const [url]=JSON.parse(sessionStorage.getItem('prepared-flac-urls'));const response=await fetch(url,{headers:{Range:'bytes=0-3'}});return {status:response.status,magic:String.fromCharCode(...new Uint8Array(await response.arrayBuffer()))};});assert.deepEqual(retained,{status:206,magic:'fLaC'},'published FLAC was unreadable after restart with its module unavailable');
-  const opaquePlayer=page.getByRole('region',{name:'Music player'});await page.locator('.detail-actions').getByRole('button',{name:'Add to queue',exact:true}).click();await page.getByRole('button',{name:/^Resume queue/}).click();
+  const opaquePlayer=page.getByRole('region',{name:'Music player'});await page.locator('.entry-actions').getByRole('button',{name:'Add to queue',exact:true}).click();await page.getByRole('button',{name:/^Resume queue/}).click();
   await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});
   await opaquePlayer.getByRole('button',{name:'Pause',exact:true}).click();
  }
  assert.equal(await page.getByRole('button',{name:'Remove or delete…',exact:true,includeHidden:true}).count(),0,'unavailable-owner item exposed content editing');
- await clickAction(page.getByRole('region',{name:'Selected entry'}),'Collection access');const unavailableManagement=page.getByRole('region',{name:'People',exact:true});await unavailableManagement.waitFor();assert.equal(await unavailableManagement.getByRole('button',{name:'Add physical copy',exact:true}).count(),0,'unavailable-owner item exposed inventory actions');await page.goBack();
+ await clickAction(page.locator('.entry-actions'),'Collection access');const unavailableManagement=page.getByRole('region',{name:'People',exact:true});await unavailableManagement.waitFor();assert.equal(await unavailableManagement.getByRole('button',{name:'Add physical copy',exact:true}).count(),0,'unavailable-owner item exposed inventory actions');await page.goBack();
  // Standard browser WebAuthn, with a virtual authenticator instead of a physical password manager.
  if(!localSetup){
  const cdp=await context.newCDPSession(page);await cdp.send('WebAuthn.enable');

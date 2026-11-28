@@ -38,7 +38,9 @@ function preferredAvailable(group:Availability[]):Availability|undefined{
 export function playableTrack(group:Availability[]):Availability|undefined{
  return preferredAvailable(group)||group.find(row=>row.state.status==='available')||group.find(row=>row.can_stream_original);
 }
-export function queueTrack(item:Item,row:Availability){
+// What a queued track needs to know about its entry; a Library row has it too.
+export type QueueSource=Pick<Item,'id'|'collection_id'|'title'|'subtitle'|'primary_artwork'>;
+export function queueTrack(item:QueueSource,row:Availability){
  const saved=row.state.status==='available'?row.state:undefined;
  return {itemId:item.id,collectionId:item.collection_id,album:item.title,artist:item.subtitle||undefined,title:row.title,position:row.display_position??row.track_position,representationId:saved?.representation_id||row.source_representation_id,fileIndex:saved?.file_index??0,mediaType:saved?.media_type||'',artwork:item.primary_artwork||undefined,original:saved?.representation_id===row.source_representation_id,
   sourceId:row.source_representation_id,sourcePosition:row.track_position,seconds:row.frame_count/(row.audio_format?.sample_rate||44100)||undefined,opusBitrate:row.profile?.codec==='opus'?row.profile.bitrate_kbps:undefined,liveOnly:!saved};
@@ -48,7 +50,7 @@ export function queueTrack(item:Item,row:Availability){
 // version this browser can decode. Throws the server's own sentence when the
 // album cannot play as a whole, and when a track cannot play here, so the
 // queue never receives part of an album. Every whole-album action calls this.
-export async function albumQueueTracks(item:Item,signal:AbortSignal){
+export async function albumQueueTracks(item:QueueSource,signal:AbortSignal){
  const [fresh,snapshot]=await Promise.all([
   api<Availability[]>(`/items/${item.id}/music-tracks`,{signal,operation:'Check playback tracks'}),
   api<components['schemas']['AlbumPlaybackSnapshot']>(`/items/${item.id}/client-playback`,{signal,operation:'Load album playback selection'}),

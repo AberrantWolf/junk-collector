@@ -4,7 +4,7 @@ import {expect} from '@playwright/test';
 import path from 'node:path';
 export async function collectionListsJourney(page,{album,hasFlac}){
  const nav=page.getByRole('navigation',{name:'Places'});const origin=new URL(page.url()).origin;
- const openAlbum=async()=>{await page.goto(`${origin}/?collection=${album.collection_id}&item=${album.id}`);await page.getByRole('region',{name:'Album tracks'}).getByRole('button',{name:'Album actions',exact:true}).waitFor();};
+ const openAlbum=async()=>{await page.goto(`${origin}/entry/${album.id}?collection=${album.collection_id}`);await page.getByRole('region',{name:'Album tracks'}).getByRole('button',{name:'Album actions',exact:true}).waitFor();};
  await openAlbum();const tracks=page.getByRole('region',{name:'Album tracks'});
  await clickAction(tracks,'Add album to list');
  const chooser=page.getByRole('dialog',{name:'Add to list',exact:true});await chooser.getByLabel('New list name').fill('Evening mix');await chooser.getByRole('button',{name:'Append to list',exact:true}).click();await chooser.getByRole('status').filter({hasText:'Evening mix'}).waitFor();await chooser.getByRole('button',{name:'Open list',exact:true}).click();

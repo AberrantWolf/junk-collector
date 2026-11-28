@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import {settingsSection,openActivity} from './shell.mjs';
 import {expect,chooseFolder} from './support/browser.mjs';
 
+// Opens a Library row's track list, leaving it open if it already is.
+async function expandRow(page,title){const toggle=page.locator('.collection-entry').filter({hasText:title}).locator('button.collection-row');await toggle.waitFor();if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();}
 export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixture}){
  const nav=page.getByRole('navigation',{name:'Places'});
  const folder=path.join(scratch,'Bulk library journey');
@@ -70,12 +72,12 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
  // The default mode plays the CD originals before preparation.
  await nav.getByRole('button',{name:'Library',exact:true}).click();
  await page.getByRole('searchbox',{name:'Search collection'}).fill('Bulk resolved album');
- await page.locator('.collection-row').filter({hasText:'Bulk resolved album'}).click();
- const unprepared=page.getByRole('region',{name:'Album tracks'});
- await unprepared.locator('.music-track').first().waitFor();
+ await expandRow(page,'Bulk resolved album');
+ const unprepared=page.locator('.collection-entry.expanded').getByRole('region',{name:'Tracks of Bulk resolved album',exact:true});
+ await unprepared.locator('.row-track').first().waitFor();
  const live=page.waitForResponse(response=>response.request().method()==='GET'
   &&response.url().includes('/music-stream/')&&response.url().includes('mode=high_bandwidth'));
- await page.locator('.detail-actions').getByRole('button',{name:'Play',exact:true}).click();
+ await page.locator('.collection-entry.expanded').getByRole('button',{name:/^Play album: /}).click();
  assert.equal((await live).headers()['content-type'],'audio/flac');
  const livePlayer=page.getByRole('region',{name:'Music player'});
  await expect.poll(()=>livePlayer.locator('audio').evaluate(audio=>!audio.paused&&audio.currentTime>0)).toBe(true);
@@ -103,9 +105,9 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
   await batch.getByRole('button',{name:'Open album preparation'}).click();
   await expect(page.getByRole('region',{name:'Album preparation'}).getByRole('listitem',{name:'FLAC'})).toContainText(/(\d+) of \1 tracks?/);
   await nav.getByRole('button',{name:'Library',exact:true}).click();
-  await page.locator('.collection-row').filter({hasText:'Bulk resolved album'}).click();
-  const album=page.getByRole('region',{name:'Album tracks'});
-  await page.locator('.detail-actions').getByRole('button',{name:'Play',exact:true}).click();
+  await expandRow(page,'Bulk resolved album');
+  const album=page.locator('.collection-entry.expanded').getByRole('region',{name:'Tracks of Bulk resolved album',exact:true});await album.locator('.row-track').first().waitFor();
+  await page.locator('.collection-entry.expanded').getByRole('button',{name:/^Play album: /}).click();
   await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');if(audio){audio.loop=true;return !audio.paused&&audio.currentTime>.1;}return false;});
   const savedQueue=()=>page.evaluate(()=>{const key=Object.keys(localStorage).find(k=>k.startsWith('collector.music-queue.v1.'));return JSON.parse(localStorage.getItem(key));});
   const directQueue=await savedQueue();
@@ -119,17 +121,20 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
   await page.waitForFunction(expected=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.dataset.representationId===expected;},availability[1].state.representation_id);
   await directPlayer.getByRole('button',{name:'Pause',exact:true}).click();
   await directPlayer.locator('audio').evaluate(audio=>audio.loop=false);
-  await album.locator('.music-track').last().getByRole('button',{name:/^Play track /}).click();
+  await album.locator('.row-track').last().getByRole('button',{name:/^Play \d+\. /}).click();
   await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');if(audio){audio.loop=true;return !audio.paused&&audio.currentTime>.1;}return false;});
   await expect.poll(async()=>(await savedQueue()).tracks.length).toBe(1);
   await expect(directPlayer.getByRole('button',{name:'Next track',exact:true})).toBeDisabled();
   await directPlayer.getByRole('button',{name:'Pause',exact:true}).click();
   await directPlayer.locator('audio').evaluate(audio=>audio.loop=false);
-  await album.locator('.music-disc').last().locator('header').getByRole('button',{name:/^Play /}).click();
+  // A single disc plays from the entry page's track list.
+  await page.locator('.collection-entry.expanded').getByRole('button',{name:/^Open /}).click();
+  await page.getByRole('region',{name:'Album tracks'}).locator('.music-disc').last().locator('header').getByRole('button',{name:/^Play /}).click();
   await page.waitForFunction(expected=>{const audio=document.querySelector('.music-player audio');if(audio){audio.loop=true;return !audio.paused&&audio.currentTime>.1&&audio.dataset.representationId===expected;}return false;},availability[1].state.representation_id);
   await expect.poll(async()=>(await savedQueue()).tracks.length).toBe(1);
   await directPlayer.getByRole('button',{name:'Pause',exact:true}).click();await directPlayer.locator('audio').evaluate(audio=>audio.loop=false);
-  await page.locator('.detail-actions').getByRole('button',{name:'Add to queue',exact:true}).click();
+  await page.getByRole('button',{name:'‹ Library',exact:true}).click();await album.locator('.row-track').first().waitFor();
+  await page.locator('.collection-entry.expanded').getByRole('button',{name:/^Add album to queue: /}).click();
   const player=page.getByRole('region',{name:'Music player'});if(!await player.locator('.queue-track').first().isVisible())await player.getByRole('button',{name:/Queue \(/}).click();
   await player.locator('.queue-track').filter({hasText:'Bulk resolved album'}).last().click();
   await player.locator('audio').evaluate(audio=>{audio.loop=true;});

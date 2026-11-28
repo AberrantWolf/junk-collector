@@ -54,7 +54,7 @@ try{
   const body={operation:'org.junk.games.hash',operation_version:1,representation_id:f.representation,snapshot_id:null,selection:{profile:'raw'}};
   return Promise.all([1,2].map(async()=>{const response=await fetch(`/api/v1/captures/${f.capture}/operations`,{method:'POST',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify(body)});if(!response.ok)throw new Error(await response.text());return response.json();}));
  },fixture);assert.ok(joined.every(value=>value.job_id===job));
- await page.getByRole('button',{name:'‹ Library',exact:true}).click();await openEntry(page,null,'files');await openChecks(editor);await running(docket);
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();await page.getByRole('searchbox',{name:'Search collection'}).waitFor();await openEntry(page,null,'files');await openChecks(editor);await running(docket);
  await docket.getByRole('button',{name:'View result',exact:true}).waitFor({timeout:120000});assert.equal(await docket.getByRole('button',{name:'Run check',exact:true}).count(),0);
  const hashChecks=async()=>(await checks(fixture)).filter(summary=>summary.operation==='org.junk.games.hash');
  assert.deepEqual((await hashChecks()).map(summary=>summary.occurrences),[1]);await expect(docket.locator('.stored-file')).toHaveCount(1);

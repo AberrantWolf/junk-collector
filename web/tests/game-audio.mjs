@@ -46,10 +46,10 @@ try{
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeEnabled();await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
  const intake=new URL(page.url()).searchParams.get('item');let item;
  await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,intake);item=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:process.env.COLLECTOR_GAME_CUE?600000:60000}).toBe('succeeded');
- await page.goto(`${origin}/?collection=${collection}&item=${item}`);const tracks=page.getByRole('region',{name:'Album tracks'});
+ await openEntry(page,item,'overview');const tracks=page.getByRole('region',{name:'Album tracks'});
  await expect(tracks.locator('.music-track')).toHaveCount(trackCount);await expect(tracks.locator('.music-track[data-track-position="2"] .track-title strong')).toHaveAttribute('title','Track 02');
  // Track titles are edited on the Overview tab with the Edit tracks switch.
- await openEntry(page,null,'overview');const editor=page.locator('.entry-page');
+ const editor=page.locator('.entry-page');
  await editor.getByRole('switch',{name:'Edit tracks'}).click();const trackForm=editor.getByRole('form',{name:'Edit tracks'});
  await trackForm.locator('.track-edit-row[data-track-position="2"]').getByLabel(/^Title of /).fill('Game theme');await trackForm.getByRole('button',{name:'Save tracks',exact:true}).click();
  await expect(trackForm).toHaveCount(0);await expect(editor.locator('.music-track[data-track-position="2"] .track-title strong')).toHaveAttribute('title','Game theme');
@@ -62,9 +62,9 @@ try{
    if(page.next_cursor!=null&&cursor!==undefined&&page.next_cursor<=cursor)throw Error('Nonadvancing track cursor');cursor=page.next_cursor??undefined;
   }while(cursor!==undefined);return rows;
  },item);return rows.filter(row=>row.profile?.codec==='flac'&&row.state.status==='available').length;},{timeout:process.env.COLLECTOR_GAME_CUE?600000:60000}).toBe(trackCount);
- await page.getByRole('button',{name:'‹ Library',exact:true}).click();await page.reload();await expect(tracks.locator('.music-track[data-track-position="2"] .track-title strong')).toHaveAttribute('title','Game theme');
+ await openEntry(page,item,'overview');await expect(tracks.locator('.music-track[data-track-position="2"] .track-title strong')).toHaveAttribute('title','Game theme');
  // A game's header plays its soundtrack, where an album's header has Play.
- await page.locator('.detail-actions').getByRole('button',{name:'Play soundtrack',exact:true}).click();const player=page.getByRole('region',{name:'Music player'});
+ await page.locator('.entry-actions').getByRole('button',{name:'Play soundtrack',exact:true}).click();const player=page.getByRole('region',{name:'Music player'});
  await page.waitForFunction(()=>{const a=document.querySelector('.music-player audio');return a&&!a.paused&&a.currentTime>.05;});await player.locator('audio').evaluate(a=>a.currentTime=2);await page.waitForFunction(()=>document.querySelector('.music-player audio')?.currentTime>2.05);
  await player.locator('.queue-toggle').click();await expect(page.getByRole('region',{name:'Currently playing list'}).locator('ol > li')).toHaveCount(trackCount);await player.locator('.queue-toggle').click();await player.getByRole('button',{name:'Pause',exact:true}).click();
  await clickAction(tracks,'Add album to list');const chooser=page.getByRole('dialog',{name:'Add to list',exact:true});await chooser.getByLabel('New list name').fill('Game playlist');await chooser.getByRole('button',{name:'Append to list',exact:true}).click();await chooser.getByRole('button',{name:'Open list',exact:true}).click();

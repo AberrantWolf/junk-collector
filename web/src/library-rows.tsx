@@ -1,29 +1,171 @@
-import React,{collectionType,type EntryPartProps} from './runtime';
+import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,collectionType,addMusicTracks,playNextMusicTracks,startMusicTracks,useMusicQueue} from './runtime';
 import type {components} from './generated/api';
 import ActionMenu from './action-menu';
-import DocumentAttachments from './document-attachments';
-import {Artwork,ImportProgress,EntryFacts,EntryStoredFiles} from './entry-parts';
-import type {EntryTab} from './entry-tab';
+import {Artwork,ImportProgress} from './entry-parts';
+import {headerPlayback} from './album-playback';
+import {albumQueueTracks,discTitle,groupDiscs,playableTrack,queueTrack,trackKey,type QueueSource} from './music-tracks';
 
-// One Library row, and the side pane for the selected entry. Owned by chunk
-// L1, which replaces the pane with rows that expand in place. The row's
-// status column and notice come from the type (type-row-parts.tsx, L2).
+// One Library row. A row whose type plays expands in place to list its
+// tracks, each with Play, Play next and Add to queue; the row itself offers
+// the whole entry's Play and Add to queue, and Open leads to the entry page,
+// where everything else happens. The row's status column and notice come
+// from the type (type-row-parts.tsx).
+//
+// Browsing reads only the row summaries. An entry's tracks are read when its
+// row is expanded, from the same viewer-safe track summaries the entry page
+// uses, never from the files themselves.
 
-type Item=components['schemas']['PresentedItem'];
 type LibraryRow=components['schemas']['LibraryEntry'];
 type CollectionType=components['schemas']['ModuleDescriptor'];
+type Availability=components['schemas']['MusicTrackAvailability'];
+type Coverage=components['schemas']['MusicAlbumCoverage'];
+// What a row says after an action. A refusal or error stays until the next
+// action. "Playing …" stays only while the queue's current track belongs to
+// this row, so only the row that is actually playing says so. Other notes
+// ("Added … to your queue") fade after a few seconds.
+type Message={error:boolean;text:string;playing?:boolean};
+const NOTE_SECONDS=6;
 
-export function LibraryRowView({item,collectionTypes,selected,expanded,onSelect,onOpenFiles}:{item:LibraryRow;collectionTypes:CollectionType[];selected:boolean;expanded:boolean;onSelect:()=>void;onOpenFiles?:()=>void}){
- const descriptor=collectionTypes.find(value=>value.id===item.module);const type=collectionType(item.module);const {RowStatus,RowNotice}=type.components;return <div className="collection-entry"><button className={`collection-row ${selected?'selected':''}`} data-item-id={item.id} aria-expanded={expanded} onClick={onSelect}><Artwork item={item}/><span className="row-text"><strong>{item.title}</strong><span>{type.rowFacts(item).join(' · ')||'No edition details'}</span><small>{descriptor?.collection_type_label||`Unavailable type · ${item.module}`}{item.wishlist?' · Wishlist':''}</small>{item.import_in_progress?<ImportProgress/>:RowNotice&&<RowNotice row={item}/>}</span></button>{item.summary_state!=='ready'?<span className="audio-check-status">{item.summary_state==='retrying'?'Summary unavailable · retrying…':'Updating summary…'}</span>:RowStatus?<RowStatus row={item} onOpen={onOpenFiles}/>:<span className={`identity ${item.identity}`}>{item.identity==='tentative'?'Suggested match':item.identity==='unidentified'?'Unidentified':item.identity==='confirmed'?'Confirmed':'Selected match'}</span>}</div>;
+// Tracks read for recently expanded rows, so expanding one again (or coming
+// back from its entry page) shows them at once while they are checked.
+// Bounded, and forgotten on sign-out with the rest of the Library cache.
+type Tracks={revision:string;rows:Availability[];coverage?:Coverage};
+const trackCache=new Map<string,Tracks>();
+const TRACK_CACHE_ENTRIES=40;
+export function resetRowTrackCache(){trackCache.clear();}
+function remember(id:string,value:Tracks){trackCache.delete(id);trackCache.set(id,value);while(trackCache.size>TRACK_CACHE_ENTRIES)trackCache.delete(trackCache.keys().next().value!);}
+
+// What the queue needs to know about a row's entry.
+function queueSource(row:LibraryRow):QueueSource{return {id:row.id,collection_id:row.collection_id,title:row.title,subtitle:row.subtitle,primary_artwork:row.artwork?.id};}
+function queued(count:number,added:number){return added===count?`Added ${added} ${added===1?'track':'tracks'} to your queue.`:`Added ${added} tracks. The queue is full (5,000 tracks).`;}
+function minutes(row:Availability){const seconds=Math.round(row.frame_count/(row.audio_format?.sample_rate||44100));return seconds>0?`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`:'';}
+
+// Whether a row expands to its tracks: the server says the entry has an
+// album to play (it does so only for types whose entries are albums, and
+// only when the files hold audio). A removed entry's files cannot play until
+// it is restored. Other rows, such as games, open their entry page, where a
+// game's soundtrack plays.
+export function rowExpands(row:Pick<LibraryRow,'deleted'|'album_playback'>){return !row.deleted&&!!row.album_playback;}
+
+type RowProps={
+ row:LibraryRow;collectionTypes:CollectionType[];expanded:boolean;
+ onToggle:()=>void;onOpen:()=>void;onOpenFiles?:()=>void;
+ // Offered to curators: adds one track to a list.
+ onAddTrackToList?:(source:string,track:number)=>void;
+ onSessionExpired:()=>void;
+};
+
+export function LibraryRowView({row,collectionTypes,expanded,onToggle,onOpen,onOpenFiles,onAddTrackToList,onSessionExpired}:RowProps){
+ const descriptor=collectionTypes.find(value=>value.id===row.module);const type=collectionType(row.module);const {RowStatus,RowNotice}=type.components;
+ const expands=rowExpands(row);const regionId=`row-tracks-${row.id}`;
+ const [busy,setBusy]=useState(false);const [message,setMessage]=useState<Message>();const request=useRef<AbortController|null>(null);
+ useEffect(()=>()=>request.current?.abort(),[]);
+ useEffect(()=>{if(!expanded)setMessage(undefined);},[expanded]);
+ // The whole album plays from the row. One that cannot play as a whole
+ // refuses with the server's sentence and opens its track list instead.
+ async function playWhole(kind:'play'|'queue'){
+  request.current?.abort();const controller=new AbortController();request.current=controller;setMessage(undefined);
+  const refusal=headerPlayback({deleted:row.deleted,supports_listening:true,album_playback:row.album_playback},1).refusal;
+  if(refusal){setMessage({error:true,text:refusal});if(!expanded)onToggle();return;}
+  setBusy(true);
+  try{
+   const tracks=await albumQueueTracks(queueSource(row),controller.signal);
+   if(!tracks.length){setMessage({error:false,text:'Nothing here can be played yet.'});return;}
+   if(kind==='play'){if(!startMusicTracks(tracks))throw new Error('The queue holds up to 5,000 tracks. Play a smaller selection.');setMessage({error:false,playing:true,text:`Playing ${tracks.length===1?'one track':tracks.length+' tracks'}.`});}
+   else setMessage({error:false,text:queued(tracks.length,addMusicTracks(tracks))});
+  }catch(e){if(controller.signal.aborted)return;if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setMessage({error:true,text:requestErrorMessage(e)});}
+  finally{if(request.current===controller){request.current=null;setBusy(false);}}
+ }
+ const noun=type.nouns.entry.one;
+ const text=<><Artwork item={row}/><span className="row-text"><strong>{row.title}</strong><span>{type.rowFacts(row).join(' · ')||'No edition details'}</span><small>{descriptor?.collection_type_label||`Unavailable type · ${row.module}`}{row.wishlist?' · Wishlist':''}</small>{row.import_in_progress?<ImportProgress/>:RowNotice&&<RowNotice row={row}/>}</span></>;
+ return <div className={`collection-entry ${expanded?'expanded':''}`} onKeyDown={event=>{if(event.key==='Escape'&&expanded&&!event.defaultPrevented&&(event.target as HTMLElement).closest('.row-tracks')&&!document.querySelector(':popover-open')){event.preventDefault();onToggle();event.currentTarget.querySelector<HTMLElement>('.collection-row')?.focus();}}}>
+  <div className="collection-entry-main">
+   {expands
+    ?<button type="button" className="collection-row" aria-expanded={expanded} aria-controls={expanded?regionId:undefined} onClick={onToggle}><span className="row-chevron" aria-hidden="true"/>{text}</button>
+    :<div className="collection-row" onClick={onOpen}><span className="row-chevron none" aria-hidden="true"/>{text}</div>}
+   {row.summary_state!=='ready'?<span className="audio-check-status">{row.summary_state==='retrying'?'Summary unavailable · retrying…':'Updating summary…'}</span>:RowStatus?<RowStatus row={row} onOpen={onOpenFiles}/>:<span className={`identity ${row.identity}`}>{row.identity==='tentative'?'Suggested match':row.identity==='unidentified'?'Unidentified':row.identity==='confirmed'?'Confirmed':'Selected match'}</span>}
+   <div className="row-actions">
+    {expands&&<><button type="button" className="primary" disabled={busy} title="Replaces your queue" aria-label={`Play ${noun}: ${row.title}`} onClick={()=>void playWhole('play')}>Play {noun}</button><button type="button" disabled={busy} aria-label={`Add ${noun} to queue: ${row.title}`} onClick={()=>void playWhole('queue')}><span className="wide-label">Add {noun} to queue</span><span className="narrow-label" aria-hidden="true">Queue</span></button></>}
+    <button type="button" data-item-id={row.id} aria-label={`Open ${row.title}`} onClick={onOpen}>Open</button>
+   </div>
+  </div>
+  {message&&<RowMessage key={message.text+message.playing} row={row.id} message={message} onGone={()=>setMessage(undefined)}/>}
+  {expanded&&expands&&<RowTracks id={regionId} row={row} onMessage={setMessage} onOpen={onOpen} onAddTrackToList={onAddTrackToList} onSessionExpired={onSessionExpired}/>}
+ </div>;
 }
 
-// The Library side pane, for listening. "Open" leads to the entry's page,
-// where all editing happens. Its menu is the entry page's menu. The Library
-// owner is expected to replace this pane with rows that expand in place.
-export function Detail({item,curation,menu,refresh,onTracksChanged,onAddPartToList,onOpen,onActivity,onClose,onSessionExpired}:{item:Item;curation:boolean;menu:React.ReactNode[];refresh:number;onTracksChanged:(item:Item)=>void;onAddPartToList:(source?:string,track?:number)=>void;onOpen:(tab:EntryTab)=>void;onActivity:()=>void;onClose:()=>void;onSessionExpired:()=>void}){
- const type=collectionType(item.domain.module);const {Overview,HeaderActions,Problems}=type.components;
- const facts=type.components.facts?.(item)??[item.subtitle].filter(Boolean);
- const noun=type.nouns.entry.one;const Noun=`${noun[0].toUpperCase()}${noun.slice(1)}`;
- const partProps:EntryPartProps={item,canEdit:curation&&item.content_permissions.can_edit&&!item.deleted,onAddToList:curation&&item.effective_permissions.can_curate&&!item.deleted?onAddPartToList:undefined,onOpenFiles:()=>onOpen('files'),onOpenActivity:onActivity,onChanged:onTracksChanged,onSessionExpired,editor:()=>null};
- return <aside className="detail music-detail" aria-label={`${item.title} details`}><button className="close" onClick={onClose} aria-label="Close details">×</button><header className="album-entry-heading"><Artwork item={item} retryable/><div><h2>{item.title}</h2>{facts.length>0&&<p className="muted">{facts.join(' · ')}</p>}<button type="button" className="primary entry-open" onClick={()=>onOpen('overview')}>Open</button></div></header><div className="detail-actions">{HeaderActions&&<HeaderActions {...partProps}/>}{menu.length>0&&<ActionMenu label={`${item.title} actions`}>{menu}</ActionMenu>}</div>{Problems&&<Problems item={item}/>}{item.deleted&&!item.merged_into&&<p className="notice">This entry is removed. Restore it to download or play its files.</p>}{!item.deleted&&Overview&&<Overview {...partProps}/>}{!item.deleted&&<DocumentAttachments item={item} onEdit={partProps.canEdit?()=>onOpen('attachments'):undefined} onSessionExpired={onSessionExpired}/>}<details className="entry-inspection"><summary>{`${Noun} details & files`}</summary><EntryFacts item={item} heading={`${Noun} details`}/><EntryStoredFiles item={item} refresh={refresh} onSessionExpired={onSessionExpired}/></details></aside>;
+function RowMessage({row,message,onGone}:{row:string;message:Message;onGone:()=>void}){
+ useEffect(()=>{if(message.error||message.playing)return;const timer=setTimeout(onGone,NOTE_SECONDS*1000);return()=>clearTimeout(timer);},[message]);
+ return <>{message.playing&&<PlayingWatch row={row} onGone={onGone}/>}<p role={message.error?'alert':'status'} className={`row-message ${message.error?'error':''}`}>{message.text}</p></>;
+}
+// Clears "Playing …" once the queue's current track is no longer this row's.
+// Only a row showing that message watches the queue.
+function PlayingWatch({row,onGone}:{row:string;onGone:()=>void}){
+ const queue=useMusicQueue();const current=queue.tracks.find(track=>track.id===queue.current);
+ useEffect(()=>{if(current?.itemId!==row)onGone();},[current?.itemId,row]);
+ return null;
+}
+
+// The expanded part of a row: the entry's tracks, disc by disc.
+// What it says after a track action appears with the row's own message.
+function RowTracks({id,row,onMessage:setMessage,onOpen,onAddTrackToList,onSessionExpired}:{id:string;row:LibraryRow;onMessage:(message:Message)=>void;onOpen:()=>void;onAddTrackToList?:(source:string,track:number)=>void;onSessionExpired:()=>void}){
+ const [tracks,setTracks]=useState<Tracks|undefined>(()=>trackCache.get(row.id));
+ const [loading,setLoading]=useState(true);const [error,setError]=useState('');const [retry,setRetry]=useState(0);
+ useEffect(()=>{
+  const controller=new AbortController();const signal=controller.signal;let timer:ReturnType<typeof setTimeout>;setLoading(true);setError('');
+  async function load(){
+   try{
+    const summary=await api<components['schemas']['TrackSummary']>(`/items/${row.id}/client-tracks/summary`,{signal});
+    if(signal.aborted)return;
+    if(summary.pending){timer=setTimeout(()=>void load(),1500);return;}
+    const cached=trackCache.get(row.id);
+    let rows=cached?.revision===summary.tracks_revision?cached.rows:undefined;
+    if(!rows){
+     rows=[];let cursor:number|undefined;
+     do {
+      const query=new URLSearchParams({revision:summary.tracks_revision});if(cursor!==undefined)query.set('cursor',String(cursor));
+      const page=await api<components['schemas']['TrackPage']>(`/items/${row.id}/client-tracks?${query}`,{signal});
+      if(signal.aborted)return;
+      if(page.summary.pending||page.summary.tracks_revision!==summary.tracks_revision){timer=setTimeout(()=>void load(),1500);return;}
+      rows.push(...page.items);cursor=page.next_cursor??undefined;
+     }while(cursor!==undefined);
+    }
+    const coverage=rows.length?await api<Coverage>(`/items/${row.id}/music-disc-coverage`,{signal}):undefined;
+    if(signal.aborted)return;
+    const value={revision:summary.tracks_revision,rows,coverage};remember(row.id,value);setTracks(value);setLoading(false);
+   }catch(e){if(signal.aborted)return;setLoading(false);if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setError(requestErrorMessage(e,'You no longer have access to these tracks.'));}
+  }
+  void load();return()=>{controller.abort();clearTimeout(timer);};
+ },[row.id,retry]);
+
+ // Files the album leaves out (an MP3 copy beside lossless files) are not
+ // listed here; the entry page shows them.
+ const discs=React.useMemo(()=>tracks?groupDiscs(tracks.rows.filter(value=>value.album_selection!=='excluded'),tracks.coverage):[],[tracks]);
+ const left=tracks?.rows.some(value=>value.album_selection==='excluded');
+ const choose=tracks?.rows.some(value=>value.album_selection==='needs_review');
+ const source=queueSource(row);
+ function act(kind:'play'|'next'|'queue',group:Availability[]){
+  const playable=playableTrack(group);if(!playable)return;const track=queueTrack(source,playable);
+  if(kind==='play')setMessage(startMusicTracks([track])?{error:false,playing:true,text:`Playing “${track.title}”.`}:{error:true,text:'This track could not be played.'});
+  else{const added=kind==='next'?playNextMusicTracks([track]):addMusicTracks([track]);setMessage(added?{error:false,text:kind==='next'?`“${track.title}” plays next.`:`Added “${track.title}” to your queue.`}:{error:true,text:'Your queue is full (5,000 tracks). Remove tracks to add more.'});}
+ }
+ return <section id={id} className="row-tracks" aria-label={`Tracks of ${row.title}`} aria-busy={loading}>
+  {loading&&!tracks&&<p role="status" className="muted">Checking tracks…</p>}
+  {error&&<p role="alert" className="error">{error} <button type="button" onClick={()=>setRetry(value=>value+1)}>Retry</button></p>}
+  {tracks&&!discs.length&&!error&&<p className="muted">{row.digital_audio?'The purchased files are not ready to play yet.':'No tracks to play yet.'} <button type="button" onClick={onOpen}>Open</button></p>}
+  {choose&&<p className="muted">Some tracks have more than one version. Open the entry to choose which one plays.</p>}
+  {discs.map((disc,index)=>{const [key,groups]=disc;const title=discs.length>1?discTitle(tracks?.coverage,disc,index):undefined;return <div className="row-disc" key={key} role="group" aria-label={title}>
+   {title&&<h3>{title}</h3>}
+   <ol>{groups.map(group=>{const first=group[0];const playable=playableTrack(group);const number=first.display_position??first.track_position;const name=`${number}. ${first.title}`;const length=minutes(first);
+    return <li className="row-track" key={trackKey(first)}>
+     <button type="button" className="row-track-play" disabled={!playable} aria-label={`Play ${name}`} title={playable?'Play now (replaces your queue)':'Can’t play in this browser. Open the entry to download it.'} onClick={()=>act('play',group)}><span aria-hidden="true">▶</span></button>
+     <span className="row-track-title"><span className="row-track-number">{number}</span> {first.title}</span>
+     {length&&<span className="row-track-length">{length}</span>}
+     <button type="button" className="row-track-action" disabled={!playable} aria-label={`Play next: ${name}`} onClick={()=>act('next',group)}><span className="wide-label">Play next</span><span className="narrow-label" aria-hidden="true">Next</span></button>
+     <button type="button" className="row-track-action" disabled={!playable} aria-label={`Add to queue: ${name}`} onClick={()=>act('queue',group)}><span className="wide-label">Add to queue</span><span className="narrow-label" aria-hidden="true">Queue</span></button>
+     {onAddTrackToList&&<ActionMenu label={`More for ${name}`}><button type="button" onClick={()=>onAddTrackToList(first.source_representation_id,first.track_position)}>Add track to list</button></ActionMenu>}
+    </li>;})}</ol>
+  </div>;})}
+  {left&&<p className="muted">Other files saved with this entry are not part of the album. Open the entry to see them.</p>}
+ </section>;
 }

@@ -1,4 +1,4 @@
-import React,{useEffect,useState,api,isApiRequestError,requestErrorMessage,collectionType} from '@collector/runtime';
+import React,{useEffect,useState,api,isApiRequestError,requestErrorMessage,collectionType,addMusicTracks,audioMediaType} from '@collector/runtime';
 import type {components} from './generated/api';
 import ActionMenu from './action-menu';
 import ProcessingWorkspace from './processing-workspace';
@@ -27,7 +27,7 @@ const dateText=(value:string|number)=>new Date(value).toLocaleDateString(undefin
 function originals(capture:Capture){return capture.representations.filter(value=>value.role==='preservation_master');}
 
 function ImportCard({item,capture,index,busy,setBusy,saved,fail,onSessionExpired,replacing,onUploading,onDeleted}:CuratorPartProps&{capture:Capture;index:number;replacing:boolean;onUploading:(importId:string|undefined)=>void;onDeleted:(message:string)=>void}){
- const [action,setAction]=useState<'retained'|'upload'|'delete'>();
+ const [action,setAction]=useState<'retained'|'upload'|'delete'>();const [queueNotice,setQueueNotice]=useState('');
  const masters=originals(capture);const files=masters.flatMap(value=>value.files.map(file=>({file,representation:value})));
  const size=files.reduce((sum,{file})=>sum+file.bytes,0);
  const {ImportNotes}=collectionType(item.domain.module).components;
@@ -44,7 +44,7 @@ function ImportCard({item,capture,index,busy,setBusy,saved,fail,onSessionExpired
   </header>
   {ImportNotes&&<ImportNotes item={item} capture={capture}/>}
   {checks.map(check=><AccurateRipCheck key={check.source_id} itemId={item.id} sourceId={check.source_id} status={check.status} onComplete={()=>void reload()}/>)}
-  {files.length>0?<details className="entry-import-files"><summary>{files.length===1?'Original file':`${files.length} original files`}</summary><ul>{files.map(({file,representation})=><li key={`${representation.id}/${file.index}`}>{item.deleted?<span>{file.name}</span>:<a href={`/api/v1/items/${item.id}/representations/${representation.id}/${file.index}`} download={file.name}>{file.name}</a>}<small>{bytes(file.bytes)}</small></li>)}</ul></details>:<p className="muted">No original files are saved for this import.</p>}
+  {files.length>0?<details className="entry-import-files"><summary>{files.length===1?'Original file':`${files.length} original files`}</summary><ul>{files.map(({file,representation})=><li key={`${representation.id}/${file.index}`}>{item.deleted?<span>{file.name}</span>:<a href={`/api/v1/items/${item.id}/representations/${representation.id}/${file.index}`} download={file.name}>{file.name}</a>}<small>{bytes(file.bytes)}</small>{!item.deleted&&audioMediaType(file.name)&&<button type="button" onClick={()=>setQueueNotice(addMusicTracks([{itemId:item.id,collectionId:item.collection_id,album:item.title,title:file.name,position:file.index+1,representationId:representation.id,fileIndex:file.index,mediaType:audioMediaType(file.name)!,artwork:item.primary_artwork||undefined,original:true}])?'Added the file to your queue.':'Your queue is full. Remove tracks to add more.')}>Add file to queue</button>}</li>)}</ul>{queueNotice&&<p role="status">{queueNotice}</p>}</details>:<p className="muted">No original files are saved for this import.</p>}
   {(action==='retained'||action==='upload')&&<CleanReimport key={action} item={item} capture={capture.id} source={action} busy={busy} setBusy={setBusy} onPublished={next=>saved(next)} onUploading={onUploading} onError={fail} onClose={()=>setAction(undefined)}/>}
   {action==='delete'&&<DeleteFilesDialog item={item} captureId={capture.id} title={`the files of ${name.toLowerCase()}`} onClose={()=>setAction(undefined)} onSessionExpired={onSessionExpired} onDone={(freed:number)=>{setAction(undefined);onDeleted(`Deleted the import of ${dateText(capture.created_at)} (${files.length===1?'1 file':`${files.length} files`}) and freed ${bytes(freed)}.`);void reload();}}/>}
  </article>;
@@ -92,5 +92,15 @@ export const filesSections:CuratorSections={
  imports:props=><Imports {...props}/>,
  'extra-formats':({item,saved,onSessionExpired})=><ExtraFormats key={item.id} item={item} onChanged={next=>saved(next)} onSessionExpired={onSessionExpired}/>,
  history:props=><ImportHistory {...props}/>,
- expert:({item,busy,setBusy,saved,fail})=><ProcessingWorkspace item={item} busy={busy} setBusy={setBusy} onError={fail} onChanged={next=>saved(next)}/>,
+ expert:({item,busy,setBusy,saved,fail,onSessionExpired})=><><RecordedChecks item={item} onSessionExpired={onSessionExpired}/><ProcessingWorkspace item={item} busy={busy} setBusy={setBusy} onError={fail} onChanged={next=>saved(next)}/></>,
 };
+
+// The checks recorded for the entry as a whole (such as the file integrity
+// check when files are saved), each with its outcome (the same list readers see on their Files tab),
+// so nothing claims more than was checked. The per-import file checks are
+// listed below them. Reading them reads no file bytes.
+function RecordedChecks({item,onSessionExpired}:{item:S['PresentedItem'];onSessionExpired:()=>void}){
+ const [evidence,setEvidence]=useState<S['PresentedEvidence'][]>();const [error,setError]=useState('');const [retry,setRetry]=useState(0);
+ useEffect(()=>{const controller=new AbortController();setError('');api<S['PresentedEvidence'][]>(`/items/${item.id}/evidence`,{signal:controller.signal}).then(value=>{if(!controller.signal.aborted)setEvidence(value);}).catch(e=>{if(controller.signal.aborted)return;if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setError(requestErrorMessage(e));});return()=>controller.abort();},[item.id,item.revision,retry]);
+ return <section className="recorded-checks" aria-label="Recorded checks on this entry"><h3>Recorded checks on this entry</h3>{error?<div role="alert" className="error">Checks could not be loaded. {error} <button type="button" onClick={()=>setRetry(v=>v+1)}>Retry checks</button></div>:!evidence?<p role="status">Loading checks…</p>:!evidence.length?<p className="muted">No checks recorded.</p>:evidence.map(e=><p className="evidence" key={e.id}><span>{presentationLabel(e.kind,'Check')}</span> <strong>{presentationLabel(e.outcome,e.outcome[0].toUpperCase()+e.outcome.slice(1))}</strong></p>)}</section>;
+}

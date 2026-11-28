@@ -70,12 +70,11 @@ try{
  await page.goBack();await page.getByRole('navigation',{name:'Settings sections'}).waitFor();await page.goBack();await page.getByRole('searchbox',{name:'Search collection'}).waitFor();
  await page.setViewportSize({width:1440,height:1000});
  await page.reload();
- await page.locator(`[data-item-id="${imported.target_item_id}"]`).click();
+ const album=page.locator('.collection-entry').filter({has:page.locator(`[data-item-id="${imported.target_item_id}"]`)});await album.locator('button.collection-row').click();await album.getByRole('region',{name:/^Tracks of /}).locator('.row-track').first().waitFor();
  const player=page.getByRole('region',{name:'Music player'});
  await page.setViewportSize({width:1440,height:1000});
- const tracks=page.getByRole('region',{name:'Album tracks'});
  const liveResponse=page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('/music-stream/')&&r.url().includes('bitrate=113'));
- await page.locator('.detail-actions').getByRole('button',{name:'Play',exact:true}).click();
+ await page.locator('.collection-entry.expanded').getByRole('button',{name:/^Play album: /}).click();
  const live=await liveResponse;
  assert.equal(live.status(),200);
  assert.match(live.headers()['content-type'],/audio\/ogg/);

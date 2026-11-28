@@ -1,23 +1,25 @@
-import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,retainUnchanged,collectionType,collectionTypeOf,knownCollectionTypes,type EntryPartProps} from './runtime';
+import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,retainUnchanged,collectionType,collectionTypeOf,knownCollectionTypes} from './runtime';
 import type {components} from './generated/api';
 import {useBrowseScrollRestore,type ScrollTarget} from './browse-scroll-restore';
 import MoreButton from './more-button';
-import {entryMenuItems,type EntryMenuHandlers} from './entry-parts';
-import {LibraryRowView,Detail} from './library-rows';
+import {LibraryRowView,resetRowTrackCache} from './library-rows';
 import LibraryFilters from './library-filters';
 import LibrarySelection from './library-selection';
 import type {BrowseLocation} from './browse-navigation';
 import type {EntryTab} from './entry-tab';
 
-// The Library page: heading, sort and filter, the list of entries and the
-// side pane. Owned by chunk L4; rows and the pane are L1's
-// (library-rows.tsx), filters L2's (library-filters.tsx), selection L3's
-// (library-selection.tsx). The router (app.tsx) passes the address and what
-// each action does.
+// The Library page: heading, sort and filter, and the list of entries.
+// Owned by chunk L4; rows are L1's (library-rows.tsx), filters L2's
+// (library-filters.tsx), selection L3's (library-selection.tsx). The router
+// (app.tsx) passes the address and what each action does.
+//
+// There is no side pane: a row expands in place, and the address's `item`
+// names the expanded row, so coming back from an entry's page shows it
+// still open. Expanding replaces the address instead of adding to history,
+// and keeps the scroll where it is.
 
 type Collection=components['schemas']['PresentedCollection'];
 type CollectionType=components['schemas']['ModuleDescriptor'];
-type Item=components['schemas']['PresentedItem'];
 type LibraryRow=components['schemas']['LibraryEntry'];
 type Page=components['schemas']['LibraryPage'];
 
@@ -26,7 +28,7 @@ type Page=components['schemas']['LibraryPage'];
 type PageCache={scope:string;refresh:number;items:LibraryRow[];cursor:string|null;pages:number;summaryState:Page['summary_state'];catalogRevision:string;membershipRevision:string;poll:number};
 let pageCache:PageCache|undefined;
 // Signing out forgets the cached rows.
-export function resetLibraryCache(){pageCache=undefined;}
+export function resetLibraryCache(){pageCache=undefined;resetRowTrackCache();}
 
 // Sorts and filters every type has.
 const commonSorts=['title','recently_added'];
@@ -37,11 +39,10 @@ export type Props={
  pages:number;onPages:(pages:number)=>void;restore:React.MutableRefObject<ScrollTarget|null>;navigationRevision:number;
  curation:boolean;canCurate:boolean;canAdminister:boolean;canAddAnywhere:boolean;
  collectionTypes:CollectionType[];collection?:Collection;noCollections:boolean;refresh:number;
- onNavigate:(change:Partial<BrowseLocation>,replace?:boolean)=>void;onClose:()=>void;
+ onNavigate:(change:Partial<BrowseLocation>,replace?:boolean)=>void;
  onOpenEntry:(item:string,tab:EntryTab,collection:string)=>void;
- menuHandlers:(item:Item)=>EntryMenuHandlers;
- onAddPartToList:(item:Item,source?:string,track?:number)=>void;
- onActivity:(item:string)=>void;
+ // Adds one track of a row's entry to a list (curators).
+ onAddTrackToList:(entry:{id:string;collection_id:string;title:string;module:string},source:string,track:number)=>void;
  onCreateCollection:()=>void;onAdd:()=>void;onRefresh:()=>void;
  onFailure:(error:unknown)=>void;onSessionExpired:()=>void;
  // The count beside the page heading, which the router draws.
@@ -55,8 +56,7 @@ export default function LibraryPage(props:Props){
  const [busy,setBusy]=useState(false);const [error,setError]=useState('');const [listFailed,setListFailed]=useState(false);const [localRefresh,setLocalRefresh]=useState(0);
  const [libraryTotal,setLibraryTotal]=useState<number|null>(null);const [libraryLoaded,setLibraryLoaded]=useState(0);
  const [importPoll,setImportPoll]=useState(0);const [summaryState,setSummaryState]=useState<Page['summary_state']>('ready');
- const [selected,setSelected]=useState<Item>();const [detailError,setDetailError]=useState('');const [detailLoading,setDetailLoading]=useState(false);const [detailRetry,setDetailRetry]=useState(0);
- const detailsRef=useRef<HTMLElement>(null);const listScope=useRef(pageCache?.scope===scopeOf()?scopeOf():'');const generation=useRef(0);
+ const listScope=useRef(pageCache?.scope===scopeOf()?scopeOf():'');const generation=useRef(0);
  function scopeOf(){return JSON.stringify([userId,route.collection,route.search,route.sort,route.filter]);}
  const libraryType=selectedCollection?collectionTypeOf(selectedCollection):undefined;
  const shownTypes=libraryType?[libraryType]:knownCollectionTypes();
@@ -68,7 +68,6 @@ export default function LibraryPage(props:Props){
  // or another collection) is corrected to the default.
  useEffect(()=>{if(!libraryType)return;const change:Partial<BrowseLocation>={};if(!commonSorts.includes(sort)&&!sortChoices.some(choice=>choice.id===sort))change.sort='title';if(!commonFilters.includes(filter)&&!filterChoices.some(choice=>choice.id===filter))change.filter='all';if(change.sort||change.filter)onNavigate(change,true);},[libraryType?.key,sort,filter]);
  useEffect(()=>{if(busy||!(summaryState!=='ready'||items.some(item=>item.import_in_progress)))return;const timer=setTimeout(()=>setImportPoll(value=>value+1),2000);return()=>clearTimeout(timer);},[collection,search,sort,filter,items,summaryState,importPoll,busy]);
- useEffect(()=>{function escape(event:KeyboardEvent){if(event.key!=='Escape'||document.querySelector('[role="dialog"], :popover-open, .collection-scope[open], .sidebar.menu-open'))return;if(route.item)props.onClose();}document.addEventListener('keydown',escape);return()=>document.removeEventListener('keydown',escape);},[route.item]);
  useEffect(()=>{
   const current=++generation.current;
   const controller=new AbortController();
@@ -182,19 +181,41 @@ export default function LibraryPage(props:Props){
   return()=>{clearTimeout(timer);controller.abort();generation.current++;};
  },[userId,collection,search,sort,filter,refresh,localRefresh,importPoll,pages,chosenFilter?.sparse]);
 
+ // Expanding or closing a row keeps the page where it is. Opening a row
+ // below an open one closes that one, which would pull the chosen row up by
+ // the closed track list's height; the page scrolls by the difference so the
+ // chosen row stays under the pointer.
+ const anchor=useRef<{id:string;top:number}|null>(null);
+ const rowElement=(id:string)=>document.querySelector(`[data-item-id="${CSS.escape(id)}"]`)?.closest('.collection-entry');
+ function toggle(id:string){
+  const top=route.item&&route.item!==id?rowElement(id)?.getBoundingClientRect().top:undefined;
+  anchor.current=top===undefined?null:{id,top};
+  onNavigate({item:route.item===id?'':id},true);props.restore.current=null;
+ }
+ React.useLayoutEffect(()=>{const held=anchor.current;anchor.current=null;if(!held)return;const top=rowElement(held.id)?.getBoundingClientRect().top;if(top!==undefined&&top!==held.top)window.scrollBy({top:top-held.top,behavior:'instant'});},[route.item]);
+ // Arriving with a row named in the address (from Review or a link)
+ // brings it into view when it is off screen. Back, Forward and reload put
+ // the page back where it was instead.
+ const shown=!!route.item&&items.some(item=>item.id===route.item);
  useEffect(()=>{
-  if(!route.item){setSelected(undefined);setDetailLoading(false);setDetailError('');return;}
-  const controller=new AbortController();setSelected(current=>current?.id===route.item?current:undefined);setDetailLoading(true);setDetailError('');
-  api<Item>(`/items/${encodeURIComponent(route.item)}`,{signal:controller.signal}).then(item=>{
-   if(controller.signal.aborted)return;
-   if(item.deleted&&filter!=='removed')throw new Error('This entry was removed. Restore it from Removed entries.');
-   if(collection&&item.collection_id!==collection)throw new Error('This entry is not in the selected collection.');
-   setSelected(item);
-  }).catch(e=>{if(controller.signal.aborted)return;setSelected(undefined);if(isApiRequestError(e)&&e.code==='unauthenticated')props.onSessionExpired();else setDetailError(isApiRequestError(e)&&[403,404].includes(e.status)?'This entry is unavailable or you no longer have access.':requestErrorMessage(e));}).finally(()=>{if(!controller.signal.aborted)setDetailLoading(false);});
-  return()=>controller.abort();
- },[userId,route.item,collection,filter,refresh,detailRetry]);
- useEffect(()=>{if(route.item)detailsRef.current?.focus({preventScroll:true});},[route.item,detailLoading]);
- useBrowseScrollRestore(props.restore,!busy&&pageCache?.scope===scopeOf(),props.navigationRevision,!route.item);
+  if(!shown||props.restore.current?.restoring)return;
+  const frame=requestAnimationFrame(()=>requestAnimationFrame(()=>{const row=document.querySelector(`[data-item-id="${CSS.escape(route.item)}"]`)?.closest('.collection-entry');const box=row?.getBoundingClientRect();if(row&&box&&(box.bottom<0||box.top>innerHeight))row.scrollIntoView({block:'start'});}));
+  return()=>cancelAnimationFrame(frame);
+ },[route.item,shown]);
+ useBrowseScrollRestore(props.restore,!busy&&pageCache?.scope===scopeOf(),props.navigationRevision,true);
+ // An address naming an entry this list doesn't hold. When Back, Forward
+ // or reload put back a complete list without it, the entry has left this
+ // list since (it was restored, say), so the address quietly forgets it.
+ // When the person was sent here to see it (from Review, or a link), a
+ // notice says it isn't shown and offers to open it, or to clear the search
+ // and filter that hide it.
+ const arrival=useRef({revision:-1,restoring:false});
+ if(arrival.current.revision!==props.navigationRevision)arrival.current={revision:props.navigationRevision,restoring:!!props.restore.current?.restoring};
+ const settled=!!route.item&&!shown&&!busy&&!listFailed&&pageCache?.scope===scopeOf();
+ const quiet=settled&&!cursor&&arrival.current.restoring;
+ // A pending Back or reload position is kept, not replaced by this.
+ useEffect(()=>{if(!quiet)return;const pending=props.restore.current;onNavigate({item:''},true);props.restore.current=pending;},[quiet]);
+ const narrowed=!!search||filter!=='all';
 
  const statusHeading=libraryType?libraryType.statusHeading:(()=>{const headings=[...new Set(items.map(item=>collectionType(item.module).statusHeading))];return headings.length===1?headings[0]:'Checks / identity';})();
  const countText=`${items.length}${cursor?'+':''} ${items.length===1&&!cursor?'entry':'entries'}`;
@@ -206,14 +227,14 @@ export default function LibraryPage(props:Props){
   {summaryState!=='ready'&&<p role={summaryState==='retrying'?'alert':'status'} className="muted">{summaryState==='retrying'?'Some summaries could not be updated. Retrying…':'Updating library summaries…'}</p>}
   {chosenFilter?.description&&<p className="muted">{chosenFilter.description}</p>}{filter==='removed'&&<p className="muted">Removed entries keep their files and history. Open one to restore it or delete it permanently.</p>}
   {error&&<div role="alert" className="notice error">{error}<button onClick={()=>setError('')} aria-label="Dismiss error">×</button></div>}
-  <div className={`browser ${route.item?'has-detail':''}`}><section className="entry-list" aria-label="Collection entries" aria-busy={busy}>
+  {settled&&!quiet&&<p className="notice">{cursor?'That entry isn’t among the rows loaded so far.':narrowed?'That entry isn’t in this list: the search or filter leaves it out.':'That entry isn’t in this list.'} <button type="button" onClick={()=>props.onOpenEntry(route.item,'overview',collection)}>Open it</button>{narrowed&&<> <button type="button" onClick={()=>onNavigate({search:'',filter:'all'},true)}>Show all entries</button></>} <button type="button" onClick={()=>toggle(route.item)}>Dismiss</button></p>}
+  <section className="entry-list" aria-label="Collection entries" aria-busy={busy}>
    <LibrarySelection rows={items}/>
    {items.length>0&&<div className="list-heading"><span>Title / edition</span><span>{statusHeading}</span></div>}
    {!items.length&&!busy&&!listFailed&&summaryState==='ready'?<EmptyState search={search||(filter!=='all'?'filtered':'')} noCollections={props.noCollections} canAdminister={canAdminister} canCurate={canAddHere} nouns={libraryType?.nouns.entry.many} onCreate={props.onCreateCollection} onAdd={props.onAdd}/>
-   :items.map(item=><LibraryRowView key={item.id} item={item} collectionTypes={collectionTypes} selected={selected?.id===item.id} expanded={route.item===item.id} onSelect={()=>onNavigate({item:item.id})} onOpenFiles={curation&&item.can_edit&&!item.deleted?()=>props.onOpenEntry(item.id,'files',item.collection_id):undefined}/>)}
+   :items.map(item=><LibraryRowView key={item.id} row={item} collectionTypes={collectionTypes} expanded={route.item===item.id} onToggle={()=>toggle(item.id)} onOpen={()=>props.onOpenEntry(item.id,'overview',item.collection_id)} onOpenFiles={curation&&item.can_edit&&!item.deleted?()=>props.onOpenEntry(item.id,'files',item.collection_id):undefined} onAddTrackToList={curation&&item.can_edit&&!item.deleted?(source,track)=>props.onAddTrackToList({id:item.id,collection_id:item.collection_id,title:item.title,module:item.module},source,track):undefined} onSessionExpired={props.onSessionExpired}/>)}
    {listFailed&&<div className="empty"><h2>Entries could not be loaded</h2><button onClick={()=>setLocalRefresh(v=>v+1)}>Retry loading entries</button></div>}{cursor&&<MoreButton className="load-more" loading={busy} loadingText="Loading entries…" onClick={()=>{if(cursor&&!busy)props.onPages(pages+1);}}>Load more</MoreButton>}{busy&&<p role="status" className="muted">Loading entries…</p>}
   </section>
-  {route.item&&<section ref={detailsRef} tabIndex={-1} className="detail-view" aria-label="Selected entry"><button className="back-to-results" onClick={props.onClose}>Back to results</button>{detailLoading&&<p role="status">{selected?.id===route.item?'Updating entry…':'Loading entry…'}</p>}{detailError&&<div role="alert" className="notice error">{detailError}<button onClick={()=>setDetailRetry(v=>v+1)}>Retry entry</button></div>}{selected?.id===route.item&&<Detail key={selected.id} refresh={refresh} item={selected} curation={curation} menu={entryMenuItems(selected,curation,props.menuHandlers(selected))} onTracksChanged={item=>setSelected(current=>current?.id===item.id?item:current)} onAddPartToList={(source,track)=>props.onAddPartToList(selected,source,track)} onOpen={tab=>props.onOpenEntry(selected.id,tab,selected.collection_id)} onActivity={()=>props.onActivity(selected.id)} onClose={props.onClose} onSessionExpired={props.onSessionExpired}/>}</section>}</div>
  </>;
 }
 

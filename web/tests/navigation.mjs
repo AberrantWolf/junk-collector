@@ -39,23 +39,23 @@ try{
  await nav.getByRole('button',{name:'Review',exact:true}).click();await expect(page.getByRole('searchbox',{name:'Search collection'})).toHaveValue('');
  await nav.getByRole('button',{name:'Library',exact:true}).click();await expect(page.getByRole('searchbox',{name:'Search collection'})).toHaveValue('Coltrane');await page.getByRole('searchbox',{name:'Search collection'}).fill('');await expect(page.locator('.collection-row')).toHaveCount(5);
  // An entry opens as its own page with its tab in the address, and Back returns to the Library.
- await page.locator('.collection-row').first().click();await page.getByRole('button',{name:'Open',exact:true}).click();await page.getByRole('heading',{level:1,name:'Blue Train'}).waitFor();
+ await page.getByRole('button',{name:'Open Blue Train',exact:true}).click();await page.getByRole('heading',{level:1,name:'Blue Train'}).waitFor();
  await page.getByRole('navigation',{name:'Blue Train sections'}).getByRole('button',{name:'Copies',exact:true}).click();assert.match(new URL(page.url()).pathname,/^\/entry\/[^/]+\/copies$/);
  await page.reload();await expect(page.getByRole('navigation',{name:'Blue Train sections'}).getByRole('button',{name:'Copies',exact:true})).toHaveAttribute('aria-current','page');
  await page.goBack();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();
  // "‹ Library" goes back to the Library it came from instead of stacking a new copy.
  const libraryAddress=page.url();const libraryIndex=await page.evaluate(()=>history.state.index);
- await page.getByRole('button',{name:'Open',exact:true}).click();await page.getByRole('heading',{level:1,name:'Blue Train'}).waitFor();
+ await page.getByRole('button',{name:'Open Blue Train',exact:true}).click();await page.getByRole('heading',{level:1,name:'Blue Train'}).waitFor();
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();
  assert.equal(page.url(),libraryAddress);assert.equal(await page.evaluate(()=>history.state.index),libraryIndex,'went back rather than adding an entry');
  // Opening another entry from an entry starts fresh: its own tab, not the last one's.
- await page.getByRole('button',{name:'Open',exact:true}).click();await page.getByRole('navigation',{name:'Blue Train sections'}).getByRole('button',{name:'Copies',exact:true}).click();
+ await page.getByRole('button',{name:'Open Blue Train',exact:true}).click();await page.getByRole('navigation',{name:'Blue Train sections'}).getByRole('button',{name:'Copies',exact:true}).click();
  const otherEntry=await page.evaluate(async()=>(await(await fetch('/api/v1/library?limit=50')).json()).items.find(row=>row.title!=='Blue Train'));
  await page.evaluate(detail=>window.dispatchEvent(new CustomEvent('collector-open-entry',{detail})),{item:otherEntry.id,collection:otherEntry.collection_id});
  await page.getByRole('heading',{level:1,name:otherEntry.title}).waitFor();assert.equal(new URL(page.url()).pathname,`/entry/${otherEntry.id}`);
  await expect(page.getByRole('navigation',{name:`${otherEntry.title} sections`}).getByRole('button',{name:'Overview',exact:true})).toHaveAttribute('aria-current','page');
  await page.goBack();await page.getByRole('heading',{level:1,name:'Blue Train'}).waitFor();
- await page.goBack();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();await page.getByRole('button',{name:'Back to results',exact:true}).click();
+ await page.goBack();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();
  // Malformed escapes and trailing slashes open the app and are corrected.
  await page.goto(origin+'/entry/%E0%A4%A');await expect(page.getByRole('alert')).toBeVisible();
  await page.goto(origin+'/review/');await expect(page.getByRole('heading',{name:'Review',exact:true})).toBeVisible();assert.equal(new URL(page.url()).pathname,'/review');

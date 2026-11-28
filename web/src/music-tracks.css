@@ -28,7 +28,6 @@
 }
 
 @media(min-width:701px){.has-music-dock .sidebar{height:calc(100dvh - var(--music-dock-height,140px))}}
-@media(min-width:1151px){.has-music-dock .detail-view{bottom:var(--music-dock-height,140px);height:calc(100dvh - var(--music-dock-height,140px))}}
 .disc-status{margin:7px 0;font-size:12px}.disc-status.issue{color:var(--warning)}
 
 /* Formats are secondary to the track; full unavailable reasons open on demand. */
@@ -68,19 +67,6 @@
 .action-menu-popup button{display:block;width:100%;padding:9px 10px;text-align:left;font-size:12px;border:0;background:transparent}
 .action-menu-popup button:hover{background:var(--accent)}
 
-.music-detail{padding:16px 18px!important}
-.album-entry-heading{display:flex;align-items:center;gap:10px;padding-right:64px;margin-bottom:12px}
-.album-entry-heading .artwork{width:54px;height:58px}
-.album-entry-heading>div:last-child{min-width:0}
-.album-entry-heading h2{font-size:17px;margin:0 0 4px;line-height:1.2;letter-spacing:-.02em}
-.album-entry-heading p{font-size:11px;line-height:1.4;margin:0;color:var(--muted)}
-.music-detail>.action-menu{position:absolute;top:16px;right:42px}
-.detail.music-detail>.close{position:absolute;top:12px;right:8px;font-size:20px;padding:0 5px;width:28px;height:28px;min-width:28px;min-height:28px;margin:0;box-shadow:none;background:transparent}
-.entry-inspection{margin-top:12px;border-top:1px solid var(--line);padding-top:8px;font-size:11px}
-.entry-inspection>summary{cursor:pointer;color:var(--muted);padding:4px 0}
-.entry-inspection h3{font-size:13px;margin-top:16px}
-
-.album-entry-heading .preview-failed{font-size:8px}.album-entry-heading .preview-failed button{padding:0 4px;margin:2px auto;font-size:13px}
 
 .playback-source{display:block;font-size:10px;color:var(--muted);overflow-wrap:anywhere;margin:4px 0}
 .album-track-toolbar{flex-wrap:wrap}

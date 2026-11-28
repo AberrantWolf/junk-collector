@@ -5,8 +5,6 @@ import {expect} from './support/browser.mjs';
 
 // Goes to one of the five sidebar places, opening the phone menu if needed.
 export async function goToPlace(page,name){
- // On a narrow screen the Library pane covers the sidebar; leave it first.
- const back=page.getByRole('button',{name:'Back to results',exact:true});if(!await page.locator('.sidebar').isVisible()&&await back.isVisible())await back.click();
  await page.locator('.sidebar').waitFor();const menu=page.locator('.menu-toggle');
  if(await menu.isVisible()&&await menu.getAttribute('aria-expanded')!=='true')await menu.click();
  await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name,exact:true}).click();
@@ -31,11 +29,16 @@ export async function createCollection(page,name,type){
  await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();
  await expect(page.locator('.collection-scope summary')).toContainText(name);
 }
-// Opens an entry's page, by address or from the Library pane's Open button.
+// Opens an entry's page: by address, or the one already open, or from the
+// Library: the expanded row's Open, else the row Back returned focus to.
 export async function openEntry(page,id,tab){
  if(id){await page.goto(new URL(`/entry/${id}${tab?'/'+tab:''}`,page.url()).href);}
- else await page.getByRole('region',{name:'Selected entry'}).getByRole('button',{name:'Open',exact:true}).click();
- await page.locator('h1#entry-title').waitFor();
+ else{
+  const entry=page.locator('.entry-page'),open=page.locator('.collection-entry.expanded').getByRole('button',{name:/^Open /}),focused=page.locator('button[data-item-id]:focus');
+  await entry.or(open).or(focused).first().waitFor({state:'attached'});
+  if(!await entry.count())await (await open.count()?open:focused).click();
+ }
+ await page.locator('.entry-page h1#entry-title').waitFor({state:'attached'});
  if(tab&&!id)await entryTab(page,tab);
  return page.locator('.entry-page');
 }

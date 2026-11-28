@@ -139,9 +139,13 @@ anchor. Q-subchannel errors alone are acceptable for ordinary music CDs; run
 ## Find your way around
 
 The sidebar has five places: **Library**, **Lists**, **Add**, **Review** and
-**Settings**. Each entry has its own page (choose **Open** on it) with the tabs
+**Settings**. In the Library an album's row has **Play album**, **Add album to
+queue** and **Open**; choose the row itself to show its tracks in place, each
+with play, **Play next** and **Add to queue**. Other rows, such as games, open
+their page when chosen. Each entry has its own page (choose **Open** on it) with the tabs
 **Overview**, **Identity**, **Copies**, **Files** and **Attachments**; viewers see
-Overview and Attachments. **Identity** shows the name in use and where it came
+Overview, Files (the saved files to download, and the recorded checks) and
+Attachments. **Identity** shows the name in use and where it came
 from (typing a new one makes it yours; **Use the match's name** puts it back),
 the chosen match set beside your own files (track counts, track lengths and the
 disc ID), other matches, a MusicBrainz search, and the cover. An uploaded cover
@@ -151,14 +155,16 @@ their parts, such as discs, case and booklet), who has one on loan (a loan's
 name and dates can be corrected later), copies you sold, gave away or lost
 (kept under **Past copies**), and purchase details: a copy's own, and under
 **Bought as files** those of imported downloads. **Files** lists each import
-with its original files (each downloadable), which album disc a CD is, and its
+with its original files (each downloadable, and an audio file can be added to
+your queue even before its tracks are read), which album disc a CD is, and its
 AccurateRip result with **Check now**. An import's **⋯** menu offers **Run
 this import again** (the saved originals, no upload), **Replace with new
 files** and **Delete these files…**; the first two show what will change
 before anything starts, and the current files stay until the replacement is
 stored. Below the imports are the album's extra formats, **Add files** (it
 opens Add with the entry chosen), the imports you started, and **Expert
-checks**, closed at the bottom. Above the tabs, a strip lists what the entry
+checks**, closed at the bottom, which starts with the checks recorded so far
+and their outcomes. Above the tabs, a strip lists what the entry
 still needs from you, the same reasons Review shows. Each button there either
 does the fix (such as **Accept as is** or **Retry**) or opens the place to make
 it (such as the cover on **Identity**, **Edit tracks** on **Overview**, or an

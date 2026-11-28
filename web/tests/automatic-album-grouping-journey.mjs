@@ -49,7 +49,7 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  await page.goto(`${origin}/?collection=${collectionId}`);
  await page.getByRole('searchbox',{name:'Search collection'}).fill(album.title);
  await expect(page.locator('.collection-row').filter({hasText:album.title})).toHaveCount(1);
- await page.locator('.collection-row').filter({hasText:album.title}).click();
+ await page.getByRole('button',{name:`Open ${album.title}`,exact:true}).click();await page.locator('h1#entry-title').waitFor();
  if(!process.env.GROUPING_AMBIGUITY)await expect(page.getByRole('region',{name:'Album tracks'}).locator('.music-track')).toHaveCount(4);
  // Old metadata links follow the canonical destination after the automatic merge.
  const old=await page.evaluate(async id=>{const status=await(await fetch(`/api/v1/album-groups/${id}/undo`)).json();return status.group.sources[0];},album.merge_group);

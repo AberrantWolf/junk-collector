@@ -64,8 +64,9 @@ export default function EntryPage(props:Props){
  useEffect(()=>{document.title=loaded&&item?`${item.title} · Junk Collector`:'Junk Collector';},[loaded,item?.title]);
  const type=collectionType(loaded?item!.domain.module:undefined);
  const canEdit=!!item&&curation&&item.content_permissions.can_edit&&!item.deleted;
- // Viewers see Overview and Attachments only.
- const tabs:EntryTab[]=canEdit?entryTabs:['overview','attachments'];
+ // Someone who can't edit sees Overview, a read-only Files tab (downloads
+ // and recorded checks) and Attachments.
+ const tabs:EntryTab[]=canEdit?entryTabs:['overview','files','attachments'];
  const current:EntryTab=tabs.includes(tab as EntryTab)?tab as EntryTab:'overview';
  useEffect(()=>{if(loaded&&tab&&tab!==current)onTab(current,true);},[loaded,tab,current]);
  // A problem strip button that leads to another tab: once that tab shows,

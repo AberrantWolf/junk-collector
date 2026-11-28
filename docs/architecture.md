@@ -297,10 +297,19 @@ paths so no spelling of the path slips through (`tests/build-guard.mjs`).
 The shell has five places: Library, Lists, Add (`/imports`), Review (`/review`)
 and Settings (`/settings/<section>`). An entry has its own page,
 `/entry/<id>/<tab>` with the tabs Overview, Identity, Copies, Files and
-Attachments; viewers see Overview and Attachments. An entry opened from Review
+Attachments; anyone who cannot edit the entry (viewers, and everyone on the
+browsing listener) sees Overview, a read-only Files tab (saved files to
+download and recorded checks) and Attachments. An entry opened from Review
 (`?from=review`) stays under Review in the sidebar. Activity (`/activity`) and
 Extra formats belong to Settings. Pages for curators tell anyone else why they
 cannot be used and lead back to the Library.
+
+The Library has no side pane. An album row (one the server reports album
+playback for) expands in place to list its tracks, read only then from the
+track summaries; nothing reads file contents while browsing. The address's
+`item` names the expanded row, changed in place rather than as a new history
+entry, so Back from an entry's page shows it still open. Play next and Add to
+queue go through the one play queue (`music-queue.ts`).
 
 `browse-navigation.ts` is the only file that reads or builds addresses. It
 ignores trailing slashes, keeps malformed escapes as text (so they name nothing
@@ -360,7 +369,7 @@ and the status heading it replaces from `collection-types.ts`.
 | E1 Overview | `entry-overview.tsx`, `curation-overview.tsx`, `type-overview-parts.tsx`, `music-tracks.tsx`, `music-tracks.css`, `track-edits.ts` | Also the header (Play, facts, problem strip parts) and L4's "game header like albums". |
 | E2 Identity | `entry-identity.tsx`, `curation-identity.tsx`, `metadata-review.tsx`, `identity-model.ts`, `identity-compare.tsx`, `identity-cover.tsx`, `details-form.tsx`, `digital-album-matching.tsx`, `musicbrainz-disc-submission.tsx` | |
 | E3 Copies | `entry-copies.tsx`, `curation-copies.tsx`, `inventory-editor.tsx`, `copies-model.ts`, `purchase-details.tsx`, `purchase-fields.tsx` | |
-| E4 Files | `entry-files.tsx`, `curation-files.tsx`, `type-files-parts.tsx`, `extra-formats.tsx`, `extra-formats-model.ts`, `processing-workspace.tsx`, `import-workspace.tsx`, `clean-reimport.tsx`, `accuraterip-check.tsx`, `audio-check-status.tsx`, `saved-formats.tsx`, `library-preparation.tsx` | `import-workspace.tsx` is used only by Activity (an import left without an entry). |
+| E4 Files | `entry-files.tsx`, `entry-stored-files.tsx`, `curation-files.tsx`, `type-files-parts.tsx`, `extra-formats.tsx`, `extra-formats-model.ts`, `processing-workspace.tsx`, `import-workspace.tsx`, `clean-reimport.tsx`, `accuraterip-check.tsx`, `audio-check-status.tsx`, `saved-formats.tsx`, `library-preparation.tsx` | `import-workspace.tsx` is used only by Activity (an import left without an entry). `entry-stored-files.tsx` is the read-only Files tab for readers who cannot edit; it is in the main bundle. |
 | E5 Attachments | `entry-attachments.tsx`, `curation-attachments.tsx`, `asset-editor.tsx`, `asset-upload.tsx`, `document-attachments.tsx`, `attachments-model.ts`, `assets.css` | |
 | E6 Clean-up | `curation.tsx`, `curation-part.ts`, `remove-entry.tsx`, `entry-problems.ts` | `entry-problems.ts` decides what each problem strip button does. |
 | S1 Collections | `settings-collections.tsx`, `settings-collections-page.tsx` | The page loads from `curation.js`. |

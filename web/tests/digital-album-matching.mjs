@@ -272,7 +272,7 @@ try{
  const refreshedChoices=await metadataReview(item);
  assert.equal(refreshedChoices.authority.artwork_choice,artOnly.authority.artwork_choice,'release adoption must retain the manually chosen alternate cover');
  assert.equal(await page.evaluate(key=>localStorage.getItem(key),lostReceipt),null);
- await page.goto(`${origin}/?collection=${collection}&item=${item}`);const albumTracks=page.getByRole('region',{name:'Album tracks'});await expect(albumTracks.locator('.music-track[data-track-position="1"] .track-title strong')).toHaveAttribute('title','Matched first');await expect(albumTracks.locator('.music-track[data-track-position="2"] .track-title strong')).toHaveAttribute('title','Matched second');
+ await page.goto(`${origin}/entry/${item}?collection=${collection}`);const albumTracks=page.getByRole('region',{name:'Album tracks'});await expect(albumTracks.locator('.music-track[data-track-position="1"] .track-title strong')).toHaveAttribute('title','Matched first');await expect(albumTracks.locator('.music-track[data-track-position="2"] .track-title strong')).toHaveAttribute('title','Matched second');
  // Admit three albums through their real panels while the first POST is still unconfirmed.
  const newItems=[];
  for(let n=0;n<2;n++){

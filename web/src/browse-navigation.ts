@@ -107,13 +107,13 @@ export function useBrowseNavigation(){
    const next=readLocation();const current=shown.current;
    const was=current.route;
    if((next.page!==was.page||next.item!==was.item||next.collection!==was.collection||(next.page==='entry'&&next.tab!==was.tab)||(next.page==='settings'&&next.section!==was.section))&&!unsavedWorkConfirmed()){const distance=current.index-historyIndex();if(distance){undoing=true;history.go(distance);}return;}
-   restore.current={scroll:history.state?.scroll||0,focus:history.state?.focus};setRoute(next);setRevision(v=>v+1);
+   restore.current={scroll:history.state?.scroll||0,focus:history.state?.focus,restoring:true};setRoute(next);setRevision(v=>v+1);
   };
   const save=()=>history.replaceState({...history.state,scroll:window.scrollY},'',location.href);
   const unload=(event:BeforeUnloadEvent)=>{if(workWouldBeLost()){event.preventDefault();event.returnValue='';}};
   window.addEventListener('popstate',pop);window.addEventListener('pagehide',save);window.addEventListener('beforeunload',unload);
   // History state survives a reload without storing any collection contents.
-  restore.current={scroll:history.state?.scroll||0,focus:history.state?.focus};
+  restore.current={scroll:history.state?.scroll||0,focus:history.state?.focus,restoring:true};
   return()=>{history.scrollRestoration=previous;window.removeEventListener('popstate',pop);window.removeEventListener('pagehide',save);window.removeEventListener('beforeunload',unload);};
  },[]);
  // Moves to `change` over the current location. `replace` corrects the
@@ -135,14 +135,20 @@ export function useBrowseNavigation(){
   // can go back to it (keeping its search and scroll) instead of stacking a
   // new copy. A replaced entry keeps what it had.
   const previousPage=replace?history.state?.previousPage:{page:route.page,from:route.from,collection:route.collection,section:route.section};
-  const state={pages:sameScope?(history.state?.pages||1):saved?.state.pages||1,scroll:returning?history.state?.return_scroll||0:saved?.state.scroll||0,focus:returning?route.item:saved?.state.focus,return_scroll:next.item&&sameScope?(route.item?history.state?.return_scroll:window.scrollY):undefined,depth,previousPage};
+  const state={pages:sameScope?(history.state?.pages||1):saved?.state.pages||1,scroll:returning?history.state?.return_scroll||0:saved?.state.scroll||0,focus:returning?route.item:saved?.state.focus,return_scroll:next.item&&sameScope?(route.item?history.state?.return_scroll:window.scrollY):undefined,depth,previousPage,
+   // A tab or section change on the same entry keeps where "‹ Library" goes.
+   ...(replace&&!switching&&next.item===route.item&&history.state?.returnInstead?{returnInstead:history.state.returnInstead}:{})};
   if(replace)history.replaceState({...state,index:historyIndex()},'',browseUrl(next));else pushHistory(state,browseUrl(next));
-  restore.current={scroll:Number(state.scroll),focus:state.focus as string|undefined};setRoute(next);setRevision(v=>v+1);
+  restore.current={scroll:Number(state.scroll),focus:state.focus as string|undefined,restoring:false};setRoute(next);setRevision(v=>v+1);
   return true;
  }
  // Goes to `page`: back, when the previous history entry is that page in the
  // same collection, otherwise as a new entry.
  function returnTo(page:BrowseLocation['page']){
+  // A change made on this page (see returnInstead) means the page before
+  // it would no longer show what the person is looking at.
+  const instead=history.state?.returnInstead as {page?:string;change?:Partial<BrowseLocation>}|undefined;
+  if(instead?.page===page){navigate({...instead.change,page});return;}
   const previous=history.state?.previousPage as {page?:string;collection?:string}|undefined;
   // An entry page switches to its own collection, so a page opened from all
   // collections is still the one to go back to.
@@ -157,7 +163,11 @@ export function useBrowseNavigation(){
   if(!section){const previous=history.state?.previousPage as {page?:string;section?:string;collection?:string}|undefined;if(previous?.page==='settings'&&!previous.section&&previous.collection===route.collection&&historyIndex()>0)history.back();else navigate({section},true);return;}
   navigate({section},!!route.section);
  }
- function close(){if(route.item&&history.state?.depth)history.go(-history.state.depth);else navigate({item:''},true);}
+ // Makes returnTo(page) go to a new place with `change` instead of back to the
+ // page before this one, for when something done here (such as restoring a
+ // removed entry) means that page would no longer show it. Kept with this
+ // history entry, so it holds after Back and Forward too.
+ function returnInstead(page:BrowseLocation['page'],change:Partial<BrowseLocation>){history.replaceState({...history.state,returnInstead:{page,change}},'',location.href);}
  function setPages(pages:number){history.replaceState({...history.state,pages},'',location.href);setRevision(v=>v+1);}
- return {route,revision,navigate,returnTo,openSection,close,setPages,restore,reset:()=>workspaces.current.clear(),pages:Number.isSafeInteger(history.state?.pages)&&history.state.pages>0?history.state.pages:1};
+ return {route,revision,navigate,returnTo,returnInstead,openSection,setPages,restore,reset:()=>workspaces.current.clear(),pages:Number.isSafeInteger(history.state?.pages)&&history.state.pages>0?history.state.pages:1};
 }
