@@ -2,7 +2,7 @@ import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 import assert from 'node:assert/strict';
 const result=await build({entryPoints:[fileURLToPath(new URL('../src/entry-problems.ts',import.meta.url))],bundle:true,write:false,format:'esm'});
-const {problemFix,rowFixes,actsHere,fixConfirmation,fixSettings,stripContent}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
+const {problemFix,rowFixes,actsHere,fixConfirmation,fixSettings,stripContent,openingPlace}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
 
 // The problem strip shows a button for a way out only when it works from
 // the entry page; each button either does the fix or opens where it is made.
@@ -55,9 +55,9 @@ assert.equal(fix('resume_upload'),undefined,'resuming needs the import');
 assert.deepEqual(fix('choose_main_file',{import_id:'i1'}),{kind:'work',work:'import:i1'});
 assert.equal(fix('choose_main_file'),undefined);
 
-// Grouping with other entries is decided in Review.
-assert.deepEqual(fix('group_album'),{kind:'review'});
-assert.deepEqual(fix('keep_separate'),{kind:'review'});
+// Grouping with other entries is decided on the Identity tab.
+assert.deepEqual(fix('group_album'),{kind:'place',tab:'identity',section:'fix-group',fallback:undefined});
+assert.deepEqual(fix('keep_separate'),{kind:'place',tab:'identity',section:'fix-group',fallback:undefined});
 
 // A type's own way out opens the Settings section that names it, only for
 // someone allowed to use that section.
@@ -104,6 +104,18 @@ assert.deepEqual(kinds([]),[]);
 assert.deepEqual(kinds([reason(['retry','discard_import','resume_upload','keep_files_only'],{import_id:'i1'})],plain,false),[['retry','retry'],['discard_import','discard']]);
 assert.deepEqual(kinds([reason(['retry'],{job_id:'j1'})],plain,false),[],'a job retry needs an entry');
 assert.equal(rowFixes([reason(['accept_as_is'])],plain,true)[0].reason.code,'r','each button keeps the reason it fixes');
+
+// Opening an entry from a Review row lands where its first reason is fixed:
+// the first way out that is a place on the page. Reasons fixed in one step
+// (from the strip) land on Overview.
+assert.deepEqual(openingPlace([reason(['accept_as_is','choose_match','search'])],plain),{tab:'identity',section:'fix-match',fallback:undefined});
+assert.deepEqual(openingPlace([reason(['search'])],plain),{tab:'identity',section:'fix-search',fallback:'fix-match'});
+assert.deepEqual(openingPlace([reason(['group_album','keep_separate'])],plain),{tab:'identity',section:'fix-group',fallback:undefined});
+assert.deepEqual(openingPlace([reason(['extra_formats'])],plain),{tab:'files',section:'entry-extra-formats',fallback:undefined});
+assert.deepEqual(openingPlace([reason(['retry','discard_import'],{import_id:'i1'})],plain),{tab:'overview'},'one-step fixes are on the strip');
+assert.deepEqual(openingPlace([reason(['number_discs'])],listens),{tab:'overview'},'Edit tracks is on Overview');
+assert.deepEqual(openingPlace([reason(['accept_as_is']),reason(['choose_match'])],plain),{tab:'overview'},'only the first reason decides');
+assert.deepEqual(openingPlace([],plain),{tab:'overview'});
 
 // The strip says an album's playback problem exactly once, as the server
 // decides: by a reason with its ways out, or by the server's note when no

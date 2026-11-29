@@ -10,7 +10,7 @@
 .artwork-preview-missing{width:100%;height:100px;object-fit:contain;background:var(--artwork-background)}.artwork-preview-missing{display:grid;place-items:center;text-align:center;color:var(--muted);font-size:11px}
 
 .provider-artwork{min-width:0}.provider-artwork>button:first-child{display:grid;gap:7px;width:100%;text-align:left}.provider-artwork img,.provider-artwork .artwork-preview-missing{width:100%;height:170px;object-fit:contain;background:var(--artwork-background)}.provider-artwork .retry-preview{margin-top:6px;width:100%;font-size:12px}
-.metadata-attention h4{margin:0;color:inherit;font-size:inherit;letter-spacing:normal;text-transform:none}.metadata-attention ul{margin:8px 0;padding-left:24px}.metadata-attention p{margin:0}
+.metadata-attention p{margin:0}
 
 .metadata-disc-submissions{display:grid;gap:8px;max-width:22rem;flex-basis:100%}.metadata-disc-submissions>div{display:grid;gap:4px}.metadata-disc-submissions p{margin:0}.musicbrainz-submit{display:inline-block;border:1px solid var(--line);border-radius:5px;padding:7px 9px;text-decoration:none;color:inherit;font-size:11px;text-align:center}.musicbrainz-submit:hover{background:var(--hover)}
 

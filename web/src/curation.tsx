@@ -15,7 +15,7 @@ import {attachmentsSections} from './curation-attachments';
 export {TrackEditor} from './curation-overview';
 export {IdentityReview} from './curation-identity';
 export {RemoveEntryDialog,RemoveEntriesDialog} from './remove-entry';
-export {default as AlbumGrouping} from './album-grouping';
+export {default as AlbumGrouping,EntryGrouping} from './album-grouping';
 export {CdSettings} from './library-settings';
 export {CollectionsSettings} from './settings-collections-page';
 

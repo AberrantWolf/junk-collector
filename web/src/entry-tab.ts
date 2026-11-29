@@ -15,4 +15,6 @@ export type EntryTabProps={
  // Mounts one editing section of curation.js (see curation.tsx).
  editor:(section:string)=>React.ReactNode;
  onTab:(tab:EntryTab)=>void;onChanged:(item:Item)=>void;onSessionExpired:()=>void;
+ // Opens another entry's page (an entry suggested as the same album).
+ onOpenEntry:(item:string)=>void;
 };

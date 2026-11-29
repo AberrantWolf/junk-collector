@@ -8,7 +8,8 @@ import DestinationChooser from './destination-chooser';
 type Detail=components['schemas']['IngestDetail'];
 type Item=components['schemas']['PresentedItem'];
 // One import's progress, actions and destination. New imports start in Add to
-// library; this shows them wherever an import is opened (Review, Activity,
+// library; this shows them wherever an import is opened (Review's import
+// rows, Activity, and the entry page's Files tab: import details and
 // Replace files).
 type Props={initialImportId:string;collectionId:string;busy:boolean;setBusy:(value:boolean)=>void;onPublished:(item:Item,replacedItemId?:string)=>void;onError:(error:unknown)=>void};
 function fileName(file:File){return file.webkitRelativePath||file.name;}

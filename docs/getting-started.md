@@ -80,9 +80,11 @@ a missing or damaged one from the archive.
    A row's buttons fix its first reason in one step, the same way the entry
    page's strip does, such as **Accept as is**, **Retry**, **Discard** (asked
    first), **Add a cover** (opens the file picker) or **Delete** (opens the
-   remove or delete choice). A row with no such fix has no button; open the row
-   to fix its name, match, cover or import. For a possible album with another
-   entry, **These are separate** stops the suggestion.
+   remove or delete choice). A row with no such fix has no button. Choosing an
+   entry row opens its entry page at the place its first reason is fixed (the
+   match, the cover or album grouping on **Identity**, extra formats on
+   **Files**); **‹ Review** comes back to the list as you left it. A row for an
+   import that never became an entry opens beside the list.
    **Work through these one at a time** opens the first entry of the list, with
    the same filters, on its entry page. A bar there says where you are ("3 of
    12 in Needs you") and has **Previous**, **Done, next** and **Leave queue**.
@@ -166,7 +168,10 @@ Overview, Files (the saved files to download, and the recorded checks) and
 Attachments. **Identity** shows the name in use and where it came
 from (typing a new one makes it yours; **Use the match's name** puts it back),
 the chosen match set beside your own files (track counts, track lengths and the
-disc ID), other matches, a MusicBrainz search, and the cover. An uploaded cover
+disc ID), other matches, a MusicBrainz search, the cover and, for an album
+another entry may belong with, album grouping: **Check the grouping** combines
+them (keeping every copy), **These are separate** stops the suggestion, and an
+album that is already a grouping has **Undo album grouping**. An uploaded cover
 is used at once; a cover you no longer want can be deleted for good, except the
 one you chose, until you choose another. **Copies** records the physical copies you own (with
 their parts, such as discs, case and booklet), who has one on loan (a loan's
@@ -182,7 +187,8 @@ this import again** (the saved originals, no upload), **Replace with new
 files** and **Delete these files…**; the first two show what will change
 before anything starts, and the current files stay until the replacement is
 stored. Below the imports are the album's extra formats, **Add files** (it
-opens Add with the entry chosen), the imports you started, and **Expert
+opens Add with the entry chosen), the imports you started (each with its
+**Import details**: steps, errors and server folder clean-up), and **Expert
 checks**, closed at the bottom, which starts with the checks recorded so far
 and their outcomes. Above the tabs, a strip lists what the entry
 still needs from you, the same reasons Review shows. Each button there either

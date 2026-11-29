@@ -114,7 +114,7 @@ try{
  }finally{allowPage();await page.unroute(catalogRoute);}
  await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.setViewportSize({width:1360,height:980});
  await page.getByRole('button',{name:'Library',exact:true}).click();
- await page.goto(`${origin}/library-care/metadata?collection=${collection.id}&item=${item.id}&attention=all`);const review=page.getByRole('region',{name:'Name, match and cover',exact:true});const title=review.getByRole('region',{name:'Name',exact:true}).getByLabel('Title',{exact:true});await title.waitFor();
+ await page.goto(`${origin}/entry/${item.id}/identity?collection=${collection.id}`);const review=page.getByRole('region',{name:'Name, match and cover',exact:true});const title=review.getByRole('region',{name:'Name',exact:true}).getByLabel('Title',{exact:true});await title.waitFor();
  await expect(title).toHaveValue('Final Fantasy & Tactics (USA)');await expect(review.getByRole('region',{name:'Name',exact:true})).toContainText('From the match');await expect(review.getByRole('button',{name:'Identify game',exact:true})).toBeVisible();
  // A game entry offers game identification, not music release or track controls.
  assert.equal(await review.getByRole('button',{name:'Use this album release',exact:true}).count(),0);assert.equal(await page.getByRole('region',{name:'Album tracks'}).count(),0);

@@ -51,16 +51,15 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  await expect(page.locator('.collection-row').filter({hasText:album.title})).toHaveCount(1);
  await page.getByRole('button',{name:`Open ${album.title}`,exact:true}).click();await page.locator('h1#entry-title').waitFor();
  if(!process.env.GROUPING_AMBIGUITY)await expect(page.getByRole('region',{name:'Album tracks'}).locator('.music-track')).toHaveCount(4);
- // Old metadata links follow the canonical destination after the automatic merge.
- const old=await page.evaluate(async id=>{const status=await(await fetch(`/api/v1/album-groups/${id}/undo`)).json();return status.group.sources[0];},album.merge_group);
- await page.goto(`${origin}/library-care/metadata?collection=${collectionId}&item=${old}`);
- const history=page.getByRole('region',{name:'Album grouping history'});
+ // The grouping's undo is on the album's Identity tab, with the album
+ // grouping section.
+ const identity=page.getByRole('region',{name:'Identity',exact:true});
+ const history=identity.getByRole('region',{name:'Album grouping history'});
+ await page.getByRole('navigation',{name:`${album.title} sections`}).getByRole('button',{name:'Identity',exact:true}).click();
  await expect(history.getByRole('button',{name:'Undo album grouping',exact:true})).toBeVisible();
- assert.equal(new URL(page.url()).searchParams.get('item'),destination);
- await page.goBack();if(!process.env.GROUPING_AMBIGUITY)await expect(page.getByRole('region',{name:'Album tracks'}).locator('.music-track')).toHaveCount(4);
- await page.goForward();await expect(history.getByRole('button',{name:'Undo album grouping',exact:true})).toBeVisible();assert.equal(new URL(page.url()).searchParams.get('item'),destination);
+ assert.equal(new URL(page.url()).pathname,`/entry/${destination}/identity`);
  if(process.env.GROUPING_AMBIGUITY){
-  const review=page.getByRole('region',{name:'Review selected entry'});
+  const review=identity;
   await expect(review.getByRole('button',{name:'Use this album release',exact:true}).first()).toBeVisible();
   await expect(review.getByText('Another possible album',{exact:true}).first()).toBeVisible();
  }
@@ -69,7 +68,7 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  await page.screenshot({path:path.join(scratch,'automatic-grouping-mobile.png'),fullPage:true});
  if(process.env.GROUPING_AMBIGUITY){
   const readMetadata=()=>page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/metadata`)).json()),destination);
-  const review=page.getByRole('region',{name:'Review selected entry'});
+  const review=identity;
   await review.getByRole('article').filter({has:page.getByText('Bulk resolved album',{exact:true})}).first().getByRole('button',{name:'Use this album release',exact:true}).click();
   await expect.poll(async()=>(await readMetadata()).authority?.selected_candidate?.provider_record_id).toBe('11111111-1111-4111-8111-111111111111');
   await expect(history.getByRole('button',{name:'Undo album grouping',exact:true})).toBeDisabled();
@@ -83,53 +82,73 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  }
  await history.getByRole('button',{name:'Undo album grouping',exact:true}).click();
  await expect.poll(async()=>new Set((await members()).map(member=>member.import.target_item_id)).size).toBe(separated);
- await expect.poll(()=>new URL(page.url()).searchParams.has('item')).toBe(false);
- await restartServer();await page.reload({waitUntil:'domcontentloaded'});
+ // The entry stays open, now one disc again, with no grouping to undo.
+ await expect(history).toHaveCount(0);
+ await restartServer();await page.goto(`${origin}/review?collection=${collectionId}`,{waitUntil:'domcontentloaded'});
  const metadata=page.getByRole('region',{name:'Review workspace'});
  await metadata.getByRole('switch',{name:/Also show nice-to-haves/}).check();
  await page.getByRole('searchbox',{name:'Search collection'}).fill('Bulk resolved album');
  await expect(metadata.locator('[data-item-id]')).toHaveCount(separated);
  assert.equal(new Set((await members()).map(member=>member.import.target_item_id)).size,separated);
- // Separated again, each entry suggests the others. Review opens that choice
- // and offers removing or deleting the entry, for a disc imported twice.
+ // Separated again, each entry suggests the others. A Review row for one
+ // opens its entry page at the Identity tab's album grouping, which offers
+ // the choice; the page menu offers removing or deleting the entry, for a
+ // disc imported twice.
  const [first]=[...new Set((await members()).map(member=>member.import.target_item_id))];
  await page.setViewportSize({width:1440,height:1000});
- const entry=page.getByRole('region',{name:'Review selected entry'});
- const proposals=entry.getByRole('region',{name:'Album grouping proposals'});
- // The In progress tab loads no entry rows, so only the entry's own review
- // reasons can open the grouping choice here.
- await page.goto(`${origin}/library-care/metadata?collection=${collectionId}&tab=progress&item=${first}`);
+ const proposals=identity.getByRole('region',{name:'Album grouping proposals'});
+ const entryId=()=>decodeURIComponent(new URL(page.url()).pathname.split('/')[2]||'');
+ await metadata.locator(`[data-item-id="${first}"]`).click();
+ await expect.poll(()=>new URL(page.url()).pathname).toBe(`/entry/${first}/identity`);
  await expect(proposals).toBeVisible();
- await expect(entry.getByText('Possibly the same album',{exact:true})).toBeVisible();
- await page.goto(`${origin}/library-care/metadata?collection=${collectionId}&item=${first}`);
- await expect(proposals).toBeVisible();
+ await expect(identity.getByRole('heading',{name:'Album grouping',exact:true})).toBeFocused();
  await expect(proposals.locator('.grouping-proposal')).toHaveCount(separated-1);
  await page.screenshot({path:path.join(scratch,'review-grouping-desktop.png'),fullPage:true});
- await entry.getByRole('button',{name:'Remove or delete…',exact:true}).click();
+ const removeFromMenu=async()=>{await page.locator('.entry-actions').getByRole('button',{name:/ actions$/}).click();await page.getByRole('button',{name:'Remove or delete…',exact:true}).or(page.getByRole('menuitem',{name:'Remove or delete…',exact:true})).first().click();};
+ await removeFromMenu();
  const dialog=page.getByRole('dialog',{name:/^Remove /});
  await expect(dialog.getByRole('radio')).toHaveCount(3);
  await dialog.getByRole('button',{name:'Cancel',exact:true}).click();
  await expect(dialog).toHaveCount(0);
+ // In queue mode, an entry opened from a suggestion keeps the way back to
+ // Review but is not a step of the queue: it has no queue bar, and Back
+ // returns to the queued entry with its queue as it was.
+ const queueBar=page.getByRole('group',{name:'Review queue'});
+ const reviewBack=page.getByRole('navigation',{name:'Entry navigation'}).getByRole('button',{name:'‹ Review',exact:true});
+ await page.goBack();await metadata.getByRole('button',{name:'Work through these one at a time',exact:true}).click();
+ await expect(queueBar).toBeVisible();const queued=entryId();
+ await page.locator('nav.entry-tabs').getByRole('button',{name:'Identity',exact:true}).click();
+ await expect(proposals).toBeVisible();const queueAddress=new URL(page.url()).searchParams.get('queue');assert.ok(queueAddress);
+ const suggested=proposals.locator('.grouping-proposal').first();
+ await suggested.getByRole('button',{name:'Open',exact:true}).click();
+ await expect.poll(entryId).not.toBe(queued);const sideEntry=entryId();
+ await expect(reviewBack).toBeVisible();await expect(queueBar).toHaveCount(0);assert.equal(new URL(page.url()).searchParams.get('queue'),null);
+ await page.goBack();await expect.poll(entryId).toBe(queued);await expect(queueBar).toBeVisible();
+ assert.equal(new URL(page.url()).searchParams.get('queue'),queueAddress);
+ assert.ok(!(new URLSearchParams(queueAddress).get('p')||'').split(',').includes(sideEntry),'the suggested entry must not be marked passed');
+ await page.goto(`${origin}/entry/${first}/identity?from=review&collection=${collectionId}`);await expect(proposals).toBeVisible();
  await proposals.locator('.grouping-proposal').filter({has:page.locator(`img, .care-cover-empty`)}).first().getByRole('button',{name:'Open',exact:true}).click();
- await expect.poll(()=>new URL(page.url()).searchParams.get('item')).not.toBe(first);
- // Removing it from Review leads to the Library's removed entries, where it
- // can be restored or deleted for good.
- const opened=new URL(page.url()).searchParams.get('item');
- await entry.getByRole('button',{name:'Remove or delete…',exact:true}).click();
+ await expect.poll(entryId).not.toBe(first);
+ // The suggested entry keeps the way back to Review.
+ await expect(page.getByRole('navigation',{name:'Entry navigation'}).getByRole('button',{name:'‹ Review',exact:true})).toBeVisible();
+ // Removing it leads to the Library's removed entries, where it can be
+ // restored or deleted for good.
+ const opened=entryId();
+ await page.locator('h1#entry-title').waitFor();
+ await removeFromMenu();
  await dialog.getByRole('button',{name:'Remove entry',exact:true}).click();
  await expect(dialog).toHaveCount(0,{timeout:30000});
- const removedNotice=page.getByRole('status').filter({hasText:'listed under Removed entries'});
- await removedNotice.getByRole('button',{name:'Open in Library',exact:true}).click();
  await expect.poll(()=>new URL(page.url()).searchParams.get('filter')).toBe('removed');
- // A removed entry's actions menu offers deleting it for good.
- await page.getByRole('button',{name:/ actions$/}).first().click();
+ // A removed entry's page menu offers deleting it for good.
+ await page.getByRole('button',{name:/^Open /}).first().click();await page.locator('h1#entry-title').waitFor();
+ await page.locator('.entry-actions').getByRole('button',{name:/ actions$/}).click();
  await page.getByRole('button',{name:'Delete permanently…'}).or(page.getByRole('menuitem',{name:'Delete permanently…'})).first().click();
  const purge=page.getByRole('dialog',{name:/permanently\?$/});
  await purge.getByRole('button',{name:'Delete permanently',exact:true}).click();
  await expect(purge).toHaveCount(0,{timeout:30000});
  await expect(page.getByText(/permanently and freed/)).toBeVisible();
  assert.equal(await page.evaluate(async id=>(await fetch(`/api/v1/items/${id}`)).status,opened),404);
- await page.goto(`${origin}/library-care/metadata?collection=${collectionId}&item=${first}`);
+ await page.goto(`${origin}/entry/${first}/identity?collection=${collectionId}`);
  await expect(proposals).toBeVisible();
  // "These are separate" records the others as different albums, after
  // asking, so Review stops proposing them; nothing is combined or removed.
@@ -147,9 +166,9 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  assert.equal(await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).merged_into??null,first),null,'keeping separate combines nothing');
  await page.screenshot({path:path.join(scratch,'these-are-separate-after-desktop.png'),fullPage:true});
  await page.setViewportSize({width:390,height:844});
- assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Review grouping overflows on mobile');
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Album grouping overflows on mobile');
  await page.screenshot({path:path.join(scratch,'these-are-separate-after-mobile.png'),fullPage:true});
  await page.setViewportSize({width:1440,height:1000});
- console.log(`Review grouping screenshots: ${scratch}`);
- console.log('Automatic MusicBrainz grouping passed: four imported discs, one canonical album with all originals/copies/tracks, old links, mobile, guarded undo and restart separation.');
+ console.log(`Album grouping screenshots: ${scratch}`);
+ console.log('Automatic MusicBrainz grouping passed: four imported discs, one canonical album with all originals/copies/tracks, undo on the Identity tab, mobile, guarded undo and restart separation.');
 }

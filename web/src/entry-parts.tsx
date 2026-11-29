@@ -21,13 +21,12 @@ export function ImportProgress(){
 }
 
 // The actions an entry offers in its "⋯" menu on the entry page. Empty for a viewer, so callers show no menu then.
-export type EntryMenuHandlers={onAddToList:()=>void;onReview:()=>void;onExtraFormats:()=>void;onActivity:()=>void;onManageAccess:()=>void;onRestore:()=>void;onRemove:()=>void;onOpenEntry:(item:string)=>void};
+export type EntryMenuHandlers={onAddToList:()=>void;onExtraFormats:()=>void;onActivity:()=>void;onManageAccess:()=>void;onRestore:()=>void;onRemove:()=>void;onOpenEntry:(item:string)=>void};
 export function entryMenuItems(item:Item,curation:boolean,handlers:EntryMenuHandlers):React.ReactNode[]{
  const type=collectionType(item.domain.module);const noun=type.nouns.entry.one;
  const canEdit=curation&&item.content_permissions.can_edit;
  const items:React.ReactNode[]=[];
  if(curation&&item.effective_permissions.can_curate&&!item.deleted&&type.lists.whole==='items')items.push(<button key="list" onClick={handlers.onAddToList}>Add to list</button>);
- if(canEdit&&!item.deleted)items.push(<button key="review" onClick={handlers.onReview}>Open in Review</button>);
  if(canEdit&&!item.deleted&&item.supports_listening)items.push(<button key="formats" onClick={handlers.onExtraFormats}>Extra formats</button>);
  if(canEdit)items.push(<button key="activity" onClick={handlers.onActivity}>Activity for this {noun}</button>);
  if(curation&&item.effective_permissions.can_manage_access)items.push(<button key="access" onClick={handlers.onManageAccess}>Collection access</button>);

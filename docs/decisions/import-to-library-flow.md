@@ -2,10 +2,11 @@
 
 Status: mostly implemented; not yet reviewed by the owner.
 
-Built: one reason policy for list rows and the fix panel, with levels and
-accept-as-is; game reasons, with catalog waits grouped per system; Review
-(tabs, counts, reasons on rows, blocked entries first, lists that load as they
-scroll, the fix panel with import details, and queue mode on the entry page); Add to library as
+Built: one reason policy for list rows and the entry page's problem strip,
+with levels and accept-as-is; game reasons, with catalog waits grouped per
+system; Review (tabs, counts, reasons on rows, blocked entries first, lists
+that load as they scroll, rows that open the entry page where their first
+reason is fixed, and queue mode on the entry page); Add to library as
 the one importer (the Library dialog and an entry's Files tab hand off to it),
 with decision-first package review, album suggestions before import, Save
 originals only and a Needs you group per batch; Activity without import
@@ -278,6 +279,12 @@ Reason: [Any ▾]   [ ] Also show nice-to-haves (31)
   Nothing is hidden behind a button you might not notice.
 
 ### Review: the fix panel
+
+As built, this panel is the entry page: a Review row opens the entry's page
+at the section where its first reason is fixed, and the page's problem strip
+lists the reasons with their buttons. Match, name, cover and album grouping
+are on its Identity tab; import details and extra formats on its Files tab.
+The proposal below is kept for its reasoning.
 
 Clicking a row opens one panel that handles *every* kind of problem for that
 entry, whether it came from the import or from metadata.

@@ -2,7 +2,6 @@ import {waitForServer} from './support/runtime.mjs';
 import {stopProcess} from './support/runtime.mjs';
 // FX-04 review regressions against a temporary real server and browser profile.
 import {chromium,expect} from './support/browser.mjs';
-import {clickAction} from './actions.mjs';
 import {spawn,spawnSync} from './support/runtime.mjs';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -78,7 +77,8 @@ try{
   if(using==='automatic')review.candidates.push(review.candidates.splice(1,1)[0]);
   await route.fulfill({response,json:review});
  });
- await clickAction(page,'Open in Review');
+ // The Identity tab reads the entry's match list again.
+ await page.getByRole('region',{name:'Name, match and cover',exact:true}).getByRole('button',{name:'Reload',exact:true}).click();
  const ledger=page.locator('.candidate-ledger');const candidates=ledger.getByRole('article');const titles=candidates.locator('strong');const inUse=ledger.locator('article.in-use');const clearSelection=/^Use automatic /;await titles.getByText('Saved name choice',{exact:true}).waitFor();
  for(const title of ['Accepted release','Detected disc match','Recorded release match'])assert.equal(await titles.getByText(title,{exact:true}).count(),1);
  for(const title of ['Obsolete name search','New name suggestion','Old disc match'])assert.equal(await titles.getByText(title,{exact:true}).count(),0);

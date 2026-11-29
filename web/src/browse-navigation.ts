@@ -164,11 +164,22 @@ export function useBrowseNavigation(){
   if(!section){const previous=history.state?.previousPage as {page?:string;section?:string;collection?:string}|undefined;if(previous?.page==='settings'&&!previous.section&&previous.collection===route.collection&&historyIndex()>0)history.back();else navigate({section},true);return;}
   navigate({section},!!route.section);
  }
+ // Leaves a screen a page shows in place of its own list (Review's grouping
+ // or bulk lookup) for that list. It goes back when the entry before this
+ // one is that list, so the list's scroll and focused row come back as with
+ // the browser's Back; otherwise `change` is a new entry.
+ function leaveScreen(change:Partial<BrowseLocation>){
+  const previous=history.state?.previousPage as {page?:string;collection?:string}|undefined;
+  if(previous?.page===route.page&&previous.collection===route.collection&&historyIndex()>0)history.back();
+  else navigate(change);
+ }
+ // Names the row to focus when Back returns to the current entry.
+ function rememberFocus(item:string){history.replaceState({...history.state,focus:item},'',location.href);}
  // Makes returnTo(page) go to a new place with `change` instead of back to the
  // page before this one, for when something done here (such as restoring a
  // removed entry) means that page would no longer show it. Kept with this
  // history entry, so it holds after Back and Forward too.
  function returnInstead(page:BrowseLocation['page'],change:Partial<BrowseLocation>){history.replaceState({...history.state,returnInstead:{page,change}},'',location.href);}
  function setPages(pages:number){history.replaceState({...history.state,pages},'',location.href);setRevision(v=>v+1);}
- return {route,revision,navigate,returnTo,returnInstead,openSection,setPages,restore,reset:()=>workspaces.current.clear(),pages:Number.isSafeInteger(history.state?.pages)&&history.state.pages>0?history.state.pages:1};
+ return {route,revision,navigate,returnTo,returnInstead,leaveScreen,rememberFocus,openSection,setPages,restore,reset:()=>workspaces.current.clear(),pages:Number.isSafeInteger(history.state?.pages)&&history.state.pages>0?history.state.pages:1};
 }

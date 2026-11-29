@@ -46,9 +46,12 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
  await page.getByRole('searchbox',{name:'Search collection'}).fill('Bulk resolved album');
  const metadata=page.getByRole('region',{name:'Review workspace'});
  await metadata.getByRole('switch',{name:/Also show nice-to-haves/}).check();
+ // A row opens the entry page; ‹ Review comes back to the same list, with
+ // the row that was opened focused.
  await metadata.locator(`[data-item-id="${ids[0]}"]`).click();
- await metadata.getByRole('region',{name:'Review selected entry'}).getByRole('heading',{name:'Bulk resolved album',exact:true}).waitFor();
- await metadata.getByRole('button',{name:'Back to the list',exact:true}).click();
+ await page.getByRole('heading',{name:'Bulk resolved album',level:1,exact:true}).waitFor();
+ assert.ok(new URL(page.url()).pathname.startsWith(`/entry/${ids[0]}`));
+ await page.getByRole('navigation',{name:'Entry navigation'}).getByRole('button',{name:'‹ Review',exact:true}).click();
  await expect(metadata.locator(`[data-item-id="${ids[0]}"]`)).toBeFocused();
  await expect(metadata.getByRole('switch',{name:/Also show nice-to-haves/})).toBeChecked();
  for(const id of ids){const row=metadata.locator(`[data-item-id="${id}"]`).locator('..');await row.getByRole('checkbox').check();}
@@ -64,8 +67,14 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
  await page.screenshot({path:fileURLToPath(new URL('../test-results/bulk-metadata-grouping-mobile.png',import.meta.url)),fullPage:true});
  await grouping.getByRole('button',{name:'Confirm album grouping',exact:true}).focus();
  await page.keyboard.press('Enter');
+ // Review goes back to its list and says what was combined, with a way to
+ // the album; its Identity tab holds the undo.
+ const combined=page.getByRole('status').filter({hasText:/^Combined 2 entries into/});
+ await combined.getByRole('button',{name:'Open it',exact:true}).click();
+ await expect.poll(()=>new URL(page.url()).pathname).toBe(`/entry/${ids[1]}`);
+ await page.getByRole('navigation',{name:'Bulk resolved album sections'}).getByRole('button',{name:'Identity',exact:true}).click();
  await page.getByRole('region',{name:'Album grouping history'}).getByRole('button',{name:'Undo album grouping'}).waitFor();
- const destinationId=new URL(page.url()).searchParams.get('item');assert.equal(destinationId,ids[1]);
+ const destinationId=ids[1];
  const merged=await page.evaluate(async ids=>Promise.all(ids.map(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()))),ids);
  assert.equal(merged[0].merged_into,destinationId);assert.equal(merged[1].specimens.length,2);assert.equal(merged[1].captures.length,2);
  await page.setViewportSize({width:1440,height:1000});

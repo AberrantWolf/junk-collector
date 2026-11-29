@@ -26,8 +26,6 @@ export type ProblemFix=
  |{kind:'tracks'}
  // The import's own page in Activity (`work` is its work link).
  |{kind:'work';work:string}
- // This entry in Review, where grouping with other entries is decided.
- |{kind:'review'}
  // A Settings section of the entry's collection.
  |{kind:'settings';section:string};
 
@@ -70,7 +68,8 @@ export function problemFix(reason:Pick<ReviewReasonView,'job_id'|'import_id'>,ac
   case 'open_import':return work??{kind:'place',tab:'files',section:'entry-imports'};
   // Choosing files again, or the main file, happens on the import's page.
   case 'resume_upload':case 'choose_main_file':return work;
-  case 'group_album':case 'keep_separate':return {kind:'review'};
+  // Grouping with other entries is decided in Identity's grouping section.
+  case 'group_album':case 'keep_separate':return identity('fix-group');
   default:{
    // A way out a collection type adds is fixed in its Settings section.
    const place=context.settings.find(value=>value.fixes.includes(action));
@@ -112,6 +111,17 @@ export function rowFix(fix:ProblemFix|undefined,entry:boolean):RowFix|undefined{
 export function rowFixes<R extends Pick<ReviewReasonView,'job_id'|'import_id'|'ways_out'>>(reasons:readonly R[],context:FixContext,entry:boolean){
  const reason=reasons[0];if(!reason)return [];
  return reason.ways_out.flatMap(way=>{const fix=rowFix(problemFix(reason,way.action,context),entry);return fix?[{reason,label:way.label,action:way.action,fix}]:[];});
+}
+
+// Where opening an entry from a Review row lands: the place on the entry
+// page where its first reason (the one its first chip names) is fixed. A
+// reason fixed in one step, or by editing tracks, is fixed from the problem
+// strip at the top, so it lands on Overview.
+export type EntryPlace={tab:EntryTab;section?:string;fallback?:string};
+export function openingPlace(reasons:readonly Pick<ReviewReasonView,'job_id'|'import_id'|'ways_out'>[],context:FixContext):EntryPlace{
+ const reason=reasons[0];
+ for(const way of reason?.ways_out??[]){const fix=problemFix(reason,way.action,context);if(fix?.kind==='place')return {tab:fix.tab,section:fix.section,fallback:fix.fallback};}
+ return {tab:'overview'};
 }
 
 // What the strip says from the entry's review: its reasons with their ways

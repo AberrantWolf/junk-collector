@@ -54,14 +54,23 @@ function ImportCard({item,capture,name,busy,setBusy,saved,fail,onSessionExpired,
 // the entry (checks, extra formats) never crowds imports off the page. Each
 // opens in Activity, where its whole story is.
 const historyPage=(item:string,cursor?:string)=>`/work?item_id=${encodeURIComponent(item)}&kind=import&include_archived=true&limit=25${cursor?`&cursor=${encodeURIComponent(cursor)}`:''}`;
-function ImportHistory({item,open,onSessionExpired}:CuratorPartProps){
+// One import's steps, errors, server folder clean-up and where its files
+// went, read only once opened. Imports Add made show here; others (an
+// upload not started from Add) are finished on their page in Activity.
+function ImportDetails({entry,item,busy,setBusy,saved,fail}:CuratorPartProps&{entry:Work}){
+ const [open,setOpen]=useState(false);
+ if(!entry.guided)return null;
+ return <details className="entry-import-details" open={open} onToggle={event=>setOpen(event.currentTarget.open)}><summary>Import details</summary>{open&&<GuidedIngest initialImportId={entry.target.id} collectionId={entry.collection_id||item.collection_id} busy={busy} setBusy={setBusy} onPublished={next=>{if(next.id===item.id)saved(next);}} onError={fail}/>}</details>;
+}
+function ImportHistory(props:CuratorPartProps){
+ const {item,open,onSessionExpired}=props;
  const [entries,setEntries]=useState<Work[]>();const [next,setNext]=useState<string|null>(null);const [more,setMore]=useState(false);const [error,setError]=useState('');const [retry,setRetry]=useState(0);
  const failed=(e:unknown)=>{if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setError(requestErrorMessage(e));};
  useEffect(()=>{const controller=new AbortController();setError('');api<S['Page_WorkEntry']>(historyPage(item.id),{signal:controller.signal,operation:'Read import history'}).then(page=>{if(controller.signal.aborted)return;setEntries(page.items);setNext(page.next_cursor??null);}).catch(e=>{if(!controller.signal.aborted)failed(e);});return()=>controller.abort();},[item.id,item.revision,retry]);
  async function showMore(){if(!next)return;setMore(true);setError('');try{const page=await api<S['Page_WorkEntry']>(historyPage(item.id,next),{operation:'Read import history'});setEntries(current=>[...(current||[]),...page.items.filter(entry=>!current?.some(seen=>seen.target.id===entry.target.id))]);setNext(page.next_cursor??null);}catch(e){failed(e);}finally{setMore(false);}}
  if(error&&!entries)return <p role="alert" className="notice error">Import history could not be loaded. {error} <button type="button" onClick={()=>setRetry(v=>v+1)}>Retry</button></p>;
  if(!entries)return <p role="status">Loading import history…</p>;
- return <>{entries.length?<ul className="entry-import-history">{entries.map(entry=><li key={entry.target.id}><span><strong>{entry.name}</strong><small>{presentationLabel(entry.status)} · {new Date(entry.created_at*1000).toLocaleString()}{entry.archived?' · cleared from Activity':''}</small></span><a href={`/activity?work=${encodeURIComponent(`${entry.target.kind}:${entry.target.id}`)}`}>Open in Activity</a></li>)}</ul>:<p className="muted">You haven’t started any imports for this entry. The imports above include everyone’s.</p>}
+ return <>{entries.length?<ul className="entry-import-history">{entries.map(entry=><li key={entry.target.id}><span><strong>{entry.name}</strong><small>{presentationLabel(entry.status)} · {new Date(entry.created_at*1000).toLocaleString()}{entry.archived?' · cleared from Activity':''}</small></span><a href={`/activity?work=${encodeURIComponent(`${entry.target.kind}:${entry.target.id}`)}`}>Open in Activity</a><ImportDetails {...props} entry={entry}/></li>)}</ul>:<p className="muted">You haven’t started any imports for this entry. The imports above include everyone’s.</p>}
   {next&&<p><button type="button" disabled={more} onClick={()=>void showMore()}>Show older imports</button></p>}
   {error&&<p role="alert" className="notice error">{error}</p>}
   <p className="muted">Shows the imports you started, including ones cleared from Activity. <button type="button" onClick={()=>open('collector-open-work')}>All activity</button></p></>;

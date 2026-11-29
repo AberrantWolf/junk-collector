@@ -117,6 +117,22 @@ try{
  await expect(row).toBeFocused();
  await expect(metadata.getByText('Updated metadata title',{exact:true})).toBeVisible();
  await expect.poll(()=>page.evaluate(()=>window.scrollY)).toBe(scroll);
+ // The grouping and bulk lookup screens show in place of the list. Their
+ // own way back returns to it as the browser's Back does: the same scroll,
+ // with the row last ticked focused. Clicks go through the element so the
+ // test does not scroll the page itself.
+ const rows=metadata.locator('.review-row');
+ await rows.nth(-2).getByRole('checkbox').evaluate(box=>box.click());await rows.last().getByRole('checkbox').evaluate(box=>box.click());
+ const selected=metadata.getByRole('region',{name:'Selected entries'});await expect(selected).toContainText('2 selected');
+ for(const [open,screen] of [['Group as one album','Combine entries into one album'],['Look up again','Metadata refresh']]){
+  const before=await page.evaluate(()=>window.scrollY);
+  await selected.getByRole('button',{name:open,exact:true}).evaluate(button=>button.click());
+  await metadata.getByRole('heading',{name:new RegExp('^'+screen)}).waitFor();
+  await metadata.getByRole('button',{name:'Back to the list',exact:true}).first().click();
+  await expect(row).toBeFocused();
+  await expect.poll(()=>page.evaluate(()=>window.scrollY)).toBe(before);
+  await expect(selected).toContainText('2 selected');
+ }
  await nav.getByRole('button',{name:'Library',exact:true}).click();
  await page.unroute(metadataApi);
  await page.setViewportSize({width:1360,height:980});
@@ -126,6 +142,9 @@ try{
  await page.keyboard.press('Escape');await expect(summary).toBeFocused();assert.equal(await scope.getAttribute('open'),null);await page.unroute('**/api/v1/collection-search?*');
  // Work opened inside Activity returns to the Activity list, including after reload.
  const workImport=await page.evaluate(async collection=>{const response=await fetch('/api/v1/imports',{method:'POST',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify({collection_id:collection,package_name:'Activity navigation original',files:[{name:'original.bin',bytes:4,sha256:null}]})});if(!response.ok)throw Error(await response.text());return (await response.json()).id;},seed[0].id);
+ // Activity's "Open Review" opens Review's list, not an entry.
+ await (await openActivity(page)).getByRole('button',{name:'Open Review',exact:true}).click();
+ await page.getByRole('region',{name:'Review workspace'}).getByRole('region',{name:'Needs you'}).waitFor();assert.equal(new URL(page.url()).pathname,'/review');
  const activity=await openActivity(page);const historyView=activity.locator('.work-history');
  await historyView.getByLabel('Search work',{exact:true}).fill('Activity navigation original');
  const openWork=historyView.locator(`[data-work-open="import:${workImport}"]`);await openWork.waitFor();

@@ -151,14 +151,14 @@ export async function intakeReviewJourney(page,{scratch,startProviderFixture,res
    }
   }
   if(!manual){
-   // Look at the real Review screens for this import.
+   // Look at the real screens for this import: its entry page (where Review
+   // rows lead), then Review's Done recently.
    const reviewBase=new URL(`/review?collection=${members[0].import.collection_id}`,page.url());
-   await page.goto(`${reviewBase}&tab=all&item=${itemId}`);
-   const panel=page.getByRole('region',{name:'Review selected entry',exact:true});
-   await panel.getByRole('heading',{level:2}).waitFor();
+   await page.goto(new URL(`/entry/${itemId}/identity?collection=${members[0].import.collection_id}`,page.url()).href);
+   await page.getByRole('region',{name:'Name, match and cover',exact:true}).waitFor();
    await page.screenshot({path:path.resolve(import.meta.dirname,'../test-results/review-entry-desktop.png'),fullPage:true});
    await page.setViewportSize({width:390,height:844});
-   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Review panel overflows on mobile');
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'The entry page overflows on mobile');
    await page.screenshot({path:path.resolve(import.meta.dirname,'../test-results/review-entry-mobile.png'),fullPage:true});
    await page.setViewportSize({width:1440,height:1000});
    // Done recently, for this batch, lists exactly the entries the batch's

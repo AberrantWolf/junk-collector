@@ -301,10 +301,10 @@ try{
  await page.screenshot({path:path.join(root,'web/test-results/assets-mobile.png'),fullPage:true});
  await page.setViewportSize({width:1440,height:1000});
  await openExpert(page);
- // Nothing here is unsaved, so leaving does not ask; a prompt would be
- // dismissed and keep the page, failing the wait below.
- await clickAction(page,'Open in Review');
- await curator.waitFor({state:'detached'});
+ // The name, match and cover are on the Identity tab.
+ const identityTab=()=>page.locator('nav.entry-tabs').getByRole('button',{name:'Identity',exact:true});
+ const showIdentity=async()=>{if(await identityTab().getAttribute('aria-current')!=='page')await identityTab().click();};
+ await showIdentity();
  const metadataReview=page.getByRole('region',{name:'Name, match and cover'});
  const nameField=label=>metadataReview.getByRole('region',{name:'Name',exact:true}).getByLabel(label,{exact:true});
  // Runs one metadata/artwork lookup through the UI and returns its recorded resolution once the page has settled.
@@ -320,7 +320,7 @@ try{
   return resolution;
  }
  await expect(metadataReview).toBeVisible();
- assert.match(page.url(),/\/review\?/);
+ assert.match(new URL(page.url()).pathname,/^\/entry\/[^/]+\/identity$/);
  const sourceSelect=metadataReview.getByRole('combobox',{name:'Search method'});
  const clientCompletionCalls=[];page.on('request',request=>{if(request.method()==='POST'&&request.url().includes('/metadata/acquisitions/complete'))clientCompletionCalls.push(request.url());});
  await metadataReview.getByRole('button',{name:'Find possible albums',exact:true}).click();
@@ -333,6 +333,8 @@ try{
  await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Review',exact:true}).click();
  await page.getByRole('region',{name:'Review workspace'}).getByRole('switch',{name:/Also show nice-to-haves/}).check();
  await page.getByRole('button',{name:/A test pressing/}).first().click();
+ // A Review row opens the entry page where its first reason is fixed.
+ await page.waitForURL(url=>url.pathname.startsWith('/entry/'));await showIdentity();
  // Fresh text suggestions require disclosure after reopening; they are not disc matches.
  assert.equal(await metadataReview.locator('.candidate').count(),0,'text suggestions cluttered default album matches');
  await metadataReview.getByRole('checkbox',{name:'Show text-search suggestions and earlier results'}).check();
@@ -485,7 +487,7 @@ try{
  await expect(page.locator('.collection-row').first()).toContainText('試験盤');
  assert.equal(delayedMetadataSearch,true,'metadata search must exercise a slow response');
  await page.getByRole('button',{name:'Open 試験盤',exact:true}).click();await page.locator('h1#entry-title').waitFor();
- await clickAction(page.locator('.entry-actions'),'Open in Review');
+ await showIdentity();
  await metadataReview.locator('.candidate.current').first().waitFor();
  assert.equal(await metadataReview.locator('.candidate.current').count(),1,'superseded versions became current after reopening metadata review');
  assert.equal(await metadataReview.locator('.candidate').count(),1,'reopening metadata review exposed old search history by default');
@@ -697,8 +699,8 @@ try{
  releases.push(submissionRelease);
  const submissionCollection=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).collection_id,musicItemId);
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
- await page.goto(`https://localhost:${port}/library-care/metadata?collection=${submissionCollection}&item=${musicItemId}`);
- const submissionReview=page.getByRole('region',{name:'Review selected entry'});
+ await page.goto(`https://localhost:${port}/entry/${musicItemId}/identity?collection=${submissionCollection}`);
+ const submissionReview=page.getByRole('region',{name:'Identity',exact:true});
  await submissionReview.getByRole('combobox',{name:'Search method'}).selectOption('custom-release');
  await submissionReview.getByLabel('Search value').fill(submissionReleaseId);
  await submissionReview.getByRole('button',{name:'Look up all album tracks',exact:true}).click();
@@ -742,7 +744,7 @@ try{
  const registeredDisc=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/music-disc-coverage`)).json()).sources.find(source=>source.recorded_disc_id)?.recorded_disc_id,musicItemId);
  assert.ok(registeredDisc);submissionRelease.media[0].discs=[{id:registeredDisc,'offset-count':2,offsets:[150,375],sectors:601}];
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
- await page.goto(`https://localhost:${port}/library-care/metadata?collection=${submissionCollection}&item=${musicItemId}`);
+ await page.goto(`https://localhost:${port}/entry/${musicItemId}/identity?collection=${submissionCollection}`);
  await submissionReview.locator('article.candidate').filter({has:page.getByText('Unregistered CD fixture',{exact:true})}).getByRole('button',{name:'Refresh release and tracks',exact:true}).click();
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/music-disc-coverage`)).json()).sources.find(source=>source.recorded_disc_id)?.musicbrainz_submission_toc,musicItemId),{timeout:30000}).toBeNull();
  await expect(submissionReview.getByRole('link',{name:'Submit Disc ID to MusicBrainz',exact:true})).toHaveCount(0);

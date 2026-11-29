@@ -186,7 +186,7 @@ div.collection-row{cursor:pointer}
 
 :root{--row-stripe:color-mix(in srgb,var(--paper) 65%,var(--accent))}
 .striped-rows > :nth-child(even){background:var(--row-stripe)}
-/* Review: tabs with counts, rows that say what is wrong, and a fix panel. */
+/* Review: tabs with counts, and rows that say what is wrong. */
 .review-tabs{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:-1rem;border-bottom:1px solid var(--line)}
 .review-tabs button{border:0;border-bottom:3px solid transparent;border-radius:0;background:transparent;padding:.55rem .8rem;color:var(--muted);font-weight:550}
 .review-tabs button[aria-current=page]{color:var(--ink);border-bottom-color:var(--action)}
@@ -194,7 +194,6 @@ div.collection-row{cursor:pointer}
 .review-group>h2{font-size:1rem;margin:.75rem 0 .25rem}
 .review-row{display:flex;align-items:center;gap:.5rem;border-bottom:1px solid var(--line)}
 .review-row:nth-child(even){background:var(--row-stripe)}
-.review-row.selected{background:var(--accent)}
 .review-row-main{display:flex;align-items:center;gap:1rem;flex:1;min-width:0;text-align:left;border:0;background:transparent;padding:.8rem .5rem;color:inherit}
 .review-row-main .row-text{display:grid;gap:.3rem;min-width:0}
 .review-row-main small{color:var(--muted)}
@@ -207,12 +206,9 @@ div.collection-row{cursor:pointer}
 .reason-chip.level-decision{border-color:var(--warning-line);background:var(--warning-surface)}
 .reason-chip.level-polish,.reason-chip.level-setup{color:var(--muted)}
 .review-empty{color:var(--muted);padding:1rem .5rem}
+.review-row.selected{background:var(--accent)}
 .auto-more{padding:.75rem .5rem}
-.review-panel-nav{display:flex;justify-content:space-between;gap:.5rem;margin:.5rem 0}
-.review-import-details{margin:1rem 0}
-.metadata-attention ol{margin:.4rem 0;padding-inline-start:1.4rem}
-.metadata-attention li{margin:.3rem 0;display:flex;flex-wrap:wrap;align-items:center;gap:.6rem}
-.metadata-attention li button,.accepted-reason button{padding:.2rem .5rem;font-size:.75rem}
+.accepted-reason button{padding:.2rem .5rem;font-size:.75rem}
 .accepted-reason{display:inline-flex;align-items:center;gap:.3rem;margin-inline-end:.6rem}
 .nav-badge{margin-inline-start:auto;align-self:center;min-width:1.4rem;padding:.05rem .4rem;border-radius:999px;background:var(--warning-surface);color:var(--ink);border:1px solid var(--warning-line);font-size:.72rem;text-align:center}
 /* Saved formats: totals, per-album formats and their actions. */
@@ -240,10 +236,10 @@ div.collection-row{cursor:pointer}
 .care-filters .review-polish-switch{flex:none;min-width:0;display:flex;align-items:center;gap:.5rem;align-self:end;padding-block:.55rem}
 .review-polish-switch input{width:auto;margin:0}
 .care-filters label:has(select[aria-label=Reason]){max-width:24rem}
-/* With the fix panel open the list keeps a column of up to 26rem and the
-   panel at least 25rem; where both can't fit, the panel shows alone (as on a
-   phone) and "Back to the list" returns. A narrow list puts each row's
-   button under it. */
+/* With an import open in Review, or an album in Extra formats, the list
+   keeps a column of up to 26rem and the panel at least 25rem; where both
+   can't fit, the panel shows alone (as on a phone) and its Back button
+   returns. A narrow list puts each Review row's button under it. */
 @media(max-width:1150px){.care-workspace.care-review-open{display:block}.care-review-open>.care-list{display:none}.care-review-open .care-review{border:0;padding:0;margin-top:1.5rem}}
 .review-divider{margin:1.25rem .5rem .35rem;font-size:.85rem;font-weight:650;color:var(--muted)}
 .review-row.nice-to-have .row-text strong{font-weight:550}
@@ -576,6 +572,16 @@ body:has(.resume-queue) .library-selection-dock{bottom:68px}
  .review-queue-actions{width:100%}
  .review-queue-actions button{flex:1 1 auto}
 }
+/* R4: album grouping on the Identity tab, and each import's details under
+   its line in Import history on the Files tab. */
+.entry-grouping{margin-top:28px;padding:18px;border:1px solid var(--line);background:var(--surface-raised);min-width:0}
+.entry-grouping>h4{margin:0 0 14px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.entry-grouping>h4:focus{outline:none}
+.entry-grouping h3{font-size:15px;margin:0 0 6px}
+.entry-grouping .care-review{border:0;padding:0}
+@media(max-width:700px){.entry-grouping{padding:14px;margin-inline:-8px}}
+.entry-import-history li>.entry-import-details{flex-basis:100%}
+.entry-import-details>summary{cursor:pointer;color:var(--muted);font-size:13px}
 
 .art-placeholder {
   display: grid;
@@ -1444,7 +1450,7 @@ label.intake-select {
 .artwork-preview-missing{width:100%;height:100px;object-fit:contain;background:var(--artwork-background)}.artwork-preview-missing{display:grid;place-items:center;text-align:center;color:var(--muted);font-size:11px}
 
 .provider-artwork{min-width:0}.provider-artwork>button:first-child{display:grid;gap:7px;width:100%;text-align:left}.provider-artwork img,.provider-artwork .artwork-preview-missing{width:100%;height:170px;object-fit:contain;background:var(--artwork-background)}.provider-artwork .retry-preview{margin-top:6px;width:100%;font-size:12px}
-.metadata-attention h4{margin:0;color:inherit;font-size:inherit;letter-spacing:normal;text-transform:none}.metadata-attention ul{margin:8px 0;padding-left:24px}.metadata-attention p{margin:0}
+.metadata-attention p{margin:0}
 
 .metadata-disc-submissions{display:grid;gap:8px;max-width:22rem;flex-basis:100%}.metadata-disc-submissions>div{display:grid;gap:4px}.metadata-disc-submissions p{margin:0}.musicbrainz-submit{display:inline-block;border:1px solid var(--line);border-radius:5px;padding:7px 9px;text-decoration:none;color:inherit;font-size:11px;text-align:center}.musicbrainz-submit:hover{background:var(--hover)}
 

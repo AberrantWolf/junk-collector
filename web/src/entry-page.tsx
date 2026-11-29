@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessag
 import type {components} from './generated/api';
 import ActionMenu from './action-menu';
 import LazyManagement from './lazy-management';
-import {actsHere,fixConfirmation,fixSettings,problemFix,stripContent,type ActingFix,type ProblemFix,type FixContext} from './entry-problems';
+import {actsHere,fixConfirmation,fixSettings,problemFix,stripContent,type ActingFix,type EntryPlace,type ProblemFix,type FixContext} from './entry-problems';
 import {performFix} from './problem-actions';
 import {requestTrackEditing} from './music-tracks';
 import {Artwork,entryMenuItems,type EntryMenuHandlers} from './entry-parts';
@@ -14,8 +14,8 @@ import EntryFiles from './entry-files';
 import EntryAttachments from './entry-attachments';
 import ReviewQueueBar from './review-queue-bar';
 
-// One full-width page per entry, five tabs. It replaces the Library side
-// pane, the Edit entry dialog and the Review fix panel. Curator parts load
+// One full-width page per entry, five tabs: the one place to fix an entry,
+// whether it was opened from Review or the Library. Curator parts load
 // from curation.js (served only where curation is allowed), so viewers never
 // download them. The entry page owner is expected to rework each tab.
 
@@ -46,6 +46,9 @@ export type Props=EntryMenuHandlers&{
  canAdminister:boolean;
  onOpenSettings:(section:string,collection:string)=>void;
  onOpenWork:(work:string)=>void;
+ // Where to bring into view once the entry shows: the section where the
+ // Review row it was opened from gets fixed (see openingPlace). Used once.
+ reach?:EntryPlace;
 };
 
 function loadError(error:unknown){
@@ -84,6 +87,10 @@ export default function EntryPage(props:Props){
  useEffect(()=>{if(!pending||current!==pending.tab)return;let frame=0;const {until}=pending;
   const step=()=>{if(pending.reach()||Date.now()>until){setPending(undefined);return;}frame=requestAnimationFrame(step);};
   step();return()=>cancelAnimationFrame(frame);},[pending,current]);
+ // Opened from a Review row: go to the section where its reason is fixed,
+ // once, on the tab the address already names.
+ const arrival=useRef(props.reach);
+ useEffect(()=>{const place=arrival.current;if(!loaded||!place?.section)return;arrival.current=undefined;const {section,fallback}=place;setPending({tab:place.tab,reach:()=>reachSection(section,fallback),until:Date.now()+8000});},[loaded]);
  const back=<nav className="entry-return" aria-label="Entry navigation"><button type="button" onClick={onBack}>‹ {from==='review'?'Review':'Library'}</button>{from==='review'&&props.queue&&<ReviewQueueBar itemId={itemId} queue={props.queue} revision={`${refresh}/${loaded?`${item!.revision}/${item!.updated_at}`:''}`} onStep={props.onQueueStep} onReturn={onBack} onLeave={props.onQueueLeave} onSessionExpired={onSessionExpired}/>}</nav>;
  // An address that names no entry cannot succeed on retry.
  const notice=error&&<div role="alert" className="notice error">{error}{retryable&&<> <button type="button" onClick={()=>setRetry(v=>v+1)}>Retry</button></>}</div>;
@@ -101,13 +108,12 @@ export default function EntryPage(props:Props){
  const fixContext:FixContext={tracks:entry.supports_listening&&!entry.deleted,settings:fixSettings(type,requires=>requires==='administer'?props.canAdminister:requires==='manage'?entry.effective_permissions.can_manage_access:entry.effective_permissions.can_curate)};
  function go(fix:ProblemFix){
   if(fix.kind==='remove')props.onRemove();
-  else if(fix.kind==='review')props.onReview();
   else if(fix.kind==='work')props.onOpenWork(fix.work);
   else if(fix.kind==='settings')props.onOpenSettings(fix.section,entry.collection_id);
   else if(fix.kind==='tracks'){setPending({tab:'overview',reach:()=>requestTrackEditing(entry.id),until:Date.now()+8000});if(current!=='overview')onTab('overview');}
   else if(fix.kind==='place'){setPending({tab:fix.tab,reach:()=>reachSection(fix.section,fix.fallback),until:Date.now()+8000});if(current!==fix.tab)onTab(fix.tab);}
  }
- const tabProps:EntryTabProps={entry,type,partProps,userId,canEdit,refresh,editor,onTab:value=>onTab(value),onChanged:changed,onSessionExpired};
+ const tabProps:EntryTabProps={entry,type,partProps,userId,canEdit,refresh,editor,onTab:value=>onTab(value),onChanged:changed,onOpenEntry:props.onOpenEntry,onSessionExpired};
  return <article className="entry-page" aria-labelledby="entry-title">
   {back}{notice}
   <header className="entry-header">
