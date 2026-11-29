@@ -23146,7 +23146,7 @@
                   "items": {
                     "$ref": "#/components/schemas/ReviewWayOut"
                   },
-                  "description": "When the album can't play as a whole: the ways out of the Review\nreason that says so, best first, so a refused Play offers the same\nfix as the entry's problem strip. Empty when it plays, or when the\ntype has no such reason. Kept beside `album_playback` because that\nis also saved in library rows, which don't need it."
+                  "description": "When the album can't play as a whole: the ways out of the Review\nreason that says so, best first for this entry, so a refused Play\nleads with the fix that applies now. The entry's problem strip shows\nall of them. Empty when it plays, or when the\ntype has no such reason. Kept beside `album_playback` because that\nis also saved in library rows, which don't need it."
                 },
                 "assets": {
                   "type": "array",
@@ -24489,7 +24489,7 @@
             "items": {
               "$ref": "#/components/schemas/ReviewWayOut"
             },
-            "description": "When the album can't play as a whole: the ways out of the Review\nreason that says so, best first, so a refused Play offers the same\nfix as the entry's problem strip. Empty when it plays, or when the\ntype has no such reason. Kept beside `album_playback` because that\nis also saved in library rows, which don't need it."
+            "description": "When the album can't play as a whole: the ways out of the Review\nreason that says so, best first for this entry, so a refused Play\nleads with the fix that applies now. The entry's problem strip shows\nall of them. Empty when it plays, or when the\ntype has no such reason. Kept beside `album_playback` because that\nis also saved in library rows, which don't need it."
           },
           "assets": {
             "type": "array",

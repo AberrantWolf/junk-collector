@@ -791,8 +791,9 @@ mod tests {
         );
     }
 
-    /// A refused Play offers the ways out of the reason that covers it, so
-    /// the header and the problem strip offer the same fix.
+    /// A refused Play offers the ways out of the reason that covers it. Once a
+    /// release is chosen, tracks not placed on discs lead with Edit tracks,
+    /// while the problem strip still shows every way out.
     #[test]
     fn refused_album_playback_offers_its_reasons_ways_out() {
         use AlbumPlaybackIssue as I;

@@ -2534,8 +2534,9 @@ pub struct PresentedItem {
     pub import_in_progress: bool,
     pub album_playback: Option<collector_api_types::AlbumPlaybackReadiness>,
     /// When the album can't play as a whole: the ways out of the Review
-    /// reason that says so, best first, so a refused Play offers the same
-    /// fix as the entry's problem strip. Empty when it plays, or when the
+    /// reason that says so, best first for this entry, so a refused Play
+    /// leads with the fix that applies now. The entry's problem strip shows
+    /// all of them. Empty when it plays, or when the
     /// type has no such reason. Kept beside `album_playback` because that
     /// is also saved in library rows, which don't need it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
