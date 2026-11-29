@@ -35,6 +35,12 @@ Work for a later collection type stays off `main` until its version starts.
   storage and fix slow paths that show up. A longer-term goal is warm browse/search
   under 500 ms p95 with 100,000 items and five users on a modest four-core host; it is
   not a release gate.
+- **Recovery after a failed entry save (watch):** the next save of that entry reads the
+  newest record of every Capture in the collection, holding the archive writer, to find
+  the few that belong to the entry. On a large collection this one save is slow and
+  other saves wait for it. It runs only after a save failed partway, and no data is at
+  risk. If it shows up in practice, list the `captures/` folder names, ask the catalog
+  which have no row, and read only those, reusing the rebuild's per-Capture reader.
 
 AccurateRip submission is not planned in Collector: submit results with an existing
 supported ripper using the physical disc.
