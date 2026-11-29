@@ -704,6 +704,43 @@ impl ProvisionalImportPort for Store {
         let db = self.read_db()?;
         import_sources_for_captures(&db, captures)
     }
+    fn captures_still_publishing(
+        &self,
+        captures: &[CaptureId],
+        item_revision: Revision,
+    ) -> Result<std::collections::BTreeSet<CaptureId>> {
+        if captures.is_empty() {
+            return Ok(Default::default());
+        }
+        let ids = captures.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let db = self.read_db()?;
+        // Still being published: its publication job is queued or running
+        // (a failed or stopped one leaves the saved files shown), and the
+        // entry is still at the revision the publication started from (once
+        // the entry has taken the files in, its revision has moved on).
+        let mut statement = db
+            .prepare_cached(
+                "SELECT i.capture_id FROM private.imports i
+                 WHERE i.phase='publishing' AND i.capture_id IN (SELECT value FROM json_each(?1))
+                   AND (i.expected_item_revision IS NULL OR i.expected_item_revision=?2)
+                   AND EXISTS(SELECT 1 FROM private.jobs j
+                              WHERE j.state IN ('queued','running','cancel_requested')
+                                AND j.kind='import_publication'
+                                AND json_extract(j.request,'$.import_id')=i.id)",
+            )
+            .map_err(storage)?;
+        let rows = statement
+            .query_map(
+                params![
+                    serde_json::to_string(&ids).map_err(storage)?,
+                    i64::try_from(item_revision.0).map_err(storage)?
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(storage)?;
+        rows.map(|row| row.map_err(storage)?.parse().map_err(storage))
+            .collect()
+    }
     fn album_group_titles(&self) -> Result<Vec<(UserId, JobId, ItemId, String)>> {
         let db = self.read_db()?;
         let mut statement = db

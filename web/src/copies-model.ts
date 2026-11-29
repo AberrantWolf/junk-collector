@@ -68,6 +68,14 @@ export function formatPrice(money:Money):string{
 // until they type one. Euro countries share one entry.
 const euro=['AT','BE','CY','DE','EE','ES','FI','FR','GR','HR','IE','IT','LT','LU','LV','MT','NL','PT','SI','SK'];
 const regionCurrencies:Record<string,string>={US:'USD',GB:'GBP',JP:'JPY',CA:'CAD',AU:'AUD',NZ:'NZD',CH:'CHF',SE:'SEK',NO:'NOK',DK:'DKK',PL:'PLN',CZ:'CZK',HU:'HUF',KR:'KRW',CN:'CNY',TW:'TWD',HK:'HKD',SG:'SGD',IN:'INR',BR:'BRL',MX:'MXN',ZA:'ZAR',IL:'ILS',TR:'TRY',...Object.fromEntries(euro.map(region=>[region,'EUR']))};
+// The currency to show beside a price as it is typed. A currency is only
+// shown with a price: typing the first digit fills in the person's usual
+// currency, and clearing the price clears it again, unless they typed or
+// chose the currency themselves.
+export function currencyForPrice(amount:string,currency:string,chosen:boolean,usual:string):string{
+ if(!amount.trim())return chosen?currency:'';
+ return currency.trim()?currency:usual;
+}
 export function currencyForLanguage(language:string|undefined):string{
  try{const region=language?new Intl.Locale(language).maximize().region:undefined;return (region&&regionCurrencies[region])||'USD';}catch{return 'USD';}
 }
@@ -112,10 +120,10 @@ export const formChanged=(form:{draft:unknown;initial:string})=>JSON.stringify(f
 // ---- Copies ------------------------------------------------------------
 
 export type CopyDraft={label:string;condition:Condition;ownership:Ownership;possession:Possession;bought:boolean;date:string;store:string;currency:string;price:string;notes:string};
-export function copyDraft(specimen:Specimen|undefined,currency:string):CopyDraft{
- if(!specimen)return {label:'',condition:'unknown',ownership:'owned',possession:'present',bought:false,date:'',store:'',currency,price:'',notes:''};
+export function copyDraft(specimen:Specimen|undefined):CopyDraft{
+ if(!specimen)return {label:'',condition:'unknown',ownership:'owned',possession:'present',bought:false,date:'',store:'',currency:'',price:'',notes:''};
  const acquisition=specimen.acquisition;
- return {label:specimen.label,condition:specimen.condition,ownership:specimen.ownership.state==='disposed'?'unknown':specimen.ownership.state,possession:specimen.possession,bought:!!acquisition,date:acquisition?.date||'',store:acquisition?.source||'',currency:acquisition?.cost?.currency||currency,price:priceText(acquisition?.cost),notes:specimen.private_notes||''};
+ return {label:specimen.label,condition:specimen.condition,ownership:specimen.ownership.state==='disposed'?'unknown':specimen.ownership.state,possession:specimen.possession,bought:!!acquisition,date:acquisition?.date||'',store:acquisition?.source||'',currency:acquisition?.cost?.currency||'',price:priceText(acquisition?.cost),notes:specimen.private_notes||''};
 }
 export const activeLoan=(specimen:Specimen):Loan|undefined=>specimen.loans?.find(loan=>!loan.returned_at);
 export const pastLoans=(specimen:Specimen):Loan[]=>(specimen.loans||[]).filter(loan=>loan.returned_at).sort((a,b)=>b.lent_at.localeCompare(a.lent_at));

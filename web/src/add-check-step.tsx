@@ -193,10 +193,11 @@ function StartBar({state}:{state:ImportsState}){
  const allSkipped=!packages.some(entry=>!entry.skipped);
  // Only what the person asked for: said once FLAC is chosen. It never holds
  // Start: folders without a copy are imported without one.
- const flac=musicCollection&&!preserveOnly&&!pending?flacOutcome(audioChoice,plans):undefined;
+ const flac=musicCollection&&!preserveOnly&&!pending?flacOutcome(audioChoice,plans,state.flacUnavailable):undefined;
  const waiting=checked.decide.filter(pos=>checkFolder(packages[pos],state.plans[pos]).blocksStart).length;
  const blocked=busy||allSkipped||checked.blocked||hydrated!==draftKey||needsReviewedFiles||!pending&&musicCollection&&!preserveOnly&&audioChoice==='default'&&opusDefault===undefined;
  const why=allSkipped?'Every folder is skipped. Bring one back to import it.':waiting?`${plural(waiting,'folder needs','folders need')} a decision above.`
+  :flac?.noEncoder?'This server can’t make FLAC copies (no FLAC encoder is set up), so every folder is imported with its original files only.'
   :flac?`${flac.copies?`FLAC copies for ${flac.copies} of ${flac.total} folders.`:'No folder here gets a FLAC copy.'} No copy for ${names(flac.without)}${flac.unexplained?': they need none, or have nothing to play':''}.${flac.reasons.length?' '+flac.reasons.join(' '):''}`
   :needsReviewedFiles?'Reselect the same files above to continue.'
   :savedDraft===draft?'Choices saved':'Saving choices…';

@@ -280,6 +280,7 @@ impl BulkIntakePort for Store {
             discovery,
             packages: page(&db, id, "package", after, 64)?,
             unassigned_files: page(&db, id, "unassigned", unassigned_after, 1000)?,
+            flac_unavailable: None,
         })
     }
     fn create_intake(&self, record: PrivateIntake) -> Result<IntakeSession> {

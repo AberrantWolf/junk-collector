@@ -691,6 +691,47 @@ impl CollectionService {
         ))
     }
 
+    /// Why an import asked for FLAC gets none at all, when every album track
+    /// it brought is a 32-bit float WAV: FLAC stores only integer samples. The
+    /// folder is then imported with its original files only, which is not a
+    /// failure. `None` when any of its tracks could have a FLAC copy, or its
+    /// tracks aren't read yet.
+    pub(crate) fn guided_flac_impossible_reason(
+        &self,
+        user_id: collector_core::UserId,
+        item: &collector_core::Item,
+        representation: RepresentationId,
+    ) -> Result<Option<String>> {
+        let rows = self.music_track_availability_for_item(user_id, item)?;
+        let tracks = rows
+            .iter()
+            .filter(|row| {
+                row.source_representation_id == representation
+                    && preparation_row(row, &ConversionProfile::Flac)
+            })
+            .collect::<Vec<_>>();
+        let all_float = !tracks.is_empty()
+            && tracks.iter().all(|row| {
+                matches!(
+                    &row.state,
+                    MusicTrackAvailabilityState::Unavailable { reason }
+                        if crate::file_music::is_float_wav_no_saved_flac(reason)
+                )
+            });
+        Ok(all_float.then(|| {
+            let one = tracks.len() == 1;
+            format!(
+                "{} 32-bit float WAV, and FLAC stores only whole-number samples. {} with High Bandwidth or Low Bandwidth, and an Opus extra format can still be made.",
+                if one {
+                    "Its one track is".to_string()
+                } else {
+                    format!("All {} of its tracks are", tracks.len())
+                },
+                if one { "It plays" } else { "They play" },
+            )
+        }))
+    }
+
     pub fn music_preparation_batches(
         &self,
         actor: &Principal,

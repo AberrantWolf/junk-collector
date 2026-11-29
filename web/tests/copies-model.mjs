@@ -41,7 +41,7 @@ const specimen=(more={})=>({id:'s1',label:'First pressing',condition:'good',owne
 // Editing a copy sends back what the form does not show.
 {
  const current=specimen();
- const draft=model.copyDraft(current,'EUR');
+ const draft=model.copyDraft(current);
  assert.equal(draft.currency,'USD','a stored price keeps its currency');
  const saved=model.copyDetails({...draft,notes:'Keep the obi and the sticker'},current);
  assert.equal(saved.ok,true);
@@ -61,20 +61,32 @@ const specimen=(more={})=>({id:'s1',label:'First pressing',condition:'good',owne
  assert.equal(model.copyDetails({...draft,label:'  '},current).ok,false,'a copy needs a name');
 }
 
-// A new copy starts in the given currency with nothing recorded.
+// A new copy starts with nothing recorded, not even a currency.
 {
- const draft=model.copyDraft(undefined,'JPY');
- assert.equal(draft.currency,'JPY');
+ const draft=model.copyDraft(undefined);
+ assert.equal(draft.currency,'','no currency is shown before a price');
  const saved=model.copyDetails({...draft,label:' Spare '},undefined);
  assert.deepEqual(saved.value,{label:'Spare',condition:'unknown',ownership:'owned',possession:'present',acquisition:null,private_notes:null});
- const bought=model.copyDetails({...draft,label:'Spare',bought:true,price:'2400',store:''},undefined);
+ const bought=model.copyDetails({...draft,label:'Spare',bought:true,currency:'JPY',price:'2400',store:''},undefined);
  assert.deepEqual(bought.value.acquisition,{date:null,source:null,cost:{currency:'JPY',minor_units:2400},coordinates:null});
+}
+
+// A currency is shown only with a price: the first digit fills in the
+// usual currency, clearing the price clears it, and a currency the person
+// chose or that was saved with the price stays.
+{
+ assert.equal(model.currencyForPrice('','',false,'JPY'),'','no price, no currency');
+ assert.equal(model.currencyForPrice('1','',false,'JPY'),'JPY','the first digit fills in the usual currency');
+ assert.equal(model.currencyForPrice('12','EUR',false,'JPY'),'EUR','a currency already shown is kept');
+ assert.equal(model.currencyForPrice('','JPY',false,'JPY'),'','clearing the price clears a filled-in currency');
+ assert.equal(model.currencyForPrice('','EUR',true,'JPY'),'EUR','a chosen currency stays when the price is cleared');
+ assert.equal(model.currencyForPrice('  ','',false,'USD'),'','spaces are no price');
 }
 
 // A copy on loan stays lent until the loan is returned.
 {
  const lent=specimen({possession:'lent',loans:[{id:'l1',contact:'Sam',lent_at:'2026-09-01',due_at:null,returned_at:null}]});
- assert.equal(model.copyDetails({...model.copyDraft(lent,'USD'),possession:'present'},lent).value.possession,'lent');
+ assert.equal(model.copyDetails({...model.copyDraft(lent),possession:'present'},lent).value.possession,'lent');
  assert.equal(model.activeLoan(lent).id,'l1');
  const back=specimen({loans:[{id:'a',contact:'A',lent_at:'2025-01-01',returned_at:'2025-02-01'},{id:'b',contact:'B',lent_at:'2026-01-01',returned_at:'2026-02-01'}]});
  assert.equal(model.activeLoan(back),undefined);

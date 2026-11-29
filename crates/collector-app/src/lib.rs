@@ -993,9 +993,15 @@ pub struct IngestSummary {
     pub preparation_profile: Option<ConversionProfile>,
     /// How the extra format asked for this import went: `succeeded` only once
     /// it was made, `failed` when it could not be, `active` while it is still
-    /// to come, `cancelled` with the import. None when none was asked for.
+    /// to come, `cancelled` with the import, `skipped` when none can be made
+    /// for these files (`preparation_note` says why). None when none was
+    /// asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preparation: Option<IngestStepState>,
+    /// Why no extra format was made, in plain words, when that is not a
+    /// failure: the import kept its original files only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparation_note: Option<String>,
     pub updated_at: DateTime<Utc>,
     pub permissions: IngestPermissions,
     /// For an import that needs the user and never became an entry: its
@@ -1080,6 +1086,15 @@ pub trait ProvisionalImportPort: Send + Sync {
         &self,
         captures: &[CaptureId],
     ) -> Result<std::collections::BTreeMap<CaptureId, CaptureSource>>;
+    /// Those of these captures whose import is still being published into
+    /// an entry now at `item_revision`: their files are saved, but the entry
+    /// has not yet taken them in. A publication that failed or stopped hides
+    /// nothing.
+    fn captures_still_publishing(
+        &self,
+        captures: &[CaptureId],
+        item_revision: Revision,
+    ) -> Result<std::collections::BTreeSet<CaptureId>>;
     /// A browser upload nothing has arrived for in ten minutes, for it or
     /// any other folder of its batch import.
     fn upload_interrupted(&self, id: ImportId) -> Result<bool>;
@@ -3164,6 +3179,16 @@ impl CollectionService {
         mut effective_metadata: ResolvedMetadataDisplay,
     ) -> Result<PresentedItem> {
         let user = actor.user_id;
+        // An import's files are saved a moment before the entry takes them
+        // in (its next revision). Until then the entry is shown as it is at
+        // this revision, without them, so anything started from what is
+        // shown, such as "Run this import again", names the right revision.
+        let publishing = self.provisional_imports.captures_still_publishing(
+            &item.captures.iter().map(|c| c.id).collect::<Vec<_>>(),
+            item.revision,
+        )?;
+        item.captures
+            .retain(|capture| !publishing.contains(&capture.id));
         let import_in_progress = !item.deleted
             && item.domain.module.0 == "org.junk.music"
             && self.provisional_imports.item_has_active_ingest(item.id)?;

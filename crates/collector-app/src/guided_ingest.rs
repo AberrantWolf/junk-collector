@@ -140,6 +140,15 @@ fn automatic_copy(intent: &GuidedIngestIntent) -> (SpecimenId, String) {
 fn validate_plan_files(files: &[UploadFile]) -> Result<()> {
     validate_intake_files(files, 10_000)
 }
+/// A file name to quote in a message, cut short if it is very long.
+fn shown_name(name: &str) -> String {
+    let mut shown = name.chars().take(200).collect::<String>();
+    if shown.len() < name.len() {
+        shown.push('…');
+    }
+    shown
+}
+
 pub(crate) fn validate_intake_files(files: &[UploadFile], limit: usize) -> Result<()> {
     if files.is_empty() || files.len() > limit {
         return Err(Error::Invalid(format!(
@@ -155,20 +164,39 @@ pub(crate) fn validate_intake_files(files: &[UploadFile], limit: usize) -> Resul
             "package byte count exceeds storage limits".into(),
         ));
     }
-    let mut names = BTreeSet::new();
+    let mut names = BTreeMap::new();
     for file in files {
-        if file.name.is_empty()
-            || file.name.len() > 4096
+        if file.name.is_empty() {
+            return Err(Error::Invalid(
+                "This folder has a file with no name, so it can't be imported.".into(),
+            ));
+        }
+        if file.name.len() > 4096
             || file.name.starts_with('/')
             || file
                 .name
                 .split('/')
                 .any(|part| part.is_empty() || matches!(part, "." | ".."))
-            || !names.insert(collector_core::archive_relative_path(&file.name).to_lowercase())
         {
-            return Err(Error::Invalid(
-                "package inventory contains an unsafe or duplicate name".into(),
-            ));
+            return Err(Error::Invalid(format!(
+                "This folder can't be imported because of the file “{}”: its name has an empty part, “.” or “..”, starts with “/”, or is too long.",
+                shown_name(&file.name)
+            )));
+        }
+        let key = collector_core::archive_relative_path(&file.name).to_lowercase();
+        if let Some(earlier) = names.insert(key, file.name.as_str()) {
+            return Err(Error::Invalid(if earlier == file.name {
+                format!(
+                    "This folder lists the file “{}” twice, so it can't be imported.",
+                    shown_name(&file.name)
+                )
+            } else {
+                format!(
+                    "This folder can't be imported because the files “{}” and “{}” would be saved under the same name (names that differ only in upper and lower case count as the same).",
+                    shown_name(earlier),
+                    shown_name(&file.name)
+                )
+            }));
         }
         if let Some(digest) = &file.sha256 {
             Digest::new(HashAlgorithm::Sha256, digest.clone())?;
@@ -482,18 +510,25 @@ impl CollectionService {
             } else {
                 None
             },
-            // Only types with playback make extra formats.
-            flac_unavailable: if self.modules.descriptors().iter().any(|descriptor| {
-                descriptor.id == eligibility.owner && descriptor.supports_listening
-            }) {
-                match self.encoder_availability(&ConversionProfile::Flac) {
-                    EncoderAvailability::Available { .. } => None,
-                    EncoderAvailability::Unavailable { reason } => Some(reason),
-                }
-            } else {
-                None
-            },
+            flac_unavailable: self.flac_unavailable(&eligibility.owner),
         })
+    }
+
+    /// Why no folder of this collection type can get a FLAC copy on this
+    /// server (no FLAC encoder). Only types with playback make extra formats.
+    pub(crate) fn flac_unavailable(&self, owner: &ModuleId) -> Option<String> {
+        if !self
+            .modules
+            .descriptors()
+            .iter()
+            .any(|descriptor| descriptor.id == *owner && descriptor.supports_listening)
+        {
+            return None;
+        }
+        match self.encoder_availability(&ConversionProfile::Flac) {
+            EncoderAvailability::Available { .. } => None,
+            EncoderAvailability::Unavailable { reason } => Some(reason),
+        }
     }
 
     pub fn start_ingest(
@@ -1312,6 +1347,32 @@ impl CollectionService {
         }
     }
 
+    /// Why an import that asked for FLAC has none and is not a failure: every
+    /// album track it brought is a 32-bit float WAV, which FLAC can't store.
+    /// `None` when it has a FLAC batch or error, asked for something else, or
+    /// any of its tracks could have a FLAC copy.
+    pub(crate) fn guided_flac_skipped(
+        &self,
+        intent: &GuidedIngestIntent,
+        item: ItemId,
+        representation: RepresentationId,
+    ) -> Result<Option<String>> {
+        if !intent.prepare_music
+            || intent.preparation_error.is_some()
+            || intent.preparation_batch_id.is_some()
+            || ConversionProfile::from_opus_bitrate(intent.opus_bitrate_kbps)?
+                != ConversionProfile::Flac
+        {
+            return Ok(None);
+        }
+        let item = match self.reader.item(item) {
+            Ok(item) => item,
+            Err(Error::NotFound) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        self.guided_flac_impossible_reason(intent.user_id, &item, representation)
+    }
+
     pub(crate) fn advance_guided_ingest(&self, id: ImportId) -> Result<()> {
         let _guard = self
             .guided_transitions
@@ -1548,6 +1609,16 @@ impl CollectionService {
                                 &ConversionProfile::from_opus_bitrate(intent.opus_bitrate_kbps)?,
                             ) {
                                 Ok(batch) => intent.preparation_batch_id = Some(batch),
+                                // Every track is a float WAV: no FLAC can be
+                                // made, and the originals are all it needs.
+                                Err(_)
+                                    if self
+                                        .guided_flac_skipped(
+                                            &intent,
+                                            current_item.id,
+                                            record.view.representation_id,
+                                        )?
+                                        .is_some() => {}
                                 Err(error) => {
                                     intent.preparation_error =
                                         Some(error.to_string().chars().take(512).collect());
@@ -1834,6 +1905,17 @@ impl CollectionService {
             IngestWorkState::Queued => 3,
         });
         let view_reviewed = view.review.is_some();
+        let target_item_id = if view.phase == ImportPhase::Published {
+            self.reader.capture(view.capture_id)?.association.item_id
+        } else {
+            Some(intent.target_item_id)
+        };
+        let preparation_note = match target_item_id {
+            Some(item) if intent.settled && view.phase == ImportPhase::Published => {
+                self.guided_flac_skipped(&intent, item, view.representation_id)?
+            }
+            _ => None,
+        };
         let mut summary = IngestSummary {
             reasons: Vec::new(),
             work,
@@ -1842,11 +1924,7 @@ impl CollectionService {
             package_name: view.source.package_name.clone(),
             file_count: view.files.len().try_into().unwrap_or(u32::MAX),
             total_bytes: ByteLength(view.files.iter().map(|file| file.bytes.0).sum()),
-            target_item_id: if view.phase == ImportPhase::Published {
-                self.reader.capture(view.capture_id)?.association.item_id
-            } else {
-                Some(intent.target_item_id)
-            },
+            target_item_id,
             capture_id: view.capture_id,
             capture_revision,
             phase: view.phase,
@@ -1864,10 +1942,13 @@ impl CollectionService {
                     IngestStepState::Failed
                 } else if intent.settled && intent.preparation_batch_id.is_some() {
                     IngestStepState::Succeeded
+                } else if preparation_note.is_some() {
+                    IngestStepState::Skipped
                 } else {
                     IngestStepState::Active
                 }
             }),
+            preparation_note,
             updated_at: view.updated_at,
             permissions: IngestPermissions {
                 can_clean_inbox: can_write
@@ -2162,6 +2243,31 @@ impl CollectionService {
                     .find(|job| job.id == batch)
                     .map(|job| job.attempt),
                 message: error.or(note),
+                retryable: false,
+            }
+        } else if let Some(reason) =
+            if intent.settled && record.view.phase == ImportPhase::Published {
+                match self
+                    .reader
+                    .capture(record.view.capture_id)?
+                    .association
+                    .item_id
+                {
+                    Some(item) => {
+                        self.guided_flac_skipped(&intent, item, record.view.representation_id)?
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            }
+        {
+            IngestStepView {
+                step: "preparation".into(),
+                state: IngestStepState::Skipped,
+                job_id: None,
+                attempt: None,
+                message: Some(reason),
                 retryable: false,
             }
         } else {
@@ -2481,5 +2587,58 @@ impl CollectionService {
             self.retire_reassigned_placeholder(&intent)?;
         }
         self.ingest_detail(actor, id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn files(names: &[&str]) -> Vec<UploadFile> {
+        names
+            .iter()
+            .map(|name| UploadFile {
+                visibility: None,
+                name: (*name).into(),
+                bytes: ByteLength(1),
+                sha256: None,
+            })
+            .collect()
+    }
+
+    fn message(names: &[&str]) -> String {
+        match validate_intake_files(&files(names), 10) {
+            Err(Error::Invalid(message)) => message,
+            other => panic!("{names:?} was not refused: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_refused_folder_names_the_file_that_caused_it() {
+        let clash = message(&["Disc/01.flac", "disc/01.FLAC"]);
+        assert!(clash.contains("folder"), "{clash}");
+        assert!(
+            clash.contains("Disc/01.flac") && clash.contains("disc/01.FLAC"),
+            "{clash}"
+        );
+        let twice = message(&["01.flac", "02.flac", "01.flac"]);
+        assert!(
+            twice.contains("folder") && twice.contains("01.flac"),
+            "{twice}"
+        );
+        for unsafe_name in ["../01.flac", "/01.flac", "a//b.flac", "./x.flac"] {
+            let refused = message(&["ok.flac", unsafe_name]);
+            assert!(
+                refused.contains("folder") && refused.contains(unsafe_name),
+                "{refused}"
+            );
+        }
+        let long = format!("{}.flac", "a".repeat(5000));
+        assert!(
+            message(&[long.as_str()]).len() < 1000,
+            "a long name is cut short"
+        );
+        assert!(message(&[""]).contains("folder"));
+        assert!(validate_intake_files(&files(&["01.flac", "02.flac", "cover.jpg"]), 10).is_ok());
     }
 }

@@ -1713,6 +1713,12 @@ pub(crate) fn entry_reasons(
     Ok(collector_app::review_reason_views(module, found))
 }
 
+/// The imports of entry `?2`: those aimed at it by their guided intent and
+/// those attached to it. Each side is read through its own index, and the
+/// joined order (`CROSS JOIN`) keeps SQLite from scanning all of the
+/// person's imports instead.
+const ENTRY_IMPORTS: &str = "(SELECT import_id AS id FROM private.guided_ingest_intents WHERE target_item_id=?2 UNION SELECT id FROM private.imports WHERE item_id=?2) entry_imports CROSS JOIN private.imports imports ON imports.id=entry_imports.id";
+
 /// Reasons worked out when read: a failed lookup, a grouping proposal,
 /// imports that stopped, wait or lost their upload, other failed work, a
 /// failed integrity check, blocked album playback and an AccurateRip
@@ -1768,14 +1774,14 @@ pub(crate) fn live_reasons(
     // Every import of the entry that needs the user, each its own reason.
     let imports_of_entry: i64 = db
         .query_row(
-            "SELECT count(DISTINCT imports.id) FROM private.imports imports LEFT JOIN private.guided_ingest_intents g ON g.import_id=imports.id WHERE (g.target_item_id=?2 OR imports.item_id=?2) AND imports.user_id=?1 AND imports.phase<>'cancelled' AND COALESCE(g.cancelled,0)=0",
+            &format!("SELECT count(DISTINCT imports.id) FROM {ENTRY_IMPORTS} LEFT JOIN private.guided_ingest_intents g ON g.import_id=imports.id WHERE imports.user_id=?1 AND imports.phase<>'cancelled' AND COALESCE(g.cancelled,0)=0"),
             ids,
             |row| row.get(0),
         )
         .map_err(storage)?;
     let mut statement = db
         .prepare_cached(&format!(
-            "SELECT imports.id,imports.package_name,imports.phase,g.enrichment_error,g.preparation_error,g.cd_check_error,{needs},{waiting},{interrupted},(SELECT j.kind FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.kind<>'inbox_cleanup' AND j.state='failed' ORDER BY j.created_at DESC,j.id DESC LIMIT 1),(SELECT j.error FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.kind<>'inbox_cleanup' AND j.state='failed' ORDER BY j.created_at DESC,j.id DESC LIMIT 1),(SELECT j.id FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.state='failed' ORDER BY j.created_at DESC,j.id DESC LIMIT 1) FROM private.imports imports LEFT JOIN private.guided_ingest_intents g ON g.import_id=imports.id WHERE (g.target_item_id=?2 OR imports.item_id=?2) AND imports.user_id=?1 AND imports.phase<>'cancelled' AND COALESCE(g.cancelled,0)=0 AND {IMPORT_SHOWN} ORDER BY imports.created_at,imports.id LIMIT 64",
+            "SELECT imports.id,imports.package_name,imports.phase,g.enrichment_error,g.preparation_error,g.cd_check_error,{needs},{waiting},{interrupted},(SELECT j.kind FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.kind<>'inbox_cleanup' AND j.state='failed' ORDER BY j.created_at DESC,j.id DESC LIMIT 1),(SELECT j.error FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.kind<>'inbox_cleanup' AND j.state='failed' ORDER BY j.created_at DESC,j.id DESC LIMIT 1),(SELECT j.id FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.state='failed' ORDER BY j.created_at DESC,j.id DESC LIMIT 1) FROM {ENTRY_IMPORTS} LEFT JOIN private.guided_ingest_intents g ON g.import_id=imports.id WHERE imports.user_id=?1 AND imports.phase<>'cancelled' AND COALESCE(g.cancelled,0)=0 AND {IMPORT_SHOWN} ORDER BY imports.created_at,imports.id LIMIT 64",
             needs = crate::provisional_imports::IMPORT_NEEDS_YOU,
             waiting = crate::provisional_imports::IMPORT_WAITING_ROW,
             interrupted = crate::provisional_imports::UPLOAD_INTERRUPTED_ROW,
@@ -2480,4 +2486,95 @@ pub(crate) fn refresh_picked_match_flags(db: &Connection) -> Result<()> {
     )
     .map_err(storage)?;
     tx.commit().map_err(storage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ENTRY_IMPORTS;
+    use rusqlite::{Connection, params};
+
+    fn ids(db: &Connection, sql: &str) -> Vec<String> {
+        db.prepare(sql)
+            .unwrap()
+            .query_map(params!["u", "e"], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    }
+
+    /// The entry's imports read through the union are exactly those the
+    /// earlier OR across the two tables found: aimed at the entry, attached
+    /// to it, or both, and never another entry's or another person's.
+    #[test]
+    fn entry_imports_union_matches_the_or_it_replaced() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "ATTACH ':memory:' AS private;
+             CREATE TABLE private.imports(id TEXT PRIMARY KEY,user_id TEXT,item_id TEXT,phase TEXT,created_at INTEGER);
+             CREATE INDEX private.imports_item_owner_phase ON imports(item_id,user_id,phase);
+             CREATE INDEX private.imports_owner_order ON imports(user_id,created_at,id);
+             CREATE TABLE private.guided_ingest_intents(import_id TEXT PRIMARY KEY,target_item_id TEXT,cancelled INTEGER);
+             CREATE INDEX private.guided_ingest_item_activity ON guided_ingest_intents(target_item_id,cancelled);",
+        )
+        .unwrap();
+        // (import, owner, attached entry, intent's entry, cancelled intent)
+        type Row<'a> = (&'a str, &'a str, Option<&'a str>, Option<&'a str>, bool);
+        let rows: &[Row] = &[
+            ("aimed", "u", None, Some("e"), false),
+            ("attached", "u", Some("e"), None, false),
+            ("both", "u", Some("e"), Some("e"), false),
+            ("moved-away", "u", Some("other"), Some("e"), false),
+            ("moved-here", "u", Some("e"), Some("other"), false),
+            ("cancelled-intent", "u", Some("e"), Some("e"), true),
+            ("someone-else", "v", Some("e"), Some("e"), false),
+            ("elsewhere", "u", Some("other"), Some("other"), false),
+            ("no-intent-elsewhere", "u", Some("other"), None, false),
+        ];
+        for (index, (id, user, item, target, cancelled)) in rows.iter().enumerate() {
+            db.execute(
+                "INSERT INTO private.imports VALUES(?,?,?,'published',?)",
+                params![id, user, item, index as i64],
+            )
+            .unwrap();
+            if let Some(target) = target {
+                db.execute(
+                    "INSERT INTO private.guided_ingest_intents VALUES(?,?,?)",
+                    params![id, target, cancelled],
+                )
+                .unwrap();
+            }
+        }
+        let rest = "LEFT JOIN private.guided_ingest_intents g ON g.import_id=imports.id WHERE";
+        let tail = "imports.user_id=?1 AND COALESCE(g.cancelled,0)=0 ORDER BY imports.created_at";
+        let before = ids(
+            &db,
+            &format!(
+                "SELECT imports.id FROM private.imports imports {rest} (g.target_item_id=?2 OR imports.item_id=?2) AND {tail}"
+            ),
+        );
+        let after = ids(
+            &db,
+            &format!("SELECT imports.id FROM {ENTRY_IMPORTS} {rest} {tail}"),
+        );
+        assert_eq!(after, before);
+        assert_eq!(
+            before,
+            ["aimed", "attached", "both", "moved-away", "moved-here"]
+        );
+        // Each table is read through its entry index, not by scanning
+        // every import the person ever made.
+        let plan = db
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN SELECT imports.id FROM {ENTRY_IMPORTS} {rest} {tail}"
+            ))
+            .unwrap()
+            .query_map(params!["u", "e"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join("\n");
+        assert!(plan.contains("guided_ingest_item_activity"), "{plan}");
+        assert!(plan.contains("imports_item_owner_phase"), "{plan}");
+        assert!(!plan.contains("imports_owner_order"), "{plan}");
+    }
 }

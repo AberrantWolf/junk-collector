@@ -180,6 +180,10 @@ pub struct IntakeDiscoveryPage {
     pub discovery: IntakeDiscovery,
     pub packages: Page<IngestPlanPackage>,
     pub unassigned_files: Page<String>,
+    /// Why no folder can get a FLAC copy on this server (no FLAC encoder),
+    /// as on an import plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flac_unavailable: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -366,10 +370,18 @@ impl CollectionService {
         after: Option<u32>,
         unassigned_after: Option<u32>,
     ) -> Result<IntakeDiscoveryPage> {
-        let page =
+        let mut page =
             self.intake_port
                 .intake_discovery_page(actor.user_id, id, after, unassigned_after)?;
         self.authorize(actor, page.discovery.collection_id, Action::Curate)?;
+        page.flac_unavailable = match self
+            .reader
+            .collection(page.discovery.collection_id)?
+            .binding
+        {
+            CollectionBinding::Assigned { module } => self.flac_unavailable(&module),
+            _ => None,
+        };
         Ok(page)
     }
     pub fn create_intake(

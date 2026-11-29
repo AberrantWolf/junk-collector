@@ -30,13 +30,15 @@ const folders=[
  {plan:plan('Other',false,'Mixed formats.'),import:{}},
  {plan:plan('Night Songs',false),import:{}},
  {plan:plan('Broken',true),error:'refused'},
+ // Its files turned out to be float WAV: no FLAC, and no failure either.
+ {plan:plan('Float album',true),import:{preparation:'skipped',preparation_note:'All float WAV.'}},
 ];
 const flac={audio_preparation:{codec:'flac'},analysis:'automatic',prepare_music:false};
 const outcome=model.flacOutcome(flac,folders);
 assert.equal(outcome.made,1,'only a copy that exists counts as made');
 assert.deepEqual(outcome.failed,['Mixed Formats'],'a failed copy is named as failed');
-assert.deepEqual(outcome.names,['Sampler','Other','Night Songs'],'folders that could not get one; one that never started is not counted');
-assert.deepEqual(outcome.reasons,['Mixed formats.'],'each reason once');
+assert.deepEqual(outcome.names,['Sampler','Other','Night Songs','Float album'],'folders that could not get one, known before or after reading their files; one that never started is not counted');
+assert.deepEqual(outcome.reasons,['Mixed formats.','All float WAV.'],'each reason once');
 assert.ok(!outcome.failed.includes('Still going')&&!outcome.names.includes('Still going'),'a copy still to come is not claimed either way');
 const none={names:[],reasons:[],failed:[],made:0};
 assert.deepEqual(model.flacOutcome({...flac,audio_preparation:{codec:'none'}},folders),none);

@@ -93,21 +93,24 @@ pub(crate) fn recorded_file_disc(name: &str, tag: Option<&str>) -> Option<u16> {
 /// integer samples. The track still plays through live FLAC or Opus
 /// conversion, so an import's preparation step doesn't count it as a failure.
 /// Saved preparation batches keep this text and are later recognised by it.
-/// To reword it, keep the old text recognised by [`is_float_wav_no_saved_flac`].
-pub(crate) const FLOAT_WAV_NO_SAVED_FLAC: &str =
-    "Choose High Bandwidth or Low Bandwidth, or make an Opus extra format of this float WAV.";
+/// To reword it, add the old text to [`FLOAT_WAV_NO_SAVED_FLAC_EARLIER`];
+/// stored text is never changed in place.
+pub(crate) const FLOAT_WAV_NO_SAVED_FLAC: &str = "This is a 32-bit float WAV, and FLAC stores only whole-number samples, so it gets no FLAC extra format. It plays with High Bandwidth or Low Bandwidth, and an Opus extra format can be made.";
 
-/// The same reason as saved by batches made before it was reworded.
-const FLOAT_WAV_NO_SAVED_FLAC_BEFORE_RENAME: &str =
-    "Choose live FLAC or Opus, or prepare a saved Opus copy of this float WAV.";
+/// The same reason as saved by batches made before each rewording, oldest
+/// first.
+const FLOAT_WAV_NO_SAVED_FLAC_EARLIER: [&str; 2] = [
+    "Choose live FLAC or Opus, or prepare a saved Opus copy of this float WAV.",
+    "Choose High Bandwidth or Low Bandwidth, or make an Opus extra format of this float WAV.",
+];
 
-/// Whether a saved track reason is the float WAV reason, in either wording.
+/// Whether a saved track reason is the float WAV reason, in any wording.
 pub(crate) fn is_float_wav_no_saved_flac(reason: &str) -> bool {
-    reason == FLOAT_WAV_NO_SAVED_FLAC || reason == FLOAT_WAV_NO_SAVED_FLAC_BEFORE_RENAME
+    reason == FLOAT_WAV_NO_SAVED_FLAC || FLOAT_WAV_NO_SAVED_FLAC_EARLIER.contains(&reason)
 }
 
 /// A saved track reason in today's words: the float WAV reason saved before
-/// it was reworded is shown as it reads now; anything else is unchanged.
+/// a rewording is shown as it reads now; anything else is unchanged.
 pub(crate) fn current_track_reason(reason: String) -> String {
     if is_float_wav_no_saved_flac(&reason) {
         FLOAT_WAV_NO_SAVED_FLAC.into()
@@ -1196,7 +1199,10 @@ pub fn import_preservation_format(
 
 #[cfg(test)]
 mod tests {
-    use super::recorded_file_disc;
+    use super::{
+        FLOAT_WAV_NO_SAVED_FLAC, FLOAT_WAV_NO_SAVED_FLAC_EARLIER, current_track_reason,
+        is_float_wav_no_saved_flac, recorded_file_disc,
+    };
 
     #[test]
     fn disc_folders_take_precedence_over_conflicting_tags() {
@@ -1209,5 +1215,21 @@ mod tests {
             Some(2)
         );
         assert_eq!(recorded_file_disc("Album/01.flac", Some("3/4")), Some(3));
+    }
+
+    /// The float WAV reason says why, and a batch saved with any earlier
+    /// wording is still recognised and shown in today's words.
+    #[test]
+    fn every_float_wav_wording_reads_as_todays() {
+        assert!(FLOAT_WAV_NO_SAVED_FLAC.contains("FLAC stores only whole-number samples"));
+        for earlier in FLOAT_WAV_NO_SAVED_FLAC_EARLIER {
+            assert!(is_float_wav_no_saved_flac(earlier));
+            assert_eq!(
+                current_track_reason(earlier.into()),
+                FLOAT_WAV_NO_SAVED_FLAC
+            );
+        }
+        assert!(is_float_wav_no_saved_flac(FLOAT_WAV_NO_SAVED_FLAC));
+        assert_eq!(current_track_reason("Other.".into()), "Other.");
     }
 }

@@ -99,6 +99,11 @@ assert.deepEqual(model.checkFolder(folder('Later',flacFiles),undefined),{blocksS
  assert.equal(outcome.reasons.length,1,'the same reason is said once');
  assert.equal(outcome.unexplained,1,'a folder with no reason of its own is counted so the bar can say why');
  assert.equal(model.flacOutcome('flac',[]),undefined);
+ assert.equal(outcome.noEncoder,false);
+ // No FLAC encoder on this server: no folder gets one, and that is why.
+ const none=model.flacOutcome('flac',[playsAsIs,playsAsIs],'FLAC encoder is not configured');
+ assert.equal(none.noEncoder,true);assert.equal(none.copies,0);assert.equal(none.unexplained,0,'no folder is left to "need none"');
+ assert.equal(model.flacOutcome('128',[playsAsIs],'FLAC encoder is not configured'),undefined,'only said when FLAC is chosen');
 }
 
 // A folder is known by an id of its own for the length of a check, not by its

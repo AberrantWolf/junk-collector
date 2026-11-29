@@ -247,7 +247,7 @@ function ImportFinished({summary,session,members,collection,onReview,onSessionEx
   {(flac.names.length>0||flac.failed.length>0)&&<div className="import-finished-flac">
    {flac.made>0&&<p>{flac.made===1?'A FLAC copy was made for one folder.':`FLAC copies were made for ${flac.made} folders.`}</p>}
    {flac.failed.length>0&&<p>The FLAC copy failed for {someNames(flac.failed)}. {flac.failed.length===1?'It is':'They are'} listed under Needs you below; {flac.failed.length===1?'its':'their'} original files are saved.</p>}
-   {flac.names.length>0&&<p>No FLAC copy for {someNames(flac.names)}: {flac.names.length===1?'it was':'they were'} imported with {flac.names.length===1?'its':'their'} original files only{flac.reasons.length?` (${flac.reasons.join(' ')})`:' (they already play as they are, or have nothing to play)'}.</p>}
+   {flac.names.length>0&&<p>No FLAC copy for {someNames(flac.names)}: {flac.names.length===1?'it was':'they were'} imported with {flac.names.length===1?'its':'their'} original files only. {flac.reasons.length?flac.reasons.join(' '):'They already play as they are, or have nothing to play.'}</p>}
   </div>}
   {inbox!==undefined&&<InboxCleanupOffer intake={summary.intake_id} collection={collection} folder={inbox} onSessionExpired={onSessionExpired}/>}
  </section>;

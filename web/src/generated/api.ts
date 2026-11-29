@@ -4816,6 +4816,11 @@ export interface components {
             permissions: components["schemas"]["IngestPermissions"];
             phase: components["schemas"]["ImportPhase"];
             preparation?: components["schemas"]["IngestStepState"] | null;
+            /**
+             * @description Why no extra format was made, in plain words, when that is not a
+             *     failure: the import kept its original files only.
+             */
+            preparation_note?: string | null;
             preparation_profile?: components["schemas"]["ConversionProfile"] | null;
             prepare_music: boolean;
             /**
@@ -4869,6 +4874,11 @@ export interface components {
         };
         IntakeDiscoveryPage: {
             discovery: components["schemas"]["IntakeDiscovery"];
+            /**
+             * @description Why no folder can get a FLAC copy on this server (no FLAC encoder),
+             *     as on an import plan.
+             */
+            flac_unavailable?: string | null;
             packages: components["schemas"]["Page_IngestPlanPackage"];
             unassigned_files: components["schemas"]["Page_String"];
         };
@@ -6196,6 +6206,11 @@ export interface components {
                 permissions: components["schemas"]["IngestPermissions"];
                 phase: components["schemas"]["ImportPhase"];
                 preparation?: components["schemas"]["IngestStepState"] | null;
+                /**
+                 * @description Why no extra format was made, in plain words, when that is not a
+                 *     failure: the import kept its original files only.
+                 */
+                preparation_note?: string | null;
                 preparation_profile?: components["schemas"]["ConversionProfile"] | null;
                 prepare_music: boolean;
                 /**

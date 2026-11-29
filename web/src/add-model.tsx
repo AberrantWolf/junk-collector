@@ -86,15 +86,18 @@ export function folderDestination(entry:Package){
 // What choosing FLAC will do, said only when FLAC is chosen and not every
 // folder gets a copy. Folders that cannot get one are imported without it
 // (folders that already play as they are need none), so nothing is refused.
-export function flacOutcome(choice:ImportPreparationChoice,plans:readonly Plan[]){
+// `flacUnavailable` is the server's word that it has no FLAC encoder: then
+// no folder gets a copy, and that is the whole story (`noEncoder`).
+export function flacOutcome(choice:ImportPreparationChoice,plans:readonly Plan[],flacUnavailable?:string|null){
  if(choice!=='flac'||!plans.length)return undefined;
+ if(flacUnavailable)return {copies:0,total:plans.length,without:plans.map(plan=>plan.default_title||plan.source.package_name),reasons:[] as string[],unexplained:0,noEncoder:true};
  const without=plans.filter(plan=>!plan.preparation_available);
  if(!without.length)return undefined;
  const reasons=[...new Set(without.map(plan=>plan.preparation_reason).filter((reason):reason is string=>!!reason))];
  // Folders with no reason of their own either already play as they are or
  // have nothing to play.
  const unexplained=without.filter(plan=>!plan.preparation_reason).length;
- return {copies:plans.length-without.length,total:plans.length,without:without.map(plan=>plan.default_title||plan.source.package_name),reasons,unexplained};
+ return {copies:plans.length-without.length,total:plans.length,without:without.map(plan=>plan.default_title||plan.source.package_name),reasons,unexplained,noEncoder:false};
 }
 
 // Loads the next slice when it scrolls into view; the button also works alone.

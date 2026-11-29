@@ -16855,12 +16855,19 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/IngestStepState",
-                "description": "How the extra format asked for this import went: `succeeded` only once\nit was made, `failed` when it could not be, `active` while it is still\nto come, `cancelled` with the import. None when none was asked for."
+                "description": "How the extra format asked for this import went: `succeeded` only once\nit was made, `failed` when it could not be, `active` while it is still\nto come, `cancelled` with the import, `skipped` when none can be made\nfor these files (`preparation_note` says why). None when none was\nasked for."
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "preparation_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why no extra format was made, in plain words, when that is not a\nfailure: the import kept its original files only."
           },
           "preparation_profile": {
             "oneOf": [
@@ -17055,6 +17062,13 @@
         "properties": {
           "discovery": {
             "$ref": "#/components/schemas/IntakeDiscovery"
+          },
+          "flac_unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why no folder can get a FLAC copy on this server (no FLAC encoder),\nas on an import plan."
           },
           "packages": {
             "$ref": "#/components/schemas/Page_IngestPlanPackage"
@@ -22196,12 +22210,19 @@
                   "oneOf": [
                     {
                       "$ref": "#/components/schemas/IngestStepState",
-                      "description": "How the extra format asked for this import went: `succeeded` only once\nit was made, `failed` when it could not be, `active` while it is still\nto come, `cancelled` with the import. None when none was asked for."
+                      "description": "How the extra format asked for this import went: `succeeded` only once\nit was made, `failed` when it could not be, `active` while it is still\nto come, `cancelled` with the import, `skipped` when none can be made\nfor these files (`preparation_note` says why). None when none was\nasked for."
                     },
                     {
                       "type": "null"
                     }
                   ]
+                },
+                "preparation_note": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why no extra format was made, in plain words, when that is not a\nfailure: the import kept its original files only."
                 },
                 "preparation_profile": {
                   "oneOf": [

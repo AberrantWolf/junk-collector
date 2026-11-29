@@ -76,7 +76,11 @@ submitting an import, **Also save as** lets you keep that default, choose
 another extra format or save nothing extra. With FLAC chosen, folders that
 cannot get a copy, or need none because they already play as they are, are
 imported without one; the check step says how many folders get a copy and
-names the others.
+names the others; on a server with no FLAC encoder it says that no folder can
+get one and the originals are kept. Some folders are only known to need none once their files
+are read: an album whose tracks are all 32-bit float WAV is imported with its
+originals only, and the finished import says why instead of reporting a
+failure. An album with some float WAV tracks gets FLAC for the others.
 
 Imports save the originals first and report the extra format separately. A missing
 encoder, unsupported source or failed conversion leaves the originals saved and

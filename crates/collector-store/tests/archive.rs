@@ -18487,6 +18487,330 @@ fn reimport_retained_command(
     }
 }
 
+/// Pauses a publication at its `target`-th checkpoint while armed, so a
+/// test can read the entry part-way through an import's publication.
+struct PauseAtCheckpoint {
+    armed: AtomicBool,
+    target: usize,
+    count: std::sync::atomic::AtomicUsize,
+    /// Sends `true` when paused.
+    reached: std::sync::Mutex<std::sync::mpsc::Sender<bool>>,
+    resume: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl PauseAtCheckpoint {
+    fn arm(&self, armed: bool) {
+        self.count.store(0, Ordering::SeqCst);
+        self.armed.store(armed, Ordering::SeqCst);
+    }
+}
+
+impl collector_store::PublicationFaultInjector for PauseAtCheckpoint {
+    fn check(&self, _point: collector_store::PublicationFaultPoint) -> Result<()> {
+        if self.armed.load(Ordering::SeqCst)
+            && self.count.fetch_add(1, Ordering::SeqCst) + 1 == self.target
+        {
+            self.reached.lock().unwrap().send(true).unwrap();
+            self.resume.lock().unwrap().recv().unwrap();
+        }
+        Ok(())
+    }
+}
+
+/// Runs the queued work with `pause` armed and reads the entry as the page
+/// does when the work pauses. `None` when the work finished first.
+fn drain_reading_at_pause(
+    service: &CollectionService,
+    actor: &Principal,
+    item: ItemId,
+    pause: &PauseAtCheckpoint,
+    paused: &std::sync::mpsc::Receiver<bool>,
+    resume: &std::sync::mpsc::Sender<()>,
+    finished: &std::sync::mpsc::Sender<bool>,
+) -> Option<collector_app::PresentedItem> {
+    pause.arm(true);
+    let seen = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            drain_reimport(service);
+            finished.send(false).unwrap();
+        });
+        let seen = if paused.recv().unwrap() {
+            // Some checkpoints are passed while holding a lock the read
+            // needs; that read then finishes as soon as the lock is let
+            // go, which is still part-way through the publication.
+            let (read, entry) = std::sync::mpsc::channel();
+            // A read the catalog turns away while it is busy is tried
+            // again, as the page does.
+            scope.spawn(move || {
+                let entry = loop {
+                    match service.item_presented(actor, item) {
+                        Err(Error::CatalogBusy) => std::thread::yield_now(),
+                        entry => break entry.unwrap(),
+                    }
+                };
+                read.send(entry).unwrap()
+            });
+            let early = entry.recv_timeout(Duration::from_secs(2)).ok();
+            resume.send(()).unwrap();
+            Some(early.unwrap_or_else(|| entry.recv().unwrap()))
+        } else {
+            None
+        };
+        worker.join().unwrap();
+        seen
+    });
+    pause.arm(false);
+    // After a pause the worker's "finished" is still queued; take it so the
+    // next run starts clean.
+    while paused.try_recv().is_ok() {}
+    seen
+}
+
+/// "Run this import again" can be chosen as soon as the entry shows the
+/// first import's files, while that import is still being published. Read
+/// the entry at every checkpoint of that publication: whenever it shows the
+/// files, a re-run started from what it shows must be accepted and must
+/// replace them. Then read the entry at every checkpoint of the re-run's
+/// publication: it always shows the old files or the new ones, never none.
+#[test]
+fn clean_reimport_from_an_entry_read_during_publication_replaces_the_files() {
+    let wav = include_bytes!("fixtures/digital-audio/03.wav").as_slice();
+    for target in 1.. {
+        let (root, store, actor, service, collection) = setup();
+        let original = store.save(item(collection.id), Revision(0)).unwrap();
+        let plan = reimport_plan(
+            &service,
+            &actor,
+            collection.id,
+            vec![UploadFile {
+                visibility: Default::default(),
+                name: "03.wav".into(),
+                bytes: ByteLength(wav.len() as u64),
+                sha256: None,
+            }],
+        );
+        let first = service
+            .start_ingest(
+                &actor,
+                StartIngestCommand {
+                    purchase: None,
+                    clean_reimport: None,
+                    plan,
+                    analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
+                    enrichment: IngestEnrichmentPolicy::None,
+                    prepare_music: false,
+                    audio_preparation: None,
+                    destination: Some(collector_app::IngestDestination {
+                        item_id: original.id,
+                        expected_revision: original.revision,
+                    }),
+                },
+                &command(),
+            )
+            .unwrap()
+            .imports[0]
+            .import_id;
+        drop(service);
+        drop(store);
+        let (reached, paused) = std::sync::mpsc::channel();
+        let finished = reached.clone();
+        let (resume, resumed) = std::sync::mpsc::channel();
+        let pause = Arc::new(PauseAtCheckpoint {
+            armed: AtomicBool::new(false),
+            target,
+            count: Default::default(),
+            reached: std::sync::Mutex::new(reached),
+            resume: std::sync::Mutex::new(resumed),
+        });
+        let store = Arc::new(
+            Store::open_with_publication_fault(
+                root.path().join("archive"),
+                root.path().join("state"),
+                pause.clone(),
+            )
+            .unwrap(),
+        );
+        let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+        service
+            .stage_provisional_import_chunk(&actor, first, 0, 0, wav)
+            .unwrap();
+        let during_first = drain_reading_at_pause(
+            &service,
+            &actor,
+            original.id,
+            &pause,
+            &paused,
+            &resume,
+            &finished,
+        );
+        assert_eq!(
+            service.ingest_detail(&actor, first).unwrap().import.phase,
+            ImportPhase::Published
+        );
+        let done = service.item_presented(&actor, original.id).unwrap();
+        assert_eq!(
+            done.captures.len(),
+            1,
+            "a finished import's files are shown"
+        );
+        let old = done.captures[0].id;
+        // Re-run from what the page showed part-way, or, when it showed no
+        // files yet, from the finished entry.
+        let seen = during_first
+            .clone()
+            .filter(|seen| !seen.captures.is_empty())
+            .unwrap_or_else(|| done.clone());
+        assert_eq!(seen.captures[0].id, old);
+        let mut request =
+            reimport_retained_command(&service, &actor, &store.item(original.id).unwrap());
+        request.destination.as_mut().unwrap().expected_revision = seen.revision;
+        let id = service
+            .start_ingest(&actor, request, &command())
+            .unwrap_or_else(|error| {
+                panic!("re-run from the entry read at checkpoint {target} was refused: {error}")
+            })
+            .imports[0]
+            .import_id;
+        let during_rerun = drain_reading_at_pause(
+            &service,
+            &actor,
+            original.id,
+            &pause,
+            &paused,
+            &resume,
+            &finished,
+        );
+        assert_eq!(
+            service.ingest_detail(&actor, id).unwrap().import.phase,
+            ImportPhase::Published,
+            "checkpoint {target}"
+        );
+        let replaced = store.item(original.id).unwrap();
+        assert_eq!(replaced.captures.len(), 1);
+        let new = replaced.captures[0].id;
+        assert_ne!(new, old, "checkpoint {target}");
+        if let Some(during) = &during_rerun {
+            let shown = during.captures.iter().map(|c| c.id).collect::<Vec<_>>();
+            assert!(
+                shown == [old] || shown == [new],
+                "part-way through the re-run at checkpoint {target} the entry showed {shown:?}, not the old files {old} or the new {new}"
+            );
+        }
+        if during_first.is_none() && during_rerun.is_none() {
+            // Every checkpoint of both publications has been tried.
+            break;
+        }
+    }
+}
+
+/// Fails every publication checkpoint from the `from`-th on while armed.
+struct FailFromCheckpoint {
+    armed: AtomicBool,
+    from: usize,
+    count: std::sync::atomic::AtomicUsize,
+}
+
+impl collector_store::PublicationFaultInjector for FailFromCheckpoint {
+    fn check(&self, _point: collector_store::PublicationFaultPoint) -> Result<()> {
+        if self.armed.load(Ordering::SeqCst)
+            && self.count.fetch_add(1, Ordering::SeqCst) + 1 >= self.from
+        {
+            return Err(Error::Storage("injected publication failure".into()));
+        }
+        Ok(())
+    }
+}
+
+/// A publication that fails after it saved the files, or whose import is
+/// then dismissed in Review, hides nothing: the saved files show on the
+/// entry. (A Review import, not a guided one, so that Review lets it be
+/// dismissed.)
+#[test]
+fn a_failed_or_dismissed_publication_shows_its_saved_files() {
+    use collector_app::{WorkHistoryAction as A, WorkHistoryCommand as C, WorkTarget};
+    let mut tried = 0;
+    for from in 1..60 {
+        let (root, store, actor, service, collection) = setup();
+        let original = store.save(item(collection.id), Revision(0)).unwrap();
+        let staged = staged_import(&service, &actor, collection.id, "failing");
+        let analyzed = service.provisional_import(&actor, staged.id).unwrap();
+        let import = service
+            .review_provisional_import(
+                &actor,
+                staged.id,
+                ReviewImportCommand {
+                    expected_revision: analyzed.revision,
+                    identity: ImportIdentityDecision::Unidentified,
+                    association: CaptureAssociation {
+                        item_id: Some(original.id),
+                        ..Default::default()
+                    },
+                    expected_item_revision: Some(original.revision),
+                },
+                &command(),
+            )
+            .unwrap()
+            .id;
+        drop(service);
+        drop(store);
+        let fail = Arc::new(FailFromCheckpoint {
+            armed: AtomicBool::new(true),
+            from,
+            count: Default::default(),
+        });
+        let store = Arc::new(
+            Store::open_with_publication_fault(
+                root.path().join("archive"),
+                root.path().join("state"),
+                fail.clone(),
+            )
+            .unwrap(),
+        );
+        let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+        let publication = service
+            .enqueue_import_publication(&actor, import, &command())
+            .unwrap();
+        while service.run_next_job("failing publication").unwrap() {}
+        fail.armed.store(false, Ordering::SeqCst);
+        let record = service.provisional_import(&actor, import).unwrap();
+        if record.phase == ImportPhase::Published {
+            // Every checkpoint before this one has been tried.
+            break;
+        }
+        if store.capture(record.capture_id).is_err() {
+            // Failed before the files were saved: nothing to show yet.
+            continue;
+        }
+        tried += 1;
+        assert_eq!(
+            service.job(&actor, publication).unwrap().state,
+            JobState::Failed,
+            "checkpoint {from}"
+        );
+        let shown = |when: &str| {
+            let entry = service.item_presented(&actor, original.id).unwrap();
+            assert_eq!(
+                entry.captures.iter().map(|c| c.id).collect::<Vec<_>>(),
+                [record.capture_id],
+                "checkpoint {from}: the saved files are hidden {when}"
+            );
+        };
+        shown("after the publication failed");
+        service
+            .change_work_history(
+                &actor,
+                C {
+                    target: WorkTarget::Import(import),
+                    action: A::Dismiss,
+                },
+                &command(),
+            )
+            .unwrap_or_else(|error| panic!("checkpoint {from}: dismiss refused: {error}"));
+        shown("after the import was dismissed");
+    }
+    assert!(tried > 0, "no checkpoint failed after the files were saved");
+}
+
 #[test]
 fn clean_reimport_checks_retained_bytes_and_retries_after_repair() {
     let (root, store, actor, service, collection) = setup();
@@ -33865,6 +34189,136 @@ fn float_wav_import_keeps_playback_coordinates_when_an_alternate_fails() {
     );
 }
 
+fn float_wav(samples: &[f32]) -> Vec<u8> {
+    let data = (samples.len() * 4) as u32;
+    let mut float = b"RIFF".to_vec();
+    float.extend((36 + data).to_le_bytes());
+    float.extend(b"WAVEfmt \x10\0\0\0\x03\0\x01\0");
+    float.extend(48_000u32.to_le_bytes());
+    float.extend(192_000u32.to_le_bytes());
+    float.extend(b"\x04\0\x20\0data");
+    float.extend(data.to_le_bytes());
+    for sample in samples {
+        float.extend(sample.to_le_bytes());
+    }
+    float
+}
+
+/// A folder whose album is all 32-bit float WAV (an MP3 copy beside it left
+/// out), imported with FLAC asked for: FLAC can't hold float samples, so the
+/// folder is imported with its originals only, and the import says why
+/// instead of reporting a failure.
+#[test]
+fn importing_an_all_float_wav_album_with_flac_says_why_there_is_no_flac() {
+    let (_root, store, actor, service, collection) = setup();
+    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
+    let tracks = [float_wav(&[-0.5, 0.25, 1.25]), float_wav(&[0.5, -0.25])];
+    let mp3 = include_bytes!("fixtures/digital-audio/02.mp3").as_slice();
+    let names = [
+        "WAV/01 Song 1.wav",
+        "WAV/02 Song 2.wav",
+        "MP3/01 Song 1.mp3",
+    ];
+    let bytes: [&[u8]; 3] = [&tracks[0], &tracks[1], mp3];
+    let plan = service
+        .plan_ingest(
+            &actor,
+            PlanIngestCommand {
+                collection_id: collection.id,
+                packages: vec![IngestPackageSelection {
+                    album_tracks: Some(
+                        names[..2]
+                            .iter()
+                            .enumerate()
+                            .map(|(index, name)| {
+                                collector_modules::music::files::MusicImportTrack {
+                                    file_name: (*name).into(),
+                                    disc_position: None,
+                                    display_position: Some(index as u16 + 1),
+                                }
+                            })
+                            .collect(),
+                    ),
+                    purchase: None,
+                    source: ImportSourceSummary {
+                        kind: ImportSourceKind::Browser,
+                        label: None,
+                        package_name: "Mixed Formats".into(),
+                    },
+                    anchor_file_index: None,
+                    files: names
+                        .iter()
+                        .zip(bytes)
+                        .map(|(name, data)| UploadFile {
+                            name: (*name).into(),
+                            bytes: ByteLength(data.len() as u64),
+                            sha256: None,
+                            visibility: Default::default(),
+                        })
+                        .collect(),
+                }],
+            },
+        )
+        .unwrap();
+    let import = service
+        .start_ingest(
+            &actor,
+            StartIngestCommand {
+                purchase: None,
+                clean_reimport: None,
+                plan,
+                analysis: collector_app::IngestAnalysisPolicy::Automatic,
+                enrichment: IngestEnrichmentPolicy::None,
+                prepare_music: true,
+                audio_preparation: None,
+                destination: None,
+            },
+            &command(),
+        )
+        .unwrap()
+        .imports[0]
+        .import_id;
+    for (index, data) in bytes.iter().enumerate() {
+        service
+            .stage_provisional_import_chunk(&actor, import, index, 0, data)
+            .unwrap();
+    }
+    for _ in 0..30 {
+        service.resume_guided_ingests().unwrap();
+        if !service.run_next_job("all-float").unwrap() {
+            break;
+        }
+    }
+    service.resume_guided_ingests().unwrap();
+    let detail = service.ingest_detail(&actor, import).unwrap();
+    let step = detail
+        .steps
+        .iter()
+        .find(|step| step.step == "preparation")
+        .unwrap()
+        .clone();
+    assert_ne!(
+        step.state,
+        collector_app::IngestStepState::Failed,
+        "{step:?}"
+    );
+    assert!(
+        step.message
+            .as_deref()
+            .is_some_and(|message| message.contains("float") && message.contains("FLAC")),
+        "{step:?}"
+    );
+    assert_eq!(
+        detail.summary.outcome,
+        collector_app::IngestStepState::Succeeded,
+        "{detail:?}"
+    );
+    // The originals are all kept.
+    let item = store.item(detail.summary.target_item_id.unwrap()).unwrap();
+    assert_eq!(item.captures.len(), 1);
+    assert_eq!(item.captures[0].representations[0].files.len(), 3);
+}
+
 #[test]
 fn preparing_flac_after_import_leaves_float_wav_tracks_to_live_playback() {
     let (root, _store, actor, service, collection) = setup();
@@ -33983,7 +34437,7 @@ fn preparing_flac_after_import_leaves_float_wav_tracks_to_live_playback() {
              WHERE job_id IN (SELECT id FROM jobs WHERE kind='music_derivative_batch')
                AND instr(frozen_input,?1)>0",
             [
-                "Choose High Bandwidth or Low Bandwidth, or make an Opus extra format of this float WAV.",
+                "This is a 32-bit float WAV, and FLAC stores only whole-number samples, so it gets no FLAC extra format. It plays with High Bandwidth or Low Bandwidth, and an Opus extra format can be made.",
                 "Choose live FLAC or Opus, or prepare a saved Opus copy of this float WAV.",
             ],
         )

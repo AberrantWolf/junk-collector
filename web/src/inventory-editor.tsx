@@ -1,6 +1,6 @@
 import React,{useState,useId,api,isApiRequestError,requestErrorMessage,collectionType,type Choice} from '@collector/runtime';
 import type {components} from './generated/api';
-import {PriceInputs,preferredCurrency,rememberCurrency} from './purchase-fields';
+import {PriceInputs,rememberCurrency} from './purchase-fields';
 import {activeLoan,copyDeletion,emptyUndoDraft,undoCommand,undoNeedsHolding,type UndoDraft,formChanged,keepAfterClash,openForm,withRevision,type Opened,conditions,copyDetails,copyDraft,copySummary,formatDay,formatPrice,goneCommand,goneDraft,goneWays,nextPosition,ownerships,partDetails,partDraft,partKindChoices,partUse,pastLoans,removesPurchase,whereabouts,type CopyDraft,type GoneDraft,type PartDraft,type PartKind,type Possession,type ReturnedPossession} from './copies-model';
 
 // Physical copies of one entry: what each copy is made of, who has it, and
@@ -143,7 +143,7 @@ export default function InventoryEditor({item,busy,setBusy,onSaved,onError}:Prop
   if(editing)return <CopyForm key={specimen.id} draft={editing.draft as CopyDraft} setDraft={setDraft} specimen={specimen} {...formProps}/>;
   return <article className={`copy-record${disposed?' copy-gone':''}`} key={specimen.id} aria-labelledby={`copy-${specimen.id}`}>
    <header><div><span className="copy-number">Copy {number}</span><h4 id={`copy-${specimen.id}`}>{specimen.label}</h4>{summary&&<p>{summary}</p>}</div>
-    {!disposed&&<div className="row-actions"><button type="button" disabled={busy} onClick={()=>open({kind:'copy',specimenId:specimen.id,draft:copyDraft(specimen,preferredCurrency())})}>Edit copy</button></div>}</header>
+    {!disposed&&<div className="row-actions"><button type="button" disabled={busy} onClick={()=>open({kind:'copy',specimenId:specimen.id,draft:copyDraft(specimen)})}>Edit copy</button></div>}</header>
    {disposed&&<p className="copy-gone-note"><strong>{disposed.reason}</strong> · {formatDay(disposed.date)}{specimen.possession!=='present'?'':' · still in the collection'} <button type="button" disabled={busy} onClick={()=>open({kind:'gone',specimenId:specimen.id,draft:goneDraft(specimen,today())})}>Correct</button> <button type="button" disabled={busy} aria-label={`Undo: “${specimen.label}” is not gone`} onClick={()=>open({kind:'undo',specimenId:specimen.id,draft:emptyUndoDraft})}>Undo</button></p>}
    {undoForm&&disposed&&<UndoForm draft={undoForm.draft} setDraft={setDraft} specimen={specimen} {...formProps}/>}
    {loan&&<div className="copy-loan-now" role="note"><p>Lent to <strong>{loan.contact}</strong> since {formatDay(loan.lent_at)}{loan.due_at&&<>{' · '}{loan.due_at<today()?<strong>was due {formatDay(loan.due_at)}</strong>:<>due back {formatDay(loan.due_at)}</>}</>}</p>{!returnForm&&!fixForm(loan)&&<div className="row-actions"><button type="button" disabled={busy} aria-label={`Correct the loan to ${loan.contact}`} onClick={()=>fixLoan(loan)}>Correct</button><button type="button" disabled={busy} onClick={()=>open({kind:'return',specimenId:specimen.id,loanId:loan.id,draft:{returnedAt:today(),possession:'present'}})}>Mark as returned</button></div>}</div>}
@@ -173,7 +173,7 @@ export default function InventoryEditor({item,busy,setBusy,onSaved,onError}:Prop
  };
 
  return <section data-unsaved={dirty||undefined} className="inventory-editor" aria-labelledby="physical-copies-title">
-  <div className="section-heading"><div><h3 id="physical-copies-title">Physical copies</h3><p className="muted">Discs, cartridges, cases and booklets you own of this {type.nouns.entry.one}, who has them, and what you paid.</p></div>{!(form?.kind==='copy'&&!form.specimenId)&&<button type="button" disabled={busy} onClick={()=>open({kind:'copy',draft:copyDraft(undefined,preferredCurrency())})}>Add a copy</button>}</div>
+  <div className="section-heading"><div><h3 id="physical-copies-title">Physical copies</h3><p className="muted">Discs, cartridges, cases and booklets you own of this {type.nouns.entry.one}, who has them, and what you paid.</p></div>{!(form?.kind==='copy'&&!form.specimenId)&&<button type="button" disabled={busy} onClick={()=>open({kind:'copy',draft:copyDraft(undefined)})}>Add a copy</button>}</div>
   {conflict&&<div className="notice conflict" role="alert"><strong>This {type.nouns.entry.one} changed somewhere else</strong><p>It was saved in another tab or by someone else while you were typing, so nothing was saved here. What you typed is still in the form.{changed?' The other change touched this same copy; saving yours replaces it.':''}</p><div className="button-row"><button type="button" onClick={discardDraft}>Discard what I typed</button><button type="button" className="primary" onClick={keepDraft}>Keep what I typed</button></div></div>}
   {form?.kind==='copy'&&!form.specimenId&&<CopyForm draft={form.draft} setDraft={setDraft} {...formProps}/>}
   {!item.specimens.length&&!(form?.kind==='copy')&&<p className="muted">No physical copies recorded.</p>}
@@ -195,7 +195,7 @@ function CopyForm({draft,setDraft,specimen,busy,onSubmit,onCancel}:FormProps<Cop
     <label>Ownership<select aria-label="Ownership" value={draft.ownership} onChange={e=>set({ownership:e.target.value as CopyDraft['ownership']})}>{ownerships.map(value=><option value={value.id} key={value.id}>{value.label}</option>)}</select></label>
     {lent?<p className="form-fact"><span>Where is it?</span>Lent out until it is marked as returned.</p>:<label>Where is it?<select aria-label="Where is it?" value={draft.possession} onChange={e=>set({possession:e.target.value as Possession})}>{whereabouts.map(value=><option value={value.id} key={value.id}>{value.label}</option>)}</select></label>}</div>
    <label className="inline-check"><input type="checkbox" checked={draft.bought} onChange={e=>set({bought:e.target.checked})}/> Purchase details (private)</label>
-   {draft.bought&&<div className="form-grid acquisition-fields"><label>Store<input maxLength={4096} value={draft.store} onChange={e=>set({store:e.target.value})}/></label><label>Purchase date<input type="date" value={draft.date} onChange={e=>set({date:e.target.value})}/></label><PriceInputs currency={draft.currency} price={draft.price} onCurrency={currency=>set({currency})} onPrice={price=>set({price})}/></div>}
+   {draft.bought&&<div className="form-grid acquisition-fields"><label>Store<input maxLength={4096} value={draft.store} onChange={e=>set({store:e.target.value})}/></label><label>Purchase date<input type="date" value={draft.date} onChange={e=>set({date:e.target.value})}/></label><PriceInputs currency={draft.currency} price={draft.price} onCurrency={currency=>set({currency})} onPrice={(price,currency)=>set({price,currency})}/></div>}
    <label>Private notes<textarea maxLength={4096} value={draft.notes} onChange={e=>set({notes:e.target.value})}/></label>
   </fieldset>
   <Buttons busy={busy} onCancel={onCancel} save={specimen?'Save copy':'Add copy'}/></form>;
