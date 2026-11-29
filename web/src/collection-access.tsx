@@ -97,7 +97,7 @@ export default function CollectionAccess({collection,onChanged,onSessionExpired}
   <form aria-labelledby="people-add" onSubmit={event=>{event.preventDefault();void change(exact,role);}}>
    <h3 id="people-add">Give someone access</h3>
    <p className="muted">Someone who already has access gets the role chosen here instead.</p>
-   <div className="form-grid"><label>Username<input required disabled={busy} autoComplete="off" value={username} onChange={event=>setUsername(event.target.value)}/></label><label>Role<select disabled={busy} value={role} onChange={event=>setRole(event.target.value as Role)}>{roles.map(value=><option key={value.value} value={value.value}>{value.label}</option>)}</select></label></div>
+   <div className="form-grid"><label>Username<input required disabled={busy} autoComplete="off" value={username} onChange={event=>setUsername(event.target.value)}/></label><label>Role<select aria-label="Role" disabled={busy} value={role} onChange={event=>setRole(event.target.value as Role)}>{roles.map(value=><option key={value.value} value={value.value}>{value.label}</option>)}</select></label></div>
    <button className="primary" disabled={busy||!exact}>Give access</button>
   </form>
   {feedback&&<p role={feedback.kind==='error'?'alert':'status'} className={`notice ${feedback.kind==='error'?'error':''}`}>{feedback.text}</p>}

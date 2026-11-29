@@ -12,12 +12,6 @@
 }
 .large .art-placeholder b { font-size: 65px; }
 .large .art-placeholder small { font-size: 10px; }
-.type-label {
-  padding: 10px 12px;
-  background: var(--success-surface);
-  border-left: 3px solid var(--success-line);
-  font-size: 12px;
-}
 .read-only-field {
   display: grid;
   gap: 4px;
@@ -43,9 +37,8 @@
   .sidebar nav { min-width: 0; max-width: 100%; }
   .entry-list { min-width: 0; width: 100%; }
 }
-.sidebar nav{overflow-y:auto;min-height:0}.sidebar-search{margin:0 0 8px}.sidebar-search input{font-size:13px;padding:8px}.collection-chooser{border:1px solid var(--line);padding:12px;margin:12px 0;border-radius:5px}.collection-chooser .destination-results{max-height:16rem}.collection-chooser .destination-results button{display:grid;gap:2px}.collection-chooser .destination-results button[aria-pressed="true"]{background:var(--accent)}.collection-chooser .destination-results small{font-size:11px}
-@media(max-width:700px){.sidebar nav{overflow-y:visible}.sidebar-search{min-width:12rem}}
-
+.sidebar nav{overflow-y:auto;min-height:0}.collection-chooser{border:1px solid var(--line);padding:12px;margin:12px 0;border-radius:5px}.collection-chooser .destination-results{max-height:16rem}.collection-chooser .destination-results button{display:grid;gap:2px}.collection-chooser .destination-results button[aria-pressed="true"]{background:var(--accent)}.collection-chooser .destination-results small{font-size:11px}
+@media(max-width:700px){.sidebar nav{overflow-y:visible}}
 
 /* Attachments: the entry's photos, scans and documents (chunk E5). */
 .attachments { display: grid; gap: 28px; min-width: 0; }

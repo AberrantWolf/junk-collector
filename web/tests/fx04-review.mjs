@@ -35,7 +35,7 @@ try{
  // An entry's Files tab adds files through Add, with the entry chosen.
  const nameSection=page.getByRole('region',{name:'Name',exact:true});const editor=page.locator('section[aria-labelledby=entry-details-heading]');
  await page.goto(`${origin}/?collection=${seeded.collectionId}&item=${seeded.id}`);await openEntry(page,null,'files');await page.getByRole('button',{name:'Add files',exact:true}).click();
- const imports=page.getByRole('region',{name:'Imports workspace'});await imports.getByText('Adding files to').waitFor();
+ const imports=page.getByRole('region',{name:'Add',exact:true});await imports.getByText('Adding files to').waitFor();
  const cue=Buffer.from('FILE "disc.bin" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n');const pcm=Buffer.alloc(2352*10);
  await imports.getByLabel('Choose files',{exact:true}).setInputFiles([{name:'disc.cue',mimeType:'text/plain',buffer:cue},{name:'disc.bin',mimeType:'application/octet-stream',buffer:pcm}]);await imports.locator('.check-folder').first().waitFor();
  await expect(imports.locator('.check-folder').first()).toContainText('Added to Existing album');await imports.getByLabel('Copy label').fill('Copy 1');await imports.getByRole('checkbox',{name:/Save originals only/}).check();await imports.getByRole('button',{name:'Start import',exact:true}).click();
@@ -117,7 +117,7 @@ try{
  await page.unroute(`**/api/v1/items/${seeded.id}/metadata`);
  await page.unroute(`**/api/v1/items/${seeded.id}/metadata/summary`);
  await page.getByRole('button',{name:'Reload',exact:true}).click();
- const coverForm=page.getByRole('form',{name:'Upload manual cover art'});
+ const coverForm=page.getByRole('form',{name:'Upload a cover'});
  const covers=page.getByRole('list',{name:'Saved covers'});
  await expect(coverForm).toBeVisible();
  await coverForm.getByLabel('Cover image',{exact:true}).setInputFiles({name:'invalid.png',mimeType:'image/png',buffer:Buffer.from('invalid image bytes')});
@@ -167,7 +167,7 @@ try{
  await page.screenshot({path:path.join(root,'web/test-results/metadata-committed-refresh-mobile.png'),fullPage:true});
  await page.unroute(`**/api/v1/items/${seeded.id}`);
  await page.waitForFunction(async id=>{const response=await fetch('/api/v1/items/'+id+'/metadata');return response.ok&&(await response.json()).authority.artwork_choice==null;},seeded.id);
- await page.reload();await expect(page.getByRole('form',{name:'Upload manual cover art'})).toBeVisible();
+ await page.reload();await expect(page.getByRole('form',{name:'Upload a cover'})).toBeVisible();
  await expect(covers.getByRole('listitem').filter({hasText:'In use'})).toHaveCount(1);
  const retained=await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()),seeded.id);assert.equal(retained.primary_artwork,asset.id);
  // A confirmed upload followed by a failed reload retries only the read.
@@ -200,7 +200,7 @@ try{
  await page.route(`**/api/v1/items/${seeded.id}/metadata`,async route=>{const response=await route.fetch();const review=await response.json();
   review.read_revision=fixtureRevision();review.permissions.can_update=false;await route.fulfill({response,json:review});});
  await page.getByRole('button',{name:'Reload',exact:true}).click();
- await expect(page.getByRole('form',{name:'Upload manual cover art'})).toHaveCount(0);
+ await expect(page.getByRole('form',{name:'Upload a cover'})).toHaveCount(0);
  await expect(covers.getByRole('button')).toHaveCount(0);
 
  assert.deepEqual(errors,[]);console.log('FX-04 review browser passed: existing destination drafts, preserved fields, stable section during background updates, album-match/history disclosure, and cover upload/retry/use at once/delete/reload with mobile layout.');

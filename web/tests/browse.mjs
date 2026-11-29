@@ -95,11 +95,11 @@ while True:
   await page.reload();await page.locator('.collection-row').first().waitFor();
  }finally{releaseCount();}
  await expect(page.getByRole('status').first()).toBeVisible();await expect(page.getByRole('alert')).toHaveCount(0);
- await expect(page.locator('.collection-row').first().getByLabel('Artwork summary updating')).toBeVisible();
+ await expect(page.locator('.collection-row').first().getByLabel('Cover updating')).toBeVisible();
  if(process.env.BROWSE_SCREENSHOTS){await mkdir(process.env.BROWSE_SCREENSHOTS,{recursive:true});await page.screenshot({path:path.join(process.env.BROWSE_SCREENSHOTS,'desktop-summary-pending.png')});await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);await page.screenshot({path:path.join(process.env.BROWSE_SCREENSHOTS,'mobile-summary-pending.png')});await page.setViewportSize({width:1440,height:1000});}
  holdSummary=false;
  await expect(page.locator('.collection-row').first()).toContainText('Alpha');
- await expect(page.getByRole('img',{name:'Artwork summary updating'})).toHaveCount(0);
+ await expect(page.getByRole('img',{name:'Cover updating'})).toHaveCount(0);
  assert.ok(refreshedRows,'pending summaries did not refresh through the visible-row read path');
  await page.unroute('**/api/v1/library?*',pendingSummaryRoute);
 // The server bounds a page by row count and by encoded size, so the first
@@ -133,7 +133,7 @@ while True:
  // Work history for an entry opens on the Activity page, filtered to that entry.
  async function openWork(){
   await page.locator('.collection-entry.expanded').getByRole('button',{name:/^Open /}).click();await page.locator('h1#entry-title').waitFor();
-  await clickAction(page.locator('.entry-actions'),'Activity for this album');const work=page.getByRole('region',{name:'Activity workspace'}).locator('.work-history');
+  await clickAction(page.locator('.entry-actions'),'Activity for this album');const work=page.getByRole('region',{name:'Activity',exact:true}).locator('.work-history');
   await work.waitFor();await work.getByRole('button',{name:'Show work for all entries',exact:true}).click();await work.getByLabel('Search work',{exact:true}).fill('Browse return work');await work.locator(`[data-work-open="import:${seed.importId}"]`).click();await work.getByRole('region',{name:'Selected work'}).waitFor();return work;
  }
  const libraryTiming=await page.evaluate(async collection=>{
@@ -163,10 +163,10 @@ while True:
  await toggle55.click();await page.waitForFunction(()=>!new URL(location.href).searchParams.has('item')&&!new URL(location.href).searchParams.has('work'));
   assert.equal(await work.count(),0,'closing the row kept Activity');await expect(page.locator('.collection-row')).toHaveCount(62);await page.waitForFunction(y=>Math.abs(scrollY-y)<8,scroll);assert.ok(await toggle55.evaluate(element=>element===document.activeElement),'closing the row lost the focus');
  await toggle55.click();await page.getByRole('region',{name:'Tracks of Album 055',exact:true}).waitFor();
- await openEntry(page,null,'identity');let editor=page.getByRole('region',{name:'Name',exact:true});await editor.getByLabel('Title',{exact:true}).fill('Edited album 055');await editor.getByRole('button',{name:'Save name',exact:true}).click();await expect(page.getByRole('status').filter({hasText:'Name saved.'})).toBeVisible();await expect(page.getByRole('region',{name:'Name, match and cover'}).getByRole('alert')).toHaveCount(0);await expect.poll(()=>page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).title,seed.ids[55])).toBe('Edited album 055');await page.getByRole('navigation',{name:'Edited album 055 sections'}).getByRole('button',{name:'Identity',exact:true}).click();editor=page.getByRole('form',{name:'Upload manual cover art'});
+ await openEntry(page,null,'identity');let editor=page.getByRole('region',{name:'Name',exact:true});await editor.getByLabel('Title',{exact:true}).fill('Edited album 055');await editor.getByRole('button',{name:'Save name',exact:true}).click();await expect(page.getByRole('status').filter({hasText:'Name saved.'})).toBeVisible();await expect(page.getByRole('region',{name:'Name, match and cover'}).getByRole('alert')).toHaveCount(0);await expect.poll(()=>page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).title,seed.ids[55])).toBe('Edited album 055');await page.getByRole('navigation',{name:'Edited album 055 sections'}).getByRole('button',{name:'Identity',exact:true}).click();editor=page.getByRole('form',{name:'Upload a cover'});
  await page.route('**/assets/*/thumbnail*',route=>route.fulfill({status:503,body:'Temporary image failure'}));
  await editor.getByLabel('Cover image').setInputFiles({name:'cover.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')});await editor.getByRole('button',{name:'Upload cover',exact:true}).click();await expect.poll(()=>page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).assets.length,seed.ids[55])).toBe(1);await expect(editor.getByRole('alert')).toHaveCount(0);await expect(page.getByRole('status').filter({hasText:'Cover uploaded and in use.'})).toBeVisible();
- await page.getByRole('button',{name:'Retry artwork',exact:true}).waitFor();assert.equal(await page.locator('.entry-page .artwork').getByLabel('No artwork attached').count(),0);await page.unroute('**/assets/*/thumbnail*');await page.getByRole('button',{name:'Retry artwork',exact:true}).click();await page.locator('.entry-page .artwork img').waitFor();
+ await page.getByRole('button',{name:'Retry cover',exact:true}).waitFor();assert.equal(await page.locator('.entry-page .artwork').getByLabel('No cover').count(),0);await page.unroute('**/assets/*/thumbnail*');await page.getByRole('button',{name:'Retry cover',exact:true}).click();await page.locator('.entry-page .artwork img').waitFor();
  await page.getByRole('heading',{level:1,name:'Edited album 055'}).waitFor();
  await clickAction(page.locator('.entry-actions'),'Remove or delete…');await page.getByRole('dialog',{name:/^Remove /}).getByRole('button',{name:'Remove entry',exact:true}).click();
  await row.waitFor();assert.equal(await page.getByLabel('Show',{exact:true}).inputValue(),'removed');assert.equal(await entry55.locator('button.collection-row').count(),0,'a removed entry offers its tracks');

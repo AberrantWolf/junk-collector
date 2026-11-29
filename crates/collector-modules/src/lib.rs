@@ -476,7 +476,7 @@ pub trait CollectionModule: Send + Sync {
         _names: &[PackageFileName],
         _anchor_file_index: Option<usize>,
     ) -> ImportReadiness {
-        ImportReadiness { anchors: vec![], blockers: vec![IngestBlocker { kind: IngestBlockerKind::UnsupportedPackage, message: "This module does not provide automatic import analysis; preservation is available.".into(), blocks_analysis: true, blocks_preservation: false }] }
+        ImportReadiness { anchors: vec![], blockers: vec![IngestBlocker { kind: IngestBlockerKind::UnsupportedPackage, message: "This collection type can't analyze imports automatically; the original files are still saved.".into(), blocks_analysis: true, blocks_preservation: false }] }
     }
 
     fn migration_policy(&self, _from: u32) -> MigrationPolicy {

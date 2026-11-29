@@ -74,7 +74,7 @@ pub fn identify_game(
                 result.status = GameDetectionStatus::Ambiguous;
                 result
                     .limitations
-                    .push("Multiple CUE anchors require a package choice".into());
+                    .push("Several CUE files: choose the one that describes the disc".into());
                 return Ok(result);
             }
         }
@@ -173,9 +173,9 @@ pub fn identify_game(
             }
         }
     } else {
-        result.limitations.push(
-            "Unanchored multi-file packages have no supported automatic interpretation".into(),
-        );
+        result
+            .limitations
+            .push("A folder of several files with no CUE file can't be read automatically".into());
         return Ok(result);
     }
     result.analyses = hashes.values().cloned().collect();

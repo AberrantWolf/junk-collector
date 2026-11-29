@@ -24,7 +24,7 @@ type Props={item:Item;onSessionExpired:()=>void;
 
 function stateLabel(row:Availability):string{
  if(row.state.status==='available')return `${(row.state.length/1048576).toFixed(1)} MiB`;
- return row.state.status==='preparing'?'Preparing…':row.state.reason;
+ return row.state.status==='preparing'?'Being made…':row.state.reason;
 }
 function mediaUrl(itemId:string,row:Availability):string|null{
  return row.state.status==='available'?`/api/v1/items/${itemId}/representations/${row.state.representation_id}/${row.state.file_index}`:null;
@@ -221,7 +221,7 @@ export default function MusicTracks({item,albumPlayback=true,onSessionExpired,on
       const compactLabel=!row.profile?(row.audio_format?.codec.toUpperCase()||'Original'):row.profile.codec==='flac'?'FLAC':`${group.find(value=>value.profile?.codec==='opus')===row?'Opus ':''}${row.profile.bitrate_kbps}k`;
       const detail=`${label}: ${stateLabel(row)}`;
       if(row.state.status==='available'){const enriched=row.profile?.codec==='flac'&&item.domain.module==='org.junk.music';const url=enriched?`/api/v1/items/${item.id}/music-exports/${row.source_representation_id}/${row.track_position}`:mediaUrl(item.id,row)!;return <a className="track-format ready" key={label} href={url} download aria-label={enriched?'Download FLAC with album details and available cover art':`Download ${label} · ${stateLabel(row)}`} title={enriched?'Download FLAC with album details and available cover art':`Download ${detail}`}><span aria-hidden="true">✓</span> {compactLabel}</a>;}
-      if(row.state.status==='preparing')return <span className="track-format preparing" key={label} role="img" aria-label={`${label}: Preparing…`} title={`${label}: Preparing…`}><span aria-hidden="true">…</span> {compactLabel}</span>;
+      if(row.state.status==='preparing')return <span className="track-format preparing" key={label} role="img" aria-label={`${label}: Being made…`} title={`${label}: Being made…`}><span aria-hidden="true">…</span> {compactLabel}</span>;
       // A missing saved copy isn't a problem: the original plays through live
       // conversion. Extra formats are made on the Files tab.
       return null;

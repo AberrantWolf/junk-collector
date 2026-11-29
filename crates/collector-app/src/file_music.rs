@@ -92,9 +92,29 @@ pub(crate) fn recorded_file_disc(name: &str, tag: Option<&str>) -> Option<u16> {
 /// Why a 32-bit float WAV track gets no saved FLAC copy: FLAC stores only
 /// integer samples. The track still plays through live FLAC or Opus
 /// conversion, so an import's preparation step doesn't count it as a failure.
-/// Saved preparation batches keep this text, so it must not change.
+/// Saved preparation batches keep this text and are later recognised by it.
+/// To reword it, keep the old text recognised by [`is_float_wav_no_saved_flac`].
 pub(crate) const FLOAT_WAV_NO_SAVED_FLAC: &str =
+    "Choose High Bandwidth or Low Bandwidth, or make an Opus extra format of this float WAV.";
+
+/// The same reason as saved by batches made before it was reworded.
+const FLOAT_WAV_NO_SAVED_FLAC_BEFORE_RENAME: &str =
     "Choose live FLAC or Opus, or prepare a saved Opus copy of this float WAV.";
+
+/// Whether a saved track reason is the float WAV reason, in either wording.
+pub(crate) fn is_float_wav_no_saved_flac(reason: &str) -> bool {
+    reason == FLOAT_WAV_NO_SAVED_FLAC || reason == FLOAT_WAV_NO_SAVED_FLAC_BEFORE_RENAME
+}
+
+/// A saved track reason in today's words: the float WAV reason saved before
+/// it was reworded is shown as it reads now; anything else is unchanged.
+pub(crate) fn current_track_reason(reason: String) -> String {
+    if is_float_wav_no_saved_flac(&reason) {
+        FLOAT_WAV_NO_SAVED_FLAC.into()
+    } else {
+        reason
+    }
+}
 
 impl CollectionService {
     /// A failed optional identification may already have been followed by
@@ -386,7 +406,7 @@ impl CollectionService {
                         } else {
                             match encoder {
                                 EncoderAvailability::Unavailable { reason } => reason,
-                                _ => "Use High Bandwidth for live playback or prepare a saved FLAC copy.".into(),
+                                _ => "Use High Bandwidth, or make a FLAC extra format.".into(),
                             }
                         },
                     }
@@ -492,7 +512,7 @@ impl CollectionService {
                                 EncoderAvailability::Unavailable { reason } => reason,
                                 EncoderAvailability::Available { .. } => {
                                     row.can_prepare = can_write;
-                                    "This track has not been prepared at this Opus bitrate.".into()
+                                    "This track has no extra format at this Opus bitrate.".into()
                                 }
                             };
                             MusicTrackAvailabilityState::Unavailable { reason }
@@ -974,7 +994,7 @@ impl CollectionService {
                         subject: AssetSubject::Item { item_id: item.id },
                         kind: AssetKind::Cover,
                         visibility: Visibility::Shared,
-                        alt_text: "Cover from digital original package".into(),
+                        alt_text: "Cover from the imported files".into(),
                     },
                     bytes,
                     ItemEffectContext {

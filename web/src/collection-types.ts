@@ -91,7 +91,7 @@ export type CollectionTypeParts={
  };
 };
 
-const allParts:Choice<S['ComponentKind']>[]=[{id:'cartridge',label:'Cartridge'},{id:'optical_disc',label:'Disc'},{id:'tape',label:'Tape'},{id:'memory_card',label:'Memory card'},{id:'case',label:'Case'},{id:'booklet',label:'Manual or booklet'},{id:'insert',label:'Insert'},{id:'other_data',label:'Other data'},{id:'other_physical',label:'Other item'}];
+const allParts:Choice<S['ComponentKind']>[]=[{id:'cartridge',label:'Cartridge'},{id:'optical_disc',label:'Disc'},{id:'tape',label:'Tape'},{id:'memory_card',label:'Memory card'},{id:'case',label:'Case'},{id:'booklet',label:'Manual or booklet'},{id:'insert',label:'Insert'},{id:'other_data',label:'Other data'},{id:'other_physical',label:'Other physical part'}];
 const parts=(...ids:S['ComponentKind'][])=>ids.map(id=>allParts.find(part=>part.id===id)!);
 const plainRowFacts=(row:LibraryRow)=>[row.subtitle,row.context].filter(Boolean);
 

@@ -101,7 +101,7 @@ impl CollectionService {
             |effects| {
                 if !command.source_is_idle {
                     return Err(Error::Invalid(
-                        "Confirm that copying and editing the inbox source have finished.".into(),
+                        "Confirm that nothing is still copying into or editing the server folder.".into(),
                     ));
                 }
                 let summary = self.ingest_summary(actor, record.view.clone())?;
@@ -109,7 +109,7 @@ impl CollectionService {
                     || !summary.permissions.can_clean_inbox
                 {
                     return Err(Error::Invalid(
-                        "Finish preservation and wait for requested processing to settle before removing inbox files."
+                        "Wait until the originals are saved and the requested work has finished before removing server folder files."
                             .into(),
                     ));
                 }

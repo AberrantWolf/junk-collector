@@ -54,7 +54,7 @@ try{
  await admin.getByLabel('Collection name').fill('Game Purchases');await admin.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.games');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect.poll(()=>page.evaluate(async()=>(await(await fetch('/api/v1/collection-search?limit=50')).json()).items.map(c=>c.name))).toContain('Game Purchases');await expect(admin.getByRole('alert')).toHaveCount(0);await page.getByRole('button',{name:'Library',exact:true}).click();
  const collection=await page.evaluate(async()=>{const response=await fetch('/api/v1/collection-search?limit=50');const data=await response.json();return data.items.find(c=>c.name==='Digital shelf').id;});
  await page.goto(`${origin}/imports?collection=${collection}`);
- const imports=page.getByRole('region',{name:'Imports workspace'});
+ const imports=page.getByRole('region',{name:'Add',exact:true});
  await imports.getByLabel('Choose files',{exact:true}).setInputFiles(['01.flac','02.mp3','receipt.txt','booklet.txt','cover.png'].map(file=>path.join(fixture,file)));
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();
  await imports.getByRole('button',{name:'Add purchase details to all',exact:true}).click();await imports.getByLabel('Store',{exact:true}).fill('Private store');await imports.getByLabel('Purchase date').fill('2026-10-19');await imports.getByLabel('Order reference').fill('Private order 482');await imports.getByLabel('Currency',{exact:true}).fill('JPY');await imports.getByLabel('Price',{exact:true}).fill('1500');
@@ -224,7 +224,7 @@ try{
  await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,brokenId);broken=members[0]?.import?.target_item_id;return members[0]?.import?.phase==='published'?members[0].import.outcome:'waiting_for_preservation';},{timeout:60000}).toBe('failed');
  await page.goto(`${origin}/entry/${broken}`);
  // The track panel finishes loading with no playable tracks.
- const trackPanel=page.getByRole('region',{name:/^(Prepare audio|Album tracks)$/});
+ const trackPanel=page.getByRole('region',{name:/^(Make extra formats|Album tracks)$/});
  await trackPanel.locator('p.notice').waitFor();
  await expect(trackPanel.getByRole('status')).toHaveCount(0);
  assert.equal(await page.getByRole('button',{name:'Inspect CD structure'}).count(),0);
@@ -418,7 +418,7 @@ try{
  // context. Hosted Chrome can stop delivering directory input events on the
  // previous long-lived export/playback page, including for a plain file input.
  await page.close();page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
- const steamImports=page.getByRole('region',{name:'Imports workspace'});
+ const steamImports=page.getByRole('region',{name:'Add',exact:true});
  // Folder review uses names only and bounds rendered children even for large inventories.
  const large=path.join(scratch,'Large review');await mkdir(large);
  for(let i=0;i<1001;i++)await writeFile(path.join(large,`${String(i).padStart(4,'0')}.flac`),'review inventory only');
@@ -693,7 +693,7 @@ try{
  // Separate top-level digital discs may join one reviewed album without
  // borrowing a physical carrier or a MusicBrainz medium assignment.
  await page.close();page=await context.newPage();page.on('pageerror',error=>errors.push(error.message));
- const discImports=page.getByRole('region',{name:'Imports workspace'});
+ const discImports=page.getByRole('region',{name:'Add',exact:true});
  const discRows=discImports.locator('.check-folder');
  const discs=path.join(scratch,'Two discs');
  for(const disc of [1,2]){

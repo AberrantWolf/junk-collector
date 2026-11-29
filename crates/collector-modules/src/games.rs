@@ -1012,7 +1012,7 @@ impl CollectionModule for Games {
                 .push("An iNES header requires at least 16 bytes.".into());
         }
         if inventory.files.is_empty() {
-            plan.blockers.push("The package has no files.".into());
+            plan.blockers.push("The folder has no files.".into());
         }
         Ok(plan)
     }
@@ -1609,8 +1609,9 @@ fn import_analysis(
             "No active DAT snapshot was selected; exact hashes were retained for later matching."
                 .into(),
         ),
-        (Some(_), None) => limitations
-            .push("The collection item has no explicit platform/system for DAT matching.".into()),
+        (Some(_), None) => {
+            limitations.push("This entry has no system chosen for catalog matching.".into())
+        }
     }
     let discovered_audio = crate::disc_audio::discover(host, access, inventory);
     host.checkpoint()?;
@@ -1657,7 +1658,7 @@ fn import_candidates(
         CatalogMatchResult::AmbiguousCompleteMatches { candidates } => (
             candidates,
             "exact but ambiguous catalog match",
-            Some("Multiple complete catalog matches require curator review.".into()),
+            Some("Several catalog entries match completely; choose one.".into()),
         ),
         CatalogMatchResult::PartialIdentification { candidates, .. } => (
             candidates,
@@ -1673,7 +1674,7 @@ fn import_candidates(
         CatalogMatchResult::NoMatch => {
             return Ok((
                 Vec::new(),
-                Some("No catalog row matched the complete analyzed package.".into()),
+                Some("No catalog entry matched these files.".into()),
             ));
         }
     };

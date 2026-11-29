@@ -419,7 +419,7 @@ pub trait ContentPort: Send + Sync {
         _connection: &MailConnection,
         _rescan: bool,
     ) -> Result<MailConnection> {
-        Err(Error::Unavailable("Email intake unavailable".into()))
+        Err(Error::Unavailable("Email receipts are unavailable".into()))
     }
     fn reopen_purchase_suggestion(
         &self,
@@ -427,13 +427,13 @@ pub trait ContentPort: Send + Sync {
         _item: Item,
         _expected: Revision,
     ) -> Result<Item> {
-        Err(Error::Unavailable("Email intake unavailable".into()))
+        Err(Error::Unavailable("Email receipts are unavailable".into()))
     }
     fn restore_purchase_suggestion(&self, _suggestion: &PurchaseSuggestion) -> Result<()> {
-        Err(Error::Unavailable("Email intake unavailable".into()))
+        Err(Error::Unavailable("Email receipts are unavailable".into()))
     }
     fn dismiss_purchase_suggestion(&self, _suggestion: &PurchaseSuggestion) -> Result<()> {
-        Err(Error::Unavailable("Email intake unavailable".into()))
+        Err(Error::Unavailable("Email receipts are unavailable".into()))
     }
     fn accept_purchase_suggestion(
         &self,
@@ -441,7 +441,7 @@ pub trait ContentPort: Send + Sync {
         _item: Item,
         _expected: Revision,
     ) -> Result<Item> {
-        Err(Error::Unavailable("Email intake unavailable".into()))
+        Err(Error::Unavailable("Email receipts are unavailable".into()))
     }
 
     fn remote_media_file(
@@ -4041,7 +4041,7 @@ impl CollectionService {
                             .map_err(|error| Error::Storage(error.to_string()))? => {}
             Err(Error::NotFound) => {
                 return Err(Error::Invalid(
-                    "A new item cannot include server-owned fields.".into(),
+                    "A new entry cannot include server-owned fields.".into(),
                 ));
             }
             Err(error) => return Err(error),
@@ -5472,7 +5472,7 @@ impl CollectionService {
         {
             let _ = self.imports.fail_upload(
                 id,
-                "Archive publication failed. Check server logs and retry the retained upload.",
+                "Saving the original files failed. Check the server logs and retry the upload.",
             );
         }
         result
@@ -5679,9 +5679,8 @@ impl CollectionService {
                     || !matches!(structure.support, OperationSupport::Supported)
                 {
                     return Err(Error::Invalid(
-                "AccurateRip acquisition requires structural evidence for this representation"
-                    .into(),
-            ));
+                        "AccurateRip needs a CD structure check of these files first".into(),
+                    ));
                 }
                 let inventory = self.processing.package_inventory(
                     capture.collection_id,

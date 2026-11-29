@@ -43,7 +43,7 @@ try{
   const previous=(await read(`/items?collection_id=${collection.id}&limit=50`)).items.filter(i=>i.captures?.length).length;
   // The Library's Add button opens the Add page.
   await page.goto(`${origin}/?collection=${collection.id}`);await page.getByRole('main').getByRole('button',{name:'Add',exact:true}).click();
-  const imports=page.getByRole('region',{name:'Imports workspace'});
+  const imports=page.getByRole('region',{name:'Add',exact:true});
   await imports.getByLabel('Choose files',{exact:true}).setInputFiles([{name:'disc.cue',mimeType:'text/plain',buffer:cue},{name:'one.bin',mimeType:'application/octet-stream',buffer:one},{name:'two.bin',mimeType:'application/octet-stream',buffer:two}]);
   await imports.locator('.check-folder').first().waitFor();await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeEnabled();assert.equal(await imports.getByLabel('Also save as').count(),0);
   await imports.getByRole('button',{name:'Start import',exact:true}).click();
@@ -54,7 +54,7 @@ try{
  assert.equal(item.title,'disc');assert.equal(item.effective_metadata.title.source.source,'provisional');
  // Game catalogs belong to the selected games collection: Settings → This collection.
  const admin=await settingsSection(page,'Game catalogs');
- async function upload(files){await admin.getByLabel('DAT or ZIP files',{exact:true}).setInputFiles(files);await admin.getByRole('button',{name:'Detect and review catalogs',exact:true}).click();}
+ async function upload(files){await admin.getByLabel('DAT or ZIP files',{exact:true}).setInputFiles(files);await admin.getByRole('button',{name:'Detect catalogs',exact:true}).click();}
  await upload({name:'broken.zip',mimeType:'application/zip',buffer:Buffer.from('PKbad')});await expect(admin.getByRole('alert')).toBeVisible();
  await upload({name:'broken.dat',mimeType:'application/octet-stream',buffer:Buffer.from('<datafile><game')});await expect(admin.getByRole('region',{name:'Detected catalogs'})).toBeVisible();await expect(admin.getByRole('button',{name:'Import recognized catalogs'})).toBeDisabled();
  const zipPath=path.join(scratch,'catalogs.zip'),datPath=path.join(scratch,'playstation.dat');await writeFile(datPath,playstation('20261010'));

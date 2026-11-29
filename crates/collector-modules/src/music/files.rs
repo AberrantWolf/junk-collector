@@ -373,7 +373,7 @@ pub fn limitations(manifest: &FileTrackManifest) -> Vec<String> {
         return vec![];
     }
     vec![format!(
-        "WAV warning: {affected} file(s) contain trailing bytes outside their declared RIFF segment. The complete originals are preserved; playback and preparation use only the declared audio. Trailing bytes are not interpreted as audio or metadata."
+        "WAV warning: {affected} file(s) contain trailing bytes outside their declared RIFF segment. The complete originals are preserved; playback and extra formats use only the declared audio. Trailing bytes are not interpreted as audio or metadata."
     )]
 }
 

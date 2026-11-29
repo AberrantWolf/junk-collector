@@ -44,7 +44,7 @@ fn identity(metadata: &fs::Metadata) -> Result<Identity> {
     {
         let _ = metadata;
         Err(Error::Unavailable(
-            "Inbox cleanup requires Unix filesystem identities.".into(),
+            "Removing server folder files needs a Unix file system.".into(),
         ))
     }
 }
@@ -52,7 +52,7 @@ fn real_directory(path: &Path) -> Result<Identity> {
     let metadata = fs::symlink_metadata(path).map_err(storage)?;
     if !metadata.is_dir() {
         return Err(Error::Invalid(
-            "Inbox directory changed or became a link; files retained.".into(),
+            "A server folder changed or became a link, so its files were kept.".into(),
         ));
     }
     identity(&metadata)
@@ -61,7 +61,7 @@ fn stamp(path: &Path) -> Result<FileStamp> {
     let metadata = fs::symlink_metadata(path).map_err(storage)?;
     if !metadata.is_file() {
         return Err(Error::Invalid(
-            "Inbox file changed or became a link; files retained.".into(),
+            "A server folder file changed or became a link, so the files were kept.".into(),
         ));
     }
     let modified = metadata
@@ -157,7 +157,7 @@ impl Store {
             let metadata = fs::symlink_metadata(&path).map_err(storage)?;
             if !(metadata.is_dir() || metadata.is_file()) {
                 return Err(Error::Invalid(
-                    "Inbox source changed; files retained.".into(),
+                    "The server folder changed, so its files were kept.".into(),
                 ));
             }
             let directory = metadata.is_dir();
@@ -165,7 +165,7 @@ impl Store {
             let path = path.canonicalize().map_err(storage)?;
             if overlaps(&path, &self.archive) || overlaps(&path, &self.state) {
                 return Err(Error::Invalid(
-                    "Inbox cleanup must be outside archive and private storage.".into(),
+                    "Server folder files can be removed only outside the archive and private storage.".into(),
                 ));
             }
             let import = self.import_record(id)?;
@@ -183,7 +183,8 @@ impl Store {
                     .any(|(left, right)| left.name != right.name || left.bytes != right.bytes)
             {
                 return Err(Error::Invalid(
-                    "Inbox inventory differs from this import; nothing removed.".into(),
+                    "The server folder's files differ from this import, so nothing was removed."
+                        .into(),
                 ));
             }
             let mut directories = if directory {
@@ -238,7 +239,7 @@ impl Store {
         }
         let claimed: bool=db.query_row("SELECT EXISTS(SELECT 1 FROM private.inbox_cleanup c JOIN private.jobs j ON j.id=c.job_id WHERE json_extract(c.record,'$.completed')=0 AND j.state IN ('queued','running','cancel_requested'))",[],|row|row.get(0)).map_err(storage)?;
         if claimed {
-            return Err(Error::Unavailable("Inbox cleanup is in progress. Finish or cancel it before starting another inbox import.".into()));
+            return Err(Error::Unavailable("Server folder files are being removed. Let that finish or cancel it before importing from a server folder again.".into()));
         }
         Ok(())
     }
@@ -262,7 +263,7 @@ impl Store {
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(storage)?;
             if !claims.is_empty() {
-                return Err(Error::Unavailable("Inbox cleanup is in progress. Finish or cancel it before copying another inbox package.".into()));
+                return Err(Error::Unavailable("Server folder files are being removed. Let that finish or cancel it before copying another folder from the server.".into()));
             }
         }
         if spec.kind != "inbox_cleanup" {
@@ -325,7 +326,7 @@ impl Store {
         let pending: bool=db.query_row("SELECT EXISTS(SELECT 1 FROM private.imports WHERE id<>? AND source_kind='inbox' AND phase NOT IN ('published','cancelled'))",[id.to_string()],|row|row.get(0)).map_err(storage)?;
         if pending {
             return Err(Error::Unavailable(
-                "Finish or discard unfinished inbox imports before starting cleanup.".into(),
+                "Finish or discard unfinished imports from server folders before removing server folder files.".into(),
             ));
         }
         Ok(())
@@ -351,7 +352,7 @@ impl Store {
                 .is_some()
             {
                 return Err(Error::Unavailable(
-                    "Another inbox copy is active; finish it before cleanup.".into(),
+                    "Another folder is still being copied from the server; let it finish before removing server folder files.".into(),
                 ));
             }
         }
@@ -486,7 +487,7 @@ impl Store {
             )?;
             if hash_reader(&mut master, file.bytes.0, &mut checkpoint)? != *expected {
                 return Err(Error::Storage(
-                    "Preserved archive copy failed its checksum; inbox files retained.".into(),
+                    "The saved original files failed their checksum, so the server folder files were kept.".into(),
                 ));
             }
             if record.removed.contains(&file.name) {
@@ -518,7 +519,7 @@ impl Store {
                     .any(|(left, right)| left.name != right.name || left.bytes != right.bytes)
             {
                 return Err(Error::Invalid(
-                    "Inbox inventory changed; files retained.".into(),
+                    "The server folder's files changed, so they were kept.".into(),
                 ));
             }
             checkpoint()?;
@@ -533,7 +534,7 @@ impl Store {
                 }
                 fs::rename(&root, &held).map_err(|error| {
                     Error::Unavailable(format!(
-                        "Inbox package rename failed ({:?}); files retained.",
+                        "Renaming the server folder failed ({:?}); its files were kept.",
                         error.kind()
                     ))
                 })?;
@@ -624,7 +625,7 @@ fn charge_observation(budget: &mut usize, name: &str) -> Result<()> {
         .saturating_add(name.len().saturating_mul(2))
         .saturating_add(256);
     if *budget > 4 * 1024 * 1024 {
-        return Err(Error::Invalid("Inbox cleanup observation exceeds 4 MiB; split the package or remove sources manually.".into()));
+        return Err(Error::Invalid("This folder has too many files to remove automatically (the list is over 4 MiB). Split the folder, or remove its files by hand.".into()));
     }
     Ok(())
 }
@@ -645,7 +646,7 @@ fn check_directories(record: &Cleanup, root: &Path) -> Result<()> {
             && stamp(root)? != *expected
         {
             return Err(Error::Invalid(
-                "Inbox file identity changed; file retained.".into(),
+                "A server folder file was replaced, so it was kept.".into(),
             ));
         }
     }
@@ -655,7 +656,7 @@ fn check_directories(record: &Cleanup, root: &Path) -> Result<()> {
         }
         if real_directory(&root.join(name))? != *expected {
             return Err(Error::Invalid(
-                "Inbox directory identity changed; remaining files retained.".into(),
+                "A server folder was replaced, so the remaining files were kept.".into(),
             ));
         }
     }
@@ -673,7 +674,7 @@ fn verify_source(
     let path = cleanup_file_path(record, root, name);
     if stamp(&path)? != *expected {
         return Err(Error::Invalid(
-            "Inbox file changed since cleanup was requested; remaining files retained.".into(),
+            "A server folder file changed after removal was requested, so the remaining files were kept.".into(),
         ));
     }
     let mut source = File::open(&path).map_err(storage)?;
@@ -682,7 +683,7 @@ fn verify_source(
         || stamp(&path)? != *expected
     {
         return Err(Error::Invalid(
-            "Inbox file differs from its preserved copy; remaining files retained.".into(),
+            "A server folder file differs from its saved original, so the remaining files were kept.".into(),
         ));
     }
     Ok(())
@@ -727,7 +728,7 @@ fn create_wrapper(path: &Path, id: ImportId, record: &Cleanup) -> Result<()> {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => {
                 return Err(Error::Unavailable(format!(
-                    "Inbox cleanup directory creation failed ({:?}); source files retained.",
+                    "Making a folder for the removal failed ({:?}); the server folder files were kept.",
                     error.kind()
                 )));
             }
@@ -770,7 +771,7 @@ fn create_wrapper(path: &Path, id: ImportId, record: &Cleanup) -> Result<()> {
     {
         let _ = (path, id, record);
         Err(Error::Unavailable(
-            "Inbox cleanup requires Unix filesystem identities.".into(),
+            "Removing server folder files needs a Unix file system.".into(),
         ))
     }
 }

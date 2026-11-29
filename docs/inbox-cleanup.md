@@ -11,8 +11,8 @@ files** on one. The same action is in the import's details under **Review → Ad
 recently**. You need curation access and must be the user who requested the import;
 other people's imports are not listed.
 
-The import must have committed its originals and finished any requested metadata or
-preparation steps; failures in optional steps do not block cleanup, since those can
+The import must have committed its originals and finished any requested name lookups or
+extra formats; failures in optional steps do not block cleanup, since those can
 be retried from the archive. Cancelled imports and unfinished imports are not eligible.
 Before removing anything, the server checks every archived original's length and
 checksum and every source file's identity, length, checksum and modification time.

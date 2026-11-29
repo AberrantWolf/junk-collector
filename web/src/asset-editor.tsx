@@ -42,9 +42,9 @@ function UploadRowView({row,item,uploads}:{row:UploadRow;item:Item;uploads:Attac
   <div className="upload-fields">
    {!row.problem&&<div className="form-grid">
     <label>{row.fileKind==='image'?'Description':'Name'}<input value={row.name} maxLength={4096} disabled={fixed} onChange={event=>uploads.update(row.id,{name:event.target.value})}/></label>
-    {row.fileKind==='image'&&<label>Kind<select value={row.kind} disabled={fixed} onChange={event=>uploads.update(row.id,{kind:event.target.value as 'photo'|'scan'})}><option value="photo">Photo</option><option value="scan">Scan</option></select></label>}
-    <label>Who can see it<select value={row.visibility} disabled={fixed} onChange={event=>uploads.update(row.id,{visibility:event.target.value as Visibility})}>{visibilityChoices}</select></label>
-    {choices.length>1&&<label>Belongs to<select value={row.subject} disabled={fixed} onChange={event=>uploads.update(row.id,{subject:event.target.value})}>{choices.map(choice=><option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label>}
+    {row.fileKind==='image'&&<label>Kind<select aria-label="Kind" value={row.kind} disabled={fixed} onChange={event=>uploads.update(row.id,{kind:event.target.value as 'photo'|'scan'})}><option value="photo">Photo</option><option value="scan">Scan</option></select></label>}
+    <label>Who can see it<select aria-label="Who can see it" value={row.visibility} disabled={fixed} onChange={event=>uploads.update(row.id,{visibility:event.target.value as Visibility})}>{visibilityChoices}</select></label>
+    {choices.length>1&&<label>Belongs to<select aria-label="Belongs to" value={row.subject} disabled={fixed} onChange={event=>uploads.update(row.id,{subject:event.target.value})}>{choices.map(choice=><option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label>}
    </div>}
    <small className="upload-file">{row.file.name} · {sizeText(row.file.size)}</small>
    {status}
@@ -95,7 +95,7 @@ function EditDetails({item,asset,saved,fail,onClose}:{item:Item;asset:Asset;save
  return <form className="ledger-form attachment-edit" aria-label={`Edit ${attachmentName(asset)}`} data-unsaved={unsaved} onSubmit={event=>{event.preventDefault();void save();}}>
   <div className="form-grid">
    <label>{asset.kind==='document'?'Name':'Description'}<input value={name} maxLength={4096} disabled={busy} onChange={event=>setName(event.target.value)}/></label>
-   <label>Who can see it<select value={visibility} disabled={busy} onChange={event=>setVisibility(event.target.value as Visibility)}>{visibilityChoices}</select></label>
+   <label>Who can see it<select aria-label="Who can see it" value={visibility} disabled={busy} onChange={event=>setVisibility(event.target.value as Visibility)}>{visibilityChoices}</select></label>
   </div>
   <div className="button-row"><button type="button" disabled={busy} onClick={onClose}>Cancel</button><button className="primary" disabled={busy||!unsaved}>Save</button></div>
  </form>;

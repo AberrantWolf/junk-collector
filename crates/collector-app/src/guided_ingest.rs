@@ -143,7 +143,7 @@ fn validate_plan_files(files: &[UploadFile]) -> Result<()> {
 pub(crate) fn validate_intake_files(files: &[UploadFile], limit: usize) -> Result<()> {
     if files.is_empty() || files.len() > limit {
         return Err(Error::Invalid(format!(
-            "Inventory must contain 1–{limit} files. Split larger selections into another intake."
+            "Inventory must contain 1–{limit} files. Split larger selections into another import."
         )));
     }
     let total = files
@@ -374,7 +374,7 @@ impl CollectionService {
                 );
             if package.purchase.is_some() && !file_audio {
                 return Err(Error::Invalid(
-                    "Purchase facts apply to digital music packages.".into(),
+                    "Purchase details apply to downloaded music folders.".into(),
                 ));
             }
             let music_layout = if file_audio {
@@ -392,7 +392,7 @@ impl CollectionService {
             } else {
                 if package.album_tracks.is_some() {
                     return Err(Error::Invalid(
-                        "Album playback files require a digital music package.".into(),
+                        "Choosing album playback files needs a downloaded music folder.".into(),
                     ));
                 }
                 None
@@ -441,7 +441,7 @@ impl CollectionService {
             } else {
                 (
                     false,
-                    Some("Optional album preparation applies only to music collections.".into()),
+                    Some("Extra formats on import apply only to music collections.".into()),
                 )
             };
             packages.push(IngestPlanPackage {
@@ -451,7 +451,7 @@ impl CollectionService {
                 music_actions_available: eligibility.owner.0 == "org.junk.music",
                 position: position
                     .try_into()
-                    .map_err(|_| Error::Invalid("too many packages".into()))?,
+                    .map_err(|_| Error::Invalid("Too many folders.".into()))?,
                 source: package.source.clone(),
                 files: package.files.clone(),
                 default_title,
@@ -532,13 +532,13 @@ impl CollectionService {
             })
         {
             return Err(Error::Invalid(
-                "Purchase facts apply to digital music packages.".into(),
+                "Purchase details apply to downloaded music folders.".into(),
             ));
         }
 
         if command.destination.is_some() && command.plan.packages.len() != 1 {
             return Err(Error::Invalid(
-                "an existing destination accepts one package at a time".into(),
+                "An existing entry accepts one folder at a time.".into(),
             ));
         }
         let explicit_profile = command
@@ -547,9 +547,7 @@ impl CollectionService {
             .transpose()?
             .flatten();
         if command.prepare_music && command.audio_preparation.is_some() {
-            return Err(Error::Invalid(
-                "Choose one import preparation option.".into(),
-            ));
+            return Err(Error::Invalid("Choose one extra format option.".into()));
         }
         if command.analysis == IngestAnalysisPolicy::PreserveOnly
             && (command.enrichment != IngestEnrichmentPolicy::None
@@ -609,7 +607,7 @@ impl CollectionService {
                 })
             {
                 return Err(Error::Invalid(
-                    "Review the album playback files before importing this layout.".into(),
+                    "Check the album's playback files before importing this layout.".into(),
                 ));
             }
             if (command.prepare_music || explicit_profile == Some(ConversionProfile::Flac))
@@ -698,7 +696,7 @@ impl CollectionService {
             };
             if profile.is_some() && eligibility.owner.0 != "org.junk.music" {
                 return Err(Error::Invalid(
-                    "Import preparation applies to music collections.".into(),
+                    "Extra formats on import apply to music collections.".into(),
                 ));
             }
             let key = format!("{}:{}", key, package.position);
@@ -1512,7 +1510,7 @@ impl CollectionService {
                             Some(error.to_string().chars().take(512).collect());
                         if intent.prepare_music {
                             intent.preparation_error = Some(
-                                "Apply the reviewed album selection before preparing playback."
+                                "Save the album's file choices before making an extra format."
                                     .into(),
                             );
                         }
@@ -1604,7 +1602,8 @@ impl CollectionService {
             != Some(item.id)
         {
             return Err(Error::Unavailable(
-                "Automatic enrichment stopped because the Capture association changed".into(),
+                "Automatic lookups stopped because the import was attached to a different entry"
+                    .into(),
             ));
         }
         if item.domain.module.0 == "org.junk.games" {
@@ -1632,7 +1631,7 @@ impl CollectionService {
                 return match job.state {
                     JobState::Completed => Ok(true),
                     JobState::Failed => Err(Error::Unavailable(job.error.unwrap_or_else(|| {
-                        "Metadata resolution failed; originals remain preserved".into()
+                        "Looking up names failed; the original files are saved".into()
                     }))),
                     JobState::Cancelled => Err(Error::JobCancelled),
                     _ => Ok(false),
@@ -2075,12 +2074,12 @@ impl CollectionService {
                     if observation.release_count > 1 =>
                 {
                     format!(
-                        "{} MusicBrainz albums matched. Review the choices in Metadata.",
+                        "{} MusicBrainz albums matched. Choose one on the entry's Identity tab.",
                         observation.release_count
                     )
                 }
                 collector_modules::music::MetadataProviderOutcome::Candidates => {
-                    "Album metadata was found using the disc ID.".into()
+                    "Album names were found using the disc ID.".into()
                 }
             });
         let artwork_listing_job = jobs.iter().find(|job| job.id == artwork_listing_job_id);

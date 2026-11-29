@@ -34,7 +34,7 @@ try{
   return {id:item.id,collectionId:collection.id};
  });
  // Add is the one import path.
- await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Add',exact:true}).click();const imports=page.getByRole('region',{name:'Imports workspace'});
+ await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Add',exact:true}).click();const imports=page.getByRole('region',{name:'Add',exact:true});
 
  // Long enough to keep playing while reimport and availability polling complete.
  const pcm=Buffer.alloc(44100*4*90);const wav=Buffer.alloc(44+pcm.length);wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(2,22);wav.writeUInt32LE(44100,24);wav.writeUInt32LE(44100*4,28);wav.writeUInt16LE(4,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(pcm.length,40);

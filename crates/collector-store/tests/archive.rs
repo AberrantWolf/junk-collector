@@ -33608,9 +33608,41 @@ fn preparing_flac_after_import_leaves_float_wav_tracks_to_live_playback() {
         collector_app::IngestStepState::Succeeded
     );
 
+    // A batch saved before the float WAV reason was reworded keeps the old
+    // text; the import still reads as succeeded, and shows today's words.
+    let db = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
+    let rewritten = db
+        .execute(
+            "UPDATE processing_jobs SET frozen_input=replace(frozen_input,?1,?2)
+             WHERE job_id IN (SELECT id FROM jobs WHERE kind='music_derivative_batch')
+               AND instr(frozen_input,?1)>0",
+            [
+                "Choose High Bandwidth or Low Bandwidth, or make an Opus extra format of this float WAV.",
+                "Choose live FLAC or Opus, or prepare a saved Opus copy of this float WAV.",
+            ],
+        )
+        .unwrap();
+    assert_eq!(rewritten, 1);
+    let detail = service.ingest_detail(&actor, import).unwrap();
+    let step = preparation(&detail);
+    assert_eq!(
+        step.state,
+        collector_app::IngestStepState::Succeeded,
+        "{step:?}"
+    );
+    assert!(
+        step.message
+            .as_deref()
+            .unwrap()
+            .contains("1 32-bit float WAV track")
+    );
+    assert_eq!(
+        detail.summary.outcome,
+        collector_app::IngestStepState::Succeeded
+    );
+
     // An import saved before this rule kept the float track as its failure.
     // Retrying the step clears it.
-    let db = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
     db.execute(
         "UPDATE guided_ingest_intents SET preparation_error=?1 WHERE import_id=?2",
         [

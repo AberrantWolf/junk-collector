@@ -248,7 +248,7 @@ function CreateCollection({collectionTypes,onCreated,onSessionExpired}:{collecti
   <h3 id="create-collection-title">Create a collection</h3>
   <form ref={form} data-unsaved={!!name||!!module} aria-busy={busy} onSubmit={event=>{event.preventDefault();void create();}}>
    <label>Collection name<input required disabled={busy} value={name} onChange={event=>setName(event.target.value)} placeholder="Games on the shelf"/></label>
-   <label>Collection type<select required disabled={busy||!collectionTypes.length} value={module} onChange={event=>setModule(event.target.value)}><option value="">Choose a collection type</option>{collectionTypes.map(value=><option key={value.id} value={value.id}>{value.collection_type_label}</option>)}</select></label>
+   <label>Collection type<select aria-label="Collection type" required disabled={busy||!collectionTypes.length} value={module} onChange={event=>setModule(event.target.value)}><option value="">Choose a collection type</option>{collectionTypes.map(value=><option key={value.id} value={value.id}>{value.collection_type_label}</option>)}</select></label>
    {error&&<p role="alert" className="notice error">{error}</p>}
    <button className="primary" disabled={busy||!module}>{busy?'Creating…':'Create collection'}</button>
   </form>

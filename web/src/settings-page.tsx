@@ -31,7 +31,7 @@ export type Props=SectionContext&{
 };
 
 export default function SettingsPage(props:Props){
- const {collection,collections,curation,canAdminister,section,onSection}=props;
+ const {collection,curation,canAdminister,section,onSection}=props;
  const collectionsAccess=useCollectionsSectionShown({canAdminister,curation,manageAnywhere:props.manageAnywhere,section});
  const ready=props.ready&&!collectionsAccess.checking;
  const access={curation,canAdminister,collection};

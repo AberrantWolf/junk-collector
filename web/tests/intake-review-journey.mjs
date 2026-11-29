@@ -60,7 +60,7 @@ export async function intakeReviewJourney(page,{scratch,startProviderFixture,res
  startProviderFixture();
  for(const manual of [false,true]){
   await nav.getByRole('button',{name:'Add',exact:true}).click();
-  const imports=page.getByRole('region',{name:'Imports workspace'});
+  const imports=page.getByRole('region',{name:'Add',exact:true});
   await imports.getByRole('radio',{name:'Server folder'}).check();
   const chooser=imports.getByRole('region',{name:'Folders in the server folder'});
   await chooser.getByLabel(packageNames[0],{exact:true}).waitFor();

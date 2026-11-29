@@ -99,7 +99,7 @@ try{
  });
  await page.setViewportSize({width:1360,height:425});
  await nav.getByRole('button',{name:'Review',exact:true}).click();
- const metadata=page.getByRole('region',{name:'Review workspace'});
+ const metadata=page.getByRole('region',{name:'Review',exact:true});
  await metadata.getByRole('switch',{name:/Also show nice-to-haves/}).check();
  const row=metadata.locator('[data-item-id]').last();
  await expect(row).toBeVisible();
@@ -124,7 +124,7 @@ try{
  const rows=metadata.locator('.review-row');
  await rows.nth(-2).getByRole('checkbox').evaluate(box=>box.click());await rows.last().getByRole('checkbox').evaluate(box=>box.click());
  const selected=metadata.getByRole('region',{name:'Selected entries'});await expect(selected).toContainText('2 selected');
- for(const [open,screen] of [['Group as one album','Combine entries into one album'],['Look up again','Metadata refresh']]){
+ for(const [open,screen] of [['Group as one album','Combine entries into one album'],['Look up again','Name and cover lookup']]){
   const before=await page.evaluate(()=>window.scrollY);
   await selected.getByRole('button',{name:open,exact:true}).evaluate(button=>button.click());
   await metadata.getByRole('heading',{name:new RegExp('^'+screen)}).waitFor();
@@ -144,7 +144,7 @@ try{
  const workImport=await page.evaluate(async collection=>{const response=await fetch('/api/v1/imports',{method:'POST',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify({collection_id:collection,package_name:'Activity navigation original',files:[{name:'original.bin',bytes:4,sha256:null}]})});if(!response.ok)throw Error(await response.text());return (await response.json()).id;},seed[0].id);
  // Activity's "Open Review" opens Review's list, not an entry.
  await (await openActivity(page)).getByRole('button',{name:'Open Review',exact:true}).click();
- await page.getByRole('region',{name:'Review workspace'}).getByRole('region',{name:'Needs you'}).waitFor();assert.equal(new URL(page.url()).pathname,'/review');
+ await page.getByRole('region',{name:'Review',exact:true}).getByRole('region',{name:'Needs you'}).waitFor();assert.equal(new URL(page.url()).pathname,'/review');
  const activity=await openActivity(page);const historyView=activity.locator('.work-history');
  await historyView.getByLabel('Search work',{exact:true}).fill('Activity navigation original');
  const openWork=historyView.locator(`[data-work-open="import:${workImport}"]`);await openWork.waitFor();

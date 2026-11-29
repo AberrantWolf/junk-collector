@@ -191,7 +191,7 @@ export default function CoverUpload({item,busy,setBusy,onSaved,onError}:CoverPro
    setError(requestErrorMessage(shown));onError(shown);
   },settled:()=>setBusy(false)});
  }
- return <form data-unsaved={!!file||!!pending} className="ledger-form asset-upload cover-upload" aria-label="Upload manual cover art" onSubmit={event=>{event.preventDefault();void attach();}}>
+ return <form data-unsaved={!!file||!!pending} className="ledger-form asset-upload cover-upload" aria-label="Upload a cover" onSubmit={event=>{event.preventDefault();void attach();}}>
   <label>Cover image<input ref={fileRef} type="file" disabled={busy||!!pending} accept={IMAGE_ACCEPT} onChange={event=>{setFile(event.target.files?.[0]);setError('');}}/></label>
   <small>PNG, JPEG or WebP, up to {sizeText(MAX_ATTACHMENT_BYTES)}. The original is kept.</small>
   {file&&preview&&!problem&&<div className="asset-preview"><img src={preview} alt="Selected image preview"/><span><strong>{file.name}</strong><small>{sizeText(file.size)}</small></span></div>}

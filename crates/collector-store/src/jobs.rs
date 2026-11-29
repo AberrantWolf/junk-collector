@@ -702,7 +702,7 @@ impl Store {
         if spec.kind == "metadata_resolution" {
             let count: u32 = tx.query_row("SELECT count(*) FROM private.jobs WHERE user_id=? AND item_id=? AND kind='metadata_resolution' AND state IN ('queued','running','cancel_requested') AND id<>?",params![spec.user_id.to_string(),spec.item_id.map(|id| id.to_string()),spec.id.to_string()], |row| row.get(0)).map_err(storage)?;
             if count >= 16 {
-                return Err(Error::Unavailable("This entry already has 16 unfinished metadata requests; finish or cancel a request before starting another.".into()));
+                return Err(Error::Unavailable("This entry already has 16 unfinished name and cover lookups; let one finish or cancel it before starting another.".into()));
             }
         }
         if let Some(FrozenJobInput::AccurateRip(proposed)) = &spec.frozen_input {
@@ -2012,7 +2012,7 @@ fn ensure_album_admission_capacity(
         AND (state IN ('queued','running','cancel_requested') OR EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.jobs child ON child.id=m.job_id
         WHERE m.batch_id=j.id AND child.state IN ('queued','running','cancel_requested')))", params![user.to_string(), id.to_string()], |row| row.get(0)).map_err(storage)?;
     if pending >= collector_app::MAX_ACTIVE_MUSIC_PREPARATION_BATCHES {
-        return Err(Error::Unavailable("Too many album batches are pending; wait for one to finish or cancel outstanding work.".into()));
+        return Err(Error::Unavailable("Too many albums are waiting for extra formats; wait for one to finish or cancel some of the work.".into()));
     }
     Ok(())
 }

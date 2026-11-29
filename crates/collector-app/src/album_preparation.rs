@@ -342,12 +342,12 @@ impl CollectionService {
                 .collect::<Vec<_>>();
             if matches.len() != 1 || !selected_capture.insert(matches[0].capture_id) {
                 return Err(Error::Invalid(
-                    "select at most one supported source for each captured disc".into(),
+                    "Select at most one set of original files for each disc.".into(),
                 ));
             }
         }
         if selected.is_empty() {
-            return Err(Error::Invalid("select at least one captured disc".into()));
+            return Err(Error::Invalid("Select at least one disc.".into()));
         }
         let selected_rows = rows.iter().filter(|row| {
             preparation_row(row, profile) && selected.contains(&row.source_representation_id)
@@ -357,13 +357,13 @@ impl CollectionService {
             .any(|row| row.album_selection == collector_api_types::MusicAlbumSelection::NeedsReview)
         {
             return Err(Error::Unavailable(
-                "Choose which alternate audio files belong to the album before preparing it."
+                "Choose which audio files belong to the album before making an extra format."
                     .into(),
             ));
         }
         if selected_rows.clone().count() > MAX_ALBUM_PREPARATION_MEMBERS {
             return Err(Error::Invalid(format!(
-                "Select at most {MAX_ALBUM_PREPARATION_MEMBERS} tracks per album batch."
+                "Select at most {MAX_ALBUM_PREPARATION_MEMBERS} tracks per album."
             )));
         }
         if !selected_rows.clone().any(|row| {
@@ -421,7 +421,7 @@ impl CollectionService {
                 })
             {
                 row.state = MusicTrackAvailabilityState::Unavailable {
-                    reason: "Another user is preparing this output.".into(),
+                    reason: "Someone else is already making this extra format.".into(),
                 };
                 row.can_prepare = true;
             }
@@ -589,7 +589,7 @@ impl CollectionService {
             != Some(item_id)
         {
             return Err(Error::Unavailable(
-                "The import's album changed. Open the album to prepare it.".into(),
+                "The import's album changed. Open the album to make its extra formats.".into(),
             ));
         }
         // Admission belongs to this import. Siblings may still be applying
@@ -617,7 +617,7 @@ impl CollectionService {
                     })?;
                 if *profile == ConversionProfile::Flac && disc.ambiguous {
                     return Err(Error::Unavailable(
-                        "This disc has alternative sources. Use Prepare album to choose one."
+                        "This disc has more than one set of original files. Choose one under Extra formats on the album's Files tab."
                             .into(),
                     ));
                 }
@@ -651,7 +651,10 @@ impl CollectionService {
             );
         let float_wav = |member: &&crate::MusicPreparationMemberView| {
             member.state == MusicPreparationMemberState::Ineligible
-                && member.error.as_deref() == Some(crate::file_music::FLOAT_WAV_NO_SAVED_FLAC)
+                && member
+                    .error
+                    .as_deref()
+                    .is_some_and(crate::file_music::is_float_wav_no_saved_flac)
         };
         let left_alone = view.members.iter().filter(float_wav).count();
         let failures = view
@@ -661,7 +664,7 @@ impl CollectionService {
             .filter_map(|member| {
                 member.error.clone().or_else(|| {
                     (member.state == MusicPreparationMemberState::Cancelled)
-                        .then(|| "Track preparation was cancelled.".into())
+                        .then(|| "Making this track's extra format was cancelled.".into())
                 })
             })
             .chain(view.admission_error)
@@ -673,14 +676,14 @@ impl CollectionService {
                     reason.clone()
                 } else {
                     format!(
-                        "{reason} ({} other tracks need attention.)",
+                        "{reason} ({} other tracks also failed.)",
                         failures.len() - 1
                     )
                 }
             }),
             (left_alone > 0).then(|| {
                 format!(
-                    "{left_alone} 32-bit float WAV {} no saved FLAC copy, because FLAC stores only integer samples. {} with live FLAC or Opus conversion.",
+                    "{left_alone} 32-bit float WAV {} no FLAC extra format, because FLAC stores only integer samples. {} with High Bandwidth or Low Bandwidth.",
                     if left_alone == 1 { "track has" } else { "tracks have" },
                     if left_alone == 1 { "It plays" } else { "They play" },
                 )
@@ -792,7 +795,7 @@ impl CollectionService {
                     state: MusicPreparationMemberState::Ineligible,
                     job_id: None,
                     attempt: None,
-                    error: Some(reason),
+                    error: Some(crate::file_music::current_track_reason(reason)),
                 },
                 FrozenPreparationMember::Prepare {
                     member_id,
@@ -833,7 +836,7 @@ impl CollectionService {
                                 };
                                 let error = if job.state == crate::JobState::Completed {
                                     Some(
-                                        "Track preparation completed without publishing its output."
+                                        "This track's extra format finished but was not saved."
                                             .into(),
                                     )
                                 } else {
@@ -845,7 +848,7 @@ impl CollectionService {
                                 (MusicPreparationMemberState::Cancelled, None, None)
                             }
                             Err(Error::NotFound) if matches!(record.state, crate::JobState::Failed | crate::JobState::Completed) => {
-                                (MusicPreparationMemberState::Failed, None, Some(record.error.clone().unwrap_or_else(|| "This track could not be started. Retry album preparation.".into())))
+                                (MusicPreparationMemberState::Failed, None, Some(record.error.clone().unwrap_or_else(|| "This track could not be started. Retry the album's extra format.".into())))
                             }
                             Err(Error::NotFound) => (MusicPreparationMemberState::Queued, None, None),
                             Err(error) => return Err(error),
@@ -1046,9 +1049,7 @@ pub(crate) fn album_plan_for_item(
         }
         let disc = &mut plan.discs[first];
         disc.ambiguous = true;
-        disc.message = Some(
-            "Multiple captures belong to the same physical carrier. Choose one source.".into(),
-        );
+        disc.message = Some("Several imports belong to the same disc. Choose one.".into());
         for source in &mut disc.sources {
             source.default_selected = false;
         }
@@ -1149,7 +1150,7 @@ fn album_plan_from_rows(
     }
     if total_tracks > MAX_ALBUM_PREPARATION_MEMBERS {
         blockers.push(format!(
-            "This album has {total_tracks} tracks; a batch can prepare at most {MAX_ALBUM_PREPARATION_MEMBERS}."
+            "This album has {total_tracks} tracks; an extra format can be made for at most {MAX_ALBUM_PREPARATION_MEMBERS}."
         ));
     }
     let can_submit = discs.iter().any(|disc| {
@@ -1185,7 +1186,7 @@ fn album_plan_from_rows(
 /// advice for playback instead (and must keep its wording), so the plan
 /// words that case itself.
 fn plan_reason(reason: &str) -> String {
-    if reason == crate::file_music::FLOAT_WAV_NO_SAVED_FLAC {
+    if crate::file_music::is_float_wav_no_saved_flac(reason) {
         "A 32-bit float WAV can't be saved as FLAC without changing it, because FLAC stores only whole-number samples. It still plays, converted as it streams.".into()
     } else {
         reason.into()

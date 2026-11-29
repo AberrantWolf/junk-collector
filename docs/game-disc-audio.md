@@ -1,7 +1,7 @@
 # Game-disc CD audio
 
 Standard BINARY CUE/BIN game packages can expose their CD-DA tracks through the
-normal audio preparation, player, song search, playlists and Trash Amp cache. The
+normal extra formats, player, song search, playlists and Trash Amp cache. The
 game keeps its collection identity, originals and artwork. Proprietary game sound
 files, CHD and mixed-mode raw redumper timelines are not supported.
 

@@ -78,7 +78,7 @@ export function GroupRow({state,unit,children}:{state:ImportsState;unit:Extract<
   <div className="check-folder-line">
    <TickBox state={state} unit={unit} title={title}/>
    <span className="row-text"><strong>{title}</strong><small>{facts}</small>
-    {deciding&&<small className="check-folder-reason">A folder in this group needs a decision.</small>}</span>
+    {deciding&&<small className="check-folder-reason">A folder in this group needs you.</small>}</span>
    <span className="check-folder-actions"><button type="button" disabled={reviewLocked} onClick={()=>ungroupFolders(key)}>Ungroup</button>
    {!deciding&&<ActionMenu label={`More for ${title}`}><button type="button" onClick={toggle}>{open?'Hide folders':'Show folders'}</button></ActionMenu>}</span>
   </div>

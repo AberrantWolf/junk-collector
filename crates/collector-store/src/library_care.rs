@@ -1445,7 +1445,7 @@ impl LibraryCarePort for Store {
                 .map_err(storage)?
         {
             return Err(Error::Unavailable(
-                "Preparation summaries are still updating. Try again once the results are current."
+                "Extra format summaries are still updating. Try again once they are current."
                     .into(),
             ));
         }

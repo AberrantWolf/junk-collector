@@ -276,6 +276,6 @@ export type ImportsState=ReturnType<typeof useImportsPage>;
 export default function Imports(props:Props){
  const state=useImportsPage(props);
  const {userId,collection,itemId,onQuery,onReview,onSessionExpired,error,busy}=state;
- return <section aria-label="Imports workspace">{error&&<p className="notice error" role="alert">{error}</p>}<ReceiptsWaiting key={userId} userId={userId} intake={itemId} onQuery={onQuery}/>{itemId?<AfterImport state={state}/>:<><SourceChooser state={state}><CheckStep state={state}/></SourceChooser>
+ return <section aria-label="Add">{error&&<p className="notice error" role="alert">{error}</p>}<ReceiptsWaiting key={userId} userId={userId} intake={itemId} onQuery={onQuery}/>{itemId?<AfterImport state={state}/>:<><SourceChooser state={state}><CheckStep state={state}/></SourceChooser>
  <SavedImports key={`${userId}:${collection}`} collection={collection} onOpen={s=>onQuery({item:s.id,collection:s.collection_id})} onReview={()=>onReview({tab:'added'})} onSessionExpired={onSessionExpired}/></>}{busy&&<p role="status">Saving import…</p>}</section>;
 }

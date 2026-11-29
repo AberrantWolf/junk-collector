@@ -18,7 +18,7 @@ export function SourceChooser({state,children}:{state:ImportsState;children:Reac
  return <><h2>Choose</h2>
   {attach&&<p className="notice">{destination?.id===attach?<>Adding files to <strong>{destination.title}</strong>. One folder is added to it; with several, choose in the check which one.</>:`Loading the ${noun.one} to add files to…`} <button onClick={()=>{setDestination(null);onQuery({attach:''});}}>Add as new {noun.many} instead</button></p>}
   {pending&&<p className="notice">An import you started hasn’t finished saving. <button disabled={sourceBusy} onClick={()=>void start()}>Finish starting it</button></p>}
-  {!collection?<label>Collection<select value="" onChange={e=>onQuery({collection:e.target.value})}><option value="">Choose a collection</option>{choices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>:<>
+  {!collection?<label>Collection<select aria-label="Collection" value="" onChange={e=>onQuery({collection:e.target.value})}><option value="">Choose a collection</option>{choices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>:<>
    <fieldset className="add-source-choice" disabled={reviewLocked}><legend>Add from</legend>
     {offered.map(option=><label key={option.id}><input type="radio" name="add-source" value={option.id} checked={choice===option.id} onChange={()=>chooseSource(option.id)}/> {option.label}</label>)}
    </fieldset>
@@ -84,7 +84,7 @@ function ServerFolderSource({state}:{state:ImportsState}){
  if(!inboxes)return <p role="status">Loading server folders…</p>;
  if(!inboxes.length)return <p className="notice" role="note">No server folders are set up. A server administrator adds them under <code>[inboxes]</code> in the server’s configuration file.</p>;
  return <section className="add-server" aria-label="Server folder">
-  <label>Server folder<select value={label} disabled={sourceBusy} onChange={e=>setLabel(e.target.value)}>{inboxes.map(i=><option key={i.label}>{i.label}</option>)}</select></label>
+  <label>Server folder<select aria-label="Server folder" value={label} disabled={sourceBusy} onChange={e=>setLabel(e.target.value)}>{inboxes.map(i=><option key={i.label}>{i.label}</option>)}</select></label>
   <InboxPackageChooser collectionId={collection} label={label} multiple selected={selectedInbox} onSelect={setSelectedInbox} disabled={sourceBusy}/>
   <button className="primary" disabled={reviewLocked||!selectedInbox.length} onClick={()=>void previewInbox()}>Check folders</button>
  </section>;

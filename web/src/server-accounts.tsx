@@ -146,7 +146,7 @@ function CollectionAccess({account,collections,busy,setBusy,onSessionExpired,onC
   <h4>Give {account.username} access to a collection</h4>
   <p className="muted">This replaces any role they already have there. To see or remove who has access, open that collection’s People settings.</p>
   <CollectionChooser label="Collection" value={collection} onChange={value=>{setCollection(value);setSaved('');}} choices={choices} disabled={busy}/>
-  <label>Role<select value={role} onChange={event=>{setRole(event.target.value as Role);setSaved('');}} disabled={busy}>{roles.map(value=><option key={value.value} value={value.value}>{value.label}: {value.can}</option>)}</select></label>
+  <label>Role<select aria-label="Role" value={role} onChange={event=>{setRole(event.target.value as Role);setSaved('');}} disabled={busy}>{roles.map(value=><option key={value.value} value={value.value}>{value.label}: {value.can}</option>)}</select></label>
   {saved&&<p role="status">{saved}</p>}
   {error&&<p role="alert" className="notice error">{error}</p>}
   <div className="row-actions"><button type="button" className="primary" disabled={busy||!collection} onClick={()=>void give()}>Give access</button><button type="button" disabled={busy} onClick={onClose}>Done</button></div>

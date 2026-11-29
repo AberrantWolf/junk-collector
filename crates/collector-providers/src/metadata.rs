@@ -826,7 +826,7 @@ impl collector_app::ArtworkSourcePort for CoverArtArchiveProvider {
         }
         if response.status() != StatusCode::OK {
             return Err(Error::Unavailable(format!(
-                "Artwork preview returned HTTP {}",
+                "Cover preview returned HTTP {}",
                 response.status()
             )));
         }
@@ -849,7 +849,7 @@ impl collector_app::ArtworkSourcePort for CoverArtArchiveProvider {
                     Ok(())
                 }
             },
-            "Artwork preview",
+            "Cover preview",
         )?;
         Ok(collector_app::ArtworkPreview { bytes, media_type })
     }

@@ -238,7 +238,7 @@ impl CollectionService {
                     return Err(Error::Invalid("No albums match this selection.".into()));
                 }
                 if entries.len() > 10_000 {
-                    return Err(Error::Invalid("This selection exceeds 10,000 albums. Narrow the collection or search and start another batch.".into()));
+                    return Err(Error::Invalid("This selection exceeds 10,000 albums. Narrow the collection or search, then do the rest separately.".into()));
                 }
                 let now = self.authentication.now();
                 let summary = BulkLibrarySummary {
@@ -325,7 +325,7 @@ impl CollectionService {
                             items.extend(page.items.into_iter().filter(|i| !exclusions.contains(&i.id)).map(|i| (i.id, i.revision)));
                             page.next_cursor
                         };
-                        if items.len()>10_000 {return Err(Error::Invalid("This selection exceeds 10,000 entries. Narrow the collection or search and submit another batch.".into()));}
+                        if items.len()>10_000 {return Err(Error::Invalid("This selection exceeds 10,000 entries. Narrow the collection or search, then do the rest separately.".into()));}
                         let Some(cursor)=next else {break;};query.cursor=Some(cursor);
                     }
                 }
@@ -347,7 +347,7 @@ impl CollectionService {
                 let presented=self.item_presented(actor,item.id)?;
                 let member=FrozenBulkLibraryMember {view:BulkLibraryMemberView{position:position as u32,item_id:item.id,collection_id:item.collection_id,title:presented.title,artwork_asset_id:presented.primary_artwork,state:if input.is_some(){BulkMemberState::Ready}else{BulkMemberState::Excluded},reason,job_id:None,tracks,already_ready:ready},item:Some(item),input,preparation:None};
                 manifest_bytes=manifest_bytes.saturating_add(serde_json::to_vec(&member).map_err(|e|Error::Invalid(e.to_string()))?.len());
-                if manifest_bytes>256*1024*1024{return Err(Error::Invalid("This selection is too large. Submit a smaller batch.".into()));}
+                if manifest_bytes>256*1024*1024{return Err(Error::Invalid("This selection is too large. Choose fewer at a time.".into()));}
                 members.push(member);
             }
             summary.can_start=summary.pending>0;
@@ -410,7 +410,7 @@ impl CollectionService {
                             .find(|v| v.kind == MetadataLookupKind::Search)
                     })
                     .ok_or_else(|| {
-                        Error::Unavailable("No metadata lookup is available for this entry.".into())
+                        Error::Unavailable("No name lookup is available for this entry.".into())
                     })?;
                 let lookup = match choice.kind {
                     MetadataLookupKind::DiscId => AcquireMetadataCommand::MusicBrainzDisc {
@@ -558,7 +558,7 @@ impl CollectionService {
                 }
                 let input = if let Some(selection) = member.preparation {
                     if item.revision != selection.revision {
-                        return Err(Error::Invalid("The album changed after selection. Open it to review and prepare again.".into()));
+                        return Err(Error::Invalid("The album changed after it was selected. Open it to check it and make the extra format again.".into()));
                     }
                     let child = deterministic_job_id(
                         claim.user_id,
@@ -719,7 +719,7 @@ impl CollectionService {
                                     } else if view.failed + view.ineligible > 0
                                         || view.admission_error.is_some()
                                     {
-                                        Some((BulkMemberState::Failed,view.admission_error.or(Some("Some tracks could not be prepared. Open this album for individual results.".into()))))
+                                        Some((BulkMemberState::Failed,view.admission_error.or(Some("Some tracks could not be made. Open this album to see each result.".into()))))
                                     } else if view.cancelled > 0 {
                                         Some((BulkMemberState::Cancelled, None))
                                     } else {
@@ -760,7 +760,7 @@ impl CollectionService {
                                                 .and_then(|r| r.as_str())
                                                 .map(str::to_string);
                                             if partial.is_some() {
-                                                Some((BulkMemberState::Failed, partial.map(|error| format!("Metadata lookup completed; artwork failed: {error}"))))
+                                                Some((BulkMemberState::Failed, partial.map(|error| format!("Names looked up; the cover failed: {error}"))))
                                             } else {
                                                 let review = self
                                                     .metadata_review(&actor, member.view.item_id)?;
@@ -768,7 +768,7 @@ impl CollectionService {
                                                 if reasons.is_empty() {
                                                     Some((BulkMemberState::Succeeded, None))
                                                 } else {
-                                                    Some((BulkMemberState::Review,Some("Metadata lookup finished; review the album alternatives, missing information or manual conflicts.".into())))
+                                                    Some((BulkMemberState::Review,Some("Names looked up; check the possible albums, missing details or differences from names you typed.".into())))
                                                 }
                                             }
                                         }
@@ -851,7 +851,7 @@ fn select_bulk_sources(
     }
     if plan.discs.is_empty() {
         return Err(Error::Unavailable(
-            "No supported preservation sources are available for this album.".into(),
+            "This album has no original files that can be used.".into(),
         ));
     }
     if plan.discs.iter().any(|disc| {
@@ -862,7 +862,7 @@ fn select_bulk_sources(
                 .any(|source| sources.contains(&source.source_representation_id))
     }) {
         return Err(Error::Unavailable(
-            "Choose a preservation source for every disc with alternatives.".into(),
+            "Choose which original files to use for every disc that has more than one set.".into(),
         ));
     }
     Ok(sources)

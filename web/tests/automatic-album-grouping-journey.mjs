@@ -12,7 +12,7 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
   await writeFile(path.join(folder,'disc.bin'),Buffer.alloc((225+index)*2352,1));
  }
  await page.goto(`${origin}/imports?collection=${collectionId}`);
- const imports=page.getByRole('region',{name:'Imports workspace'});
+ const imports=page.getByRole('region',{name:'Add',exact:true});
  await imports.getByRole('radio',{name:'Server folder'}).check();
  const chooser=imports.getByRole('region',{name:'Folders in the server folder'});
  await chooser.getByRole('searchbox').fill('Automatic soundtrack');
@@ -85,7 +85,7 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  // The entry stays open, now one disc again, with no grouping to undo.
  await expect(history).toHaveCount(0);
  await restartServer();await page.goto(`${origin}/review?collection=${collectionId}`,{waitUntil:'domcontentloaded'});
- const metadata=page.getByRole('region',{name:'Review workspace'});
+ const metadata=page.getByRole('region',{name:'Review',exact:true});
  await metadata.getByRole('switch',{name:/Also show nice-to-haves/}).check();
  await page.getByRole('searchbox',{name:'Search collection'}).fill('Bulk resolved album');
  await expect(metadata.locator('[data-item-id]')).toHaveCount(separated);

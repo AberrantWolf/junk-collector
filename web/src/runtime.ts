@@ -57,7 +57,7 @@ export async function api<T=unknown>(path:string,init:ApiRequestInit={}):Promise
 
 async function performRequest<T>(path:string,init:ApiRequestInit,retried:boolean,submittedIdentity?:AuthenticationIdentity,busyRetries=0):Promise<T>{
  init.signal?.throwIfAborted();
- if(submittedIdentity&&identity?.user_id!==submittedIdentity.user_id)throw new Error('Account changed. Reopen this task before continuing.');
+ if(submittedIdentity&&identity?.user_id!==submittedIdentity.user_id)throw new Error('Account changed. Open this again before continuing.');
  const method=(init.method||'GET').toUpperCase();
  const needsCommandKey=!['GET','HEAD','OPTIONS'].includes(method)&&!path.startsWith('/auth/')&&!/^\/uploads\/[^/]+\/files\//.test(path);
  const headers=new Headers(init.headers);
@@ -88,7 +88,7 @@ async function performRequest<T>(path:string,init:ApiRequestInit,retried:boolean
   throw new ApiRequestError(response.status,code,message,operation);
  }
  const result=response.status===204?undefined as T:await response.json() as T;init.signal?.throwIfAborted();
- if(submittedIdentity&&identity?.user_id!==submittedIdentity.user_id)throw new Error('Account changed. Reopen this task before continuing.');
+ if(submittedIdentity&&identity?.user_id!==submittedIdentity.user_id)throw new Error('Account changed. Open this again before continuing.');
  return result;
 }
 

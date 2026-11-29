@@ -94,13 +94,13 @@ export default function ExtraFormats({item,onChanged,onSessionExpired,sources,on
   catch(e){if(!signal.aborted)fail(e);}finally{if(!signal.aborted)setBusy('');}
  }
  async function remove(summary:Summary,label:string){
-  if(!window.confirm(`Remove the ${label} copy of “${item.title}” (${bytes(summary.bytes)})?\n\nIts files are deleted to free the space. The originals stay, the tracks play from them, and the copy can be made again later.`))return;
+  if(!window.confirm(`Remove the ${label} extra format of “${item.title}” (${bytes(summary.bytes)})?\n\nIts files are deleted to free the space. The originals stay, the tracks play from them, and the extra format can be made again later.`))return;
   const signal=lifecycle.current.signal;setBusy(`remove:${formatKey(summary.profile)}`);setError('');setNotice('');let freed=0;
   try{
    for(const capture of summary.captures){const scope=`remove:${capture.capture_id}:${capture.revision}:${formatKey(summary.profile)}`;const result=await api<S['SavedFormatRemoval']>(`/items/${item.id}/saved-formats/remove`,{method:'POST',signal,headers:{'Idempotency-Key':receipt(scope)},body:JSON.stringify({capture_id:capture.capture_id,expected_revision:capture.revision,profile:summary.profile})});keys.current.delete(scope);freed+=result.freed_bytes;}
-   if(signal.aborted)return;setNotice(`Removed the ${label} copy and freed ${bytes(freed)}.`);
+   if(signal.aborted)return;setNotice(`Removed the ${label} extra format and freed ${bytes(freed)}.`);
    const saved=await api<Item>(`/items/${item.id}`,{signal});if(!signal.aborted)callbacks.current.onChanged(saved);
-  }catch(e){if(!signal.aborted){fail(e);if(freed)setNotice(`Part of the ${label} copy was removed (${bytes(freed)} freed) before the error.`);}}
+  }catch(e){if(!signal.aborted){fail(e);if(freed)setNotice(`Part of the ${label} extra format was removed (${bytes(freed)} freed) before the error.`);}}
   finally{if(!signal.aborted){setBusy('');setReload(v=>v+1);}}
  }
 
@@ -129,7 +129,7 @@ export default function ExtraFormats({item,onChanged,onSessionExpired,sources,on
     </li>;})}
   </ul>
   {choices.length>0&&<div className="extra-format-add">
-   <label>Add a format<select value={adding??''} disabled={!!busy} onChange={event=>setAdding((event.target.value||undefined) as PreparationPreset|undefined)}><option value="">Choose…</option>{choices.map(choice=><option key={choice.preset} value={choice.preset}>{choice.label}</option>)}</select></label>
+   <label>Add a format<select aria-label="Add a format" value={adding??''} disabled={!!busy} onChange={event=>setAdding((event.target.value||undefined) as PreparationPreset|undefined)}><option value="">Choose…</option>{choices.map(choice=><option key={choice.preset} value={choice.preset}>{choice.label}</option>)}</select></label>
    {adding&&<button type="button" className="primary" disabled={!!busy||!addPlan||!addPlan.can_submit||!addable(addPlan,chosen)} onClick={()=>void make(adding,addPlan)}>{addPlan?'Add':'Checking…'}</button>}
    {adding&&addPlan&&(!addPlan.can_submit?<p className="notice" role="note">{addPlan.blockers.join(' ')||'This format can’t be made for these files.'}</p>:!addable(addPlan,chosen)&&!undecided.length&&<p className="notice" role="note">Nothing to make: every track is already in this format{adding==='flac'?', because the originals are FLAC':''}.</p>)}
   </div>}

@@ -19,7 +19,7 @@ export async function settingsSection(page,label){
 export async function openActivity(page){
  const section=await settingsSection(page,'Activity');
  await section.getByRole('button',{name:'Open Activity',exact:true}).click();
- const activity=page.getByRole('region',{name:'Activity workspace'});await activity.waitFor();return activity;
+ const activity=page.getByRole('region',{name:'Activity',exact:true});await activity.waitFor();return activity;
 }
 // Creates a collection from Settings → Collections; the app then opens it.
 export async function createCollection(page,name,type){

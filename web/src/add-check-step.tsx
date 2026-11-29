@@ -49,12 +49,12 @@ export function CheckStep({state}:{state:ImportsState}){
   {reviewingAudioOutsideMusic&&<div className="notice" role="region" aria-label="Audio import destination">
    <p><strong>{currentCollection?.name??'This collection'}</strong> is not a music collection. To import these files as playable albums, switch to a music collection.</p>
    {musicChoices.length===1?<button disabled={reviewLocked} onClick={()=>onQuery({collection:musicChoices[0].id,item:''})}>Switch to {musicChoices[0].name}</button>:
-    musicChoices.length>1?<label>Switch to a music collection<select value="" disabled={reviewLocked} onChange={e=>onQuery({collection:e.currentTarget.value,item:''})}>
+    musicChoices.length>1?<label>Switch to a music collection<select aria-label="Switch to a music collection" value="" disabled={reviewLocked} onChange={e=>onQuery({collection:e.currentTarget.value,item:''})}>
      <option value="" disabled>Choose a music collection</option>{musicChoices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
     </select></label>:<p>Open a music collection you can edit from the Collection picker.</p>}
   </div>}
   <GroupingSuggestions state={state}/>
-  {decisionRows.length>0&&<section className="check-group" aria-label="Folders that need a decision">
+  {decisionRows.length>0&&<section className="check-group" aria-label="Folders that need you">
    <h3>{checked.decide.length?`${checked.decide.length} ${checked.decide.length===1?'needs':'need'} a decision`:'Decisions made'}</h3>
    <div className="striped-imports">{decisionRows.map(unitRow)}</div>
   </section>}

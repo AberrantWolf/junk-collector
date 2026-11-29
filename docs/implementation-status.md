@@ -8,8 +8,8 @@ What the server currently does. Planned work is in [remaining work](remaining-wo
 | Preservation and inventory | Exact originals, physical and digital inventory, manual metadata authority, unknown-data retention, removal/restoration, reindex | No generic history pruning |
 | Intake | Resumable browser uploads, configured inboxes, grouped package review, durable progress and recovery, explicit [inbox cleanup](inbox-cleanup.md) | |
 | Games | DAT upload and activation, automatic identification | Finite [system/format list](game-identification.md) |
-| Digital music | FLAC/MP3 originals, integer and float PCM WAV, tags and artwork, FLAC preparation from integer WAV, file ordering and disc/track assignment | [Supported inputs](digital-purchases.md) |
-| CD audio | Supported raw/CUE layouts, FLAC/Opus preparation, AccurateRip checks | [Audio support](audio-preparation.md) |
+| Digital music | FLAC/MP3 originals, integer and float PCM WAV, tags and covers, FLAC extra formats from integer WAV, file ordering and disc/track assignment | [Supported inputs](digital-purchases.md) |
+| CD audio | Supported raw/CUE layouts, FLAC/Opus extra formats, AccurateRip checks | [Audio support](audio-preparation.md) |
 | Album matching | AcoustID/MusicBrainz suggestions with side-by-side review; optional AcoustID contributions | Suggestions only; contributions need a personal AcoustID key |
 | Metadata and artwork | Automatic and manual authority, independent source and artwork choices, candidate history | |
 | Review | Server-supplied reasons per collection type (level, sentence, ways out); Needs you · Working · Done recently, each with a count read under the list's own filters; one Needs you list of entries plus imports that never became one, with an "Also show nice-to-haves" switch; a reason filter grouped by collection type; a one-import filter that narrows every list and count; a batch import summary; disc numbering for grouped folders; row buttons for one-step fixes; entry rows open the entry page where their first reason is fixed, and queue mode walks the list there | |

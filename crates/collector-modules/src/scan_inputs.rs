@@ -70,11 +70,11 @@ impl ScanInputs {
         } else {
             self.blockers.push(
                 if self.files.is_empty() {
-                    "No eligible package file is available."
+                    "No file here can be checked."
                 } else if selected.is_some() {
                     "The selected file is not eligible for this operation."
                 } else {
-                    "Choose the package file to check."
+                    "Choose the file to check."
                 }
                 .into(),
             );

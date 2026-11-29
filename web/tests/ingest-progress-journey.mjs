@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {expect} from '@playwright/test';
 
 export async function ingestProgressJourney(page,{scratch,holdProvider,collectionId}){
- const imports=page.getByRole('region',{name:'Imports workspace'});
+ const imports=page.getByRole('region',{name:'Add',exact:true});
  const names=Array.from({length:31},(_,i)=>`Activity album ${String(i+1).padStart(2,'0')}`);
  for(const [index,name] of names.entries()){
   const folder=path.join(scratch,'inbox',name);await mkdir(folder);
@@ -38,7 +38,7 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
   await expect.poll(()=>metadataWork('running'),{timeout:180000}).toBe(true);
   await expect.poll(()=>metadataWork('queued'),{timeout:60000}).toBe(true);
   await expect.poll(async()=>(await members()).some(m=>m.import?.work.some(w=>w.shared)),{timeout:60000}).toBe(true);
-  const activity=imports.getByLabel('Current ingest activity');
+  const activity=imports.getByLabel('Current import work');
   await expect(activity.locator('.ingest-work-running').first()).toBeVisible();
   await expect(activity.locator('.ingest-work-queued').first()).toBeVisible();
   const rows=await members();
@@ -84,7 +84,7 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
   await page.setViewportSize({width:1440,height:1000});
   await page.goto(batchUrl);
   await page.reload({waitUntil:'domcontentloaded'});
-  await expect(imports.getByLabel('Current ingest activity').locator('.ingest-work-running').first()).toBeVisible({timeout:180000});
+  await expect(imports.getByLabel('Current import work').locator('.ingest-work-running').first()).toBeVisible({timeout:180000});
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   // A package can also be listed under Needs you (a lookup can time out while
@@ -99,7 +99,7 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
  // slot. This checks settlement of 31 packages, without imposing a two-minute
  // throughput requirement on the one-worker configuration.
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,intake),{timeout:240000}).toBe('completed');
- await expect(imports.getByLabel('Current ingest activity').locator('.ingest-work-running')).toHaveCount(0);
+ await expect(imports.getByLabel('Current import work').locator('.ingest-work-running')).toHaveCount(0);
  const entries=await page.evaluate(async id=>
   (await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items.map(member=>member.import.target_item_id),intake);
  assert.equal(new Set(entries).size,31,'Conflicting release disc placements retain reviewed grouping');

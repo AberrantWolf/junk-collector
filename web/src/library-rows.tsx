@@ -79,7 +79,7 @@ export function LibraryRowView({row,collectionTypes,expanded,tick,onToggle,onOpe
   finally{if(request.current===controller){request.current=null;setBusy(false);}}
  }
  const noun=type.nouns.entry.one;
- const text=<><Artwork item={row}/><span className="row-text"><strong>{row.title}</strong><span>{type.rowFacts(row).join(' · ')||'No edition details'}</span><small>{descriptor?.collection_type_label||`Unavailable type · ${row.module}`}{row.wishlist?' · Wishlist':''}</small>{row.import_in_progress&&<ImportProgress/>}</span></>;
+ const text=<><Artwork item={row}/><span className="row-text"><strong>{row.title}</strong><span>{type.rowFacts(row).join(' · ')||'No edition details'}</span><small>{descriptor?.collection_type_label||'Unavailable collection type'}{row.wishlist?' · Wishlist':''}</small>{row.import_in_progress&&<ImportProgress/>}</span></>;
  return <div className={`collection-entry ${expanded?'expanded':''} ${tick?.checked?'ticked':''}`} onKeyDown={event=>{if(event.key==='Escape'&&expanded&&!event.defaultPrevented&&(event.target as HTMLElement).closest('.row-tracks')&&!document.querySelector(':popover-open')){event.preventDefault();onToggle();event.currentTarget.querySelector<HTMLElement>('.collection-row')?.focus();}}}>
   <div className={`collection-entry-main ${tick?'has-tick':''}`}>
    {tick&&<label className="row-tick"><input type="checkbox" checked={tick.checked} aria-label={`Select ${row.title}`} onChange={event=>tick.onChange(event.target.checked)}/></label>}

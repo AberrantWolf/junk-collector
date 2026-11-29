@@ -73,11 +73,11 @@ export function RemoveEntryDialog({item,onClose,onDone,onSessionExpired}:{item:I
  return <div className="modal-backdrop"><section ref={dialog.ref} className="modal remove-entry" role="dialog" aria-modal="true" aria-labelledby="remove-entry-title" aria-busy={busy}>
   <button className="close" aria-label="Close" disabled={busy} onClick={dialog.dismiss}>×</button>
   <h2 id="remove-entry-title">{already?`Delete “${item.title}” permanently?`:`Remove “${item.title}”?`}</h2>
-  {already?<p>The entry, its files{size?` (${bytes(size)})`:''}, saved copies, covers, copy records, metadata and import history are deleted for good. Works, editions and lists it appeared in are kept.</p>:
+  {already?<p>The entry, its files{size?` (${bytes(size)})`:''}, extra formats, covers, copy records, names and details, and import history are deleted for good. Works, editions and lists it appeared in are kept.</p>:
   <div className="remove-entry-choices" role="radiogroup" aria-label="What to remove">
    {option('hide','Hide it',hideDetail)}
-   {option('files','Delete its files, keep the entry',`Its original files${size?` (${bytes(size)})`:''}, saved FLAC and Opus copies and check results are deleted for good. The entry and its physical copy records stay, for example after giving a copy away.`,item.captures.length===0||!!removedHere)}
-   {option('everything','Delete everything',`The entry, its files${size?` (${bytes(size)})`:''}, saved copies, covers, copy records, metadata and import history are deleted for good. Use this for an entry imported by mistake. Works, editions and lists it appeared in are kept.`)}
+   {option('files','Delete its files, keep the entry',`Its original files${size?` (${bytes(size)})`:''}, extra formats and check results are deleted for good. The entry and its physical copy records stay, for example after giving a copy away.`,item.captures.length===0||!!removedHere)}
+   {option('everything','Delete everything',`The entry, its files${size?` (${bytes(size)})`:''}, extra formats, covers, copy records, names and details, and import history are deleted for good. Use this for an entry imported by mistake. Works, editions and lists it appeared in are kept.`)}
   </div>}
   {choice!=='hide'&&<p className="notice">This can’t be undone.{item.merge_group?` ${combinedNote}`:''}</p>}
   {error&&<p role="alert" className="notice error">{error}</p>}
@@ -115,7 +115,7 @@ export function DeleteFilesDialog({item,captureId,title,onClose,onDone,onSession
  return <div className="modal-backdrop"><section ref={dialog.ref} className="modal remove-entry" role="dialog" aria-modal="true" aria-labelledby="delete-files-title" aria-busy={busy}>
   <button className="close" aria-label="Close" disabled={busy} onClick={dialog.dismiss}>×</button>
   <h2 id="delete-files-title">Delete {title}?</h2>
-  <p>Its original files{size?` (${bytes(size)})`:''}, saved FLAC and Opus copies and check results are deleted for good. The rest of “{item.title}” stays.</p>
+  <p>Its original files{size?` (${bytes(size)})`:''}, extra formats and check results are deleted for good. The rest of “{item.title}” stays.</p>
   {copy&&!shared&&<label className={`remove-entry-option permanent ${removeCopy?'checked':''}`}>
    <input type="checkbox" checked={removeCopy} disabled={busy} onChange={event=>setRemoveCopy(event.target.checked)}/>
    <span><strong>Also delete the copy record “{copy.label}”</strong><small>Leave this clear if you gave the copy away or still own it, so your inventory keeps it. Tick it if this was the same disc imported twice.</small></span>

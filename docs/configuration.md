@@ -122,7 +122,7 @@ runs a one-off check over existing originals that are not yet confirmed.
 
 ```toml
 [jobs]
-processing_workers = 4   # copying, analysis, publication, audio preparation
+processing_workers = 4   # copying, analysis, saving originals, extra formats
 copy_workers = 1         # 1..processing_workers; concurrent inbox copies
 ```
 
@@ -137,13 +137,13 @@ copy, and gives metadata lookups priority over queued encoding.
 
 | Option | Effect |
 |---|---|
-| `[encoders].flac` | `flac` path or name. Enables lossless track preparation. |
-| `[encoders].opus` | `opusenc` path or name. Enables 96/128/192 kbps Opus preparation. |
+| `[encoders].flac` | `flac` path or name. Enables FLAC extra formats. |
+| `[encoders].opus` | `opusenc` path or name. Enables 96/128/192 kbps Opus extra formats. |
 | `[encoders].ffmpeg` | FFmpeg for live playback; defaults to `ffmpeg` on PATH. |
 
 All are optional and checked at startup and by `doctor`. Use absolute paths for a
 service, whose PATH may differ from your shell. Prepared audio is stored alongside the
-original, never in place of it. See [audio preparation](audio-preparation.md).
+original, never in place of it. See [audio support and extra formats](audio-preparation.md).
 
 ## Metadata and artwork providers
 
@@ -156,12 +156,12 @@ original, never in place of it. See [audio preparation](audio-preparation.md).
   reviewer's personal AcoustID user key, entered in the review panel and not stored.
 
 Without providers, imports and manual editing still work. Manual edits always win over
-provider data. MusicBrainz identity is metadata, not audio verification.
+provider data. A MusicBrainz match names the album; it does not verify the audio.
 
-## Server inboxes
+## Server folders
 
-`[inboxes]` maps display names to server directories. Each direct child directory is
-one package; keep the relative paths that CUE sheets and sidecars reference.
+`[inboxes]` maps display names to server directories. In the app these are **server
+folders**. Each direct child directory is one folder to import; keep the relative paths that CUE sheets and sidecars reference.
 
 ```text
 /srv/incoming/

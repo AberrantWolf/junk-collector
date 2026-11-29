@@ -559,7 +559,7 @@ impl IntoResponse for ApiError {
             Error::PreparedMediaInvalid => (
                 StatusCode::CONFLICT,
                 "prepared_media_invalid",
-                "Prepared audio is damaged; the original is intact. Rebuild the prepared track."
+                "An extra format file is damaged; the original files are intact. Make the extra format again."
                     .into(),
             ),
         };
@@ -2386,7 +2386,7 @@ async fn metadata_artwork_preview(
         .artwork_preview_slots
         .acquire_owned()
         .await
-        .map_err(|_| Error::Unavailable("Artwork preview service stopped".into()))?;
+        .map_err(|_| Error::Unavailable("Cover previews stopped".into()))?;
     let preview = blocking(move || {
         // Keep the permit until the blocking read actually exits, even when the
         // HTTP future disconnects. Never release concurrency bounds prematurely.
@@ -4886,7 +4886,7 @@ fn recover_guided_inbox_staging(state: &AppState) -> Result<()> {
                 Err(error) => {
                     state.service.report_guided_staging_failure(
                         import.id,
-                        "Inbox source is missing; restore it or discard this import.",
+                        "The server folder is missing; put it back or discard this import.",
                     )?;
                     tracing::warn!(import_id=%import.id, %error, "guided inbox source is unavailable during recovery");
                     continue;
@@ -4910,7 +4910,7 @@ fn recover_guided_inbox_staging(state: &AppState) -> Result<()> {
             {
                 state.service.report_guided_staging_failure(
                     import.id,
-                    "Inbox files changed; restore them or discard and preview again.",
+                    "The server folder's files changed; put them back, or discard this import and check the folder again.",
                 )?;
                 tracing::warn!(import_id=%import.id, "guided inbox inventory changed before recovery");
                 continue;

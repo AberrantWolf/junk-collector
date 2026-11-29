@@ -221,7 +221,7 @@ export function ApproveApp({initialCode='',autoFocus=false,onApproved,onBusy,onS
  return <form className="you-approve" data-unsaved={!!code&&code!==initialCode} onSubmit={event=>{event.preventDefault();void (preview?approve():inspect());}}>
   {preview&&<p>Allow <strong>{preview.requested_label}</strong> to access your collections? This request expires {new Date(preview.expires_at).toLocaleString()}.</p>}
   <label>Approval code<input autoFocus={autoFocus} required autoComplete="off" maxLength={64} value={code} disabled={busy} onChange={event=>{setCode(event.target.value);setPreview(undefined);}}/></label>
-  <button className="primary" disabled={busy||!code.trim()}>{busy?'Working…':preview?'Approve this app':'Review connection'}</button>
+  <button className="primary" disabled={busy||!code.trim()}>{busy?'Working…':preview?'Approve this app':'Check code'}</button>
   {error&&<p role="alert" className="error">{error}</p>}
  </form>;
 }

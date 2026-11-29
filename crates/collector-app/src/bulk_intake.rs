@@ -296,7 +296,7 @@ impl CollectionService {
             let found = self.modules.discover_imports(&eligibility.owner, &names)?;
             if found.len() > INTAKE_PACKAGE_LIMIT as usize {
                 return Err(Error::Invalid(
-                    "This folder has more than 10,000 packages. Choose a smaller folder.".into(),
+                    "This folder holds more than 10,000 folders to import. Choose a smaller folder.".into(),
                 ));
             }
             let mut used = BTreeSet::new();
@@ -307,7 +307,7 @@ impl CollectionService {
                     .into_iter()
                     .map(|index| {
                         if !used.insert(index) {
-                            return Err(Error::Invalid("Overlapping discovered packages".into()));
+                            return Err(Error::Invalid("Two folders found here share files".into()));
                         }
                         files
                             .get(index)
@@ -384,14 +384,12 @@ impl CollectionService {
                 || command.expected_files > INTAKE_FILE_LIMIT
             {
                 return Err(Error::Invalid(
-                    "An import can have up to 10,000 packages and 100,000 files.".into(),
+                    "An import can have up to 10,000 folders and 100,000 files.".into(),
                 ));
             }
             let eligibility = self.content_write_eligibility(actor, command.collection_id)?;
             if command.prepare_music && command.audio_preparation.is_some() {
-                return Err(Error::Invalid(
-                    "Choose one import preparation option.".into(),
-                ));
+                return Err(Error::Invalid("Choose one extra format option.".into()));
             }
             let profile = command
                 .audio_preparation
@@ -401,7 +399,7 @@ impl CollectionService {
             let music = eligibility.owner.0 == "org.junk.music";
             if !music && (command.prepare_music || profile.is_some()) {
                 return Err(Error::Invalid(
-                    "Import preparation applies to music collections.".into(),
+                    "Extra formats on import apply to music collections.".into(),
                 ));
             }
             let opus_import =
@@ -414,7 +412,7 @@ impl CollectionService {
                     Some(reviewed)
                 } else if command.reviewed_opus_import.is_some() {
                     return Err(Error::Invalid(
-                        "Choose one import preparation option for a music collection.".into(),
+                        "Choose one extra format option for a music collection.".into(),
                     ));
                 } else {
                     None
@@ -484,7 +482,7 @@ impl CollectionService {
                     self.content_write_eligibility(actor, intake.session.collection_id)?;
                 self.validate_frozen_binding(&eligibility, &intake.binding)?;
                 if command.packages.is_empty() || command.packages.len() > 64 {
-                    return Err(Error::Invalid("Add 1–64 packages at a time.".into()));
+                    return Err(Error::Invalid("Add 1–64 folders at a time.".into()));
                 }
                 if command
                     .packages
@@ -543,7 +541,7 @@ impl CollectionService {
                         .is_some_and(|layout| layout.needs_attention)
                 }) {
                     return Err(Error::Invalid(
-                        "Review the album playback files before importing this layout.".into(),
+                        "Check the album's playback files before importing this layout.".into(),
                     ));
                 }
                 preflight(&plan)?;
@@ -1148,7 +1146,7 @@ impl CollectionService {
             || command.names.iter().any(|name| name.len() > 4096)
         {
             return Err(Error::Invalid(
-                "Suggest album groups for at most 10,000 package names.".into(),
+                "Suggest album groups for at most 10,000 folder names.".into(),
             ));
         }
         if eligibility.owner.0 != "org.junk.music" {

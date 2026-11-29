@@ -43,7 +43,7 @@ impl CollectionService {
         } = row.state
         else {
             return Err(Error::Unavailable(
-                "Prepare FLAC before downloading an album file".into(),
+                "Make a FLAC extra format before downloading an album file".into(),
             ));
         };
         if media_type != "audio/flac" {

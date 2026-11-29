@@ -105,9 +105,9 @@ export function ServerFile({onSessionExpired}:ServerSectionProps){
    ['Separate audio address',file.remote_media_address?<code>{file.remote_media_address}</code>:'Not set'],
    ...file.encoders.map(encoder=>[`${toolName(encoder.tool)} encoder`,encoderState(encoder)] as [string,React.ReactNode]),
   ]}/>
-  <p className="muted">Network and certificate → Audio connection can override the first audio setting without a restart.</p>
+  <p className="muted">Network and certificate → Audio connection can change the first audio setting without a restart.</p>
   <FileGroup title="Background workers" rows={[['Processing workers at start',String(file.jobs.processing_workers)],['Simultaneous copies at start',String(file.jobs.copy_workers)]]}/>
-  <p className="muted">Performance can override these without a restart.</p>
+  <p className="muted">Performance can change these without a restart.</p>
   <FileGroup title="Backup reminder" rows={[['Reminder',file.backup_reminder?`After ${file.backup_reminder.after_days} days${file.backup_reminder.externally_managed?', for backups made outside Junk Collector':''}`:'Off']]}/>
   <FileGroup title="Server folders" rows={file.inboxes.length?file.inboxes.map(inbox=>[inbox.name,<code>{inbox.path}</code>] as [string,React.ReactNode]):[['Server folders','None']]}/>
   <FileGroup title="Online lookups and catalogs" rows={[['MusicBrainz contact',set(file.musicbrainz_contact_set)],['AcoustID key',set(file.acoustid_key_set)],['Game catalog files',String(file.catalog_files)]]}/>

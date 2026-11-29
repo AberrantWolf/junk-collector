@@ -165,7 +165,7 @@ impl PurchaseInboxPort for Store {
             let detail = batch.details.iter().find(|d| d.key == purchase.id);
             purchase.validate()?;
             let id = purchase.source_keys[0].clone();
-            let s=PurchaseSuggestion{id:id.clone(),connection_id:c.profile.id.clone(),owner:c.profile.owner,collection_id:c.collection_id,purchase,reason:"Review the original email, then confirm the item, edition, platform, order reference and status. Email sender names alone do not verify a purchase.".into(),dismissed:false,revision:Revision(0),source:detail.map(|d| d.source.clone()),issue:detail.and_then(|d| d.issue),matches:vec![],accepted_item:None};
+            let s=PurchaseSuggestion{id:id.clone(),connection_id:c.profile.id.clone(),owner:c.profile.owner,collection_id:c.collection_id,purchase,reason:"Check the original email, then confirm the title, edition, platform, order reference and status. A sender's name alone does not prove a purchase.".into(),dismissed:false,revision:Revision(0),source:detail.map(|d| d.source.clone()),issue:detail.and_then(|d| d.issue),matches:vec![],accepted_item:None};
             let inserted = tx.execute("INSERT OR IGNORE INTO private.purchase_suggestions(id,owner,collection_id,record) VALUES(?,?,?,?)",params![id,c.profile.owner.to_string(),c.collection_id.to_string(),serde_json::to_string(&s).map_err(storage)?]).map_err(storage)?;
             if inserted == 0
                 && let Some(detail) = detail

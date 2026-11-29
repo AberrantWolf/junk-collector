@@ -37,7 +37,7 @@ export default function DigitalAlbumMatching({userId,item,metadataRevision,disab
  <button className="primary" disabled={disabled||busy||!!pending||!status?.available} onClick={()=>void start()}>Find matching albums</button>
  {pending&&<div role="status"><p>{matchingProgress(pending)}</p><button disabled={busy||pending.job.state==='cancel_requested'} onClick={()=>void jobAction(pending.job.id,'DELETE')}>Cancel album matching</button></div>}
  {latest?.job.error&&!latest.stale&&<p role="alert">{latest.job.error}</p>}{latest?.job.retryable&&!latest.stale&&!pending&&<button disabled={busy||disabled} onClick={()=>void jobAction(latest.job.id,'POST')}>Retry album matching</button>}{loadError&&<p role="alert">{loadError}</p>}{error&&<p role="alert">{error}</p>}
- {completed?.result&&<>{!pending&&<button disabled={disabled||busy} onClick={()=>void start(false,true)}>Refresh lookups</button>}{inventoryChanged&&<p className="notice">This album changed. Find matches again before using one.</p>}{completed.result.truncated&&<p className="notice">Search limited.{!pending&&completed.result.can_expand&&<button disabled={disabled||busy} onClick={()=>void start(true)}>Search more releases</button>}</p>}{completed.result.edition_error&&<p role="alert">Other editions could not be loaded: {completed.result.edition_error}</p>}{completed.result.artwork_error&&<p role="alert">Artwork needs attention: {completed.result.artwork_error}</p>}{!completed.result.matches.length&&<p>No matches found. Try a MusicBrainz search instead.</p>}
+ {completed?.result&&<>{!pending&&<button disabled={disabled||busy} onClick={()=>void start(false,true)}>Refresh lookups</button>}{inventoryChanged&&<p className="notice">This album changed. Find matches again before using one.</p>}{completed.result.truncated&&<p className="notice">Search limited.{!pending&&completed.result.can_expand&&<button disabled={disabled||busy} onClick={()=>void start(true)}>Search more releases</button>}</p>}{completed.result.edition_error&&<p role="alert">Other editions could not be loaded: {completed.result.edition_error}</p>}{completed.result.artwork_error&&<p role="alert">The cover could not be fetched: {completed.result.artwork_error}</p>}{!completed.result.matches.length&&<p>No matches found. Try a MusicBrainz search instead.</p>}
  {completed.result.matches.map(candidate=><AlbumCandidate key={`${completed.job.id}:${candidate.release.id}`} candidate={candidate} result={completed.result!} item={item} jobId={completed.job.id} submissionFiles={completed.submission_files||[]} stale={inventoryChanged} artworkAvailable={artworkAvailable} disabled={disabled||busy||!['completed','queued','running'].includes(completed.job.state)} onChoose={assignments=>callbacks.current.onChoose(completed.job.id,candidate.release.id,assignments)} onArtwork={()=>callbacks.current.onArtwork(candidate.release.id)}/> )}</>}
 
  </section>;
@@ -45,7 +45,7 @@ export default function DigitalAlbumMatching({userId,item,metadataRevision,disab
 
 function matchingProgress(work:Work){
  if(work.job.state==='cancel_requested')return 'Cancelling…';
- const p=work.progress;if(!p)return work.job.state==='queued'?'Queued':'Starting…';
+ const p=work.progress;if(!p)return work.job.state==='queued'?'Waiting to start…':'Starting…';
  if(p.fingerprints<p.tracks||p.lookups<p.tracks)return `Fingerprints ${p.fingerprints}/${p.tracks} · Lookups ${p.lookups}/${p.tracks}`;
  if(p.editions_pending)return 'Matches ready · finding other editions';
  if(p.recordings<p.recordings_total)return `Finding releases · ${p.recordings}/${p.recordings_total}`;
@@ -207,7 +207,7 @@ function AlbumCandidate({candidate,result,item,jobId,submissionFiles,stale,disab
    itemId={item.id} jobId={jobId} releaseId={candidate.release.id} assignments={assignments()}
    count={submissionCount} confirmed={confirmed} onBusy={setSubmitting}/>}
  </fieldset>}
- <button disabled={disabled||submitting||!artworkAvailable} onClick={()=>void onArtwork()}>Choose artwork only</button>
+ <button disabled={disabled||submitting||!artworkAvailable} onClick={()=>void onArtwork()}>Choose the cover only</button>
  <button disabled={disabled||submitting||!canApply} onClick={()=>void onChoose(editing?assignments():undefined)}>Use this album and track mapping</button>
  </div></article>;
 }

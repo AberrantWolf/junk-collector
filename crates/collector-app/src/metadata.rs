@@ -1666,7 +1666,7 @@ impl CollectionService {
                 guidance: if applicable && configured {
                     guidance.into()
                 } else if applicable {
-                    "Ask the server administrator to configure a meaningful MusicBrainz User-Agent, then restart the server. Inventory, preservation and existing artwork remain available."
+                    "Ask the server administrator to configure a meaningful MusicBrainz User-Agent, then restart the server. Copies, original files and existing covers stay available."
                         .into()
                 } else {
                     "This provider does not apply to this collection type.".into()
@@ -2258,7 +2258,7 @@ impl CollectionService {
         let preview = self
             .artwork_source
             .as_ref()
-            .ok_or_else(|| Error::Unavailable("Artwork previews are not configured.".into()))?
+            .ok_or_else(|| Error::Unavailable("Cover previews are not set up.".into()))?
             .preview(&option.release_id, &option.image_id, cancelled)?;
         if cancelled()? {
             return Err(Error::JobCancelled);
@@ -2271,7 +2271,7 @@ impl CollectionService {
             )
         {
             return Err(Error::Unavailable(
-                "Invalid or oversized artwork preview.".into(),
+                "Invalid or oversized cover preview.".into(),
             ));
         }
         Ok(preview)
@@ -3047,7 +3047,9 @@ impl CollectionService {
                 );
             }
         }
-        Err(Error::Unavailable("Analyze the original package with the configured DAT catalog before refreshing metadata.".into()))
+        Err(Error::Unavailable(
+            "Check the original files against a game catalog before looking up names again.".into(),
+        ))
     }
     pub(crate) fn run_existing_metadata(&self, claim: &JobClaim) -> Result<serde_json::Value> {
         let Some(crate::FrozenJobInput::ExistingMetadata(frozen)) = &claim.frozen_input else {

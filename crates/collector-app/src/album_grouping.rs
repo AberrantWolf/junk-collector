@@ -415,7 +415,7 @@ impl CollectionService {
                 })
                 .collect::<Result<BTreeSet<_>>>()?;
             if choice.is_none() && values.len() > 1 {
-                conflicts.push(conflict(kind,"Choose which manual metadata value to keep; the entries have different saved values."));
+                conflicts.push(conflict(kind,"Choose which typed name or detail to keep; the entries have different saved values."));
             }
         }
         let mut album_ids = BTreeSet::new();
@@ -443,7 +443,7 @@ impl CollectionService {
         if artworks.len() > 1 && command.choices.artwork_from.is_none() {
             conflicts.push(conflict(
                 GroupConflictKind::Artwork,
-                "Choose the selected artwork to keep; every image is retained.",
+                "Choose which cover to keep; every image is kept.",
             ));
         }
         result.title = chosen(command.choices.title_from)?.0.title.clone();
@@ -845,7 +845,7 @@ impl CollectionService {
         }
         if candidates.len() > 4096 {
             return Err(Error::Invalid(
-                "Album group has too many retained metadata versions for one resolution.".into(),
+                "These entries have too many saved name versions to combine at once.".into(),
             ));
         }
         let candidates = candidates.into_values().collect::<Vec<_>>();
@@ -931,7 +931,7 @@ impl CollectionService {
                     .cloned(),
             )? {
                 reason =
-                    Some("Metadata changed after grouping; automatic undo is unavailable.".into());
+                    Some("Names or details changed after grouping, so it can no longer be undone automatically.".into());
                 break;
             }
         }

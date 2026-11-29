@@ -13,9 +13,8 @@ type Association=components['schemas']['CaptureAssociation'];
 type Props={initialImportId:string;item:Item;onPublished:(item:Item)=>void;onError:(error:unknown)=>void};
 
 const terminal=new Set<JobView['state']>(['completed','failed','cancelled']);
-const phaseLabel:Record<ImportView['phase'],string>={staging:'Uploading files',analyzing:'Upload complete · analysis needed',awaiting_review:'Analysis complete · review needed',publishing:'Saving originals',published:'Originals saved',cancelled:'Import cancelled'};
+const phaseLabel:Record<ImportView['phase'],string>={staging:'Uploading files',analyzing:'Upload complete · analysis needed',awaiting_review:'Analysis complete · needs you',publishing:'Saving originals',published:'Originals saved',cancelled:'Import cancelled'};
 
-function fileName(file:File){return file.webkitRelativePath||file.name;}
 function percent(done:number,total:number){return total?Math.min(100,Math.round(done/total*100)):100;}
 function jobsChanged(){window.dispatchEvent(new Event('collector-jobs-updated'));}
 
@@ -117,28 +116,28 @@ export default function ImportWorkspace({initialImportId,item,onPublished,onErro
   {!record&&<p role="status">Loading saved import…</p>}
   {uploadProgress?<UploadMeter value={uploadProgress}/>:job&&!terminal.has(job.state)?<WorkProgress label={presentationLabel(job.phase)} completed={job.total_units?job.completed_units:undefined} total={job.total_units} detail="Processing continues when you close this window."/>:activity&&<WorkProgress label={activity}/>}
   {record&&<div className="import-docket">
-   <header><div><span className="docket-phase">{record.phase==='awaiting_review'&&record.review?'Review saved · ready to save originals':phaseLabel[record.phase]}</span><strong className="docket-title">{record.source.package_name}</strong></div><span>Upload {percent(done,total)}%</span></header>
-   {record.phase==='analyzing'&&<p className="notice">{record.analysis_job_id&&(!job||!terminal.has(job.state))?'Analyzing files. You can close this panel and come back.':'Files uploaded but not attached yet. Choose Review import.'}</p>}
+   <header><div><span className="docket-phase">{record.phase==='awaiting_review'&&record.review?'Choices saved · ready to save originals':phaseLabel[record.phase]}</span><strong className="docket-title">{record.source.package_name}</strong></div><span>Upload {percent(done,total)}%</span></header>
+   {record.phase==='analyzing'&&<p className="notice">{record.analysis_job_id&&(!job||!terminal.has(job.state))?'Analyzing files. You can close this panel and come back.':'Files uploaded but not attached yet. Choose Check import.'}</p>}
    {record.phase==='analyzing'&&analysisError&&<p role="alert">{analysisError} <button onClick={()=>setAnalysisPollRevision(value=>value+1)}>Refresh analysis status</button></p>}
-   {record.phase==='awaiting_review'&&!record.review&&<p className="notice">Analysis done. Save your review below, then choose Save originals.</p>}
+   {record.phase==='awaiting_review'&&!record.review&&<p className="notice">Analysis done. Save your choices below, then choose Save originals.</p>}
       <progress max={Math.max(total,1)} value={total?done:1} aria-label="Upload progress"/><p className="muted" role="status" aria-live="polite">{checkingFiles?'Checking selected files against the upload':job?`${presentationLabel(job.phase)}: ${percent(job.completed_units,job.total_units)}%`:`${done.toLocaleString()} of ${total.toLocaleString()} bytes uploaded`}</p>
    <h4>Files in this import</h4><div className="package-files" role="list">{record.files.map(file=><div role="listitem" key={file.name}><span>{file.name}</span><small>{file.received_bytes.toLocaleString()} / {file.bytes.toLocaleString()} bytes · {file.digest?'Checksum saved':'Checksum pending'}</small></div>)}</div>
    {record.limitations.length>0&&<div className="import-limitations"><h4>Analysis limitations</h4><ul>{record.limitations.map(value=><li key={value}>{value}</li>)}</ul></div>}
-   {!uploadProgress&&record.phase==='staging'&&record.source.kind==='browser'&&<form aria-label="Resume package" onSubmit={event=>{event.preventDefault();void resume();}}>
+   {!uploadProgress&&record.phase==='staging'&&record.source.kind==='browser'&&<form aria-label="Resume upload" onSubmit={event=>{event.preventDefault();void resume();}}>
     <p className="notice">Upload interrupted? Select the same files to continue where it stopped.</p>
     <label>Original files<input aria-label="Original files" type="file" disabled={busy} multiple onChange={event=>setFiles(Array.from(event.target.files||[]))}/></label>
     <button className="primary" disabled={busy||!files.length}>Resume upload</button>
    </form>}
-   {record.phase==='analyzing' &&<button className="primary" disabled={busy||!!record.analysis_job_id&&(!job||!terminal.has(job.state))} onClick={()=>void beginReview()}>{record.analysis_job_id&&(!job||!terminal.has(job.state))?'Analysis in progress…':'Review import'}</button>}
+   {record.phase==='analyzing' &&<button className="primary" disabled={busy||!!record.analysis_job_id&&(!job||!terminal.has(job.state))} onClick={()=>void beginReview()}>{record.analysis_job_id&&(!job||!terminal.has(job.state))?'Analysis in progress…':'Check import'}</button>}
    {conflict&&<p className="notice conflict" role="alert">{conflict}</p>}
-   {record.phase==='awaiting_review'&&(!record.review||!!conflict||editingReview)&&<form aria-label="Review import" onSubmit={event=>{event.preventDefault();void saveReview();}}>
+   {record.phase==='awaiting_review'&&(!record.review||!!conflict||editingReview)&&<form aria-label="Check import" onSubmit={event=>{event.preventDefault();void saveReview();}}>
     <fieldset><legend>Identity</legend><label><input type="radio" name="identity" value="unidentified" checked={identity==='unidentified'} onChange={event=>setIdentity(event.target.value)}/> Keep unidentified</label>{candidates.map(candidate=><label key={candidate.key}><input type="radio" name="identity" value={candidate.key} checked={identity===candidate.key} onChange={event=>setIdentity(event.target.value)}/> {candidate.label}</label>)}</fieldset>
     <fieldset><legend>Attach to</legend><label><input type="radio" name="attachment" checked={attach} onChange={()=>setAttach(true)}/> Attach to {item.title}</label><label><input type="radio" name="attachment" checked={!attach} onChange={()=>setAttach(false)}/> Leave unattached</label></fieldset>
-    {attach&&item.specimens.length>0&&<div className="form-grid"><label>Physical copy<select value={specimen} onChange={event=>{setSpecimen(event.target.value);setComponent('');setCarrier('');}}><option value="">Item only</option>{item.specimens.map(value=><option key={value.id} value={value.id}>{value.label}</option>)}</select></label>{selectedSpecimen&&<label>Part<select value={component} onChange={event=>{setComponent(event.target.value);setCarrier('');}}><option value="">Copy only</option>{selectedSpecimen.components.map(value=><option key={value.id} value={value.id}>{value.position}. {value.label}</option>)}</select></label>}{selectedComponent?.carrier&&<label>Carrier<select value={carrier} onChange={event=>setCarrier(event.target.value)}><option value="">Part only</option><option value={selectedComponent.carrier.id}>{selectedComponent.carrier.label}</option></select></label>}</div>}
-    <button className="primary" disabled={busy}>Save review</button>
+    {attach&&item.specimens.length>0&&<div className="form-grid"><label>Physical copy<select aria-label="Physical copy" value={specimen} onChange={event=>{setSpecimen(event.target.value);setComponent('');setCarrier('');}}><option value="">Entry only</option>{item.specimens.map(value=><option key={value.id} value={value.id}>{value.label}</option>)}</select></label>{selectedSpecimen&&<label>Part<select aria-label="Part" value={component} onChange={event=>{setComponent(event.target.value);setCarrier('');}}><option value="">Copy only</option>{selectedSpecimen.components.map(value=><option key={value.id} value={value.id}>{value.position}. {value.label}</option>)}</select></label>}{selectedComponent?.carrier&&<label>Carrier<select aria-label="Carrier" value={carrier} onChange={event=>setCarrier(event.target.value)}><option value="">Part only</option><option value={selectedComponent.carrier.id}>{selectedComponent.carrier.label}</option></select></label>}</div>}
+    <button className="primary" disabled={busy}>Save choices</button>
    </form>}
-   {record.phase==='awaiting_review'&&record.review&&!conflict&&!editingReview&&<div className="review-decision"><p><strong>Review saved.</strong> {record.review.identity.identity==='unidentified'?'Left unidentified.':'Match selected.'}</p><button disabled={busy} onClick={()=>void editReview()}>Edit review</button><button className="primary" disabled={busy} onClick={()=>void publish()}>Save originals</button></div>}
-   {record.phase==='published'&&<p className="notice" role="status">Originals saved to the archive.</p>}
+   {record.phase==='awaiting_review'&&record.review&&!conflict&&!editingReview&&<div className="review-decision"><p><strong>Choices saved.</strong> {record.review.identity.identity==='unidentified'?'Left unidentified.':'Match selected.'}</p><button disabled={busy} onClick={()=>void editReview()}>Edit choices</button><button className="primary" disabled={busy} onClick={()=>void publish()}>Save originals</button></div>}
+   {record.phase==='published'&&<p className="notice" role="status">Originals saved.</p>}
   </div>}
  </section>;
 }

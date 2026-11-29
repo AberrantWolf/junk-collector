@@ -215,7 +215,7 @@ pub(crate) fn publish(
     manifest.validate()?;
     let bytes = serde_json::to_vec_pretty(&manifest).map_err(storage)?;
     if bytes.len() > 32 * 1024 * 1024 {
-        return Err(Error::Invalid("This group exceeds the 32 MiB metadata publication limit. Merge fewer entries at a time.".into()));
+        return Err(Error::Invalid("These entries have too many names and details to combine at once (over 32 MiB). Combine fewer entries at a time.".into()));
     }
     let digest = Digest::sha256(&bytes);
     let staged_commit = format!("{stage_path}/commit.json");

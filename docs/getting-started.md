@@ -10,7 +10,7 @@ You need:
   pkg-config (plus OpenSSL headers on Linux);
 - network access on the first build, to fetch Cargo dependencies including the
   `junk-libs` Git revision pinned in `Cargo.toml`;
-- optionally `flac` (lossless CD preparation), `opusenc` (Opus copies) and `ffmpeg`
+- optionally `flac` (FLAC extra formats), `opusenc` (Opus extra formats) and `ffmpeg`
   (live playback conversion).
 
 Built web assets are committed, so Node.js 22+ is only needed to rebuild the web UI.
@@ -45,7 +45,7 @@ To use permanent storage paths or custom certificate names, write `collector.tom
 ./target/release/collector-server --config /absolute/path/collector.toml serve
 ```
 
-Run the server as an ordinary user with access to its storage and inboxes. Only one
+Run the server as an ordinary user with access to its storage and server folders. Only one
 server process may write an archive. Startup reuses an unchanged catalog and rebuilds
 a missing or damaged one from the archive.
 
@@ -111,10 +111,10 @@ a missing or damaged one from the archive.
 | No files, just record it | A source on **Add** that records an entry without files. Adding files later goes through **Add** too, so every import takes the same path. |
 | Email receipts | A source on **Add** listing receipts found in your mail ([email receipts](email-purchases.md)). **Record purchase** saves it on an entry, then offers **Add files to it**. **Add its files** goes to the files first and fills in a download's purchase details. |
 
-Keep dump packages complete: BIN/CUE sets need their BIN files, and Redumper CDs need
+Keep disc image folders complete: BIN/CUE sets need their BIN files, and Redumper CDs need
 the TOC, SCRAM, STATE and SUBCODE files. Files are preserved even when identification
-or verification is unavailable. One intake can hold up to 10,000 packages / 100,000
-files; split larger folders at package boundaries. Synology/macOS housekeeping files
+or verification is unavailable. One import can hold up to 10,000 folders / 100,000
+files; split larger folders between albums. Synology/macOS housekeeping files
 are skipped; other hidden files are kept.
 
 ### Ripping a CD
@@ -241,8 +241,8 @@ make browsers trust it.
 | Management pages are missing | Use a private listener, or enable the public exposure setting. |
 | "You do not have access to this resource" | Check the account's collection role. Exposure never grants permission. |
 | Certificate warning | Use a hostname covered by a browser-trusted certificate. |
-| Music preparation is unavailable | Run `doctor`, check encoder paths, restart after config changes. |
-| Metadata or artwork is unavailable | Check `musicbrainz_user_agent` and the job's error. Manual editing still works. |
-| An import or preparation failed | Read the job error and fix the cause before retrying. Keep the source package and its filenames intact. |
+| Extra formats can't be made | Run `doctor`, check encoder paths, restart after config changes. |
+| Names or covers can't be looked up | Check `musicbrainz_user_agent` and the error shown. Typing names by hand still works. |
+| An import or extra format failed | Read the error and fix the cause before retrying. Keep the source folder and its filenames intact. |
 
 For development checks see [testing](testing.md).

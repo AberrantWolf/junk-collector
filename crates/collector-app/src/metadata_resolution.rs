@@ -280,7 +280,9 @@ impl CollectionService {
                 .content
                 .archived_item_cover_revisions(item.id, (MAX_ARCHIVED_COVER_RESTORES + 1) as u16)?;
             if revisions.len() > MAX_ARCHIVED_COVER_RESTORES {
-                return Err(Error::Invalid("This item has more than 4,096 archived covers. Attach an image manually instead.".into()));
+                return Err(Error::Invalid(
+                    "This entry has more than 4,096 hidden covers. Upload an image instead.".into(),
+                ));
             }
             revisions.into_iter().collect()
         } else {
@@ -820,8 +822,7 @@ impl CollectionService {
             }
             Ok(_) => {
                 return Err(Error::Unavailable(
-                    "This cover was archived. Select the image in Find cover art to restore it."
-                        .into(),
+                    "This cover was hidden. Choose it again under Find cover art to use it.".into(),
                 ));
             }
             Err(Error::NotFound) => None,

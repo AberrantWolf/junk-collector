@@ -51,36 +51,12 @@
   padding: 16px;
 }
 
-.ingest-preview,
 .ingest-detail {
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: 13px;
   margin: 16px 0;
   padding: 16px;
-}
-
-.ingest-history {
-  display: grid;
-  gap: 8px;
-  max-height: 288px;
-  overflow: auto;
-}
-
-.ingest-history > button {
-  background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  display: grid;
-  gap: 3px 12px;
-  grid-template-columns: minmax(0, 1fr) auto;
-  padding: 11px;
-  text-align: left;
-}
-
-.ingest-history > button small {
-  color: var(--muted);
-  grid-column: 1 / -1;
 }
 
 .ingest-steps {
@@ -104,14 +80,7 @@
   margin: 3px 0;
 }
 
-.association-correction {
-  border-top: 1px solid var(--line);
-  margin-top: 16px;
-  padding-top: 16px;
-}
-
 @media (max-width: 620px) {
-  .ingest-history > button,
   .ingest-steps {
     grid-template-columns: 1fr;
   }
@@ -122,21 +91,18 @@
   margin: 0;
 }
 
-.source-choice,
 .import-workspace fieldset {
   border: 0;
   margin: 18px 0;
   padding: 0;
 }
 
-.source-choice legend,
 .import-workspace legend {
   font-size: 13px;
   font-weight: 650;
   margin-bottom: 10px;
 }
 
-.source-choice label,
 .import-workspace fieldset > label {
   align-items: center;
   display: flex;
@@ -258,19 +224,11 @@
 }
 
 .work-progress{margin:16px 0;padding:14px;background:var(--success-surface);border:1px solid var(--line);border-radius:5px;overflow-wrap:anywhere}.work-progress>div{display:flex;justify-content:space-between;gap:12px;font-size:14px}.work-progress progress{display:block;width:100%;height:14px;margin:10px 0;accent-color:var(--link)}.work-progress p{margin:0;font-size:12px;color:var(--muted)}
-.guided-ingest summary{cursor:pointer}.guided-ingest details>summary{font-weight:600}.ingest-history progress{width:100%;grid-column:1 / -1;accent-color:var(--link)}
+.guided-ingest summary{cursor:pointer}.guided-ingest details>summary{font-weight:600}
 .guided-ingest label:has(input[type="checkbox"]){display:flex;align-items:center;gap:10px}.guided-ingest input[type="checkbox"]{width:auto;margin:0;flex:none}
 .destination-chooser{border:1px solid var(--line);border-radius:10px;padding:1rem;margin:1rem 0}.destination-chooser>p{margin:.35rem 0 .7rem}.destination-results{display:grid;gap:.4rem;max-height:22rem;overflow:auto;margin:.7rem 0}.destination-results button{display:flex;align-items:center;text-align:left;gap:.75rem;width:100%;padding:.5rem}.destination-results img,.destination-placeholder{width:3.2rem;height:3.2rem;object-fit:cover;flex:none;border-radius:.25rem}.destination-placeholder{display:grid;place-items:center;background:var(--artwork-background)}.destination-results button span:last-child{display:grid;gap:.2rem}.destination-results small{color:var(--muted)}
 
 /* Batch review keeps package details above the independent grouping choices. */
-.intake-review-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;overflow-wrap:anywhere}
-.intake-review-row>.row-text{grid-column:1/-1;grid-template-columns:minmax(0,1fr)}
-.intake-review-row label,.intake-review-row input,.intake-review-row select{min-width:0;max-width:100%}
-.intake-review-row input[type="checkbox"],.intake-actions input[type="checkbox"]{width:auto;flex:none}
-.intake-review-row .row-text label:has(input[type="checkbox"]),.intake-actions>label{display:flex;align-items:start;gap:.6rem}
-.intake-actions{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}
-.intake-actions>label{margin:0}
-@media(max-width:700px){.intake-review-row{grid-template-columns:minmax(0,1fr)}.intake-review-row>label{margin:0}.intake-actions{align-items:start;flex-direction:column}}
 
 .inbox-cleanup code{overflow-wrap:anywhere;white-space:normal}
 
@@ -297,8 +255,6 @@
 
 .bridge-connect-form .bridge-confirmation { display: flex; align-items: flex-start; gap: .5rem; }
 .bridge-confirmation input { flex: none; margin-top: .25rem; }
-
-.import-review .guided-ingest { margin-bottom: 0; }
 
 .striped-imports > :nth-child(even) {
   background: var(--row-stripe);

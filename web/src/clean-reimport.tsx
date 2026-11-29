@@ -22,7 +22,7 @@ export default function CleanReimport({item,capture,source,busy,setBusy,onPublis
  const lifecycle=useRef(new AbortController());useEffect(()=>{lifecycle.current=new AbortController();return()=>lifecycle.current.abort();},[]);
  const original=item.captures.find(value=>value.id===capture)?.representations.find(value=>value.role==='preservation_master');
  async function preview(){setBusy(true);setError('');try{
-  if(source==='retained'&&!original)throw new Error('This import has no saved original. Upload a replacement.');if(source==='upload'&&!files.length)throw new Error('Choose the replacement files.');
+  if(source==='retained'&&!original)throw new Error('This import has no saved original files. Upload a replacement.');if(source==='upload'&&!files.length)throw new Error('Choose the replacement files.');
   const signal=lifecycle.current.signal;
   const metadata=await api<components['schemas']['MetadataReviewView']>(`/items/${item.id}/metadata`,{signal});
   const plan=await api<Plan>('/ingests/plan',{method:'POST',signal,body:JSON.stringify({collection_id:item.collection_id,packages:[{source:{kind:'browser',label:null,package_name:source==='retained'?'Retained original':files[0].name},files:source==='retained'?original!.files.map(file=>({name:file.name,bytes:file.bytes,sha256:file.digest.hex})):files.map(file=>({name:file.webkitRelativePath||file.name,bytes:file.size,sha256:null})),anchor_file_index:null}]})});

@@ -119,7 +119,7 @@ export default function CollectionListChooser({userId,collectionId,itemId,itemId
   <button className="close" aria-label="Close" onClick={dialog.dismiss}>×</button>
   <h2 id="list-chooser-title">Add to list</h2>
   <label>Find a list<input type="search" value={search} onChange={e=>setSearch(e.target.value)} maxLength={256}/></label>
-  <label>Destination list<select value={selected?.id||''} disabled={busy||!!pending} onChange={e=>{setSelected(rows.find(row=>row.id===e.target.value));setNotice('');}}>
+  <label>Destination list<select aria-label="Destination list" value={selected?.id||''} disabled={busy||!!pending} onChange={e=>{setSelected(rows.find(row=>row.id===e.target.value));setNotice('');}}>
    <option value="">Create a new list</option>
    {options.filter(row=>row.kind===targetKind&&(row.can_edit||row.id===selected?.id)).map(row=><option key={row.id} value={row.id}>{row.name} ({row.entry_count})</option>)}
   </select></label>

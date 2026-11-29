@@ -70,7 +70,7 @@ try{
  await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('button',{name:'Create collection',exact:true}).click();const admin=page.locator('.settings-content');await admin.getByLabel('Collection name').fill('Matching shelf');await admin.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect.poll(()=>page.evaluate(async()=>(await(await fetch('/api/v1/collection-search?limit=50')).json()).items.some(c=>c.name==='Matching shelf'))).toBe(true);await expect(admin.getByRole('alert')).toHaveCount(0);await page.getByRole('button',{name:'Library',exact:true}).click();
  const collection=await page.evaluate(async()=>{const result=await(await fetch('/api/v1/collection-search?limit=50')).json();return result.items.find(c=>c.name==='Matching shelf').id;});
- await page.goto(`${origin}/imports?collection=${collection}`);const imports=page.getByRole('region',{name:'Imports workspace'});await imports.getByLabel('Choose files',{exact:true}).setInputFiles([wav,path.join(root,'crates/collector-store/tests/fixtures/digital-matching/02.mp3')]);await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();await includeAllAlbumFiles(imports);await imports.getByRole('button',{name:'Add purchase details to all',exact:true}).click();await imports.getByLabel('Store',{exact:true}).fill('Private matching store');await imports.getByLabel('Order reference').fill('PRIVATE-MATCHING-ORDER');await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));const intake=new URL(page.url()).searchParams.get('item');let item;
+ await page.goto(`${origin}/imports?collection=${collection}`);const imports=page.getByRole('region',{name:'Add',exact:true});await imports.getByLabel('Choose files',{exact:true}).setInputFiles([wav,path.join(root,'crates/collector-store/tests/fixtures/digital-matching/02.mp3')]);await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();await includeAllAlbumFiles(imports);await imports.getByRole('button',{name:'Add purchase details to all',exact:true}).click();await imports.getByLabel('Store',{exact:true}).fill('Private matching store');await imports.getByLabel('Order reference').fill('PRIVATE-MATCHING-ORDER');await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));const intake=new URL(page.url()).searchParams.get('item');let item;
  await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,intake);item=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:45000}).toBe('succeeded');
  await page.route('**/api/v1/items/'+item,route=>route.fulfill({status:503,json:{error:{code:'catalog_busy',message:'Metadata changed during read'}}}),{times:1});
  await page.route('**/api/v1/library-care/metadata?*',route=>route.fulfill({status:409,json:{error:{code:'revision_conflict',message:'Catalog changed'}}}),{times:1});
@@ -132,7 +132,7 @@ try{
  await page.unroute(countRoute);await page.reload();await expect(matching.getByRole('button',{name:'Edit track mapping'})).toBeEnabled({timeout:60000});
  // A release card can open its artwork without adopting its album or tracks.
  const beforeListing=await metadataReview(item);
- await matching.getByRole('button',{name:'Choose artwork only',exact:true}).click();
+ await matching.getByRole('button',{name:'Choose the cover only',exact:true}).click();
  await expect(page.locator('.artwork-options').getByRole('button',{name:'Front cover',exact:false})).toBeEnabled({timeout:60000});
  const afterListing=await metadataReview(item);
  assert.deepEqual(afterListing.authority,beforeListing.authority);
@@ -255,7 +255,7 @@ try{
  await expect(await otherReleaseCover()).toBeEnabled();
  
  await expect(page.locator('.artwork-options')).toHaveCount(0);
- await expect(matching.getByRole('button',{name:'Choose artwork only',exact:true})).toBeEnabled();
+ await expect(matching.getByRole('button',{name:'Choose the cover only',exact:true})).toBeEnabled();
  // A fresh search after acknowledgement admits exactly one new Job.
  await matching.getByRole('button',{name:'Find matching albums',exact:true}).click();
  await expect.poll(async()=>matchingJobs(item).then(jobs=>jobs?.length),{timeout:15000}).toBe(2);
@@ -277,7 +277,7 @@ try{
  const newItems=[];
  for(let n=0;n<2;n++){
   await page.goto(`${origin}/imports?collection=${collection}`);
-  const intakeForm=page.getByRole('region',{name:'Imports workspace'});
+  const intakeForm=page.getByRole('region',{name:'Add',exact:true});
   await intakeForm.getByLabel('Choose files',{exact:true}).setInputFiles([wav,path.join(root,'crates/collector-store/tests/fixtures/digital-matching/02.mp3')]);
   await expect(intakeForm.getByRole('button',{name:'Start import',exact:true})).toBeVisible();await includeAllAlbumFiles(intakeForm);
   await intakeForm.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
@@ -295,7 +295,7 @@ try{
   const places=page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Review',exact:true});
   if(!await places.isVisible())await page.getByRole('button',{name:'Menu',exact:true}).click();
   await places.click();
-  const nice=page.getByRole('region',{name:'Review workspace'}).getByRole('switch',{name:/Also show nice-to-haves/});
+  const nice=page.getByRole('region',{name:'Review',exact:true}).getByRole('switch',{name:/Also show nice-to-haves/});
   if(!await nice.isChecked())await nice.check();
   await page.locator(`[data-item-id="${id}"]`).click();await page.waitForURL(url=>url.pathname.startsWith(`/entry/${id}`));
   const identityTab=page.locator('nav.entry-tabs').getByRole('button',{name:'Identity',exact:true});
@@ -331,7 +331,7 @@ try{
   await page.evaluate(async ({item,damaged})=>{const actor=await(await fetch('/api/v1/me')).json();localStorage.setItem(`collector.digital-match.${actor.user_id}.${item}`,damaged);},{item:newItems[0],damaged});
   await page.reload();
   const unreadable=page.getByRole('alert').filter({has:page.getByRole('button',{name:'Discard unreadable receipt'})});
-  await expect(unreadable).toBeVisible();await expect(unreadable.getByRole('button',{name:'Retry queue request'})).toBeDisabled();
+  await expect(unreadable).toBeVisible();await expect(unreadable.getByRole('button',{name:'Retry match search'})).toBeDisabled();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'unreadable receipt notice overflows mobile');
   await unreadable.getByRole('button',{name:'Discard unreadable receipt'}).click();await expect(unreadable).toHaveCount(0);
  }

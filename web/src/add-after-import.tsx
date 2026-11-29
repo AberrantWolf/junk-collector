@@ -203,7 +203,7 @@ export function AfterImport({state}:{state:ImportsState}){
    <button onClick={()=>onQuery({item:''})}>Back to Add</button>
    {!finished&&session.state!=='draft'&&<button className="primary" onClick={()=>onReview({tab:'progress',intake:itemId})}>Follow this import in Review</button>}
   </div>
-  <h2>{summary&&finished?finishedLine(summary):`Import of ${folders} ${folders===1?'folder':'folders'}`}</h2>
+  <h2>{summary&&finished?finishedLine(summary):`Importing ${folders} ${folders===1?'folder':'folders'}`}</h2>
   {!finished&&<p>{presentationLabel(session.state)} · {session.package_count<folders?`${session.package_count} of ${folders} folders listed · `:''}{session.preserved} originals saved · {session.admitted} started · {session.needs_attention} need you</p>}
   {session.state==='draft'&&<>
    <p>This import is saved but not started. {session.package_count<folders?'Its list of folders is still saving: resume saving first.':'Start it when you are ready.'}</p>

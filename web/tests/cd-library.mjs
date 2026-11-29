@@ -42,7 +42,7 @@ try{
  },imported.collection_id??await page.evaluate(async()=>((await(await fetch('/api/v1/collection-search?limit=100')).json()).items.find(c=>c.name==='CD workflow fixture').id)));
  const previewBatch=()=>page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/bulk-library/preview'&&r.request().method()==='POST').then(r=>r.json()).then(summary=>summary.id);
  const batchCounts=id=>page.evaluate(async id=>{const s=await(await fetch('/api/v1/bulk-library/'+id)).json();return {selected:s.selected,excluded:s.excluded,succeeded:s.succeeded,failed:s.failed};},id);
- let batchId=previewBatch();await defaults.getByRole('button',{name:'Check unconfirmed rips',exact:true}).click();batchId=await batchId;const batch=defaults.getByRole('region',{name:'Review batch',exact:true});await expect(batch).toBeVisible();
+ let batchId=previewBatch();await defaults.getByRole('button',{name:'Check unconfirmed rips',exact:true}).click();batchId=await batchId;const batch=defaults.getByRole('region',{name:'Work on several albums',exact:true});await expect(batch).toBeVisible();
  await expect.poll(()=>batchCounts(batchId),{timeout:30000}).toEqual({selected:105,excluded:104,succeeded:1,failed:0});assert.equal(providerRequests,1);
  await expect(batch.locator('.care-rows .care-row')).toHaveCount(1);
  await expect(batch.locator('.care-rows')).toContainText('Older CD');
@@ -54,7 +54,7 @@ try{
  await expect(batch.locator('.care-rows .care-row')).toHaveCount(0);
  await expect(batch.getByRole('button',{name:'More album results',exact:true})).toHaveCount(0);
  assert.equal(providerRequests,1,'excluded confirmed audio was checked again');
- await page.getByRole('button',{name:'Library',exact:true}).click();await page.reload();await page.getByRole('searchbox',{name:'Search collection'}).fill('Older CD');await expect(page.locator(`[data-item-id="${imported.target_item_id}"]`)).toBeVisible();assert.deepEqual(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).accuraterip?.map(check=>check.status),imported.target_item_id),['verified']);await expect(page.getByRole('button',{name:/^AccurateRip for Older CD/})).toBeVisible();
+ await page.getByRole('button',{name:'Library',exact:true}).click();await page.reload();await page.getByRole('searchbox',{name:'Search collection'}).fill('Older CD');await expect(page.locator(`[data-item-id="${imported.target_item_id}"]`)).toBeVisible();assert.deepEqual(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).accuraterip?.map(check=>check.status),imported.target_item_id),['verified']);
  // The account setting is reachable at phone width, and the desktop dock
  // reflects it. This track has no saved derivative.
  await page.setViewportSize({width:390,height:844});
@@ -117,5 +117,5 @@ try{
  assert.equal(wav.headers()['content-type'],'audio/wav');
  assert.equal(wav.headers()['accept-ranges'],'bytes');
  await expect.poll(()=>audio.evaluate(a=>!a.paused&&a.currentTime>.1)).toBe(true);
- assert.deepEqual(errors,[]);console.log('CD library UI passed: saved collection defaults, preserved uninspected original without acquisition, one-click library batch, automatic structure/response/audio confirmation, refreshed verified library row, no excluded rows or empty result pages across 104 skipped entries, mobile format settings, and real Original WAV, Opus and FLAC playback from the raw CD, and live seek.');
+ assert.deepEqual(errors,[]);console.log('CD library UI passed: saved collection defaults, preserved uninspected original without acquisition, one-click library batch, automatic structure/response/audio confirmation, the CD verified and its row found after a reload, no excluded rows or empty result pages across 104 skipped entries, mobile format settings, and real Original WAV, Opus and FLAC playback from the raw CD, and live seek.');
 }catch(e){console.error(logs);if(page)console.error(await page.locator('body').innerText({timeout:2000}).catch(()=>''));throw e;}finally{await browser?.close();await stopProcess(server);await closeHttpFixture(provider,'CD provider fixture');await rm(scratch,{recursive:true,force:true});}

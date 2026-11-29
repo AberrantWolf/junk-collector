@@ -42,7 +42,7 @@ loose audio in another collection, Imports offers to switch.
 `Album/FLAC/Disc 1` and `Album/Disc 1/FLAC` both work. Within each disc, the default
 playback format is FLAC, then WAV, then MP3; mixed formats in one folder are treated
 as alternate copies. Unknown audio branches, different track counts per format and
-missing disc folders show **Needs attention** and need a confirmed selection.
+missing disc folders are marked **needs you** and need a confirmed selection.
 
 Open a folder's details from its row's **⋯** menu, then expand **Files and album
 playback** to review the selection (it is already open when the folder needs a
@@ -74,29 +74,30 @@ entry's **Overview** tab.
   applies the saved selection, disc assignments and track numbers. Manual edits win.
 - A failing playback file is reported by name. A failing alternate outside the playback
   selection is kept with a warning.
-- For older packages, **Analyze retained digital audio** in the Music editor reanalyzes
-  preserved files and refreshes automatic metadata and artwork without touching
-  originals or manual edits.
-- WAV originals can be converted to FLAC with **Prepare FLAC after import** or later in
-  the Music editor; the encoder is only needed for that. Prepared FLAC keeps rate,
+- For older imports, **Analyze audio** under **Expert checks** on the entry's **Files**
+  tab reads the saved files again and refreshes automatic names and covers without
+  touching originals or names you typed.
+- WAV originals can get a FLAC extra format with **Also save as: FLAC** when importing,
+  or later under **Extra formats** on the entry's **Files** tab; the encoder is only
+  needed for that. The FLAC extra format keeps rate,
   channels and bit depth and is checked against the source PCM. FLAC stores only
-  integer samples, so 32-bit float WAV tracks get no saved FLAC. They play through
-  live conversion, and the import's preparation step notes them instead of failing.
-- The prepared FLAC download is a temporary repack with current album/track details,
+  integer samples, so 32-bit float WAV tracks get no FLAC extra format. They play through
+  live conversion, and the import notes them instead of failing.
+- The FLAC extra format download is a temporary repack with current album/track details,
   cover and a descriptive filename; the PCM is identical. Two exports can run at once,
   up to 8 GiB each.
 
-## Metadata, playback and identity
+## Names, playback and identity
 
 Local tags give album, artist and track defaults without any provider; conflicting
 values are not merged, and missing titles fall back to filenames. These are
 descriptive candidates, never catalog identities. An embedded public MusicBrainz
 release ID can trigger the normal MusicBrainz/Cover Art Archive lookup; private
-purchase fields are never sent. Manual metadata survives refresh and reindex.
+purchase fields are never sent. Names and details you type survive refresh and reindex.
 
 Album playback uses one format per disc (FLAC, then WAV, then MP3) unless the review or
 a later track override says otherwise. Same-format files competing for one track slot
-need a choice. Queues, lists, matching and preparation use the effective selection.
+need a choice. Queues, lists, matching and extra formats use the effective selection.
 Saved list entries keep pointing at the same files when titles or order change.
 
 An album can hold more than one copy, for example a CD set and a digital purchase
@@ -109,7 +110,7 @@ album, and each can still be played on its own. **Use every copy** puts them bac
 
 Original availability reports the actual codec, rate, channels, bit depth and known
 delay/padding. No CD sectors, Disc ID or AccurateRip result is invented for digital
-sources, and they get no CD preparation or AccurateRip prompts.
+sources, and they get no CD-only steps or AccurateRip prompts.
 
 ## Purchase details and privacy
 
@@ -131,7 +132,7 @@ survive restore and archive-only rebuild.
 ## Matching albums with missing tags
 
 Configure the AcoustID and MusicBrainz settings in [configuration](configuration.md).
-Open the item's metadata workspace and choose **Find matching albums**. A background
+Open the entry's **Identity** tab and choose **Find matching albums**. A background
 job decodes the selected (non-restricted) audio and sends fingerprints and durations to
 AcoustID; MusicBrainz supplies the linked releases. Results are bounded suggestions:
 eight release details at first (expandable to 32), up to 32 recording searches and four
