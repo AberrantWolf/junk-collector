@@ -7,7 +7,7 @@ export type Role='viewer'|'curator'|'owner';
 export const roles:{value:Role;label:string;adds:string}[]=[
  {value:'viewer',label:'Viewer',adds:'browse and play'},
  {value:'curator',label:'Curator',adds:'add and edit entries'},
- {value:'owner',label:'Owner',adds:'manage who has access, the import defaults and the name, and delete the collection'},
+ {value:'owner',label:'Owner',adds:'manage the collection: who has access, its import defaults, its name and deleting it'},
 ];
 
 export const roleRank=(role:Role)=>roles.findIndex(value=>value.value===role);

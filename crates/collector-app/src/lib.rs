@@ -3228,7 +3228,14 @@ impl CollectionService {
         let album_playback = self.entry_album_playback(actor, &item)?;
         let album_playback_ways_out = match &album_playback {
             Some(collector_api_types::AlbumPlaybackReadiness::NeedsAttention { issue, .. }) => {
-                crate::review_states::playback_ways_out(&item.domain.module.0, *issue)
+                crate::review_states::playback_ways_out(
+                    &item.domain.module.0,
+                    *issue,
+                    // A release counts as chosen once it is no longer only a
+                    // suggestion.
+                    effective_metadata.candidate.is_some()
+                        && effective_metadata.resolution != MetadataResolutionKind::Tentative,
+                )
             }
             _ => Vec::new(),
         };

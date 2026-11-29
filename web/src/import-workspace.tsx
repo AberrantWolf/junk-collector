@@ -13,6 +13,11 @@ type Association=components['schemas']['CaptureAssociation'];
 type Props={initialImportId:string;item:Item;onPublished:(item:Item)=>void;onError:(error:unknown)=>void};
 
 const terminal=new Set<JobView['state']>(['completed','failed','cancelled']);
+
+// Earlier releases kept the shown import's id under `collector.import.<entry>`;
+// nothing reads it now. Only this page wrote it, so it is removed the first
+// time this page's file loads.
+try{for(const key of Object.keys(localStorage))if(key.startsWith('collector.import.'))localStorage.removeItem(key);}catch{/* Storage may be blocked; the keys are harmless. */}
 const phaseLabel:Record<ImportView['phase'],string>={staging:'Uploading files',analyzing:'Upload complete · analysis needed',awaiting_review:'Analysis complete · needs you',publishing:'Saving originals',published:'Originals saved',cancelled:'Import cancelled'};
 
 function percent(done:number,total:number){return total?Math.min(100,Math.round(done/total*100)):100;}

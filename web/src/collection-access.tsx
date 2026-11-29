@@ -25,7 +25,7 @@ type Outcome={page?:GrantPage;own:boolean;done:string}|undefined;
 // collection's permissions again, so the page and sidebar follow.
 export default function CollectionAccess({collection,onChanged,onSessionExpired}:{collection:Collection;onChanged:()=>void;onSessionExpired:()=>void}){
  const collectionId=collection.id;const me=getApiIdentity()?.user_id;
- const [grants,setGrants]=useState<Grant[]>([]);const [loadedScope,setLoadedScope]=useState('');const [search,setSearch]=useState('');const [cursor,setCursor]=useState<string|null>(null);const [username,setUsername]=useState('');const [role,setRole]=useState<Role>('viewer');const [feedback,setFeedback]=useState<Feedback>();const [busy,setBusy]=useState(false);const [loading,setLoading]=useState(false);const [left,setLeft]=useState(false);const [nameError,setNameError]=useState('');
+ const [grants,setGrants]=useState<Grant[]>([]);const [loadedScope,setLoadedScope]=useState('');const [search,setSearch]=useState('');const [cursor,setCursor]=useState<string|null>(null);const [username,setUsername]=useState('');const [role,setRole]=useState<Role>('viewer');const [feedback,setFeedback]=useState<Feedback>();const [busy,setBusy]=useState(false);const [loading,setLoading]=useState(false);const [left,setLeft]=useState(false);const [nameError,setNameError]=useState('');const [reread,setReread]=useState(0);
  const scope=JSON.stringify([collectionId,search]);const reads=useOperationScope(scope);const writes=useOperationScope(collectionId);
  const rowsCurrent=loadedScope===scope;
 
@@ -45,7 +45,7 @@ export default function CollectionAccess({collection,onChanged,onSessionExpired}
   if(!collectionId||left||rowsCurrent)return;setLoading(true);
   const timer=setTimeout(()=>void reads.run(attempt=>api<GrantPage>(query,{signal:attempt.signal}),{success:adopt,failure:fail,settled:()=>setLoading(false)}),150);
   return()=>{clearTimeout(timer);reads.cancel();};
- },[scope,left,rowsCurrent]);
+ },[scope,left,rowsCurrent,reread]);
  async function more(){if(!rowsCurrent||!cursor||loading)return;setLoading(true);await reads.run(attempt=>api<GrantPage>(`${query}&cursor=${encodeURIComponent(cursor)}`,{signal:attempt.signal}),{success:page=>{setGrants(previous=>[...previous,...page.items]);setCursor(page.next_cursor??null);},failure:fail,settled:()=>setLoading(false)});}
  // Give, change or remove (`next` null) one person's access. A row carries
  // its revision, so a change someone else made meanwhile is a conflict
@@ -71,12 +71,13 @@ export default function CollectionAccess({collection,onChanged,onSessionExpired}
    if(own&&!stillManages(next))return {own,done};
    return {page:await attempt.wait(api<GrantPage>(query,{signal:attempt.signal})),own,done};
   },{success:outcome=>{
-   if(!outcome)return;
+   // Declined at the question: the list read stopped above is read again.
+   if(!outcome){setReread(value=>value+1);return;}
    if(name===username.trim())setUsername('');
    setFeedback({kind:'success',text:outcome.done});
    if(outcome.page)adopt(outcome.page);
    if(outcome.own){if(!stillManages(next))setLeft(true);onChanged();}
-  },failure:error=>fail(error,listed?undefined:name),settled:()=>{setBusy(false);setLoading(false);}});
+  },failure:error=>fail(error,name),settled:()=>{setBusy(false);setLoading(false);}});
  }
  const exact=username.trim();
  if(left)return <div className="embedded-panel">{feedback&&<p role="status" className="notice">{feedback.text}</p>}<p>You no longer manage who has access to “{collection.name}”.</p></div>;

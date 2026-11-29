@@ -482,12 +482,23 @@ pub fn playback_sentence(module: &str, issue: AlbumPlaybackIssue, cause: &str) -
 }
 
 /// The ways out of the Review reason that covers a playback issue, best
-/// first. Empty when the collection type has no such reason.
-pub fn playback_ways_out(module: &str, issue: AlbumPlaybackIssue) -> Vec<ReviewWayOut> {
-    classify(State::Playback(issue))
+/// first for this entry. Empty when the collection type has no such reason.
+/// CDs not placed on discs of a release that is already chosen are placed
+/// in Edit tracks, so that comes first; with no release chosen, choosing one
+/// does.
+pub fn playback_ways_out(
+    module: &str,
+    issue: AlbumPlaybackIssue,
+    release_chosen: bool,
+) -> Vec<ReviewWayOut> {
+    let mut ways = classify(State::Playback(issue))
         .reason()
         .and_then(|code| review_reason_view(module, code, &ReviewReasonFacts::default()))
-        .map_or_else(Vec::new, |view| view.ways_out)
+        .map_or_else(Vec::new, |view| view.ways_out);
+    if issue == AlbumPlaybackIssue::CdDiscsUnplaced && release_chosen {
+        ways.sort_by_key(|way| way.action != collector_modules::review::actions::EDIT_TRACKS);
+    }
+    ways
 }
 
 impl CollectionService {
@@ -786,20 +797,30 @@ mod tests {
     fn refused_album_playback_offers_its_reasons_ways_out() {
         use AlbumPlaybackIssue as I;
         use collector_modules::review::actions;
-        let first = |issue| {
-            playback_ways_out("org.junk.music", issue)
+        let first = |issue, release_chosen| {
+            playback_ways_out("org.junk.music", issue, release_chosen)
                 .first()
                 .map(|way| way.action)
         };
-        assert_eq!(first(I::DiscsUnnumbered), Some(actions::NUMBER_DISCS));
-        assert_eq!(first(I::AlternativeImports), Some(actions::EDIT_TRACKS));
-        assert!(
-            playback_ways_out("org.junk.music", I::CdDiscsUnplaced)
-                .iter()
-                .any(|way| way.action == actions::EDIT_TRACKS)
+        for chosen in [false, true] {
+            assert_eq!(
+                first(I::DiscsUnnumbered, chosen),
+                Some(actions::NUMBER_DISCS)
+            );
+            assert_eq!(
+                first(I::AlternativeImports, chosen),
+                Some(actions::EDIT_TRACKS)
+            );
+        }
+        // CDs not placed: choose the release first, or, once one is chosen,
+        // place them in Edit tracks.
+        assert_eq!(
+            first(I::CdDiscsUnplaced, false),
+            Some(actions::CHOOSE_MATCH)
         );
+        assert_eq!(first(I::CdDiscsUnplaced, true), Some(actions::EDIT_TRACKS));
         // No reason covers unplayable tracks, so there is nothing to offer.
-        assert!(playback_ways_out("org.junk.music", I::TracksUnplayable).is_empty());
+        assert!(playback_ways_out("org.junk.music", I::TracksUnplayable, true).is_empty());
         // Every way out it offers is one the reason itself lists.
         for issue in [
             I::DiscsUnnumbered,
@@ -810,7 +831,11 @@ mod tests {
             let code = classify(State::Playback(issue)).reason().unwrap();
             let view =
                 review_reason_view("org.junk.music", code, &ReviewReasonFacts::default()).unwrap();
-            assert_eq!(playback_ways_out("org.junk.music", issue), view.ways_out);
+            let mut offered = playback_ways_out("org.junk.music", issue, true);
+            let mut listed = view.ways_out;
+            offered.sort_by_key(|way| way.action);
+            listed.sort_by_key(|way| way.action);
+            assert_eq!(offered, listed);
         }
     }
 
