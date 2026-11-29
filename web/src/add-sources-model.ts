@@ -10,6 +10,19 @@ type PurchaseOrder=components['schemas']['PurchaseOrder'];
 // Where Add takes things from. The address keeps the choice in `?tab=`, so
 // Back and a shared link land on the same source.
 export type SourceChoice='computer'|'server'|'receipts'|'record';
+
+// Whether Add treats a chosen folder as music: it then asks how the folder is
+// laid out and sends it as a folder of albums. A check already made answers
+// from its own plans; before that, the collection's type answers. While the
+// collection the page is for is not known yet (the shell is still loading
+// it), the answer is undefined and the pickers wait: guessing "not music"
+// would send a folder of albums as one album. `typeAsks` says whether a
+// collection's type asks (the type registry's `add.asksFolderLayout`).
+export function folderLayoutAsked<C>(plans:readonly {music_actions_available?:boolean}[],collection:string,current:C|undefined,typeAsks:(collection:C|undefined)=>boolean):boolean|undefined{
+ if(plans.length)return plans.every(plan=>plan.music_actions_available===true);
+ if(collection&&!current)return undefined;
+ return typeAsks(current);
+}
 export const sourceChoices:readonly SourceChoice[]=['computer','server','receipts','record'];
 // With no choice in the address, a saved check from a server folder reopens
 // on Server folder; anything else opens on This computer. Adding files to one

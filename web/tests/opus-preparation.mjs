@@ -254,10 +254,12 @@ opus = "${wrapper}"
  // A track already being encoded finishes stopping once the encoder runs.
  await expect(opus192Line).toBeVisible();
  await writeFile(gate,'ready');
+ await expect(opus192Line).toContainText('stopped',{timeout:45000});
+ // Wait for the retry's answer only from the click: stopping may take longer
+ // than a response wait lasts.
  const retryResponse=page.waitForResponse(response=>
   /\/api\/v1\/music-preparation-batches\/[^/]+\/retry$/.test(response.url())
   &&response.request().method()==='POST');
- await expect(opus192Line).toContainText('stopped',{timeout:45000});
  await opus192Line.getByRole('button',{name:'Retry unfinished tracks'}).click();
  assert.equal((await retryResponse).status(),200,'Retry must be accepted after cancellation settles');
  let opus192=[];

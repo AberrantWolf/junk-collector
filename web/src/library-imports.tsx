@@ -8,7 +8,8 @@ import {name,digitalPackage,checkSummary,withFolderIds,folderKey,type S,type Ses
 import {transfers,originalFiles,transferBatch,uploadLabel} from './add-upload';
 import {groupFolders,ungroup,takeOutOfGroup,skipFolder,bringBack,openSuggestions,purchaseForAll,foldersToSend} from './add-grouping-model';
 import {SourceChooser} from './add-sources';
-import {sourceChoice,type ReceiptFiles,type SourceChoice} from './add-sources-model';
+import {sourceChoice,folderLayoutAsked,type ReceiptFiles,type SourceChoice} from './add-sources-model';
+import {collectionWait,idleRead,type SelectedRead} from './selected-collection-model';
 import {CheckStep} from './add-check-step';
 import {AfterImport,SavedImports,ReceiptsWaiting} from './add-after-import';
 import {finishStarting} from './add-after-import-model';
@@ -17,9 +18,9 @@ import {finishStarting} from './add-after-import-model';
 // parts: sources (A3), the check step (A1) with grouping (A2), and after the
 // import (A4). Owned by chunk A1.
 // `tab` is the source chosen on the page (add-sources-model.ts).
-export type Props={userId:string;collection:string;itemId:string;attach?:string;tab?:string;collections:S['PresentedCollection'][];onQuery:(v:{item?:string;collection?:string;attach?:string;tab?:string},replace?:boolean)=>void;onMetadata:(item:string,collection:string)=>void;onReview:(change:{intake?:string;ingest?:string;tab?:string})=>void;onChanged:()=>void;onSessionExpired:()=>void};
+export type Props={userId:string;collection:string;itemId:string;attach?:string;tab?:string;collections:S['PresentedCollection'][];selected?:S['PresentedCollection'];selectedRead?:SelectedRead;onRetrySelected?:()=>void;onQuery:(v:{item?:string;collection?:string;attach?:string;tab?:string},replace?:boolean)=>void;onMetadata:(item:string,collection:string)=>void;onReview:(change:{intake?:string;ingest?:string;tab?:string})=>void;onChanged:()=>void;onSessionExpired:()=>void};
 
-function useImportsPage({userId,collection,itemId,attach='',tab='',collections,onQuery,onReview,onChanged,onSessionExpired}:Props){
+function useImportsPage({userId,collection,itemId,attach='',tab='',collections,selected,selectedRead=idleRead,onRetrySelected=()=>{},onQuery,onReview,onChanged,onSessionExpired}:Props){
  const [session,setSession]=useState<Session>(),[admissionJob,setAdmissionJob]=useState<S['JobView']>(),[members,setMembers]=useState<Member[]>([]),[cursor,setCursor]=useState<string|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[tick,setTick]=useState(0),[files,setFiles]=useState<File[]>([]),[packages,setPackages]=useState<Package[]>([]),[plans,setPlans]=useState<Plan[]>([]),[flacUnavailable,setFlacUnavailable]=useState<string|null>(null),[unassigned,setUnassigned]=useState<string[]>([]),[unassignedPage,setUnassignedPage]=useState(0),[automatic,setAutomatic]=useState(true),[audioChoice,setAudioChoice]=useState<ImportPreparationChoice>('default'),[opusReview,setOpusReview]=useState<{collection:string;userId:string;plans:Plan[];settings:S['OpusImportDefault']}>(),[source,setSource]=useState<'browser'|'inbox'>('browser'),[manual,setManual]=useState<boolean>(),[inboxes,setInboxes]=useState<S['InboxSourceView'][]>(),[label,setLabel]=useState(''),[selectedInbox,setSelectedInbox]=useState<string[]>([]),[pageCount,setPageCount]=useState(1),[hydrated,setHydrated]=useState(''),[pending,setPending]=useState<PendingManifest>(),[destination,setDestination]=useState<Item|null>(null),[transfer,setTransfer]=useState<{running:boolean;progress?:UploadProgress;error?:string}>();
  const [problems,setProblems]=useState<{items:Member[];more:boolean}>({items:[],more:false});
  const [suggestions,setSuggestions]=useState<S['AlbumGroupSuggestion'][]>([]);const suggestionBox=useRef<HTMLElement>(null);const suggestionList=useRef(0);
@@ -54,7 +55,15 @@ function useImportsPage({userId,collection,itemId,attach='',tab='',collections,o
  const [expanded,setExpanded]=useState(new Set<string>()),[readyLimit,setReadyLimit]=useState(100),[preserveOnly,setPreserveOnly]=useState(false);
  const [reviewVersion,setReviewVersion]=useState(0);
  const [loadingMembers,setLoadingMembers]=useState(false),[loadedPages,setLoadedPages]=useState(0);
- const musicCollection=plans.length>0?plans.every(plan=>plan.music_actions_available):collectionTypeOf(collections.find(c=>c.id===collection)).add.asksFolderLayout;
+ // The shell may still be loading the collection list; it passes the one the
+ // address names as `selected` once it has it, even past the list's first page.
+ const currentCollection=selected?.id===collection?selected:collections.find(c=>c.id===collection);
+ const layoutAsked=folderLayoutAsked(plans,collection,currentCollection,value=>collectionTypeOf(value).add.asksFolderLayout);
+ const musicCollection=layoutAsked===true;
+ // Choosing files from this computer, receipts and "just record it" need the
+ // collection's type; until it is known they wait and the page says why.
+ // Anything else (the server folder, finishing a started import) goes on.
+ const collectionStatus=collectionWait(layoutAsked!==undefined,selectedRead);
  const scope=useRef(new AbortController());const draftKey=`collector:intake-draft:${userId}:${collection}`;
  const pendingKey=draftKey+':manifest';
  const opusDefault=opusReview?.collection===collection&&opusReview.userId===userId&&opusReview.plans===plans?opusReview.settings:undefined;
@@ -267,12 +276,10 @@ function useImportsPage({userId,collection,itemId,attach='',tab='',collections,o
   // Both sources stay on this import's page, which follows it to the end.
   const selectedFiles=files.length?files:originalFiles.get(userId+':'+saved.id)||[];if(intent.packages.some(entry=>entry.package.source.kind==='browser')&&selectedFiles.length){originalFiles.set(userId+':'+saved.id,selectedFiles);void transferBatch(userId,saved.id,selectedFiles,uploadLabel(intent.packages.map(entry=>entry.package.source.package_name)));}setTick(v=>v+1);onChanged();
  });}
- const choices=collections.filter(c=>c.content_permissions.can_edit);
- const musicChoices=choices.filter(c=>c.binding.state==='assigned'&&c.binding.module==='org.junk.music');
+ const musicChoices=collections.filter(c=>c.content_permissions.can_edit).filter(c=>c.binding.state==='assigned'&&c.binding.module==='org.junk.music');
  const reviewingAudioOutsideMusic=!musicCollection&&packages.some(digitalPackage);
- const currentCollection=collections.find(c=>c.id===collection);
  const memberRow=(m:Member)=><><div className="row-text"><strong>{m.plan.default_title}</strong><small>{m.plan.files.length} files</small>{m.import?<IngestStatus summary={m.import}/>:<small>Waiting to start</small>}{m.error&&<><p role="alert">{m.error}</p><button disabled={busy} onClick={()=>void mutate(async()=>{setSession(await api<Session>(`/intakes/${session!.id}/members/${m.position}/destination`,{method:'POST',body:JSON.stringify({expected_revision:session!.revision,destination:{destination:'separate'}})}));setTick(v=>v+1);})}>Save as a separate entry</button></>}</div><div className="intake-row-actions">{m.import?.phase==='published'&&m.import.target_item_id&&<button onClick={()=>window.dispatchEvent(new CustomEvent('collector-open-entry',{detail:{item:m.import!.target_item_id,collection:m.import!.collection_id}}))}>Open entry</button>}{m.import_id&&<button onClick={()=>onReview({ingest:m.import_id!,tab:'progress',intake:session!.id})}>Open in Review</button>}</div></>;
- return {userId,collection,itemId,attach,collections,onQuery,onReview,onChanged,onSessionExpired,session,setSession,admissionJob,setAdmissionJob,members,setMembers,cursor,setCursor,error,setError,busy,setBusy,tick,setTick,files,setFiles,packages,setPackages,plans,setPlans,flacUnavailable,unassigned,setUnassigned,unassignedPage,setUnassignedPage,automatic,setAutomatic,audioChoice,setAudioChoice,opusReview,setOpusReview,source,setSource,manual,setManual,inboxes,setInboxes,label,setLabel,selectedInbox,setSelectedInbox,pageCount,setPageCount,hydrated,setHydrated,pending,setPending,destination,setDestination,transfer,setTransfer,problems,setProblems,suggestions,setSuggestions,suggestionBox,suggestionList,folderLayout,setFolderLayout,expanded,setExpanded,raised,setRaised,readyLimit,setReadyLimit,preserveOnly,setPreserveOnly,reviewVersion,setReviewVersion,loadingMembers,setLoadingMembers,loadedPages,setLoadedPages,musicCollection,scope,draftKey,pendingKey,opusDefault,sourceBusy,reviewLocked,fail,mutate,draft,savedDraft,setSavedDraft,reviewedPackages,needsReviewedFiles,reviewedFolder,reselectReviewedFiles,discardCheck,replaceReview,applySuggestion,dismissSuggestion,dismissed,ticked,setTicked,groupTicked,ungroupFolders,takeOut,skip,restoreFolder,purchaseAll,chooseFiles,previewInbox,choice,chooseSource,receipt,setReceipt,chooseAnchor,groupTitle,missingAlbumSelection,missingCopy,needsDecision,decisionPositions,readyPositions,checked,reviewedPackage,start,choices,musicChoices,reviewingAudioOutsideMusic,currentCollection,memberRow};
+ return {userId,collection,itemId,attach,collections,onQuery,onReview,onChanged,onSessionExpired,session,setSession,admissionJob,setAdmissionJob,members,setMembers,cursor,setCursor,error,setError,busy,setBusy,tick,setTick,files,setFiles,packages,setPackages,plans,setPlans,flacUnavailable,unassigned,setUnassigned,unassignedPage,setUnassignedPage,automatic,setAutomatic,audioChoice,setAudioChoice,opusReview,setOpusReview,source,setSource,manual,setManual,inboxes,setInboxes,label,setLabel,selectedInbox,setSelectedInbox,pageCount,setPageCount,hydrated,setHydrated,pending,setPending,destination,setDestination,transfer,setTransfer,problems,setProblems,suggestions,setSuggestions,suggestionBox,suggestionList,folderLayout,setFolderLayout,expanded,setExpanded,raised,setRaised,readyLimit,setReadyLimit,preserveOnly,setPreserveOnly,reviewVersion,setReviewVersion,loadingMembers,setLoadingMembers,loadedPages,setLoadedPages,musicCollection,scope,draftKey,pendingKey,opusDefault,sourceBusy,reviewLocked,fail,mutate,draft,savedDraft,setSavedDraft,reviewedPackages,needsReviewedFiles,reviewedFolder,reselectReviewedFiles,discardCheck,replaceReview,applySuggestion,dismissSuggestion,dismissed,ticked,setTicked,groupTicked,ungroupFolders,takeOut,skip,restoreFolder,purchaseAll,chooseFiles,previewInbox,choice,chooseSource,receipt,setReceipt,chooseAnchor,groupTitle,missingAlbumSelection,missingCopy,needsDecision,decisionPositions,readyPositions,checked,reviewedPackage,start,musicChoices,reviewingAudioOutsideMusic,currentCollection,collectionStatus,onRetrySelected,memberRow};
 }
 export type ImportsState=ReturnType<typeof useImportsPage>;
 

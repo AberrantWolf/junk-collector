@@ -83,4 +83,17 @@ assert.equal(model.sourceChoice('server','browser',true),'server');
  for(const status of ['cancelled','refunded'])assert.equal(model.receiptPurchase({format:'digital',status,order_reference:'1',observed_at:midday},'Steam'),null,`a ${status} order fills in nothing`);
  assert.equal(model.receiptPurchase({format:'unknown',status:'purchased',order_reference:'1',observed_at:midday},'Joshin'),null);
 }
-console.log('Add sources model passed: source choice, dropped folders and files, refusals and receipt purchase details.');
+// Whether a chosen folder is sent as music: never guessed while the page's
+// collection is still loading, so a folder of albums is not sent as one.
+{
+ const music={binding:{state:'assigned',module:'org.junk.music'}},games={binding:{state:'assigned',module:'org.junk.games'}};
+ const asks=value=>value?.binding.module==='org.junk.music';
+ assert.equal(model.folderLayoutAsked([],'c1',undefined,asks),undefined,'a collection still loading is not taken as "not music"');
+ assert.equal(model.folderLayoutAsked([],'c1',music,asks),true);
+ assert.equal(model.folderLayoutAsked([],'c1',games,asks),false);
+ assert.equal(model.folderLayoutAsked([],'',undefined,asks),false,'with no collection chosen the plain type answers');
+ // A finished check answers from its own plans, whatever the collection.
+ assert.equal(model.folderLayoutAsked([{music_actions_available:true},{music_actions_available:true}],'c1',undefined,asks),true);
+ assert.equal(model.folderLayoutAsked([{music_actions_available:true},{music_actions_available:false}],'c1',music,asks),false);
+}
+console.log('Add sources model passed: source choice, dropped folders and files, refusals, receipt purchase details and music folder layout once the collection is known.');

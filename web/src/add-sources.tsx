@@ -5,12 +5,13 @@ import LazyManagement from './lazy-management';
 import type {FolderLayout} from './add-model';
 import type {ImportsState} from './library-imports';
 import {readDrop,type DropEntry,type ReceiptFiles,type SourceChoice} from './add-sources-model';
+import {CollectionChooser,useCollectionSearch} from './collection-chooser';
 
 // Add page, step one: where things come from. This computer (one drop area
 // with two pickers), a server folder, email receipts, or no files at all.
 // The check step (A1, A2) follows for the first two. Owned by chunk A3.
 export function SourceChooser({state,children}:{state:ImportsState;children:React.ReactNode}){
- const {collection,attach,onQuery,destination,setDestination,pending,sourceBusy,reviewLocked,start,choices,collections,currentCollection,onSessionExpired,choice,chooseSource,manual,receipt,setReceipt,musicCollection,packages}=state;
+ const {collection,attach,onQuery,destination,setDestination,pending,sourceBusy,reviewLocked,start,currentCollection,collectionStatus,onRetrySelected,onSessionExpired,choice,chooseSource,manual,receipt,setReceipt,musicCollection,packages}=state;
  const noun=collectionTypeOf(currentCollection).nouns.entry;
  // Adding files to one entry: receipts and "no files" don't apply.
  const offered:{id:SourceChoice;label:string}[]=[{id:'computer',label:'This computer'},{id:'server',label:'Server folder'},...(attach?[]:[{id:'receipts' as const,label:'Email receipts'},{id:'record' as const,label:'No files, just record it'}])];
@@ -18,16 +19,18 @@ export function SourceChooser({state,children}:{state:ImportsState;children:Reac
  return <><h2>Choose</h2>
   {attach&&<p className="notice">{destination?.id===attach?<>Adding files to <strong>{destination.title}</strong>. One folder is added to it; with several, choose in the check which one.</>:`Loading the ${noun.one} to add files to…`} <button onClick={()=>{setDestination(null);onQuery({attach:''});}}>Add as new {noun.many} instead</button></p>}
   {pending&&<p className="notice">An import you started hasn’t finished saving. <button disabled={sourceBusy} onClick={()=>void start()}>Finish starting it</button></p>}
-  {!collection?<label>Collection<select aria-label="Collection" value="" onChange={e=>onQuery({collection:e.target.value})}><option value="">Choose a collection</option>{choices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>:<>
+  {!collection?<ChooseCollection onChoose={id=>onQuery({collection:id})} onSessionExpired={onSessionExpired}/>:<>
+   {collectionStatus.kind==='loading'&&<p role="status">Loading the collection…</p>}
+   {collectionStatus.kind==='failed'&&<p role="alert" className="notice error">The collection couldn’t be loaded, so files can’t be chosen yet. {collectionStatus.error} <button type="button" onClick={onRetrySelected}>Retry</button></p>}
    <fieldset className="add-source-choice" disabled={reviewLocked}><legend>Add from</legend>
     {offered.map(option=><label key={option.id}><input type="radio" name="add-source" value={option.id} checked={choice===option.id} onChange={()=>chooseSource(option.id)}/> {option.label}</label>)}
    </fieldset>
    {receipt&&files&&<p className="notice add-receipt-note" role="status">Choose the files for <strong>{receipt.title}</strong> ({receipt.store}).{receipt.purchase&&musicCollection?' The receipt’s store, date and order reference fill in the purchase details of downloaded music folders.':''}{packages.length?' The check below was made before; choosing files starts a new one for this receipt.':''} {receipt.order.status==='unknown'||receipt.order.title.startsWith('Unparsed receipt')?'This receipt can’t be recorded until its title and status are checked with Record purchase, so it stays in Email receipts after the import. ':`Once they are imported, the receipt is recorded on the new ${noun.one} while Add is open in this browser. `}<button type="button" onClick={()=>setReceipt(undefined)}>Not for this receipt</button></p>}
    {choice==='computer'&&<ComputerSource state={state}/>}
    {choice==='server'&&<ServerFolderSource state={state}/>}
-   {choice==='receipts'&&<ReceiptsSource state={state}/>}
+   {choice==='receipts'&&collectionStatus.kind==='ready'&&<ReceiptsSource state={state}/>}
    {/* Kept mounted once opened, so typed details survive a look at another source. */}
-   {manual&&<div hidden={choice!=='record'}>{collections.some(c=>c.id===collection)?<ManualEntry collection={collections.find(c=>c.id===collection)!} onSessionExpired={onSessionExpired}/>:<p role="status">Loading the collection…</p>}</div>}
+   {manual&&currentCollection&&<div hidden={choice!=='record'}><ManualEntry collection={currentCollection} onSessionExpired={onSessionExpired}/></div>}
    {files&&children}
   </>}
  </>;
@@ -39,11 +42,14 @@ export function SourceChooser({state,children}:{state:ImportsState;children:Reac
 // files can be chosen. A check whose import already started (`pending`) is
 // never thrown away here.
 function ComputerSource({state}:{state:ImportsState}){
- const {musicCollection,folderLayout,setFolderLayout,files,chooseFiles,reviewLocked,sourceBusy,needsReviewedFiles,reviewedFolder,reselectReviewedFiles,discardCheck,pending,setError,fail,currentCollection}=state;
+ const {musicCollection,folderLayout,setFolderLayout,files,chooseFiles,reviewLocked,sourceBusy,needsReviewedFiles,reviewedFolder,reselectReviewedFiles,discardCheck,pending,setError,fail,currentCollection,collectionStatus}=state;
  const [over,setOver]=useState(false);
  const noun=collectionTypeOf(currentCollection).nouns.entry;
  const again=needsReviewedFiles;
- const locked=again?sourceBusy:reviewLocked;
+ // Until the collection's type is known a folder can't be read right, so
+ // the pickers wait (the page says why).
+ const waiting=collectionStatus.kind!=='ready';
+ const locked=waiting||(again?sourceBusy:reviewLocked);
  function take(selected:File[],folder:boolean){
   if(!selected.length)return;
   if(again)reselectReviewedFiles(selected);else void chooseFiles(selected,folder);
@@ -54,7 +60,7 @@ function ComputerSource({state}:{state:ImportsState}){
  function drop(event:React.DragEvent){
   // Always take the drop, or the browser opens the file in place of the app.
   event.preventDefault();setOver(false);
-  if(locked){setError(pending&&!again&&!sourceBusy?'An import you started hasn’t finished saving. Press Finish starting it, then drop the files again.':'Wait until the current step finishes, then drop the files again.');return;}
+  if(locked){setError(waiting?'The collection is still loading. Drop the files again once it has loaded.':pending&&!again&&!sourceBusy?'An import you started hasn’t finished saving. Press Finish starting it, then drop the files again.':'Wait until the current step finishes, then drop the files again.');return;}
   // The entries must be read while the drop event lasts.
   const entries=Array.from(event.dataTransfer.items).filter(item=>item.kind==='file').map(item=>item.webkitGetAsEntry() as unknown as DropEntry|null);
   const loose=Array.from(event.dataTransfer.files);
@@ -101,4 +107,12 @@ function ReceiptsSource({state}:{state:ImportsState}){
    onAddFiles:(receipt:ReceiptFiles)=>{setReceipt(receipt);chooseSource('computer');},
    onAddFilesTo:(item:string)=>{setReceipt(undefined);onQuery({attach:item,tab:'computer'});}}}/>
  </section>;
+}
+
+// With no collection in the address, Add asks for one. It searches every
+// collection the person can add to, with More past the first page, using
+// the same search as the other collection choosers.
+function ChooseCollection({onChoose,onSessionExpired}:{onChoose:(id:string)=>void;onSessionExpired:()=>void}){
+ const choices=useCollectionSearch('',{minRole:1},undefined,onSessionExpired);
+ return <CollectionChooser label="Collection" value="" onChange={onChoose} choices={choices} selectable={item=>item.content_permissions.can_edit}/>;
 }
