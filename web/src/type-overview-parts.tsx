@@ -1,6 +1,6 @@
-import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,startMusicTracks,addMusicTracks,registerTypeComponents,registerFallbackComponents,type EntryPartProps} from './runtime';
+import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,startMusicTracks,addMusicTracks,queuedMessage,queueTooLong,registerTypeComponents,registerFallbackComponents,type EntryPartProps} from './runtime';
 import type {components} from './generated/api';
-import MusicTracks,{albumQueueTracks,requestTrackEditing} from './music-tracks';
+import MusicTracks,{albumQueueTracks} from './music-tracks';
 import {headerPlayback} from './album-playback';
 
 // Entry-page parts each collection type supplies for the header, the facts
@@ -22,7 +22,7 @@ type Item=components['schemas']['PresentedItem'];
 // anything else on the Files tab.
 type PlaybackWords={play:string;queue:string};
 const editTrackIssues=new Set<string>(['discs_unnumbered','alternative_imports','cd_discs_unplaced']);
-function AlbumPlayback({item,canEdit,onOpenFiles,onSessionExpired,words={play:'Play',queue:'Add to queue'}}:EntryPartProps&{words?:PlaybackWords}){
+function AlbumPlayback({item,canEdit,onOpenFiles,onEditTracks,onSessionExpired,words={play:'Play',queue:'Add to queue'}}:EntryPartProps&{words?:PlaybackWords}){
  const [tracks,setTracks]=useState<number>();const [busy,setBusy]=useState(false);const [message,setMessage]=useState<{error:boolean;text:string;fix?:'files'|'tracks'}>();const request=useRef<AbortController|null>(null);
  useEffect(()=>()=>request.current?.abort(),[]);
  useEffect(()=>{if(item.deleted||!item.supports_listening){setTracks(0);return;}const controller=new AbortController();let timer:ReturnType<typeof setTimeout>;
@@ -38,12 +38,12 @@ function AlbumPlayback({item,canEdit,onOpenFiles,onSessionExpired,words={play:'P
   try{
    const queued=await albumQueueTracks(item,controller.signal);
    if(!queued.length){setMessage({error:false,text:'Nothing here can be played yet.'});return;}
-   if(kind==='play'){if(!startMusicTracks(queued))throw new Error('The queue holds up to 5,000 tracks. Play a smaller selection.');if(!controller.signal.aborted)setMessage({error:false,text:`Playing ${queued.length===1?'one track':queued.length+' tracks'}.`});}
-   else{const added=addMusicTracks(queued);if(!controller.signal.aborted)setMessage({error:false,text:added===queued.length?`Added ${added} ${added===1?'track':'tracks'} to your queue.`:`Added ${added} tracks. The queue is full (5,000 tracks).`});}
+   if(kind==='play'){if(!startMusicTracks(queued))throw new Error(queueTooLong);if(!controller.signal.aborted)setMessage({error:false,text:`Playing ${queued.length===1?'one track':queued.length+' tracks'}.`});}
+   else{const added=addMusicTracks(queued);if(!controller.signal.aborted)setMessage(queuedMessage(queued.length,added));}
   }catch(e){if(controller.signal.aborted)return;if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setMessage({error:true,text:requestErrorMessage(e)});}
   finally{if(request.current===controller){request.current=null;setBusy(false);}}
  }
- return <><button className="primary" disabled={busy} title="Replaces your queue" onClick={()=>void run('play')}>{words.play}</button><button disabled={busy} onClick={()=>void run('queue')}>{words.queue}</button>{message&&<p role={message.error?'alert':'status'} className={message.error?'entry-playback-message error':'entry-playback-message'}>{message.text}{message.fix==='files'&&<> <button type="button" onClick={onOpenFiles}>Open Files</button></>}{message.fix==='tracks'&&<> <button type="button" onClick={()=>{if(requestTrackEditing(item.id))setMessage(undefined);else setMessage({...message,text:`${message.text} Fix it with Edit tracks on the Overview tab.`,fix:undefined});}}>Edit tracks</button></>}</p>}</>;
+ return <><button className="primary" disabled={busy} title="Replaces your queue" onClick={()=>void run('play')}>{words.play}</button><button disabled={busy} onClick={()=>void run('queue')}>{words.queue}</button>{message&&<p role={message.error?'alert':'status'} className={message.error?'entry-playback-message error':'entry-playback-message'}>{message.text}{message.fix==='files'&&<> <button type="button" onClick={onOpenFiles}>Open Files</button></>}{message.fix==='tracks'&&<> <button type="button" onClick={()=>{setMessage(undefined);onEditTracks();}}>Edit tracks</button></>}</p>}</>;
 }
 
 // The track list. The header offers Play for the whole entry, so the list

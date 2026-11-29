@@ -3,7 +3,7 @@ import LazyManagement from './lazy-management';
 import ActionMenu from './action-menu';
 import InfoHelp from './info-help';
 import {importOrigin} from './import-origin';
-import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,addMusicTracks,startMusicTracks,retainUnchanged} from '@collector/runtime';
+import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,addMusicTracks,startMusicTracks,retainUnchanged,queuedMessage,queueTooLong} from '@collector/runtime';
 import type {components} from './generated/api';
 
 type Availability=components['schemas']['MusicTrackAvailability'];
@@ -134,7 +134,7 @@ export default function MusicTracks({item,albumPlayback=true,onSessionExpired,on
  const notifiedOutputs=useRef<string|undefined>(undefined);
  function report(value:unknown){
   if(isApiRequestError(value)&&value.code==='unauthenticated')callbacks.current.onSessionExpired();
-  else setError(requestErrorMessage(value,'You no longer have access to this music.','You no longer have access to this music.'));
+  else{setQueueNotice('');setError(requestErrorMessage(value,'You no longer have access to this music.','You no longer have access to this music.'));}
  }
  useEffect(()=>{
   requests.current=new AbortController();notifiedOutputs.current=undefined;
@@ -196,19 +196,22 @@ export default function MusicTracks({item,albumPlayback=true,onSessionExpired,on
     if(!row)throw new Error(`Track ${target.track_position} can’t be played in this browser. Your queue is unchanged.`);
     return queuedTrack(row);
    });
-   if(!startMusicTracks(selected))throw new Error('The queue holds up to 5,000 tracks. Play a smaller selection.');
+   if(!startMusicTracks(selected))throw new Error(queueTooLong);
    setQueueNotice(`Playing ${selected.length===1?'one track':selected.length+' tracks'}.`);
   }catch(value){if(!signal.aborted)report(value);}finally{controller.abort();if(playback.current===controller){playback.current=null;if(!requests.current.signal.aborted)setPlayBusy(false);}}
  }
  async function enqueueAlbum(){
   setError('');setQueueNotice('');
-  try{const tracks=await albumQueueTracks(item,requests.current.signal);const added=addMusicTracks(tracks);setQueueNotice(added===tracks.length?`Added ${added} ${added===1?'track':'tracks'} to your queue.`:`Added ${added} tracks. The queue is full (5,000 tracks).`);}
+  try{const tracks=await albumQueueTracks(item,requests.current.signal);queued(tracks.length,addMusicTracks(tracks));}
   catch(value){if(!requests.current.signal.aborted)report(value);}
  }
  function enqueue(groups:Availability[][]){
   const tracks=groups.flatMap(group=>{const row=playableRow(group);return row?[queuedTrack(row)]:[];});
-  const added=addMusicTracks(tracks);setQueueNotice(added===tracks.length?`Added ${added} ${added===1?'track':'tracks'} to your queue.`:`Added ${added} tracks. The queue is full (5,000 tracks).`);
+  queued(tracks.length,addMusicTracks(tracks));
  }
+ // A full queue is an error; anything added is said as a note. Each
+ // replaces the other, so an old message never sits beside a new one.
+ function queued(count:number,added:number){const message=queuedMessage(count,added);if(message.error){setQueueNotice('');setError(message.text);}else{setError('');setQueueNotice(message.text);}}
 
  const renderDisc=(disc:DiscGroup,discIndex:number,other=false)=>{const [key,tracks]=disc;const title=discTitle(coverage,disc,discIndex);const first=tracks[0][0];return <article className="music-disc" key={key} data-disc-key={key}>
    <header><strong>{title}</strong>{!other&&<button disabled={playBusy||!tracks.some(playableRow)} title="Replaces your queue" aria-label={`Play ${title.toLowerCase()}`} onClick={()=>void play(first.source_representation_id)}>Play disc</button>}{!other&&onAddToList&&<ActionMenu label={`Disc ${discIndex+1} actions`}><button onClick={()=>onAddToList(first.source_representation_id)}>Add disc to list</button></ActionMenu>}</header>

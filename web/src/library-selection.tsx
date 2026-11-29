@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessag
 import type {components} from './generated/api';
 import LazyManagement from './lazy-management';
 import CollectionListChooser from './collection-list-chooser';
-import {counted,maxGrouped,prune,selectedRows,selectionActions,tickAll,tickable,toggle as toggleId,maxSelected,type TypeFacts} from './library-selection-model';
+import {counted,maxGrouped,moreToTick,prune,selectedRows,selectionActions,tickAll,tickable,toggle as toggleTick,maxSelected,type Ticks,type TypeFacts} from './library-selection-model';
 import type {BrowseLocation} from './browse-navigation';
 
 // Ticking Library rows to act on several entries at once: Add to list,
@@ -21,7 +21,8 @@ import type {BrowseLocation} from './browse-navigation';
 //
 // Ticks are offered only where curation is allowed and to people who may
 // edit the row. A new collection, search or filter clears them; a new sort
-// keeps them.
+// keeps them, including ticked rows the new order hasn't loaded yet (the
+// count and every action still include those).
 
 type LibraryRow=components['schemas']['LibraryEntry'];
 type Item=components['schemas']['PresentedItem'];
@@ -34,30 +35,35 @@ const typeFacts=(module:string):TypeFacts=>{const type=collectionType(module);re
 
 export type Selection=ReturnType<typeof useLibrarySelection>;
 
-export function useLibrarySelection({scope,rows,curation,settled}:{scope:string;rows:LibraryRow[];curation:boolean;settled:boolean}){
- const [ids,setIds]=useState<ReadonlySet<string>>(()=>new Set());
+// `settled`: the rows are the current list's; `complete`: every page of it
+// is loaded, so a ticked row missing from it has left the list.
+export function useLibrarySelection({scope,rows,curation,settled,complete}:{scope:string;rows:LibraryRow[];curation:boolean;settled:boolean;complete:boolean}){
+ const [ids,setIds]=useState<Ticks<LibraryRow>>(()=>new Map());
  const [notice,setNotice]=useState<Notice>();
  // Said to screen readers when the count changes.
  const [spoken,setSpoken]=useState('');
  const lastScope=useRef(scope);
- useEffect(()=>{if(lastScope.current===scope)return;lastScope.current=scope;setIds(current=>{if(current.size)setSpoken('Selection cleared.');return current.size?new Set():current;});setNotice(undefined);},[scope]);
+ useEffect(()=>{if(lastScope.current===scope)return;lastScope.current=scope;setIds(current=>{if(current.size)setSpoken('Selection cleared.');return current.size?new Map():current;});setNotice(undefined);},[scope]);
  // Rows that have left the list since (removed elsewhere, say) lose their tick.
- useEffect(()=>{if(settled)setIds(current=>prune(current,rows,curation));},[rows,settled,curation]);
+ useEffect(()=>{if(settled)setIds(current=>prune(current,rows,curation,complete));},[rows,settled,complete,curation]);
  const selected=selectedRows(rows,ids,curation);
  const actions=selectionActions(selected,typeFacts);
- function speak(next:ReadonlySet<string>,refused=false){
+ function speak(next:Ticks<LibraryRow>,refused=false){
   const count=selectedRows(rows,next,curation).length;
   setSpoken(refused?`You can tick up to ${maxSelected} entries at a time.`:count?`${count} selected.`:'Selection cleared.');
  }
- function change(next:ReadonlySet<string>,refused=false){setIds(next);speak(next,refused);}
+ function change(next:Ticks<LibraryRow>,refused=false){setIds(next);speak(next,refused);}
  return {
   ids,selected,actions,notice,setNotice,spoken,
   // Whether this row offers a tick at all.
   offers:(row:LibraryRow)=>tickable(row,curation),
   available:rows.filter(row=>tickable(row,curation)).length,
-  toggle(row:LibraryRow,on:boolean){const next=toggleId(ids,row.id,on);change(next,on&&next===ids);},
+  // Ticked rows the list doesn't show right now (after a new sort).
+  notShown:(shown=>selected.filter(row=>!shown.has(row.id)).length)(new Set(rows.map(row=>row.id))),
+  moreToTick:moreToTick(ids,rows,curation),
+  toggle(row:LibraryRow,on:boolean){const next=toggleTick(ids,row,on);change(next,on&&next===ids);},
   tickAll(){change(tickAll(ids,rows,curation));},
-  clear(){change(new Set());},
+  clear(){change(new Map());},
  };
 }
 
@@ -123,8 +129,8 @@ export default function LibrarySelection({selection,userId,onNavigate,onRefresh,
     <button type="button" disabled={busy} aria-label="Dismiss" onClick={()=>setNotice(undefined)}>×</button>
    </div>}
    {count>0&&<div className="library-selection" role="region" aria-label="Ticked entries" onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();selection.clear();}}}>
-    <strong>{count} selected</strong>
-    {selection.available>count&&count<maxSelected&&<button type="button" aria-label={`Select all ${Math.min(selection.available,maxSelected)} shown`} onClick={selection.tickAll}><span className="wide-label">Select all {Math.min(selection.available,maxSelected)} shown</span><span className="narrow-label">All</span></button>}
+    <strong>{count} selected{selection.notShown>0&&<span className="muted">, {selection.notShown} not shown</span>}</strong>
+    {selection.moreToTick&&<button type="button" aria-label={`Select all ${Math.min(selection.available,maxSelected)} shown`} onClick={selection.tickAll}><span className="wide-label">Select all {Math.min(selection.available,maxSelected)} shown</span><span className="narrow-label">All</span></button>}
     <span className="library-selection-actions">
      <button type="button" disabled={!actions.oneCollection} aria-describedby={!actions.oneCollection?hint:undefined} onClick={()=>setDialog('list')}>Add to list</button>
      {actions.groupOffered&&<button type="button" disabled={!!actions.groupReason} aria-describedby={actions.groupReason?hint:undefined} aria-label="Group as one album" onClick={()=>{setNotice(undefined);onNavigate({group:selected.map(row=>row.id).join(','),item:''},true);}}><span className="wide-label">Group as one album</span><span className="narrow-label">Group</span></button>}
@@ -157,8 +163,6 @@ export function LibraryGrouping({ids,userId,selection,onNavigate,onRefresh,onSes
   }).catch(e=>{if(controller.signal.aborted)return;if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setError(requestErrorMessage(e));});
   return()=>controller.abort();
  },[ids]);
- const ref=useRef<HTMLDivElement>(null);
- useEffect(()=>{if(items)ref.current?.querySelector<HTMLElement>('.care-review')?.focus({preventScroll:false});},[items]);
  function completed(destination:string,result:GroupResult){
   selection.clear();onRefresh();
   const title=items?.find(item=>item.id===destination)?.title;
@@ -170,6 +174,6 @@ export function LibraryGrouping({ids,userId,selection,onNavigate,onRefresh,onSes
  }
  if(error)return <div className="notice error" role="alert">{error} <button type="button" onClick={()=>onNavigate({group:''},true)}>Back to the list</button></div>;
  if(!items)return <p role="status" className="muted">Loading the entries to combine…</p>;
- return <div ref={ref} className="library-grouping"><LazyManagement name="curation" part="AlbumGrouping" props={{items,userId,onCancel:()=>onNavigate({group:''},true),onCompleted:completed}}/></div>;
+ return <div className="library-grouping"><LazyManagement name="curation" part="AlbumGrouping" props={{items,userId,focusOnOpen:true,onCancel:()=>onNavigate({group:''},true),onCompleted:completed}}/></div>;
 }
 function typeFactsOf(items:Item[]|undefined){return collectionType(items?.[0]?.domain.module).nouns.entry;}

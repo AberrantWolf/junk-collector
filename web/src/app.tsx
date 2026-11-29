@@ -196,6 +196,9 @@ function App(){
  // An import's page in Activity (`work` is its work link, such as import:<id>).
  function openWork(work:string,item=''){if(!navigate({page:'activity',item}))return;const url=new URL(location.href);url.searchParams.set('work',work);history.replaceState(history.state,'',url);}
  function openSettings(section=''){setMenuOpen(false);navigate({page:'settings',section});}
+ // The phone menu closes whenever the page changes, however it changed (a
+ // link inside the menu, Back, a control on the page).
+ useEffect(()=>setMenuOpen(false),[navigation.revision]);
  // Older parts still announce where to go with window events.
  useEffect(()=>{const open=(event:Event)=>{const detail=(event as CustomEvent<{collection:string;attach:string}>).detail;navigate({page:'imports',collection:detail.collection,item:'',attach:detail.attach});};window.addEventListener('collector-open-imports',open);return()=>window.removeEventListener('collector-open-imports',open);},[route]);
  useEffect(()=>{const open=(event:Event)=>{const detail=(event as CustomEvent<{item:string;collection:string}>).detail;openEntry(detail.item,'overview',detail.collection);};window.addEventListener('collector-open-entry',open);return()=>window.removeEventListener('collector-open-entry',open);},[route]);
@@ -230,8 +233,12 @@ function App(){
  const menuHandlers=(item:Item,id=item.id):EntryMenuHandlers=>({onAddToList:()=>setListAddition({item:listTarget(item)}),onExtraFormats:()=>navigate({page:'preparation',item:id,collection:item.collection_id}),onActivity:()=>navigate({page:'activity',item:id}),onManageAccess:()=>{setMenuOpen(false);navigate({page:'settings',section:'people',collection:item.collection_id});},onRestore:()=>void changeItemVisibility(item,false),onRemove:()=>setRemoval(item),onOpenEntry:(other:string)=>openEntry(other,'overview',item.collection_id)});
  // The entry page's menu acts on the entry once it has loaded.
  const entryHandlers:EntryMenuHandlers=entryItem?.id===route.item?menuHandlers(entryItem):{onAddToList:()=>{},onExtraFormats:()=>navigate({page:'preparation',item:route.item}),onActivity:()=>navigate({page:'activity',item:route.item}),onManageAccess:()=>openSettings('people'),onRestore:()=>{},onRemove:()=>{},onOpenEntry:(other:string)=>openEntry(other)};
- // Extra formats and Activity belong to Settings; they lead back there.
- const settingsReturn=<nav className="entry-return" aria-label="Page navigation"><button type="button" onClick={()=>openSettings(route.page==='activity'?'activity':'storage')}>‹ Settings</button></nav>;
+ // Extra formats and Activity open from several places; their way back
+ // goes to the page they were opened from, named by it, and to their
+ // section of Settings when opened from an address.
+ const origin=navigation.originPage();
+ const originName=!origin?'Settings':origin.page!=='entry'?pageTitles[origin.page]:entryItem?.id===route.item&&route.item?entryItem.title:'Back';
+ const settingsReturn=<nav className="entry-return" aria-label="Page navigation"><button type="button" onClick={()=>{setMenuOpen(false);navigation.leavePage({page:'settings',section:route.page==='activity'?'activity':'storage'});}}>‹ {originName}</button></nav>;
  const backToLibrary=<button type="button" onClick={()=>goToPlace('library')}>Go to Library</button>;
  // A curator page for someone who may not use it says why, with a way back.
  const curatorOnly=curatorPages[route.page];
@@ -259,7 +266,9 @@ function App(){
   }
  }
 
- return <div className="shell"><a className="skip-link" href="#workspace">Skip to content</a>
+ // Links to the app's own pages (the sidebar's name, links inside pages)
+ // move through navigate, so unsaved work gets the app's own question.
+ return <div className="shell" onClick={navigation.followLink}><a className="skip-link" href="#workspace">Skip to content</a>
   <Sidebar place={placeOf(route)} curate={canCurate} reviewCount={canCurate?reviewCounts?.needs_you??0:0} running={running} accountName={accountName} menuOpen={menuOpen} onMenu={setMenuOpen} onPlace={goToPlace} onCollection={chooseCollection} onRunning={()=>navigate({page:'activity'})} onSignOut={()=>void signOut()} choices={{collections,selected:selectedCollection,selectedId:collection,search:collectionSearch,onSearch:setCollectionSearch,loading:collectionLoading,ready:collectionsReady,error:collectionError,more:!!collectionCursor,onRetry:()=>setCollectionRevision(value=>value+1),onMore:()=>void moreCollections()}}/>
   <main id="workspace" tabIndex={-1}>
    {route.page!=='entry'&&<header className={route.page==='library'?'page-heading library-heading':'page-heading'}><div><h1>{pageTitles[route.page]}</h1></div>{route.page==='library'&&libraryCount&&<span className="collection-count">{libraryCount}</span>}</header>}

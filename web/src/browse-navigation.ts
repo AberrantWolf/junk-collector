@@ -37,12 +37,13 @@ export function decodeSegment(segment:string):string{
  try{return decodeURIComponent(segment);}catch{return segment;}
 }
 
-// Where the current address points. Trailing slashes are ignored, and sorts
-// and filters no registered type offers fall back to the defaults.
-export function readLocation():BrowseLocation{
- const q=new URLSearchParams(location.search);
- const path=location.pathname.split('/').filter(Boolean).map(decodeSegment);
- const bare='/'+location.pathname.split('/').filter(Boolean).join('/');
+// Where the current address (or `url`) points. Trailing slashes are
+// ignored, and sorts and filters no registered type offers fall back to the
+// defaults.
+export function readLocation(url:{pathname:string;search:string}=location):BrowseLocation{
+ const q=new URLSearchParams(url.search);
+ const path=url.pathname.split('/').filter(Boolean).map(decodeSegment);
+ const bare='/'+url.pathname.split('/').filter(Boolean).join('/');
  // An entry address without an id opens the Library.
  const page:BrowseLocation['page']=path[0]==='entry'&&path[1]?'entry':path[0]==='settings'?'settings':fixedPaths[bare]||'library';
  const sort=q.get('sort')||'';const filter=q.get('filter')||'';
@@ -136,7 +137,11 @@ export function useBrowseNavigation(){
   // can go back to it (keeping its search and scroll) instead of stacking a
   // new copy. A replaced entry keeps what it had.
   const previousPage=replace?history.state?.previousPage:{page:route.page,from:route.from,collection:route.collection,section:route.section};
-  const state={pages:sameScope?(history.state?.pages||1):saved?.state.pages||1,scroll:returning?history.state?.return_scroll||0:saved?.state.scroll||0,focus:returning?route.item:saved?.state.focus,return_scroll:next.item&&sameScope?(route.item?history.state?.return_scroll:window.scrollY):undefined,depth,previousPage,
+  // `origin` is the history entry this page was opened from, kept while
+  // the person moves around inside the page, so leavePage can go back
+  // there however many steps that is.
+  const origin=switching&&!replace?{index:historyIndex(),page:route.page,from:route.from}:history.state?.origin;
+  const state={pages:sameScope?(history.state?.pages||1):saved?.state.pages||1,scroll:returning?history.state?.return_scroll||0:saved?.state.scroll||0,focus:returning?route.item:saved?.state.focus,return_scroll:next.item&&sameScope?(route.item?history.state?.return_scroll:window.scrollY):undefined,depth,previousPage,origin,
    // A tab or section change on the same entry keeps where "‹ Library" goes.
    ...(replace&&!switching&&next.item===route.item&&history.state?.returnInstead?{returnInstead:history.state.returnInstead}:{})};
   if(replace)history.replaceState({...state,index:historyIndex()},'',browseUrl(next));else pushHistory(state,browseUrl(next));
@@ -155,6 +160,18 @@ export function useBrowseNavigation(){
   // collections is still the one to go back to.
   if(previous?.page===page&&(previous.collection===route.collection||!previous.collection)&&historyIndex()>0)history.back();
   else navigate({page});
+ }
+ // The page the current one was opened from (see `origin` in navigate), or
+ // nothing when it was opened from an address or a link.
+ function originPage():Pick<BrowseLocation,'page'|'from'>|undefined{
+  const origin=history.state?.origin as {index?:number;page?:BrowseLocation['page'];from?:string}|undefined;
+  return origin?.page&&Number.isSafeInteger(origin.index)&&origin.index!<historyIndex()?{page:origin.page,from:origin.from??''}:undefined;
+ }
+ // Goes back to the page this one was opened from, as the browser's Back
+ // would, or to `fallback` when there is none.
+ function leavePage(fallback:Partial<BrowseLocation>){
+  const origin=history.state?.origin as {index?:number}|undefined;
+  if(originPage())history.go(origin!.index!-historyIndex());else navigate(fallback);
  }
  // Opens a Settings section. Leaving the list for a section adds a history
  // entry, so phone Back returns to the list; moving between sections
@@ -180,6 +197,23 @@ export function useBrowseNavigation(){
  // removed entry) means that page would no longer show it. Kept with this
  // history entry, so it holds after Back and Forward too.
  function returnInstead(page:BrowseLocation['page'],change:Partial<BrowseLocation>){history.replaceState({...history.state,returnInstead:{page,change}},'',location.href);}
+ // A plain click on a link to one of the app's own pages moves there like
+ // any other control does (asking first about unsaved work), instead of
+ // the browser loading the whole app again. Clicks with a modifier key,
+ // links that open elsewhere or download, file addresses (/api/) and links
+ // within the page are left to the browser.
+ function followLink(event:{target:EventTarget|null;button:number;metaKey:boolean;ctrlKey:boolean;shiftKey:boolean;altKey:boolean;defaultPrevented:boolean;preventDefault:()=>void}){
+  if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+  const link=event.target instanceof Element?event.target.closest('a[href]'):null;
+  if(!(link instanceof HTMLAnchorElement)||link.hasAttribute('download')||(link.target&&link.target!=='_self')||link.getAttribute('href')!.startsWith('#'))return;
+  const url=new URL(link.href);
+  if(url.origin!==location.origin||url.pathname.startsWith('/api/')||url.pathname==='/pair')return;
+  event.preventDefault();
+  if(!navigate(readLocation(url)))return;
+  // Activity's work page (`work`) is kept in the address beside the route.
+  const work=url.searchParams.get('work');
+  if(work){const next=new URL(location.href);next.searchParams.set('work',work);history.replaceState(history.state,'',next);}
+ }
  function setPages(pages:number){history.replaceState({...history.state,pages},'',location.href);setRevision(v=>v+1);}
- return {route,revision,navigate,returnTo,returnInstead,leaveScreen,rememberFocus,openSection,setPages,restore,reset:()=>workspaces.current.clear(),pages:Number.isSafeInteger(history.state?.pages)&&history.state.pages>0?history.state.pages:1};
+ return {route,revision,navigate,followLink,returnTo,originPage,leavePage,returnInstead,leaveScreen,rememberFocus,openSection,setPages,restore,reset:()=>workspaces.current.clear(),pages:Number.isSafeInteger(history.state?.pages)&&history.state.pages>0?history.state.pages:1};
 }

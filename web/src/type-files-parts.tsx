@@ -40,7 +40,9 @@ function MusicImportNotes({item,capture}:{item:Item;capture:Capture}){
  const coverage=useCoverage(item);
  if(!item.supports_listening||!coverage?.value)return null;
  // Only a CD rip is an album disc; digital files have no disc to match.
- const cd=capture.representations.some(value=>value.role==='preservation_master'&&value.files.some(file=>/\.(cue|toc)$/i.test(file.name)));
+ // The server lists every CD rip's original files under `accuraterip`
+ // (digital files never get that check), so that is its answer.
+ const cd=(item.accuraterip||[]).some(check=>capture.representations.some(value=>value.id===check.source_id));
  const sources=coverage.value.sources.filter(source=>source.capture_id===capture.id&&(cd||!!source.recorded_disc_id));
  return <>{sources.map(source=>{const issue=!['disc_id_matched','curator_assigned','single_medium'].includes(source.match_state);return <p key={source.source_representation_id} className={issue?'disc-status issue':'disc-status'}>{discStatus(source)}</p>;})}</>;
 }

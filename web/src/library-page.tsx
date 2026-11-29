@@ -68,8 +68,11 @@ export default function LibraryPage(props:Props){
  const filterChoices=uniqueChoices(shownTypes.flatMap(type=>type.filters));
  const chosenFilter=filterChoices.find(choice=>choice.id===filter);
  // A sort or filter this collection's type does not offer (from an old link
- // or another collection) is corrected to the default.
- useEffect(()=>{if(!libraryType)return;const change:Partial<BrowseLocation>={};if(!commonSorts.includes(sort)&&!sortChoices.some(choice=>choice.id===sort))change.sort='title';if(!commonFilters.includes(filter)&&!filterChoices.some(choice=>choice.id===filter))change.filter='all';if(change.sort||change.filter)onNavigate(change,true);},[libraryType?.key,sort,filter]);
+ // or another collection) is corrected to the default. So is Removed
+ // entries for someone the server says can't curate this collection (it
+ // would refuse the list, and Retry the same way).
+ const removedRefused=filter==='removed'&&!!selectedCollection&&!selectedCollection.effective_permissions.can_curate;
+ useEffect(()=>{if(!libraryType)return;const change:Partial<BrowseLocation>={};if(!commonSorts.includes(sort)&&!sortChoices.some(choice=>choice.id===sort))change.sort='title';if((!commonFilters.includes(filter)&&!filterChoices.some(choice=>choice.id===filter))||removedRefused)change.filter='all';if(change.sort||change.filter)onNavigate(change,true);},[libraryType?.key,sort,filter,removedRefused]);
  useEffect(()=>{if(busy||!(summaryState!=='ready'||items.some(item=>item.import_in_progress)))return;const timer=setTimeout(()=>setImportPoll(value=>value+1),2000);return()=>clearTimeout(timer);},[collection,search,sort,filter,items,summaryState,importPoll,busy]);
  useEffect(()=>{
   const current=++generation.current;
@@ -217,7 +220,7 @@ export default function LibraryPage(props:Props){
  const narrowed=!!search||filter!=='all';
  // Ticks belong to the list they were made in: a new collection, search or
  // filter clears them; a new sort keeps them.
- const selection=useLibrarySelection({scope:JSON.stringify([userId,collection,search,filter]),rows:items,curation:curation&&canCurate,settled:!busy&&!listFailed&&pageCache?.scope===scopeOf()});
+ const selection=useLibrarySelection({scope:JSON.stringify([userId,collection,search,filter]),rows:items,curation:curation&&canCurate,settled:!busy&&!listFailed&&pageCache?.scope===scopeOf(),complete:!cursor});
  const selectionProps={selection,userId,onNavigate,onRefresh:props.onRefresh,onSessionExpired:props.onSessionExpired};
 
  const countText=`${items.length}${cursor?'+':''} ${items.length===1&&!cursor?'entry':'entries'}`;

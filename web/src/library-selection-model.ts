@@ -1,6 +1,7 @@
 // The rules behind ticking Library rows (library-selection.tsx): which rows
 // can be ticked, what the ticked set allows, and what is kept when the list
-// changes. Kept free of React and the type registry so they can be tested
+// changes (a new sort keeps every tick, even for rows not loaded again
+// yet). Kept free of React and the type registry so they can be tested
 // alone; the caller passes what each row's type offers.
 
 // The most entries one action takes. The server's list change refuses more
@@ -20,33 +21,56 @@ export function tickable(row:Pick<SelectableRow,'can_edit'|'deleted'>,curation:b
  return curation&&row.can_edit&&!row.deleted;
 }
 
-// The ticked rows, in the order the list shows them. Ticked rows that have
-// left the list (removed elsewhere, say) or can no longer be ticked are
-// dropped.
-export function selectedRows<T extends SelectableRow>(rows:readonly T[],ids:ReadonlySet<string>,curation:boolean):T[]{
- return rows.filter(row=>ids.has(row.id)&&tickable(row,curation));
+// The ticks: each ticked entry by id, with the row as it was when it was
+// last seen. A ticked row that isn't loaded right now (after a new sort
+// starts again at the first page, say) keeps its tick from that copy.
+export type Ticks<T extends SelectableRow=SelectableRow>=ReadonlyMap<string,T>;
+
+// The ticked rows: those loaded, in the order the list shows them, then
+// ticked rows not loaded right now, in the order they were ticked. A loaded
+// row is used as it is now, so one that can no longer be ticked drops out.
+export function selectedRows<T extends SelectableRow>(rows:readonly T[],ticks:Ticks<T>,curation:boolean):T[]{
+ const loaded=new Set(rows.map(row=>row.id));
+ return [...rows.filter(row=>ticks.has(row.id)),...[...ticks.values()].filter(row=>!loaded.has(row.id))].filter(row=>tickable(row,curation));
 }
 
-// Drops ticks for rows no longer in the list. Returns the same set when
-// nothing changed, so React does not re-render.
-export function prune(ids:ReadonlySet<string>,rows:readonly SelectableRow[],curation:boolean):ReadonlySet<string>{
- const keep=new Set(rows.filter(row=>ids.has(row.id)&&tickable(row,curation)).map(row=>row.id));
- return keep.size===ids.size?ids:keep;
+// Drops ticks that no longer hold: a loaded row that can't be ticked any
+// more, and, only when the whole list is loaded (`complete`), a row that
+// isn't in it, since then it has left the list (removed elsewhere, say). A
+// partly loaded list can't tell a row that left from one on a later page,
+// so those keep their tick. Loaded rows refresh their copy. Returns the same
+// map when nothing changed, so React does not re-render.
+export function prune<T extends SelectableRow>(ticks:Ticks<T>,rows:readonly T[],curation:boolean,complete:boolean):Ticks<T>{
+ if(!ticks.size)return ticks;
+ const loaded=new Map(rows.map(row=>[row.id,row]));
+ const next=new Map<string,T>();let changed=false;
+ for(const [id,row] of ticks){
+  const current=loaded.get(id);
+  if(current?(!tickable(current,curation)):(complete||!tickable(row,curation))){changed=true;continue;}
+  if(current&&current!==row)changed=true;
+  next.set(id,current??row);
+ }
+ return changed?next:ticks;
 }
 
 // Ticks one row on or off. Ticking past the limit is refused (returns the
-// same set).
-export function toggle(ids:ReadonlySet<string>,id:string,on:boolean):ReadonlySet<string>{
- if(on===ids.has(id))return ids;
- if(on&&ids.size>=maxSelected)return ids;
- const next=new Set(ids);if(on)next.add(id);else next.delete(id);return next;
+// same map).
+export function toggle<T extends SelectableRow>(ticks:Ticks<T>,row:T,on:boolean):Ticks<T>{
+ if(on===ticks.has(row.id))return ticks;
+ if(on&&ticks.size>=maxSelected)return ticks;
+ const next=new Map(ticks);if(on)next.set(row.id,row);else next.delete(row.id);return next;
 }
 
 // Ticks every tickable row shown, up to the limit, keeping existing ticks.
-export function tickAll(ids:ReadonlySet<string>,rows:readonly SelectableRow[],curation:boolean):ReadonlySet<string>{
- const next=new Set(ids);
- for(const row of rows){if(next.size>=maxSelected)break;if(tickable(row,curation))next.add(row.id);}
+export function tickAll<T extends SelectableRow>(ticks:Ticks<T>,rows:readonly T[],curation:boolean):Ticks<T>{
+ const next=new Map(ticks);
+ for(const row of rows){if(next.size>=maxSelected)break;if(tickable(row,curation)&&!next.has(row.id))next.set(row.id,row);}
  return next;
+}
+
+// Whether "Select all shown" would tick anything more.
+export function moreToTick(ticks:Ticks,rows:readonly SelectableRow[],curation:boolean):boolean{
+ return ticks.size<maxSelected&&rows.some(row=>tickable(row,curation)&&!ticks.has(row.id));
 }
 
 export type SelectionActions={

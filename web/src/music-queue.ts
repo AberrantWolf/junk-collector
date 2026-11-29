@@ -4,6 +4,17 @@ import {setPlaybackPreferenceUser,type PlaybackFormat} from './playback-preferen
 // Personal browser activity: immutable coordinates, never paths or media bytes.
 export type QueuedTrack={id:string;itemId:string;collectionId:string;album:string;artist?:string;title:string;position:number;representationId:string;fileIndex:number;mediaType:string;artwork?:string;original?:boolean;sourceId?:string;sourcePosition?:number;seconds?:number;opusBitrate?:number;liveOnly?:boolean};
 export const MAX_MUSIC_QUEUE=5000;
+// What every Play, Add to queue and Play next says about the limit, worded
+// from MAX_MUSIC_QUEUE so the sentences never drift from it.
+const queueLimit=`${MAX_MUSIC_QUEUE.toLocaleString('en')} tracks`;
+export const queueTooLong=`The queue holds up to ${queueLimit}. Play a smaller selection.`;
+// What adding `count` tracks says when `added` of them fit. `title` names a
+// single track or file. Nothing added is an error, not a success.
+export function queuedMessage(count:number,added:number,title?:string):{error:boolean;text:string}{
+ if(!added)return {error:true,text:`Your queue is full (${queueLimit}). Remove tracks to add more.`};
+ if(added<count)return {error:false,text:`Added ${added} of ${count} tracks. The queue is full (${queueLimit}).`};
+ return {error:false,text:title&&count===1?`Added “${title}” to your queue.`:`Added ${added} ${added===1?'track':'tracks'} to your queue.`};
+}
 type Queue={tracks:QueuedTrack[];current:string|null;playRequest?:string};
 const empty:Queue={tracks:[],current:null};
 let owner:string|undefined;

@@ -100,7 +100,7 @@ export default function EntryPage(props:Props){
  const changed=(next:Item)=>{setItem(next);onChanged();};
  const fixed=(next:Item)=>{changed(next);if(!document.querySelector('.entry-tab [data-unsaved="true"]'))setTabReads(v=>v+1);};
  const editor=(section:string)=><LazyManagement key={`${entry.id}/${section}`} name="curation" props={{section,item:entry,collectionTypes,onSaved:(saved:Item)=>{if(saved.id===entry.id)changed(saved);else props.onOpenEntry(saved.id);},onSessionExpired}}/>;
- const partProps:EntryPartProps={item:entry,canEdit,onAddToList:listEditing?(source,track)=>onAddPartToList(entry,source,track):undefined,onOpenFiles:()=>onTab('files'),onOpenActivity:props.onActivity,onChanged:changed,onSessionExpired,editor};
+ const partProps:EntryPartProps={item:entry,canEdit,onAddToList:listEditing?(source,track)=>onAddPartToList(entry,source,track):undefined,onOpenFiles:()=>onTab('files'),onEditTracks:()=>go({kind:'tracks'}),onOpenActivity:props.onActivity,onChanged:changed,onSessionExpired,editor};
  const facts=type.components.facts?.(entry)??[entry.subtitle].filter(Boolean);
  // Extra formats are on the Files tab, the same place the strip leads to.
  const menu=entryMenuItems(entry,curation,{...props,onExtraFormats:()=>go({kind:'place',tab:'files',section:'entry-extra-formats'})});

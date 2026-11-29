@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,retainUnchanged} from './runtime';
-import {startMusicTracks,type QueuedTrack} from './music-queue';
+import {startMusicTracks,MAX_MUSIC_QUEUE,type QueuedTrack} from './music-queue';
 import type {components} from './generated/api';
 type Summary=components['schemas']['CollectionListSummary'];type View=components['schemas']['CollectionListView'];type Entry=View['entries']['items'][number];type Change=components['schemas']['CollectionListChange'];
 type Props={collection:string;listId:string;search:string;canEdit:boolean;onSelect:(id:string)=>void;onEntry:(id:string)=>void;onPrepare:(id:string)=>void;onSessionExpired:()=>void};
@@ -37,7 +37,7 @@ export default function CollectionLists({collection,listId,search,canEdit,onSele
     sourceId:row?.source_representation_id,sourcePosition:row?.track_position,seconds:row?row.frame_count/(row.audio_format?.sample_rate||44100)||undefined:undefined,opusBitrate:row?.profile?.codec==='opus'?row.profile.bitrate_kbps:undefined,liveOnly:!saved}];
   });
   if(!playable.length)throw new Error('No tracks in this playlist can play yet.');
-  if(!startMusicTracks(playable,shuffle))throw new Error('Playlists over 5,000 tracks can’t be played.');
+  if(!startMusicTracks(playable,shuffle))throw new Error(`Playlists over ${MAX_MUSIC_QUEUE.toLocaleString('en')} tracks can’t be played.`);
   const skipped=entries.length-playable.length;setNotice(`${shuffle?'Shuffle playing':'Playing'} ${playable.length} tracks.${skipped?` Skipped ${skipped} unavailable.`:''}`);
  }catch(e){if(token===generation.current&&!commands.current.signal.aborted)report(e);}finally{if(token===generation.current&&!commands.current.signal.aborted)setBusy(false);}}
  function move(entry:Entry,delta:number){if(!view)return;const i=view.entries.items.indexOf(entry);const before=delta<0?view.entries.items[i-1]?.id:view.entries.items[i+2]?.id||null;void mutate({action:'move',entry_id:entry.id,before});}

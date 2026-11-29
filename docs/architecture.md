@@ -412,7 +412,11 @@ queue go through the one play queue (`music-queue.ts`).
 ignores trailing slashes, keeps malformed escapes as text (so they name nothing
 instead of failing), keeps each page's own search and filters to that page, and
 records the page before each history entry so "‹ Library" and "‹ Settings" go
-back instead of stacking copies. Settings sections: leaving the list for a
+back instead of stacking copies. Activity and Extra formats also record the page
+they were opened from, and their way back returns there, named by it (their
+Settings section when opened from an address). A plain click on a link to one
+of the app's own pages moves through `navigate` rather than reloading the app.
+Settings sections: leaving the list for a
 section adds a history entry, moving between sections replaces it. Moving to
 another page asks first when a form holds unsaved text (`data-unsaved="true"`)
 or a page-owned upload runs (`data-uploading="true"`). Uploads started on Add
@@ -465,7 +469,7 @@ and the status heading it replaces from `collection-types.ts`.
 | E1 Overview | `entry-overview.tsx`, `curation-overview.tsx`, `type-overview-parts.tsx`, `music-tracks.tsx`, `music-tracks.css`, `track-edits.ts` | Also the header (Play, facts, problem strip parts) and L4's "game header like albums". |
 | E2 Identity | `entry-identity.tsx`, `curation-identity.tsx`, `metadata-review.tsx`, `identity-model.ts`, `identity-compare.tsx`, `identity-cover.tsx`, `details-form.tsx`, `digital-album-matching.tsx`, `musicbrainz-disc-submission.tsx` | |
 | E3 Copies | `entry-copies.tsx`, `curation-copies.tsx`, `inventory-editor.tsx`, `copies-model.ts`, `purchase-details.tsx`, `purchase-fields.tsx` | |
-| E4 Files | `entry-files.tsx`, `entry-stored-files.tsx`, `curation-files.tsx`, `type-files-parts.tsx`, `extra-formats.tsx`, `extra-formats-model.ts`, `processing-workspace.tsx`, `import-workspace.tsx`, `clean-reimport.tsx`, `accuraterip-check.tsx`, `saved-formats.tsx`, `library-preparation.tsx` | `import-workspace.tsx` is used only by Activity (an import left without an entry). `entry-stored-files.tsx` is the read-only Files tab for readers who cannot edit; it is in the main bundle. |
+| E4 Files | `entry-files.tsx`, `entry-stored-files.tsx`, `curation-files.tsx`, `entry-file-parts.tsx`, `type-files-parts.tsx`, `extra-formats.tsx`, `extra-formats-model.ts`, `processing-workspace.tsx`, `import-workspace.tsx`, `clean-reimport.tsx`, `accuraterip-check.tsx`, `saved-formats.tsx`, `library-preparation.tsx` | `import-workspace.tsx` is used only by Activity (an import left without an entry). `entry-stored-files.tsx` is the read-only Files tab for readers who cannot edit; it is in the main bundle. `entry-file-parts.tsx` holds what both Files tabs show (recorded checks, Add file to queue). |
 | E5 Attachments | `entry-attachments.tsx`, `curation-attachments.tsx`, `asset-editor.tsx`, `asset-upload.tsx`, `document-attachments.tsx`, `attachments-model.ts`, `assets.css` | |
 | E6 Clean-up | `curation.tsx`, `curation-part.ts`, `remove-entry.tsx`, `deletion-notice.ts`, `entry-problems.ts` | `entry-problems.ts` decides what each problem strip button does. `deletion-notice.ts` words what a permanent deletion did, for the shell and the entry page alike. |
 | S1 Collections | `settings-collections.tsx`, `settings-collections-page.tsx` | The page loads from `curation.js`. |
@@ -481,7 +485,7 @@ and the status heading it replaces from `collection-types.ts`.
 | R3 Queue mode | `review-queue-bar.tsx`, `review-queue.ts` | Queue mode walks Review's Needs you list on the entry page. The queue lives in the entry address (`queue=`, read by `browse-navigation.ts`): the list, its filters, the step number and the server's page cursor for the rows before the entry. Review list cursors resume after their sort key and are not tied to the library revision, so a change between steps does not end them. A step reads one or two rows after that cursor, and the total comes from `/review/counts`, so the list is never loaded to count it. When another entry stands at the step, a read narrowed to the current entry (`item_id`) says whether it left the list or only moved; a moved entry is remembered in the queue so it does not come round again. Review, its counts and the queue build their requests with the same `review-list.ts` functions. |
 | L1 Album rows | `library-rows.tsx` | |
 | L2 Row status and filters | `library-filters.tsx` (L4 added search and Add to it) | A row's one Needs you mark is in `library-rows.tsx`. |
-| L3 Multi-select | `library-selection.tsx`, `library-selection-model.ts`, `collection-list-chooser.tsx` | Ticks on Library rows for curators. Each action reuses the single-entry path: the list dialog (`append_entries` adds every ticked entry in one change), the grouping screen from `album-grouping.tsx` (loaded from `curation.js`), and the remove request (`RemoveEntriesDialog` in `remove-entry.tsx`, hide only). |
+| L3 Multi-select | `library-selection.tsx`, `library-selection-model.ts`, `collection-list-chooser.tsx` | Ticks on Library rows for curators. Each action reuses the single-entry path: the list dialog (`append_entries` adds every ticked entry in one change), the grouping screen from `album-grouping.tsx` (loaded from `curation.js`), and the remove request (`RemoveEntriesDialog` in `remove-entry.tsx`, hide only). A new collection, search or filter clears the ticks; a new sort keeps them, including ticked rows the new order hasn't loaded yet. |
 | L4 Page shell | `library-page.tsx`, `import-origin.ts` | `import-origin.ts` names an import by its date and source (server folder or upload) wherever the Library or the entry page names one. The Library's one row of controls (search, Sort and show, Add) is in `library-filters.tsx`. |
 | Lists (no chunk) | `collection-lists.tsx` | |
 | Player (no chunk) | `music-player.tsx`, `media-dock.tsx`, `music-queue.ts`, `local-playback.ts`, `music-media-session.ts`, `playback-sw.ts`, `playback-format.tsx`, `digital-submissions.ts` | |

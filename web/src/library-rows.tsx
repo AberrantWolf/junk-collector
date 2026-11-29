@@ -1,4 +1,4 @@
-import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,collectionType,addMusicTracks,playNextMusicTracks,startMusicTracks,useMusicQueue} from './runtime';
+import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,collectionType,addMusicTracks,playNextMusicTracks,startMusicTracks,useMusicQueue,queuedMessage,queueTooLong} from './runtime';
 import type {components} from './generated/api';
 import ActionMenu from './action-menu';
 import {Artwork,ImportProgress} from './entry-parts';
@@ -37,7 +37,6 @@ function remember(id:string,value:Tracks){trackCache.delete(id);trackCache.set(i
 
 // What the queue needs to know about a row's entry.
 function queueSource(row:LibraryRow):QueueSource{return {id:row.id,collection_id:row.collection_id,title:row.title,subtitle:row.subtitle,primary_artwork:row.artwork?.id};}
-function queued(count:number,added:number){return added===count?`Added ${added} ${added===1?'track':'tracks'} to your queue.`:`Added ${added} tracks. The queue is full (5,000 tracks).`;}
 function minutes(row:Availability){const seconds=Math.round(row.frame_count/(row.audio_format?.sample_rate||44100));return seconds>0?`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`:'';}
 
 // Whether a row expands to its tracks: the server says the entry has an
@@ -73,8 +72,8 @@ export function LibraryRowView({row,collectionTypes,expanded,tick,onToggle,onOpe
   try{
    const tracks=await albumQueueTracks(queueSource(row),controller.signal);
    if(!tracks.length){setMessage({error:false,text:'Nothing here can be played yet.'});return;}
-   if(kind==='play'){if(!startMusicTracks(tracks))throw new Error('The queue holds up to 5,000 tracks. Play a smaller selection.');setMessage({error:false,playing:true,text:`Playing ${tracks.length===1?'one track':tracks.length+' tracks'}.`});}
-   else setMessage({error:false,text:queued(tracks.length,addMusicTracks(tracks))});
+   if(kind==='play'){if(!startMusicTracks(tracks))throw new Error(queueTooLong);setMessage({error:false,playing:true,text:`Playing ${tracks.length===1?'one track':tracks.length+' tracks'}.`});}
+   else setMessage(queuedMessage(tracks.length,addMusicTracks(tracks)));
   }catch(e){if(controller.signal.aborted)return;if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setMessage({error:true,text:requestErrorMessage(e)});}
   finally{if(request.current===controller){request.current=null;setBusy(false);}}
  }
@@ -158,7 +157,7 @@ function RowTracks({id,row,onMessage:setMessage,onOpen,onAddTrackToList,onSessio
  function act(kind:'play'|'next'|'queue',group:Availability[]){
   const playable=playableTrack(group);if(!playable)return;const track=queueTrack(source,playable);
   if(kind==='play')setMessage(startMusicTracks([track])?{error:false,playing:true,text:`Playing “${track.title}”.`}:{error:true,text:'This track could not be played.'});
-  else{const added=kind==='next'?playNextMusicTracks([track]):addMusicTracks([track]);setMessage(added?{error:false,text:kind==='next'?`“${track.title}” plays next.`:`Added “${track.title}” to your queue.`}:{error:true,text:'Your queue is full (5,000 tracks). Remove tracks to add more.'});}
+  else{const added=kind==='next'?playNextMusicTracks([track]):addMusicTracks([track]);setMessage(added&&kind==='next'?{error:false,text:`“${track.title}” plays next.`}:queuedMessage(1,added,track.title));}
  }
  return <section id={id} className="row-tracks" aria-label={`Tracks of ${row.title}`} aria-busy={loading}>
   {loading&&!tracks&&<p role="status" className="muted">Checking tracks…</p>}

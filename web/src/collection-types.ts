@@ -30,6 +30,9 @@ export type EntryPartProps={
  item:Item;canEdit:boolean;
  onAddToList?:(source?:string,track?:number)=>void;
  onOpenFiles:()=>void;onOpenActivity:()=>void;
+ // Opens the Overview tab with its track editing on (for curators), from
+ // any tab.
+ onEditTracks:()=>void;
  onChanged:(item:Item)=>void;onSessionExpired:()=>void;
  // Mounts one editing part of curation.js (see curation.tsx `Section`).
  editor:(section:'extra-formats')=>React.ReactNode;

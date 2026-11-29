@@ -33,3 +33,13 @@ model.selectMusicTrack(carol.tracks[6].id);model.playNextMusicTracks([track('Las
 model.clearMusicQueue();model.addMusicTracks(Array.from({length:4999},()=>first));assert.equal(model.playNextMusicTracks([first,second]),1,'play next overfilled the queue');assert.equal(model.playNextMusicTracks([second]),0);
 model.setMusicQueueUser();assert.equal(model.playNextMusicTracks([first]),0,'signed-out play next mutated a queue');
 console.log('Music queue play next passed: empty queue, insertion after the current track, end of queue, full queue and sign-out.');
+
+// What adding says: nothing added (a full queue) is an error, never a success;
+// some added says how many of how many; the limit comes from MAX_MUSIC_QUEUE.
+assert.equal(model.queuedMessage(12,0).error,true,'a full queue read as success');
+assert.equal(model.queuedMessage(1,0,'Song').error,true);
+const partial=model.queuedMessage(12,5);assert.equal(partial.error,false);assert.match(partial.text,/\b5\b.*\b12\b/);
+assert.equal(model.queuedMessage(3,3).error,false);
+assert.ok(model.queuedMessage(1,0).text.includes(model.MAX_MUSIC_QUEUE.toLocaleString('en')));
+assert.ok(model.queueTooLong.includes(model.MAX_MUSIC_QUEUE.toLocaleString('en')));
+console.log('Queue messages passed: a full queue is an error, partial adds say how many, and the limit is the constant.');

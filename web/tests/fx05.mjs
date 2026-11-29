@@ -51,7 +51,7 @@ try{
  // the known entry explicitly before testing playback across replacement.
  // Saved only, its tracks are not read yet; the Files tab queues the original file.
  await page.goto(`${origin}/?collection=${seeded.collectionId}&item=${seeded.id}`);await page.locator('.collection-entry.expanded').getByRole('region',{name:/^Tracks of /}).waitFor();await openEntry(page,null,'files');await page.locator('details.entry-import-files > summary').first().click();
- await page.getByRole('button',{name:'Add file to queue',exact:true}).click();
+ await page.getByRole('button',{name:/^Add file to queue: /}).first().click();
  const player=page.getByRole('region',{name:'Music player'});await page.getByRole('button',{name:/^Resume queue/}).click();
  await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');return audio&&!audio.paused&&audio.currentTime>0.1;});
  // Replacing files happens on the entry page's Files tab.
