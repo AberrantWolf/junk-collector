@@ -39598,3 +39598,246 @@ fn album_group_after_a_failed_metadata_save_needs_no_restart() {
             .any(|value| value.value == "Saved before the failure")
     );
 }
+
+/// Fails at each listed point once, in order: the first entry on the first
+/// save, the next on the save after it.
+struct FailInOrder(
+    std::sync::Mutex<std::collections::VecDeque<collector_store::PublicationFaultPoint>>,
+);
+
+impl collector_store::PublicationFaultInjector for FailInOrder {
+    fn check(&self, point: collector_store::PublicationFaultPoint) -> Result<()> {
+        let mut queue = self.0.lock().unwrap();
+        if queue.front() == Some(&point) {
+            queue.pop_front();
+            return Err(Error::Unavailable(format!(
+                "controlled publication failure at {point:?}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Every revision of one artwork shares its picture's path. A save whose
+/// picture was already in place uses it instead of moving its own copy.
+/// Stopping such a save at each step and reopening must keep the picture
+/// the earlier revision lists.
+#[test]
+fn artwork_picture_shared_by_two_revisions_survives_each_stop_and_reopen() {
+    use collector_store::PublicationFaultPoint as Point;
+    for second_fault in [
+        Point::Prepared,
+        Point::BytesStaged,
+        Point::PayloadPublished,
+        Point::RevisionCommitted,
+        Point::ProjectionApplied,
+        Point::Completed,
+    ] {
+        let (root, store, actor, service, collection) = setup();
+        let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
+        drop(service);
+        drop(store);
+        // The first fault leaves the artwork's revision 1 saved but its
+        // staged picture behind, so the next entry save that changes the
+        // artwork publishes that picture again.
+        let faults = std::collections::VecDeque::from([Point::Completed, second_fault]);
+        let faulted = Arc::new(
+            Store::open_with_publication_fault(
+                root.path().join("archive"),
+                root.path().join("state"),
+                Arc::new(FailInOrder(std::sync::Mutex::new(faults))),
+            )
+            .unwrap(),
+        );
+        let service = CollectionService::new(faulted.clone(), Arc::new(Registry::builtins()));
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(24, 24, image::Rgb([12, 34, 56]))
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+        let picture = encoded.into_inner();
+        let created = service.create_asset(
+            &actor,
+            CreateAssetCommand {
+                collection_id: collection.id,
+                subject: AssetSubject::Item { item_id: saved.id },
+                kind: AssetKind::Cover,
+                visibility: Visibility::Shared,
+                alt_text: "Shared cover".into(),
+            },
+            &picture,
+            &command(),
+        );
+        eprintln!("{second_fault:?}: create {:?}", created.as_ref().err());
+        let mut current = Catalog::item(&*faulted, saved.id).unwrap();
+        assert_eq!(current.assets.len(), 1, "{second_fault:?}");
+        eprintln!(
+            "{second_fault:?}: staging left {:?}",
+            std::fs::read_dir(root.path().join("state/asset-publication"))
+                .map(|dir| dir.count())
+                .ok()
+        );
+        current.assets[0].alt_text = "Changed with the entry".into();
+        let revision = current.revision;
+        let resaved = Catalog::save(&*faulted, current, revision);
+        eprintln!("{second_fault:?}: entry save {:?}", resaved.as_ref().err());
+        drop(service);
+        drop(faulted);
+        let reopened = Store::open(root.path().join("archive"), root.path().join("state"))
+            .unwrap_or_else(|error| panic!("{second_fault:?}: reopen refused: {error:?}"));
+        // Every artwork revision folder in the archive must have its picture.
+        let revisions = files_named(&root.path().join("archive/collections"), "record.v3.json")
+            .into_iter()
+            .filter(|path| path.components().any(|part| part.as_os_str() == "assets"))
+            .collect::<Vec<_>>();
+        assert!(!revisions.is_empty(), "{second_fault:?}");
+        for revision in revisions {
+            let payload = revision
+                .parent()
+                .and_then(Path::parent)
+                .and_then(Path::parent)
+                .unwrap()
+                .join("payload");
+            let original = std::fs::read_dir(&payload)
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "{second_fault:?}: {} lost its pictures: {error}",
+                        revision.display()
+                    )
+                })
+                .filter_map(|entry| entry.ok())
+                .find(|entry| entry.file_name().to_string_lossy().starts_with("original."))
+                .unwrap_or_else(|| {
+                    panic!("{second_fault:?}: {} lost its picture", revision.display())
+                });
+            assert_eq!(
+                std::fs::read(original.path()).unwrap(),
+                picture,
+                "{second_fault:?}"
+            );
+        }
+        AdministrationPort::reindex(&reopened).unwrap();
+    }
+}
+
+/// A journal the previous build left behind, in its format 1 shape: an
+/// artwork save that found the picture already in place, dropped its staged
+/// copy and stopped before its revision move. Format 1 had no record of that
+/// reuse. Startup must convert it, undo the save and keep the picture the
+/// saved revision lists. The same journal in format 2 without a reuse record
+/// (as if the steps had run out of order) must keep the picture too.
+#[test]
+fn an_unfinished_artwork_save_from_the_previous_build_keeps_its_shared_picture() {
+    for schema_version in [1, 2] {
+        let (root, store, actor, service, collection) = setup();
+        let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(24, 24, image::Rgb([12, 34, 56]))
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+        let picture = encoded.into_inner();
+        service
+            .create_asset(
+                &actor,
+                CreateAssetCommand {
+                    collection_id: collection.id,
+                    subject: AssetSubject::Item { item_id: saved.id },
+                    kind: AssetKind::Cover,
+                    visibility: Visibility::Shared,
+                    alt_text: "Shared cover".into(),
+                },
+                &picture,
+                &command(),
+            )
+            .unwrap();
+        drop(service);
+        drop(store);
+        let archive = root.path().join("archive");
+        let revision_one = files_named(&archive.join("collections"), "record.v3.json")
+            .into_iter()
+            .find(|path| path.components().any(|part| part.as_os_str() == "assets"))
+            .unwrap();
+        let asset_dir = revision_one
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let asset_id = asset_dir.file_name().unwrap().to_str().unwrap().to_owned();
+        let picture_path = asset_dir.join("payload/original.png");
+        assert_eq!(std::fs::read(&picture_path).unwrap(), picture);
+        let relative = |path: &Path| {
+            path.strip_prefix(&archive)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+
+        let transaction = TransactionId::new();
+        let stage = archive.join(".staging").join(transaction.to_string());
+        std::fs::create_dir_all(&stage).unwrap();
+        // The staged picture is gone: the previous build dropped it on reuse.
+        let (record, manifest) = (
+            b"revision 2 record".as_slice(),
+            b"revision 2 manifest".as_slice(),
+        );
+        std::fs::write(stage.join("record.v3.json"), record).unwrap();
+        std::fs::write(stage.join("manifest.v3.toml"), manifest).unwrap();
+        let revision_two = asset_dir.join("revisions").join(format!("{:020}", 2));
+        let journal = serde_json::json!({
+            "schema_version": schema_version,
+            "transaction_id": transaction.to_string(),
+            "entity_type": "asset",
+            "entity_id": asset_id,
+            "collection_id": collection.id.to_string(),
+            "expected_revision": 1,
+            "target_revision": 2,
+            "phase": "payload_published",
+            "artifacts": [
+                {
+                    "kind": "payload",
+                    "staged_path": format!(".staging/{transaction}/payloads/0"),
+                    "published_path": relative(&picture_path),
+                    "sha256": Digest::sha256(&picture).hex,
+                },
+                {
+                    "kind": "revision",
+                    "staged_path": format!(".staging/{transaction}/record.v3.json"),
+                    "published_path": relative(&revision_two.join("record.v3.json")),
+                    "sha256": Digest::sha256(record).hex,
+                },
+                {
+                    "kind": "revision",
+                    "staged_path": format!(".staging/{transaction}/manifest.v3.toml"),
+                    "published_path": relative(&revision_two.join("manifest.v3.toml")),
+                    "sha256": Digest::sha256(manifest).hex,
+                },
+            ],
+        });
+        std::fs::write(
+            archive
+                .join(".transactions")
+                .join(format!("{transaction}.json")),
+            serde_json::to_vec_pretty(&journal).unwrap(),
+        )
+        .unwrap();
+
+        let reopened = Store::open(&archive, root.path().join("state"))
+            .unwrap_or_else(|error| panic!("format {schema_version}: reopen refused: {error:?}"));
+        assert_eq!(
+            std::fs::read(&picture_path).unwrap(),
+            picture,
+            "format {schema_version}"
+        );
+        assert!(!stage.exists(), "format {schema_version}");
+        assert!(
+            std::fs::read_dir(archive.join(".transactions"))
+                .unwrap()
+                .next()
+                .is_none(),
+            "format {schema_version}"
+        );
+        AdministrationPort::reindex(&reopened).unwrap();
+    }
+}

@@ -88,7 +88,7 @@ impl Store {
                 .is_some()
             {
                 return Err(Error::Unavailable(
-                    "unfinished archive publication; restart to settle recovery before retrying"
+                    "An earlier save of an entry's details didn't finish. Restart the server so it can finish or undo that save, then try again."
                         .into(),
                 ));
             }

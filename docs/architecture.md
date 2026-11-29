@@ -206,7 +206,18 @@ Schema version constants live in `collector-store`.
   holds: a revision number an earlier failed save already put in place, or
   an artwork picture that every revision of that artwork shares. Startup
   undoes a publication whose move never happened without checking or
-  removing such a file.
+  removing such a file. A save that finds its artwork picture already in
+  place records in its journal that it reuses that file before dropping its
+  own staged copy, so undoing it never removes the picture. It refuses until
+  the next start while another unfinished save moved that picture into place
+  and could still be undone. Undo also keeps any picture a saved revision of
+  that artwork lists, reading only that artwork's revision records.
+- Journals are format 2, which added that reuse record. Startup converts a
+  format 1 journal before settling it and saves the conversion: in an
+  artwork journal, every picture whose staged copy is gone while a file sits
+  at its path counts as reused, since the earlier release already dropped
+  staged copies of pictures it reused. Other kinds convert unchanged. A
+  release that only knows format 1 refuses to start on a format 2 journal.
 - Catalog reads use separate read-only WAL connections, so browsing stays
   responsive during imports.
 

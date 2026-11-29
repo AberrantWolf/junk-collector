@@ -5482,6 +5482,9 @@ fn publish_v3_revision_controlled<T: Serialize>(
                     "published Asset payload conflicts with retry".into(),
                 ));
             }
+            // Another revision already uses this file; record that before the
+            // staged copy goes, so undoing this save never removes it.
+            journals.reuse_payload(transaction_id, &payload.published_path)?;
             fs::remove_file(&staged).map_err(storage)?;
         } else {
             fs::rename(&staged, &published).map_err(storage)?;
