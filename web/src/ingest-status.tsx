@@ -3,7 +3,7 @@ import React from '@collector/runtime';
 import type {components} from './generated/api';
 import {presentationLabel} from './presentation-labels';
 type Summary=components['schemas']['IngestSummary'];
-const states={running:'Active',queued:'Queued',waiting:'Waiting',cancelling:'Cancelling'};
+const states={running:presentationLabel('running'),queued:presentationLabel('queued'),waiting:'Waiting',cancelling:presentationLabel('cancelling')};
 export default function IngestStatus({summary}:{summary:Summary}){
  return <div className="ingest-work" aria-label="Current import work">
   {summary.preparation_profile&&<small>Audio format · {summary.preparation==='skipped'?`no ${profileLabel(summary.preparation_profile)} copy, original files only`:profileLabel(summary.preparation_profile)}</small>}

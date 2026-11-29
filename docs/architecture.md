@@ -465,7 +465,7 @@ and the status heading it replaces from `collection-types.ts`.
 | Chunk | Files | Notes |
 | --- | --- | --- |
 | Shell | `app.tsx`, `sidebar.tsx`, `browse-navigation.ts`, `browse-scroll-restore.ts`, `work-navigation.ts`, `running-work.tsx`, `sign-in.tsx`, `lazy-management.tsx`, `album-playback.ts`, `entry-page.tsx`, `entry-tab.ts`, `entry-parts.tsx`, `settings-page.tsx`, `settings-sections.tsx`, `action-menu.tsx`, `more-button.tsx`, `info-help.tsx`, `dialog.ts`, `authentication-coordinator.ts`, `operation-scope.ts`, `use-operation-scope.ts`, `work-progress.tsx`, `collection-chooser.tsx`, `selected-collection-model.ts`, `grant-command.ts` | Type-neutral plumbing; these files never name a type id. |
-| Shared | `runtime.ts`, `collection-types.ts`, `uploads.ts`, `presentation-labels.ts`, `audio-profiles.tsx`, `read-alerts.ts`, `app.css`, `imports.css`, `metadata-review.css`, `dialog.css` | Additive edits only. `read-alerts.ts` keeps each background read's alert until that read next succeeds (Review, Activity, Add). |
+| Shared | `runtime.ts`, `collection-types.ts`, `uploads.ts`, `presentation-labels.ts`, `audio-profiles.tsx`, `read-alerts.ts`, `roles.ts`, `app.css`, `imports.css`, `metadata-review.css`, `dialog.css` | Additive edits only. `read-alerts.ts` keeps each background read's alert until that read next succeeds (Review, Activity, Add). `roles.ts` is the one list of collection roles and what each allows, for People and Accounts. |
 | E1 Overview | `entry-overview.tsx`, `curation-overview.tsx`, `type-overview-parts.tsx`, `music-tracks.tsx`, `music-tracks.css`, `track-edits.ts` | Also the header (Play, facts, problem strip parts) and L4's "game header like albums". |
 | E2 Identity | `entry-identity.tsx`, `curation-identity.tsx`, `metadata-review.tsx`, `identity-model.ts`, `identity-compare.tsx`, `identity-cover.tsx`, `details-form.tsx`, `digital-album-matching.tsx`, `musicbrainz-disc-submission.tsx` | |
 | E3 Copies | `entry-copies.tsx`, `curation-copies.tsx`, `inventory-editor.tsx`, `copies-model.ts`, `purchase-details.tsx`, `purchase-fields.tsx` | |
@@ -473,7 +473,7 @@ and the status heading it replaces from `collection-types.ts`.
 | E5 Attachments | `entry-attachments.tsx`, `curation-attachments.tsx`, `asset-editor.tsx`, `asset-upload.tsx`, `document-attachments.tsx`, `attachments-model.ts`, `assets.css` | |
 | E6 Clean-up | `curation.tsx`, `curation-part.ts`, `remove-entry.tsx`, `deletion-notice.ts`, `entry-problems.ts` | `entry-problems.ts` decides what each problem strip button does. `deletion-notice.ts` words what a permanent deletion did, for the shell and the entry page alike. |
 | S1 Collections | `settings-collections.tsx`, `settings-collections-page.tsx` | The page loads from `curation.js`. |
-| S2 This collection | `settings-collection.tsx`, `type-settings-parts.tsx`, `collection-access.tsx`, `collection-general.tsx`, `collection-storage.tsx`, `people-changes.ts`, `game-catalogs.tsx`, `library-settings.tsx`, `purchase-inbox.tsx`, `mail-connection.tsx` | The forms load from `collection-access.js`; Game catalogs from `administration.js`, Import defaults from `curation.js`. |
+| S2 This collection | `settings-collection.tsx`, `type-settings-parts.tsx`, `collection-access.tsx`, `collection-general.tsx`, `collection-rename.ts`, `collection-storage.tsx`, `people-changes.ts`, `game-catalogs.tsx`, `library-settings.tsx`, `purchase-inbox.tsx`, `mail-connection.tsx` | The forms load from `collection-access.js`; Game catalogs from `administration.js`, Import defaults from `curation.js`. `collection-rename.ts` is the rename request both General and Server → Collections send. Who is a collection's only Owner comes from the server (`only_owner` on each person). |
 | S3 You | `settings-you.tsx`, `security.tsx`, `passkeys.ts`, `pair-device.tsx`, `remote-media-test.tsx`, `appearance.ts`, `playback-preference.ts` | |
 | S4 Server | `settings-server.tsx`, `administration.tsx`, `server-settings.tsx`, `server-accounts.tsx`, `account-actions.ts`, `account-access.ts` | The sections load from `administration.js`; `administration.tsx` is only that bundle's list of exports. |
 | A1 Check step | `library-imports.tsx`, `add-check-step.tsx`, `add-model.tsx`, `import-file-tree.tsx`, `import-file-order.ts`, `ingest-status.tsx` | `library-imports.tsx` holds the page's state and composes the A parts. |
@@ -514,8 +514,8 @@ What a type supplies (`CollectionTypeParts`):
 - `partKinds` for physical copies, `identifiedBy`, `add` (whether Add asks for a
   folder layout) and `purchasesCreateEntries`. The Review reasons a type can
   have, and their words, come from the server (`/review/reasons`), not from here.
-- `components`: `facts`, `HeaderActions` (such as Play), `Overview` and
-  `Identity`, attached by
+- `components`: `facts`, `HeaderActions` (such as Play) and `Overview`,
+  attached by
   `type-overview-parts.tsx`; `FilesExtras`, by `type-files-parts.tsx`; and `settings` (sections under Settings → This
   collection, each with the role it `requires` and the Review ways out it
   `fixes`, which the entry page's problem strip opens it for), by `type-settings-parts.tsx`.

@@ -128,7 +128,7 @@ export async function intakeReviewJourney(page,{scratch,startProviderFixture,res
   await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,intakeId),{timeout:60000}).toBe('completed');
   const finished=imports.getByRole('region',{name:'Import finished'});
   await finished.waitFor({timeout:60000});
-  await expect(finished.getByRole('region',{name:'Remove imported folders'})).toBeVisible();
+  await expect(finished.getByRole('region',{name:'Remove server folder files'})).toBeVisible();
   const members=await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items,intakeId);
   assert.equal(members.length,2);
   assert.equal(new Set(members.map(m=>m.import.target_item_id)).size,1);

@@ -30,9 +30,11 @@ export type EntryPartProps={
  item:Item;canEdit:boolean;
  onAddToList?:(source?:string,track?:number)=>void;
  onOpenFiles:()=>void;onOpenActivity:()=>void;
- // Opens the Overview tab with its track editing on (for curators), from
- // any tab.
- onEditTracks:()=>void;
+ // For a Review way out the server sends (such as a refused Play's): what
+ // opens the place on this page where it is made, the same as the problem
+ // strip's button. Undefined when this page has no such place, or when the
+ // way out is one the strip itself performs (accept, retry and so on).
+ openWayOut:(action:S['ReviewAction'])=>(()=>void)|undefined;
  onChanged:(item:Item)=>void;onSessionExpired:()=>void;
  // Mounts one editing part of curation.js (see curation.tsx `Section`).
  editor:(section:'extra-formats')=>React.ReactNode;
@@ -86,8 +88,6 @@ export type CollectionTypeParts={
   HeaderActions?:React.ComponentType<EntryPartProps>;
   // Overview tab body.
   Overview?:React.ComponentType<EntryPartProps>;
-  // Identity tab body. Absent means the generic name, match and cover panel.
-  Identity?:React.ComponentType<EntryPartProps>;
   // Shown on the Files tab after the imports (extra formats, for example).
   FilesExtras?:React.ComponentType<EntryPartProps>;
   // Lines under one import on the Files tab, such as which album disc it is.

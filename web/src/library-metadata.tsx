@@ -99,8 +99,9 @@ function catalogWaitWords(){
 
 function ingestState(summary:Ingest){
  if(summary.permissions.can_resume_upload)return 'Waiting for files';
- if(summary.phase==='staging')return 'Saving originals';
- if(summary.phase==='analyzing'||summary.phase==='publishing')return 'Saving originals';
+ // One status per entry (docs/decisions/import-to-library-flow.md): copying
+ // and checking the files is all "Saving originals".
+ if(summary.phase==='staging'||summary.phase==='analyzing'||summary.phase==='publishing')return 'Saving originals';
  if(summary.phase==='awaiting_review')return 'Needs you';
  if(summary.outcome==='failed')return summary.capture_revision!=null?'Couldn’t finish':'Couldn’t import';
  if(summary.phase==='published'&&summary.outcome==='active')return 'Identifying';

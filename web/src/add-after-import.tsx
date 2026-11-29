@@ -7,7 +7,7 @@ import {UploadMeter,bytes} from './work-progress';
 import {type S,type Session,type Member} from './add-model';
 import type {ImportsState} from './library-imports';
 import {transfers,originalFiles,transferBatch,uploadLabel} from './add-upload';
-import {finishedLine,flacOutcome,someNames,cleanupQuestion,settleReceipt,receiptPrefix,receiptKey,type WaitingReceipt,type ReceiptOutcome,type Request} from './add-after-import-model';
+import {finishedLine,flacOutcome,someNames,cleanupQuestion,cleanupButton,settleReceipt,receiptPrefix,receiptKey,type WaitingReceipt,type ReceiptOutcome,type Request} from './add-after-import-model';
 
 // Add page after Start: the import's progress and upload, then what it came
 // to (with a link to each group in Review), the inbox cleanup offer and the
@@ -324,7 +324,7 @@ function InboxCleanupOffer({intake,collection,folder,onSessionExpired}:{intake:s
  const list=<ul className="inbox-cleanup-list">{shown.map(row=><li key={row.import_id}><strong>{row.package_name}</strong> <small>{row.file_count} {row.file_count===1?'file':'files'} · {bytes(row.total_bytes)}</small></li>)}</ul>;
  const place=folder||'the server folder';
  if(!shown.length&&!progress&&!removed.length&&!error)return null;
- return <section className="inbox-cleanup-offer" aria-label="Remove imported folders">
+ return <section className="inbox-cleanup-offer" aria-label="Remove server folder files">
   {progress&&<p role="status">Removing {progress.current} from {place} ({progress.done+1} of {progress.total}). Each file is compared with its saved original first. Keep this page open until it finishes; if you leave, the rest stay in the server folder and are listed under Settings → This collection → Storage.</p>}
   {!progress&&removed.length>0&&<p role="status">Removed {someNames(removed)} from {place}.</p>}
   {error&&<p role="alert" className="notice error">{error}</p>}
@@ -333,7 +333,7 @@ function InboxCleanupOffer({intake,collection,folder,onSessionExpired}:{intake:s
    <p>{shown.length===1?'Its original files are':'Their original files are'} saved in the collection, so the {shown.length===1?'copy':'copies'} in the server folder {shown.length===1?'is':'are'} no longer needed ({bytes(total)}). Nothing else in the server folder is touched, and a file that differs from its saved original stays where it is.</p>
    {shown.length<=5?list:<details><summary>The {shown.length} folders</summary>{list}</details>}
    <label className="inline-check"><input type="checkbox" checked={idle} onChange={event=>setIdle(event.target.checked)}/> Nothing is still copying into or editing {shown.length===1?'this folder':'these folders'}</label>
-   <button disabled={!idle} onClick={()=>void remove()}>{shown.length===1?'Remove the folder':`Remove ${shown.length} folders`}</button>
+   <button disabled={!idle} onClick={()=>void remove()}>{cleanupButton(shown.length)}</button>
   </>}
  </section>;
 }

@@ -507,6 +507,10 @@ try{
  // work in Activity: choose the entry, then resume, review and save it.
  // Creates one through the API, sending only the first `sent` bytes of each
  // file, as an upload that stopped part way.
+ // The newest import this page created, staged by the test or started in
+ // the import workspace.
+ let newestImport=null;
+ page.on('response',async response=>{if(response.request().method()!=='POST'||new URL(response.url()).pathname!=='/api/v1/imports'||!response.ok())return;try{newestImport=(await response.json()).id;}catch{/* The page went away first. */}});
  const stageImport=(name,files,sent=Infinity)=>page.evaluate(async({id,name,files,sent})=>{
   const request=async(path,init={})=>{const response=await fetch(`/api/v1${path}`,{...init,headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID(),...init.headers}});if(!response.ok)throw new Error(`${path}: ${response.status} ${await response.text()}`);return response.json();};
   const item=await request(`/items/${id}`,{method:'GET'});
@@ -563,13 +567,13 @@ try{
  await importWorkspace.getByRole('progressbar',{name:'Checking uploaded files',exact:true}).waitFor();
  releasePrefix();
  const importState=()=>getJson(`/imports/${interruptedId}`);
- const currentImport=async()=>{const id=await page.evaluate(id=>localStorage.getItem(`collector.import.${id}`),primaryId);return id?getJson(`/imports/${id}`):null;};
+ const currentImport=async()=>newestImport?getJson(`/imports/${newestImport}`):null;
  await expect.poll(async()=>(await importState()).phase,{timeout:30000}).toBe('analyzing');
  await expect(importWorkspace.getByRole('progressbar',{name:'Checking uploaded files',exact:true})).toHaveCount(0);
  const resumed=await page.evaluate(async id=>(await fetch(`/api/v1/imports/${id}`)).json(),interruptedId);
  assert.equal(resumed.files[0].received_bytes,uploadBytes.length);
  assert.equal(lostFinalResponse,true);await page.unroute('**/api/v1/imports/*/files/*');
- assert.equal(await page.evaluate(()=>localStorage.getItem(Object.keys(localStorage).find(key=>key.startsWith('collector.import.')))),interruptedId,'resume created another Import');
+ assert.equal(newestImport,interruptedId,'resume created another Import');
  assert.match(await importWorkspace.textContent(),/browser-disc\.bin/);
  await importWorkspace.getByRole('button',{name:'Check import',exact:true}).click();
  await importWorkspace.locator('.import-limitations li').first().waitFor();
@@ -939,7 +943,7 @@ try{
  
  const visibleDocket=cdCurator.getByRole('region',{name:'Music CD checks'}).locator('.import-docket').first();
  await visibleDocket.waitFor();
- await page.evaluate(async()=>{const jobs=await readCatalog('/api/v1/jobs?limit=1');const importKey=Object.keys(localStorage).find(key=>key.startsWith('collector.import.'));sessionStorage.setItem('owner-import-id',importKey?localStorage.getItem(importKey)||'':'');sessionStorage.setItem('owner-job-id',jobs.items[0].id);});
+ await page.evaluate(async importId=>{const jobs=await readCatalog('/api/v1/jobs?limit=1');sessionStorage.setItem('owner-import-id',importId||'');sessionStorage.setItem('owner-job-id',jobs.items[0].id);},newestImport);
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  if(hasFlac){
   const playbackPassword=randomBytes(24).toString('hex');

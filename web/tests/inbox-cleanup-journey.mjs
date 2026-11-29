@@ -20,7 +20,7 @@ export async function inboxCleanupJourney(page,{importId,itemId,source,scratch,r
   assert.ok(listed.includes(importId),'the import is offered in Storage');
   const row=offer.getByRole('listitem').nth(listed.indexOf(importId));
   await expect(row).toContainText(baseline.detail.summary.package_name);
-  const remove=row.getByRole('button',{name:'Remove files',exact:true});
+  const remove=row.getByRole('button',{name:'Remove server folder files',exact:true});
   await remove.waitFor();
   await expect(remove).toBeDisabled();
   await offer.getByRole('checkbox').check();

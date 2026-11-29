@@ -8,8 +8,8 @@ import {attachmentGroups,downloadName,subjectLabel} from './attachments-model';
 // (asset-editor.tsx). Owned by chunk E5.
 type Asset=components['schemas']['PresentedAsset'];type Item=components['schemas']['PresentedItem'];
 
-export const originalUrl=(collection:string,asset:Pick<Asset,'id'>)=>`/api/v1/collections/${encodeURIComponent(collection)}/assets/${encodeURIComponent(asset.id)}/original`;
-export const thumbnailUrl=(collection:string,asset:Pick<Asset,'id'|'revision'>)=>`/api/v1/collections/${encodeURIComponent(collection)}/assets/${encodeURIComponent(asset.id)}/thumbnail?revision=${asset.revision}`;
+const originalUrl=(collection:string,asset:Pick<Asset,'id'>)=>`/api/v1/collections/${encodeURIComponent(collection)}/assets/${encodeURIComponent(asset.id)}/original`;
+const thumbnailUrl=(collection:string,asset:Pick<Asset,'id'|'revision'>)=>`/api/v1/collections/${encodeURIComponent(collection)}/assets/${encodeURIComponent(asset.id)}/thumbnail?revision=${asset.revision}`;
 const kindLabel=(asset:Asset)=>asset.kind==='scan'?'Scan':asset.kind==='photo'?'Photo':asset.kind==='document'?(asset.media_type==='application/pdf'?'PDF':'Text'):'Picture';
 export const attachmentName=(asset:Asset)=>asset.alt_text.trim()||(asset.kind==='document'?'Untitled document':'Untitled picture');
 

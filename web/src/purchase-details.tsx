@@ -9,7 +9,7 @@ type Purchase=components['schemas']['DigitalPurchase'];
 
 // An import is named the same way as on the Files tab: by when and where
 // its files came from.
-export function importName(item:Item,capture:Capture):string{
+function importName(item:Item,capture:Capture):string{
  return importTitles(item.captures).get(capture.id)??importOrigin(capture);
 }
 

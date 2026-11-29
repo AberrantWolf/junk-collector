@@ -4,7 +4,8 @@ import {saveGrant} from './grant-command';
 import {CollectionChooser,useCollectionSearch} from './collection-chooser';
 import ActionMenu from './action-menu';
 import {accountActions,accountChange,actionLabel,describeAction,rowsShown,type AccountAction,type AccountsContext} from './account-actions';
-import {planAccess,doneMessage,roleLabel,type AccessIntent,type AccessRow} from './account-access';
+import {planAccess,doneMessage,type AccessIntent,type AccessRow} from './account-access';
+import {roles,roleLabel,roleHelp,type Role} from './roles';
 
 // Settings → Server → Accounts: who can sign in. Owned by chunk S4; ships
 // in administration.js. Every change to an existing account asks first and
@@ -15,11 +16,8 @@ type Account=components['schemas']['AccountView'];
 type AccountPage=components['schemas']['Page_AccountView'];
 type Collection=components['schemas']['PresentedCollection'];
 type Access=components['schemas']['AccountAccess'];
-type Role='viewer'|'curator'|'owner';
 type Feedback={kind:'success'|'error';text:string};
 export type ServerSectionProps={collections:Collection[];onSessionExpired:()=>void;onSection:(section:string)=>void};
-
-const roles:{value:Role;label:string;can:string}[]=[{value:'viewer',label:'Viewer',can:'browses and plays'},{value:'curator',label:'Curator',can:'also adds and edits entries'},{value:'owner',label:'Owner',can:'also manages access, renames and deletes'}];
 
 export default function Accounts({collections,onSessionExpired,onSection}:ServerSectionProps){
  const [settings,setSettings]=useState<Settings>();const [settingsError,setSettingsError]=useState('');
@@ -210,7 +208,8 @@ function GiveAccess({account,collections,busy,setBusy,onSessionExpired,onGiven}:
   <h5>Give access to a collection</h5>
   <p className="muted">You can give access to collections you are an Owner of. This replaces any role they already have there.</p>
   <CollectionChooser label="Collection" value={collection} onChange={value=>{setCollection(value);setSaved('');}} choices={choices} disabled={busy}/>
-  <label>Role<select aria-label="Role" value={role} onChange={event=>{setRole(event.target.value as Role);setSaved('');}} disabled={busy}>{roles.map(value=><option key={value.value} value={value.value}>{value.label}: {value.can}</option>)}</select></label>
+  <label>Role<select aria-label="Role" value={role} onChange={event=>{setRole(event.target.value as Role);setSaved('');}} disabled={busy}>{roles.map(value=><option key={value.value} value={value.value}>{value.label}</option>)}</select></label>
+  <p className="muted">{roleHelp(role)}</p>
   {saved&&<p role="status">{saved}</p>}
   {error&&<p role="alert" className="notice error">{error}</p>}
   <div className="row-actions"><button type="button" className="primary" disabled={busy||!collection} onClick={()=>void give()}>Give access</button></div>

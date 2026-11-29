@@ -4612,6 +4612,12 @@ export interface components {
         };
         GrantView: {
             collection_id: components["schemas"]["CollectionId"];
+            /**
+             * @description This person is the collection's only enabled Owner, so the server
+             *     refuses to lower their role or remove their access until someone
+             *     else is an Owner. Older saved command answers lack it.
+             */
+            only_owner?: boolean;
             revision: components["schemas"]["Revision"];
             role: components["schemas"]["Role"];
             user_id: components["schemas"]["UserId"];
@@ -6231,6 +6237,12 @@ export interface components {
         Page_GrantView: {
             items: {
                 collection_id: components["schemas"]["CollectionId"];
+                /**
+                 * @description This person is the collection's only enabled Owner, so the server
+                 *     refuses to lower their role or remove their access until someone
+                 *     else is an Owner. Older saved command answers lack it.
+                 */
+                only_owner?: boolean;
                 revision: components["schemas"]["Revision"];
                 role: components["schemas"]["Role"];
                 user_id: components["schemas"]["UserId"];
@@ -6438,6 +6450,14 @@ export interface components {
             items: {
                 accuraterip?: components["schemas"]["PresentedAudioCheck"][] | null;
                 album_playback?: components["schemas"]["AlbumPlaybackReadiness"] | null;
+                /**
+                 * @description When the album can't play as a whole: the ways out of the Review
+                 *     reason that says so, best first, so a refused Play offers the same
+                 *     fix as the entry's problem strip. Empty when it plays, or when the
+                 *     type has no such reason. Kept beside `album_playback` because that
+                 *     is also saved in library rows, which don't need it.
+                 */
+                album_playback_ways_out?: components["schemas"]["ReviewWayOut"][];
                 assets: components["schemas"]["PresentedAsset"][];
                 captures: components["schemas"]["PresentedCapture"][];
                 collection_id: components["schemas"]["CollectionId"];
@@ -6749,6 +6769,14 @@ export interface components {
         PresentedItem: {
             accuraterip?: components["schemas"]["PresentedAudioCheck"][] | null;
             album_playback?: components["schemas"]["AlbumPlaybackReadiness"] | null;
+            /**
+             * @description When the album can't play as a whole: the ways out of the Review
+             *     reason that says so, best first, so a refused Play offers the same
+             *     fix as the entry's problem strip. Empty when it plays, or when the
+             *     type has no such reason. Kept beside `album_playback` because that
+             *     is also saved in library rows, which don't need it.
+             */
+            album_playback_ways_out?: components["schemas"]["ReviewWayOut"][];
             assets: components["schemas"]["PresentedAsset"][];
             captures: components["schemas"]["PresentedCapture"][];
             collection_id: components["schemas"]["CollectionId"];

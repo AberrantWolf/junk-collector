@@ -15922,6 +15922,10 @@
           "collection_id": {
             "$ref": "#/components/schemas/CollectionId"
           },
+          "only_owner": {
+            "type": "boolean",
+            "description": "This person is the collection's only enabled Owner, so the server\nrefuses to lower their role or remove their access until someone\nelse is an Owner. Older saved command answers lack it."
+          },
           "revision": {
             "$ref": "#/components/schemas/Revision"
           },
@@ -22203,6 +22207,10 @@
                 "collection_id": {
                   "$ref": "#/components/schemas/CollectionId"
                 },
+                "only_owner": {
+                  "type": "boolean",
+                  "description": "This person is the collection's only enabled Owner, so the server\nrefuses to lower their role or remove their access until someone\nelse is an Owner. Older saved command answers lack it."
+                },
                 "revision": {
                   "$ref": "#/components/schemas/Revision"
                 },
@@ -23132,6 +23140,13 @@
                       "type": "null"
                     }
                   ]
+                },
+                "album_playback_ways_out": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReviewWayOut"
+                  },
+                  "description": "When the album can't play as a whole: the ways out of the Review\nreason that says so, best first, so a refused Play offers the same\nfix as the entry's problem strip. Empty when it plays, or when the\ntype has no such reason. Kept beside `album_playback` because that\nis also saved in library rows, which don't need it."
                 },
                 "assets": {
                   "type": "array",
@@ -24468,6 +24483,13 @@
                 "type": "null"
               }
             ]
+          },
+          "album_playback_ways_out": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewWayOut"
+            },
+            "description": "When the album can't play as a whole: the ways out of the Review\nreason that says so, best first, so a refused Play offers the same\nfix as the entry's problem strip. Empty when it plays, or when the\ntype has no such reason. Kept beside `album_playback` because that\nis also saved in library rows, which don't need it."
           },
           "assets": {
             "type": "array",

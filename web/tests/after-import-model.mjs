@@ -44,8 +44,8 @@ const none={names:[],reasons:[],failed:[],made:0};
 assert.deepEqual(model.flacOutcome({...flac,audio_preparation:{codec:'none'}},folders),none);
 assert.deepEqual(model.flacOutcome({...flac,analysis:'preserve_only'},folders),none);
 assert.equal(model.flacOutcome({audio_preparation:null,analysis:'automatic',prepare_music:true},folders).made,1,'the older FLAC flag counts too');
-assert.match(model.cleanupQuestion(6,'Music drop'),/these 6 imported folders from Music drop/);
-assert.match(model.cleanupQuestion(1,''),/this imported folder from the server folder/);
+assert.match(model.cleanupQuestion(6,'Music drop'),/6 imports from Music drop/);
+assert.match(model.cleanupQuestion(1,''),/from the server folder/);
 
 // Where a receipt can go.
 const published=(item)=>({import_id:'i',import:{phase:'published',target_item_id:item}});

@@ -78,7 +78,7 @@ export function groupDiscs(source:Availability[],coverage:Coverage|undefined):Di
  return [...grouped.entries()].map(([key,tracks])=>[key,[...tracks.entries()].sort(([,a],[,b])=>(a[0].disc_position??1)-(b[0].disc_position??1)||(a[0].display_position??a[0].track_position)-(b[0].display_position??b[0].track_position)).map(([,variants])=>variants)] as const).sort(([a],[b])=>discPosition(coverage,a)-discPosition(coverage,b)||a.localeCompare(b));
 }
 // The one disc number every track of a disc has, if they agree on one.
-export function sharedDisc(tracks:Availability[][]):number|undefined{
+function sharedDisc(tracks:Availability[][]):number|undefined{
  const discs=new Set(tracks.map(group=>group[0].disc_position??undefined));
  return discs.size===1?[...discs][0]:undefined;
 }

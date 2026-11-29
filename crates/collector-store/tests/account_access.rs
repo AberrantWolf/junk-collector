@@ -498,3 +498,72 @@ fn a_change_names_existing_access_once_in_collections_that_exist() {
     ));
     assert_eq!(fixture.alex_roles(), before);
 }
+
+/// This collection → People marks the only Owner from the server, by the
+/// same count that refuses stepping down: enabled Owners only, whatever page
+/// or search the list shows.
+#[test]
+fn the_people_list_says_who_is_the_only_owner() {
+    let fixture = Fixture::new();
+    let [alpha, _, _, delta] = fixture.collections;
+    let only = |collection, search: &str| {
+        fixture
+            .service
+            .grants(&fixture.alex, collection, search, None, 1)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|grant| (grant.username, grant.only_owner))
+            .collect::<Vec<_>>()
+    };
+    // Alpha has two Owners, so neither is marked; one row per page still
+    // says so.
+    assert_eq!(only(alpha, "alex"), [("alex".to_owned(), false)]);
+    assert_eq!(only(alpha, "own"), [("owner".to_owned(), false)]);
+    // Delta's only Owner is marked, even when found by a search.
+    let alex_only = || {
+        fixture
+            .service
+            .grant_for_username(&fixture.alex, delta, "alex")
+            .unwrap()
+            .unwrap()
+            .only_owner
+    };
+    assert!(alex_only());
+    assert_eq!(only(delta, "ale"), [("alex".to_owned(), true)]);
+    // With a second Owner, alex is no longer the only one.
+    let pat = fixture
+        .store
+        .create_user("pat", "a long test password", false)
+        .unwrap();
+    fixture
+        .service
+        .grant(&recent(&fixture.alex), delta, pat, Role::Owner, &command())
+        .unwrap();
+    assert!(!alex_only());
+    // A disabled second Owner doesn't count: the server still refuses alex
+    // stepping down, and the list says so.
+    let account = fixture.store.account(pat).unwrap();
+    fixture
+        .store
+        .update_account(pat, account.revision, &account.display_name, false, false)
+        .unwrap();
+    assert!(alex_only());
+    let alex = fixture
+        .service
+        .grant_for_username(&fixture.alex, delta, "alex")
+        .unwrap()
+        .unwrap();
+    assert!(alex.only_owner);
+    assert!(matches!(
+        fixture.service.set_grant(
+            &recent(&fixture.alex),
+            delta,
+            "alex",
+            alex.revision,
+            Some(Role::Curator),
+            &command()
+        ),
+        Err(Error::LastOwner)
+    ));
+}

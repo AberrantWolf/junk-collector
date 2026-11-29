@@ -50,10 +50,12 @@ export function flacOutcome(session:Pick<Session,'audio_preparation'|'analysis'|
  };
 }
 
-// The words for the inbox cleanup offer.
+// The words for the offer to remove server folder files: the same name as
+// Settings → Storage and Activity use.
 export function cleanupQuestion(count:number,folder:string){
- return `Remove ${count===1?'this imported folder':`these ${count} imported folders`} from ${folder||'the server folder'}?`;
+ return `Remove the server folder files of ${count===1?'this import':`these ${count} imports`} from ${folder||'the server folder'}?`;
 }
+export function cleanupButton(count:number){return count===1?'Remove server folder files':`Remove server folder files of ${count} imports`;}
 
 // --- Recording a receipt on the entry an import made ---------------------
 //

@@ -33,7 +33,7 @@ const pagePaths:Record<Exclude<BrowseLocation['page'],'entry'|'settings'>,string
 // One path segment as text. A malformed escape (such as "%E0%A4%A") is kept
 // as written, so it names no entry or section and the page says so instead
 // of the app failing to start.
-export function decodeSegment(segment:string):string{
+function decodeSegment(segment:string):string{
  try{return decodeURIComponent(segment);}catch{return segment;}
 }
 

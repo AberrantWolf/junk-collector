@@ -5,7 +5,7 @@ import LazyManagement from './lazy-management';
 import {actsHere,fixConfirmation,fixSettings,problemFix,stripContent,type ActingFix,type EntryPlace,type ProblemFix,type FixContext} from './entry-problems';
 import {performFix} from './problem-actions';
 import {requestTrackEditing} from './music-tracks';
-import {Artwork,entryMenuItems,type EntryMenuHandlers} from './entry-parts';
+import {Artwork,entryMenuItems,type EntryActions} from './entry-parts';
 import type {EntryTab,EntryTabProps} from './entry-tab';
 import EntryOverview from './entry-overview';
 import EntryIdentity from './entry-identity';
@@ -23,10 +23,12 @@ type Item=components['schemas']['PresentedItem'];
 type CollectionType=components['schemas']['ModuleDescriptor'];
 type Review=components['schemas']['MetadataReviewView'];
 export type {EntryTab} from './entry-tab';
-export const entryTabs:EntryTab[]=['overview','identity','copies','files','attachments'];
+const entryTabs:EntryTab[]=['overview','identity','copies','files','attachments'];
 const tabLabels:Record<EntryTab,string>={overview:'Overview',identity:'Identity',copies:'Copies',files:'Files',attachments:'Attachments'};
 
-export type Props=EntryMenuHandlers&{
+export type Props={
+ // The menu's actions for the loaded entry.
+ actions:(item:Item)=>EntryActions;onOpenEntry:(item:string)=>void;
  itemId:string;tab:string;from:string;userId:string;curation:boolean;refresh:number;collectionTypes:CollectionType[];
  // `replace` corrects the address without adding a history entry.
  onTab:(tab:EntryTab,replace?:boolean)=>void;onBack:()=>void;
@@ -95,19 +97,19 @@ export default function EntryPage(props:Props){
  // An address that names no entry cannot succeed on retry.
  const notice=error&&<div role="alert" className="notice error">{error}{retryable&&<> <button type="button" onClick={()=>setRetry(v=>v+1)}>Retry</button></>}</div>;
  if(!loaded)return <>{back}{notice||<p role="status">Loading entry…</p>}</>;
- const entry=item!;
+ const entry=item!;const actions=props.actions(entry);
  const listEditing=curation&&entry.effective_permissions.can_curate&&!entry.deleted;
  const changed=(next:Item)=>{setItem(next);onChanged();};
  const fixed=(next:Item)=>{changed(next);if(!document.querySelector('.entry-tab [data-unsaved="true"]'))setTabReads(v=>v+1);};
  const editor=(section:string)=><LazyManagement key={`${entry.id}/${section}`} name="curation" props={{section,item:entry,collectionTypes,onSaved:(saved:Item)=>{if(saved.id===entry.id)changed(saved);else props.onOpenEntry(saved.id);},onSessionExpired}}/>;
- const partProps:EntryPartProps={item:entry,canEdit,onAddToList:listEditing?(source,track)=>onAddPartToList(entry,source,track):undefined,onOpenFiles:()=>onTab('files'),onEditTracks:()=>go({kind:'tracks'}),onOpenActivity:props.onActivity,onChanged:changed,onSessionExpired,editor};
+ const partProps:EntryPartProps={item:entry,canEdit,onAddToList:listEditing?(source,track)=>onAddPartToList(entry,source,track):undefined,onOpenFiles:()=>onTab('files'),openWayOut:action=>{const fix=problemFix({},action,fixContext);return fix&&!actsHere(fix)&&fix.kind!=='remove'?()=>go(fix):undefined;},onOpenActivity:actions.onActivity,onChanged:changed,onSessionExpired,editor};
  const facts=type.components.facts?.(entry)??[entry.subtitle].filter(Boolean);
  // Extra formats are on the Files tab, the same place the strip leads to.
- const menu=entryMenuItems(entry,curation,{...props,onExtraFormats:()=>go({kind:'place',tab:'files',section:'entry-extra-formats'})});
+ const menu=entryMenuItems(entry,curation,{...actions,onOpenEntry:props.onOpenEntry,onExtraFormats:()=>go({kind:'place',tab:'files',section:'entry-extra-formats'})});
  const {HeaderActions}=type.components;
  const fixContext:FixContext={tracks:entry.supports_listening&&!entry.deleted,settings:fixSettings(type,requires=>requires==='administer'?props.canAdminister:requires==='manage'?entry.effective_permissions.can_manage_access:entry.effective_permissions.can_curate)};
  function go(fix:ProblemFix){
-  if(fix.kind==='remove')props.onRemove();
+  if(fix.kind==='remove')actions.onRemove();
   else if(fix.kind==='work')props.onOpenWork(fix.work);
   else if(fix.kind==='settings')props.onOpenSettings(fix.section,entry.collection_id);
   else if(fix.kind==='tracks'){setPending({tab:'overview',reach:()=>requestTrackEditing(entry.id),until:Date.now()+8000});if(current!=='overview')onTab('overview');}

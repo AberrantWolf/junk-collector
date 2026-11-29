@@ -8,7 +8,7 @@ const empty:Purchase={store:null,source_url:null,date:null,cost:null,order_refer
 // person typed in this browser, else a guess from the browser's language. Only a convenience, so
 // storage that is blocked or cleared just means guessing again.
 const currencyKey='collector.purchase-currency';
-export function preferredCurrency():string{
+function preferredCurrency():string{
  try{const saved=localStorage.getItem(currencyKey);if(saved&&validCurrency(saved))return saved;}catch{/* storage unavailable */}
  return currencyForLanguage(typeof navigator==='undefined'?undefined:navigator.language);
 }

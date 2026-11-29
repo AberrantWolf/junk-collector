@@ -2,6 +2,7 @@ import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessag
 import type {components} from './generated/api';
 import {conversionProfile,preparationQuery,type PreparationPreset} from './audio-profiles';
 import {bytes} from './work-progress';
+import {importTitles} from './import-origin';
 import {activeBatch,addable,batchFormats,lineShown,addChoices,chosenSources,formatKey,formatLine,latestBatches,presetOf} from './extra-formats-model';
 
 // "Extra formats" on an entry's Files tab: one line per FLAC or Opus copy the
@@ -136,8 +137,12 @@ export default function ExtraFormats({item,onChanged,onSessionExpired,sources,on
  </div>;
 }
 
+// A set of original files, named by its import the way Files and Copies
+// name it, then by its first file.
 function sourceLabel(item:Item,id:string,index:number){
  const capture=item.captures.find(c=>c.representations.some(r=>r.id===id));
  const files=capture?.representations.find(r=>r.id===id)?.files||[];
- return files.length?`${files[0].name}${files.length>1?` and ${files.length-1} more`:''}, imported ${new Date(capture!.created_at).toLocaleDateString(undefined,{dateStyle:'medium'})}`:`Set ${index+1}`;
+ const title=capture&&importTitles(item.captures).get(capture.id);
+ if(!title)return `Set ${index+1}`;
+ return files.length?`${title}: ${files[0].name}${files.length>1?` and ${files.length-1} more`:''}`:title;
 }

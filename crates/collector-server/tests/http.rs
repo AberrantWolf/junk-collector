@@ -239,9 +239,12 @@ async fn public_surface_matrix_ignores_spoofed_proxy_headers() {
             let app = router(state);
             for (path, enabled) in [
                 ("/pair", true),
-                ("/curate", curation || admin),
+                ("/review", curation || admin),
                 ("/curation.js", curation || admin),
-                ("/admin", admin),
+                // The old Curate and Administration pages are gone; their
+                // places are Review and Settings.
+                ("/curate", false),
+                ("/admin", false),
                 ("/administration.js", admin),
             ] {
                 let response = app

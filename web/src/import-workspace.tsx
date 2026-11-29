@@ -51,10 +51,8 @@ export default function ImportWorkspace({initialImportId,item,onPublished,onErro
  const total=record?.files.reduce((sum,file)=>sum+file.bytes,0)||files.reduce((sum,file)=>sum+file.size,0);
  const done=record?.files.reduce((sum,file)=>sum+file.received_bytes,0)||0;
  const candidates=record?.candidates||[];
- const storageKey=`collector.import.${item.id}`;
 
- useEffect(()=>{const id=initialImportId;if(id)request<ImportView>(`/imports/${id}`).then(setRecord).catch(error=>{if(isApiRequestError(error)&&(error.status===404||error.status===403))localStorage.removeItem(storageKey);report(error);});},[storageKey,initialImportId]);
- useEffect(()=>{if(record)localStorage.setItem(storageKey,record.id);},[record?.id,storageKey]);
+ useEffect(()=>{const id=initialImportId;if(id)request<ImportView>(`/imports/${id}`).then(setRecord).catch(report);},[initialImportId]);
  useEffect(()=>{setItemRevision(item.revision);},[item.revision]);
  useEffect(()=>{const refresh=()=>{if(record)request<ImportView>(`/imports/${record.id}`).then(setRecord).catch(report);};window.addEventListener('online',refresh);window.addEventListener('collector-jobs-updated',refresh);return()=>{window.removeEventListener('online',refresh);window.removeEventListener('collector-jobs-updated',refresh);};},[record?.id]);
 

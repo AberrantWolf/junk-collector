@@ -4529,7 +4529,8 @@ impl AccessPort for Store {
 
 impl Store {
     fn grant_record(&self, collection: CollectionId, user: UserId) -> Result<Option<GrantView>> {
-        let value: Option<(i64, u64, String)> = lock(&self.db)?
+        let db = lock(&self.db)?;
+        let value: Option<(i64, u64, String)> = db
             .query_row(
                 "SELECT g.role,g.revision,u.username FROM private.grants g JOIN private.users u ON u.id=g.user_id WHERE g.collection_id=? AND g.user_id=?",
                 params![collection.to_string(), user.to_string()],
@@ -4539,12 +4540,14 @@ impl Store {
             .map_err(storage)?;
         value
             .map(|(role, revision, username)| {
+                let role = role_from_database(role)?;
                 Ok(GrantView {
                     collection_id: collection,
                     user_id: user,
                     username,
-                    role: role_from_database(role)?,
+                    role,
                     revision: Revision(revision),
+                    only_owner: only_owner(&db, collection, user, role)?,
                 })
             })
             .transpose()
@@ -4559,7 +4562,7 @@ impl Store {
     ) -> Result<Page<GrantView>> {
         let db = lock(&self.db)?;
         let mut statement = db.prepare(
-            "SELECT g.user_id,u.username,g.role,g.revision FROM private.grants g JOIN private.users u ON u.id=g.user_id WHERE g.collection_id=?1 AND u.username>?2 AND instr(lower(u.username),lower(?3))>0 ORDER BY u.username,g.user_id LIMIT ?4",
+            "SELECT g.user_id,u.username,g.role,g.revision,(SELECT COUNT(*) FROM private.grants o JOIN private.users ou ON ou.id=o.user_id WHERE o.collection_id=g.collection_id AND o.user_id<>g.user_id AND o.role=?5 AND ou.enabled=1) FROM private.grants g JOIN private.users u ON u.id=g.user_id WHERE g.collection_id=?1 AND u.username>?2 AND instr(lower(u.username),lower(?3))>0 ORDER BY u.username,g.user_id LIMIT ?4",
         ).map_err(storage)?;
         let rows = statement
             .query_map(
@@ -4567,7 +4570,8 @@ impl Store {
                     collection.to_string(),
                     cursor.unwrap_or(""),
                     search,
-                    u32::from(limit) + 1
+                    u32::from(limit) + 1,
+                    Role::Owner as i64
                 ],
                 |row| {
                     Ok((
@@ -4575,19 +4579,22 @@ impl Store {
                         row.get::<_, String>(1)?,
                         row.get::<_, i64>(2)?,
                         row.get::<_, u64>(3)?,
+                        row.get::<_, u64>(4)?,
                     ))
                 },
             )
             .map_err(storage)?;
         let mut items: Vec<GrantView> = rows
             .map(|row| {
-                let (user, username, role, revision) = row.map_err(storage)?;
+                let (user, username, role, revision, other_owners) = row.map_err(storage)?;
+                let role = role_from_database(role)?;
                 Ok(GrantView {
                     collection_id: collection,
                     user_id: user.parse().map_err(storage)?,
                     username,
-                    role: role_from_database(role)?,
+                    role,
                     revision: Revision(revision),
+                    only_owner: role == Role::Owner && other_owners == 0,
                 })
             })
             .collect::<Result<_>>()?;
@@ -4736,6 +4743,9 @@ impl Store {
                         .map_err(storage)?,
                     role,
                     revision,
+                    // Other people's grants are not changed by this write,
+                    // so the count read before it still holds.
+                    only_owner: role == Role::Owner && other_owners == 0,
                 })
             }
             None => {
@@ -4750,6 +4760,22 @@ impl Store {
         self.record_command(tx, &result)?;
         Ok(result)
     }
+}
+
+/// Whether `user`, holding `role` in `collection`, is its only enabled
+/// Owner: the same count the grant write uses to refuse stepping down.
+fn only_owner(db: &Connection, collection: CollectionId, user: UserId, role: Role) -> Result<bool> {
+    if role != Role::Owner {
+        return Ok(false);
+    }
+    let others: u64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM private.grants g JOIN private.users u ON u.id=g.user_id WHERE g.collection_id=? AND g.user_id<>? AND g.role=? AND u.enabled=1",
+            params![collection.to_string(), user.to_string(), Role::Owner as i64],
+            |row| row.get(0),
+        )
+        .map_err(storage)?;
+    Ok(others == 0)
 }
 
 /// Who made a grant change, and the security audit event it is written as.

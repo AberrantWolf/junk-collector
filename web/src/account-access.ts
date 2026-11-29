@@ -2,9 +2,8 @@
 // every collection, and what each change does before it is confirmed. The
 // server applies a confirmed change to every named collection or to none,
 // with the same only-Owner rule as This collection → People. These rules
-// only explain that before anyone presses a button. Owned by chunk F5.
-
-export type Role='viewer'|'curator'|'owner';
+// only explain that before anyone presses a button. Owned by chunk S4.
+import {roleRank,roleLabel,roleAllows,type Role} from './roles';
 export type AccessRow={collection_id:string;name:string;role:Role;revision:number;only_owner:boolean};
 export type AccessIntent={kind:'role';collection:string;role:Role}|{kind:'remove';collection:string}|{kind:'remove-all'};
 export type AccessChange={collection_id:string;expected_revision:number;role:Role|null};
@@ -21,9 +20,6 @@ export type AccessPlan={
  changes:AccessChange[];
 };
 
-const rank:Record<Role,number>={viewer:0,curator:1,owner:2};
-export const roleLabel=(role:Role)=>({viewer:'Viewer',curator:'Curator',owner:'Owner'})[role];
-const can:Record<Role,string>={viewer:'browse and play',curator:'browse, play, add and edit entries',owner:'also manage who has access, its import defaults and its name'};
 
 // “A”, “B” and “C”.
 export function namesList(names:string[]){
@@ -61,9 +57,9 @@ export function planAccess(intent:AccessIntent,rows:AccessRow[],who:string,self:
  const title=self?`Make yourself ${roleLabel(intent.role)} of “${row.name}”`:`Make ${who} ${roleLabel(intent.role)} of “${row.name}”`;
  if(intent.role===row.role)return {title,effects:[],blocked:`${who} is already ${roleLabel(row.role)} of “${row.name}”.`,confirm:'Change role',danger:false,changes:[]};
  if(row.only_owner)return {title,effects:[],blocked:onlyOwnerBlock(who,row),confirm:'Change role',danger:true,changes:[]};
- const lower=rank[intent.role]<rank[row.role];
+ const lower=roleRank(intent.role)<roleRank(row.role);
  return {title,danger:lower,confirm:'Change role',changes:[change(row,intent.role)],effects:[
-  `${self?'You become':`${who} becomes`} ${roleLabel(intent.role)} instead of ${roleLabel(row.role)}: ${self?'you':'they'} can ${can[intent.role]}.`,
+  `${self?'You become':`${who} becomes`} ${roleLabel(intent.role)} instead of ${roleLabel(row.role)}: ${self?'you':'they'} can ${roleAllows(intent.role)}.`,
  ]};
 }
 

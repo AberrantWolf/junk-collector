@@ -98,7 +98,7 @@ export function fixConfirmation(fix:ProblemFix,entry:boolean):string|undefined{
 // a place on the entry, which opening the row reaches, so it has no button.
 // An import with no entry offers only what acts on the import.
 export type RowFix=ActingFix|{kind:'cover'}|Extract<ProblemFix,{kind:'remove'|'settings'|'work'}>;
-export function rowFix(fix:ProblemFix|undefined,entry:boolean):RowFix|undefined{
+function rowFix(fix:ProblemFix|undefined,entry:boolean):RowFix|undefined{
  if(!fix)return undefined;
  if(!entry)return fix.kind==='retry'&&fix.import||fix.kind==='discard'?fix:undefined;
  if(actsHere(fix)||fix.kind==='remove'||fix.kind==='settings'||fix.kind==='work')return fix;
@@ -128,7 +128,7 @@ export function openingPlace(reasons:readonly Pick<ReviewReasonView,'job_id'|'im
 // out, the album's own sentence when the server says no reason covers it,
 // and how soon to read again while the server says the reasons known once
 // the tracks are read aren't known yet. The server decides all three.
-export const pendingRereadMs=4000;
+const pendingRereadMs=4000;
 type StripReview={review_reasons:ReviewReasonView[];album_playback_note?:string|null;track_reasons_pending:boolean};
 export function stripContent(review:StripReview|undefined){
  return {reasons:review?.review_reasons??[],note:review?.album_playback_note||undefined,rereadAfter:review?.track_reasons_pending?pendingRereadMs:undefined};

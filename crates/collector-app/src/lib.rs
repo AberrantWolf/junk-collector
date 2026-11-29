@@ -1804,6 +1804,11 @@ pub struct GrantView {
     pub username: String,
     pub role: Role,
     pub revision: Revision,
+    /// This person is the collection's only enabled Owner, so the server
+    /// refuses to lower their role or remove their access until someone
+    /// else is an Owner. Older saved command answers lack it.
+    #[serde(default)]
+    pub only_owner: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -2528,6 +2533,13 @@ pub struct PresentedItem {
     pub purchase_orders: Vec<PurchaseOrder>,
     pub import_in_progress: bool,
     pub album_playback: Option<collector_api_types::AlbumPlaybackReadiness>,
+    /// When the album can't play as a whole: the ways out of the Review
+    /// reason that says so, best first, so a refused Play offers the same
+    /// fix as the entry's problem strip. Empty when it plays, or when the
+    /// type has no such reason. Kept beside `album_playback` because that
+    /// is also saved in library rows, which don't need it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub album_playback_ways_out: Vec<ReviewWayOut>,
     /// Set when the entry's files hold nothing to play: a short count of
     /// what they are ("1 text file"). A normal state ("Files only"), not a
     /// problem; Review asks once, as "No audio".
@@ -3214,6 +3226,12 @@ impl CollectionService {
             && item.domain.module.0 == "org.junk.music"
             && self.provisional_imports.item_has_active_ingest(item.id)?;
         let album_playback = self.entry_album_playback(actor, &item)?;
+        let album_playback_ways_out = match &album_playback {
+            Some(collector_api_types::AlbumPlaybackReadiness::NeedsAttention { issue, .. }) => {
+                crate::review_states::playback_ways_out(&item.domain.module.0, *issue)
+            }
+            _ => Vec::new(),
+        };
         item.redact_for(role);
         let collection = self.reader.collection(item.collection_id)?;
         let (effective_permissions, content_permissions) =
@@ -3358,6 +3376,7 @@ impl CollectionService {
             purchase_orders: item.purchase_orders,
             import_in_progress,
             album_playback,
+            album_playback_ways_out,
             files_only,
             detected_system,
             supports_listening,

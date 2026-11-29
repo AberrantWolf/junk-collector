@@ -9,7 +9,7 @@ import {runningLabel,type RunningWork} from './running-work';
 
 type Collection=components['schemas']['PresentedCollection'];
 
-export const placeTitles:Record<Place,string>={library:'Library',lists:'Lists',imports:'Add',metadata:'Review',settings:'Settings'};
+const placeTitles:Record<Place,string>={library:'Library',lists:'Lists',imports:'Add',metadata:'Review',settings:'Settings'};
 
 function NavigationIcon({name}:{name:Place}){
  const paths:Record<Place,string>={library:'M4 4h6v16H4z M14 4h6v16h-6z M4 8h6 M14 8h6',lists:'M9 6h11 M9 12h11 M9 18h11 M4 6h.01 M4 12h.01 M4 18h.01',imports:'M12 3v12 m-4-4 4 4 4-4 M4 15v5h16v-5',metadata:'M4 4h16v16H4z M7 8h10 M7 12h6 M7 16h8',settings:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M12 2v3 M12 19v3 M4.9 4.9l2.1 2.1 M17 17l2.1 2.1 M2 12h3 M19 12h3 M4.9 19.1 7 17 M17 7l2.1-2.1'};

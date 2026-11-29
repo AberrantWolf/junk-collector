@@ -19,7 +19,7 @@ import {useReadAlerts} from './read-alerts';
 // parts: sources (A3), the check step (A1) with grouping (A2), and after the
 // import (A4). Owned by chunk A1.
 // `tab` is the source chosen on the page (add-sources-model.ts).
-export type Props={userId:string;collection:string;itemId:string;attach?:string;tab?:string;collections:S['PresentedCollection'][];selected?:S['PresentedCollection'];selectedRead?:SelectedRead;onRetrySelected?:()=>void;onQuery:(v:{item?:string;collection?:string;attach?:string;tab?:string},replace?:boolean)=>void;onMetadata:(item:string,collection:string)=>void;onReview:(change:{intake?:string;ingest?:string;tab?:string})=>void;onChanged:()=>void;onSessionExpired:()=>void};
+export type Props={userId:string;collection:string;itemId:string;attach?:string;tab?:string;collections:S['PresentedCollection'][];selected?:S['PresentedCollection'];selectedRead?:SelectedRead;onRetrySelected?:()=>void;onQuery:(v:{item?:string;collection?:string;attach?:string;tab?:string},replace?:boolean)=>void;onReview:(change:{intake?:string;ingest?:string;tab?:string})=>void;onChanged:()=>void;onSessionExpired:()=>void};
 
 // A check taken to another collection ("Switch to a music collection" in
 // the check step). The shell draws Add again for the new collection, which

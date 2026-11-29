@@ -93,6 +93,7 @@ impl collector_app::LocalOwnershipRecoveryPort for Store {
                 username: username.into(),
                 role: Role::Owner,
                 revision: Revision(current.ok_or(Error::Conflict)?.1),
+                only_owner: only_owner(&tx, collection, user, Role::Owner)?,
             });
         }
         let grant = self

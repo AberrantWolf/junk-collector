@@ -17,13 +17,12 @@ type Item=components['schemas']['PresentedItem'];
 // appear only when there are tracks that can play. Both take the server's
 // album selection, so they agree with each other and never interleave discs.
 // An album that cannot play as a whole is refused with the server's own
-// sentence and the way out that fits the problem: disc numbers and versions
-// (including which release disc each CD is) are chosen in "Edit tracks",
-// anything else on the Files tab.
+// sentence and the server's way out, the first one this page can open (the
+// same the problem strip offers); without one, the Files tab.
 type PlaybackWords={play:string;queue:string};
-const editTrackIssues=new Set<string>(['discs_unnumbered','alternative_imports','cd_discs_unplaced']);
-function AlbumPlayback({item,canEdit,onOpenFiles,onEditTracks,onSessionExpired,words={play:'Play',queue:'Add to queue'}}:EntryPartProps&{words?:PlaybackWords}){
- const [tracks,setTracks]=useState<number>();const [busy,setBusy]=useState(false);const [message,setMessage]=useState<{error:boolean;text:string;fix?:'files'|'tracks'}>();const request=useRef<AbortController|null>(null);
+type Fix={label:string;open:()=>void};
+function AlbumPlayback({item,canEdit,onOpenFiles,openWayOut,onSessionExpired,words={play:'Play',queue:'Add to queue'}}:EntryPartProps&{words?:PlaybackWords}){
+ const [tracks,setTracks]=useState<number>();const [busy,setBusy]=useState(false);const [message,setMessage]=useState<{error:boolean;text:string;fix?:Fix}>();const request=useRef<AbortController|null>(null);
  useEffect(()=>()=>request.current?.abort(),[]);
  useEffect(()=>{if(item.deleted||!item.supports_listening){setTracks(0);return;}const controller=new AbortController();let timer:ReturnType<typeof setTimeout>;
   async function load(){try{const summary=await api<components['schemas']['TrackSummary']>(`/items/${item.id}/client-tracks/summary`,{signal:controller.signal});if(controller.signal.aborted)return;if(summary.pending){timer=setTimeout(()=>void load(),1500);return;}setTracks(summary.total_items??0);}catch(e){if(controller.signal.aborted)return;if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setTracks(0);}}
@@ -31,9 +30,13 @@ function AlbumPlayback({item,canEdit,onOpenFiles,onEditTracks,onSessionExpired,w
  },[item.id,item.revision,item.deleted,item.supports_listening]);
  const playback=headerPlayback(item,tracks);
  if(!playback.show)return null;
+ function refusalFix():Fix{
+  for(const way of item.album_playback_ways_out??[]){const open=openWayOut(way.action);if(open)return {label:way.label,open};}
+  return {label:'Open Files',open:onOpenFiles};
+ }
  async function run(kind:'play'|'queue'){
   request.current?.abort();const controller=new AbortController();request.current=controller;setMessage(undefined);
-  if(playback.refusal){const issue=item.album_playback?.status==='needs_attention'?item.album_playback.issue:undefined;setMessage({error:true,text:playback.refusal,fix:!canEdit?undefined:issue&&editTrackIssues.has(issue)?'tracks':'files'});return;}
+  if(playback.refusal){setMessage({error:true,text:playback.refusal,fix:canEdit?refusalFix():undefined});return;}
   setBusy(true);
   try{
    const queued=await albumQueueTracks(item,controller.signal);
@@ -43,7 +46,7 @@ function AlbumPlayback({item,canEdit,onOpenFiles,onEditTracks,onSessionExpired,w
   }catch(e){if(controller.signal.aborted)return;if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setMessage({error:true,text:requestErrorMessage(e)});}
   finally{if(request.current===controller){request.current=null;setBusy(false);}}
  }
- return <><button className="primary" disabled={busy} title="Replaces your queue" onClick={()=>void run('play')}>{words.play}</button><button disabled={busy} onClick={()=>void run('queue')}>{words.queue}</button>{message&&<p role={message.error?'alert':'status'} className={message.error?'entry-playback-message error':'entry-playback-message'}>{message.text}{message.fix==='files'&&<> <button type="button" onClick={onOpenFiles}>Open Files</button></>}{message.fix==='tracks'&&<> <button type="button" onClick={()=>{setMessage(undefined);onEditTracks();}}>Edit tracks</button></>}</p>}</>;
+ return <><button className="primary" disabled={busy} title="Replaces your queue" onClick={()=>void run('play')}>{words.play}</button><button disabled={busy} onClick={()=>void run('queue')}>{words.queue}</button>{message&&<p role={message.error?'alert':'status'} className={message.error?'entry-playback-message error':'entry-playback-message'}>{message.text}{message.fix&&<> <button type="button" onClick={()=>{const {open}=message.fix!;setMessage(undefined);open();}}>{message.fix.label}</button></>}</p>}</>;
 }
 
 // The track list. The header offers Play for the whole entry, so the list

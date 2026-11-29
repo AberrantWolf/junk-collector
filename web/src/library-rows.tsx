@@ -44,7 +44,7 @@ function minutes(row:Availability){const seconds=Math.round(row.frame_count/(row
 // only when the files hold audio). A removed entry's files cannot play until
 // it is restored. Other rows, such as games, open their entry page, where a
 // game's soundtrack plays.
-export function rowExpands(row:Pick<LibraryRow,'deleted'|'album_playback'>){return !row.deleted&&!!row.album_playback;}
+function rowExpands(row:Pick<LibraryRow,'deleted'|'album_playback'>){return !row.deleted&&!!row.album_playback;}
 
 type RowProps={
  row:LibraryRow;collectionTypes:CollectionType[];expanded:boolean;

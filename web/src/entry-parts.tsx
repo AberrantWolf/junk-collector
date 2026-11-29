@@ -22,6 +22,9 @@ export function ImportProgress(){
 
 // The actions an entry offers in its "⋯" menu on the entry page. Empty for a viewer, so callers show no menu then.
 export type EntryMenuHandlers={onAddToList:()=>void;onExtraFormats:()=>void;onActivity:()=>void;onManageAccess:()=>void;onRestore:()=>void;onRemove:()=>void;onOpenEntry:(item:string)=>void};
+// What the shell does for the entry's menu, given the loaded entry. The
+// entry page adds the rest itself: Extra formats opens its own Files tab.
+export type EntryActions=Omit<EntryMenuHandlers,'onExtraFormats'|'onOpenEntry'>;
 export function entryMenuItems(item:Item,curation:boolean,handlers:EntryMenuHandlers):React.ReactNode[]{
  const type=collectionType(item.domain.module);const noun=type.nouns.entry.one;
  const canEdit=curation&&item.content_permissions.can_edit;

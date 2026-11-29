@@ -14,7 +14,7 @@ type Selection={selected:string[];all:boolean;exclusions:string[];sources:Record
 const emptySelection:Selection={selected:[],all:false,exclusions:[],sources:{}};
 const endpoint='/library-care/music-preparation';
 
-export type Props={restore:BrowseRestore;navigationRevision:number;pages:number;onMore:()=>void;userId:string;collection:string;search:string;attention:boolean;preset:PreparationPreset;itemId:string;batchId:string;onQuery:(v:{item?:string;batch?:string;attention?:boolean;collection?:string;preparationPreset?:PreparationPreset})=>void;onMetadata:(item:string,collection:string)=>void;onChanged:()=>void;onSessionExpired:()=>void};
+export type Props={restore:BrowseRestore;navigationRevision:number;pages:number;onMore:()=>void;userId:string;collection:string;search:string;attention:boolean;preset:PreparationPreset;itemId:string;batchId:string;onQuery:(v:{item?:string;batch?:string;attention?:boolean;collection?:string;preparationPreset?:PreparationPreset})=>void;onChanged:()=>void;onSessionExpired:()=>void};
 
 export default function Preparation({restore,navigationRevision,pages,onMore,userId,collection,search,attention,preset,itemId,batchId,onQuery,onChanged,onSessionExpired}:Props){
  const scope=JSON.stringify([userId,collection,search,attention,preset]);

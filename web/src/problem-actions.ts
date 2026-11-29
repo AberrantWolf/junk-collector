@@ -16,7 +16,7 @@ const finished=new Set<Job['state']>(['completed','failed','cancelled']);
 
 // Follows a background job until it ends. The jobs indicator is told when
 // it starts and ends.
-export async function followJob(id:string,signal:AbortSignal):Promise<Job>{
+async function followJob(id:string,signal:AbortSignal):Promise<Job>{
  window.dispatchEvent(new Event('collector-jobs-updated'));
  for(;;){
   const job=await api<Job>(`/jobs/${id}`,{signal});

@@ -788,8 +788,6 @@ pub fn router(state: AppState) -> Router {
     if state.exposure.allows(state.ingress, Surface::Curation) {
         let (curation_api, _) = curation_api_router().split_for_parts();
         router = router
-            .route("/curate", get(index))
-            .route("/curate/", get(index))
             .route("/purchase-inbox", get(index))
             .route("/purchase-inbox/", get(index))
             .route("/curation.js", get(curation_js))
@@ -817,8 +815,6 @@ pub fn router(state: AppState) -> Router {
     if administration_reachable(&state) {
         let (administration_api, _) = administration_api_router().split_for_parts();
         router = router
-            .route("/admin", get(index))
-            .route("/admin/", get(index))
             .route("/administration.js", get(administration_js))
             .merge(
                 administration_api.route_layer(middleware::from_fn_with_state(

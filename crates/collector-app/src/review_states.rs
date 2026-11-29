@@ -481,6 +481,15 @@ pub fn playback_sentence(module: &str, issue: AlbumPlaybackIssue, cause: &str) -
         .map_or_else(|| cause.to_string(), |view| view.sentence)
 }
 
+/// The ways out of the Review reason that covers a playback issue, best
+/// first. Empty when the collection type has no such reason.
+pub fn playback_ways_out(module: &str, issue: AlbumPlaybackIssue) -> Vec<ReviewWayOut> {
+    classify(State::Playback(issue))
+        .reason()
+        .and_then(|code| review_reason_view(module, code, &ReviewReasonFacts::default()))
+        .map_or_else(Vec::new, |view| view.ways_out)
+}
+
 impl CollectionService {
     /// The reasons of an import that never became an entry, from the table:
     /// waiting for a choice, an interrupted upload, or stopped. An import
@@ -769,6 +778,40 @@ mod tests {
             playback_cover(I::AlternativeImports, reason(I::AlternativeImports), None),
             PlaybackCover::Reason
         );
+    }
+
+    /// A refused Play offers the ways out of the reason that covers it, so
+    /// the header and the problem strip offer the same fix.
+    #[test]
+    fn refused_album_playback_offers_its_reasons_ways_out() {
+        use AlbumPlaybackIssue as I;
+        use collector_modules::review::actions;
+        let first = |issue| {
+            playback_ways_out("org.junk.music", issue)
+                .first()
+                .map(|way| way.action)
+        };
+        assert_eq!(first(I::DiscsUnnumbered), Some(actions::NUMBER_DISCS));
+        assert_eq!(first(I::AlternativeImports), Some(actions::EDIT_TRACKS));
+        assert!(
+            playback_ways_out("org.junk.music", I::CdDiscsUnplaced)
+                .iter()
+                .any(|way| way.action == actions::EDIT_TRACKS)
+        );
+        // No reason covers unplayable tracks, so there is nothing to offer.
+        assert!(playback_ways_out("org.junk.music", I::TracksUnplayable).is_empty());
+        // Every way out it offers is one the reason itself lists.
+        for issue in [
+            I::DiscsUnnumbered,
+            I::CdDiscsUnplaced,
+            I::AlternativeImports,
+            I::TracksNotRead,
+        ] {
+            let code = classify(State::Playback(issue)).reason().unwrap();
+            let view =
+                review_reason_view("org.junk.music", code, &ReviewReasonFacts::default()).unwrap();
+            assert_eq!(playback_ways_out("org.junk.music", issue), view.ways_out);
+        }
     }
 
     #[test]

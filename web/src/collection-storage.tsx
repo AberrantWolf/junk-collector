@@ -13,7 +13,7 @@ type S=components['schemas'];
 type Collection=S['PresentedCollection'];
 type Import=S['IngestSummary'];
 type ImportPage=S['Page_IngestSummary'];
-export type StoragePage='preparation'|'library-removed';
+type StoragePage='preparation'|'library-removed';
 
 export default function CollectionStorage({collection,onPage,onSessionExpired}:{collection:Collection;onPage:(page:StoragePage)=>void;onSessionExpired:()=>void}){
  return <div className="collection-storage">
@@ -95,7 +95,7 @@ function InboxFiles({collection,onSessionExpired}:{collection:string;onSessionEx
    <label className="inline-check"><input type="checkbox" checked={idle} onChange={event=>setIdle(event.target.checked)}/> Nothing is still copying into or editing these folders</label>
    <ul className="storage-inbox-list">{rows.map(row=><li key={row.import_id}>
     <span><strong>{row.package_name}</strong><small>{row.file_count} {row.file_count===1?'file':'files'} · {bytes(row.total_bytes)}</small></span>
-    <button type="button" disabled={!idle||!!busy||!row.permissions.can_clean_inbox} title={row.permissions.can_clean_inbox?undefined:'Work on this import is still running.'} onClick={()=>void remove(row)}>{busy===row.import_id?'Removing…':'Remove files'}</button>
+    <button type="button" disabled={!idle||!!busy||!row.permissions.can_clean_inbox} title={row.permissions.can_clean_inbox?undefined:'Work on this import is still running.'} onClick={()=>void remove(row)}>{busy===row.import_id?'Removing…':'Remove server folder files'}</button>
    </li>)}</ul>
    {cursor&&<button type="button" onClick={()=>void more()}>Show more</button>}
   </>}

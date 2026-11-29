@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,retainUnchanged} from '@collector/runtime';
 import type {components} from './generated/api';
 import {useDialogDismiss} from './dialog';
+import {useRenameCollection} from './collection-rename';
 
 // Settings → Server → Collections, the page itself: every collection the
 // person has a role in (every collection, for a server administrator), with
@@ -126,24 +127,14 @@ function BeingRemoved({items}:{items:Removing[]}){
 }
 
 function RenameForm({row,onDone,onCancel,onStale,onSessionExpired}:{row:Managed;onDone:(row:Managed)=>void;onCancel:()=>void;onStale:()=>void;onSessionExpired:()=>void}){
- const [draft,setDraft]=useState(row.name);const [busy,setBusy]=useState(false);const [error,setError]=useState('');
- // One key per exact request, so sending the same rename again (after a lost
- // answer) gets the first answer instead of a conflict.
- const request=useRef<{body:string;key:string}|undefined>(undefined);
+ const [draft,setDraft]=useState(row.name);
+ const {rename,busy,error}=useRenameCollection({id:row.id,revision:row.revision,onStale,onSessionExpired});
  async function save(){
   if(draft.trim()===row.name){onCancel();return;}
-  const body=JSON.stringify({expected_revision:row.revision,name:draft});
-  if(request.current?.body!==body)request.current={body,key:crypto.randomUUID()};
-  setBusy(true);setError('');
-  try{onDone(await api<Managed>(`/collections/${row.id}/name`,{method:'PUT',headers:{'Idempotency-Key':request.current.key},body,operation:'Rename collection'}));}
-  catch(failure){
-   if(isApiRequestError(failure)&&failure.code==='unauthenticated'){onSessionExpired();return;}
-   if(isApiRequestError(failure)&&failure.code==='revision_conflict'){setError('Someone else changed this collection while you were renaming it. Check the name you typed and save again.');onStale();}
-   else if(isApiRequestError(failure)&&['forbidden','not_found'].includes(failure.code)){setError('You can’t rename this collection any more. It may have been deleted, or your role changed.');onStale();}
-   else setError(requestErrorMessage(failure));
-  }finally{setBusy(false);}
+  const renamed=await rename(draft);
+  if(renamed)onDone(renamed);
  }
- return <form className="settings-collection-rename" data-unsaved={draft!==row.name} aria-busy={busy} onSubmit={event=>{event.preventDefault();void save();}} onKeyDown={event=>{if(event.key==='Escape'&&!busy){event.preventDefault();onCancel();}}}>
+ return <form className="settings-collection-rename" data-unsaved={draft.trim()!==row.name} aria-busy={busy} onSubmit={event=>{event.preventDefault();void save();}} onKeyDown={event=>{if(event.key==='Escape'&&!busy){event.preventDefault();onCancel();}}}>
   <label>New name for “{row.name}”<input autoFocus value={draft} disabled={busy} autoComplete="off" onChange={event=>setDraft(event.target.value)}/></label>
   {error&&<p role="alert" className="notice error">{error}</p>}
   <div className="button-row"><button type="button" disabled={busy} onClick={onCancel}>Cancel</button><button className="primary" disabled={busy||!draft.trim()}>{busy?'Saving…':'Save name'}</button></div>

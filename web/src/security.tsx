@@ -86,6 +86,9 @@ export function SignIn({onRecoveryCodesIssued,onSessionExpired}:{onRecoveryCodes
  const [features,setFeatures]=useState<Features>();const [profile,setProfile]=useState<Account>();const [recovery,setRecovery]=useState<RecoveryStatus>();const [loadError,setLoadError]=useState('');
  const [password,setPassword]=useState('');const [confirmation,setConfirmation]=useState('');const [changed,setChanged]=useState(false);
  const [codes,setCodes]=useState<string[]>();const [busy,setBusy]=useState(false);
+ // While new recovery codes are being made the old ones already stop
+ // working, so leaving then would lose the only copy of the new ones.
+ const [makingCodes,setMakingCodes]=useState(false);
  async function load(){setLoadError('');await reads.run(attempt=>Promise.all([api<Features>('/features',{signal:attempt.signal}),api<Account>('/me/profile',{signal:attempt.signal,operation:'Load your account'}),api<RecoveryStatus>('/security/recovery-codes',{signal:attempt.signal,operation:'Load recovery codes'})]),{success:([nextFeatures,account,status])=>{setFeatures(nextFeatures);setProfile(account);setRecovery(status);},failure:error=>{if(signedOut(error))onSessionExpired();else setLoadError(requestErrorMessage(error));}});}
  useEffect(()=>{void load();},[]);
  async function act(work:()=>Promise<void>){if(busy)return;setBusy(true);feedback.clear();try{await work();}catch(error){feedback.fail(error);}finally{setBusy(false);}}
@@ -107,8 +110,8 @@ export function SignIn({onRecoveryCodesIssued,onSessionExpired}:{onRecoveryCodes
  const makeCodes=()=>{
   if(recovery?.made_at&&!window.confirm('Make new recovery codes?\n\nYour current codes stop working straight away.'))return;
   void act(async()=>{
-   setCodes(undefined);
-   const made=await api<string[]>('/security/recovery-codes',{method:'POST'});
+   setCodes(undefined);setMakingCodes(true);
+   const made=await api<string[]>('/security/recovery-codes',{method:'POST'}).finally(()=>setMakingCodes(false));
    setCodes(made);setRecovery({unused:made.length,made_at:new Date().toISOString(),ever_made:true,ask:false});
    window.dispatchEvent(new Event(recoveryCodesMadeEvent));onRecoveryCodesIssued?.();
   });
@@ -116,7 +119,7 @@ export function SignIn({onRecoveryCodesIssued,onSessionExpired}:{onRecoveryCodes
  async function copyCodes(){if(!codes)return;try{await navigator.clipboard.writeText(codes.join('\n'));feedback.say('Codes copied.');}catch{feedback.say('Copying failed. Select the codes and copy them yourself.');}}
  function downloadCodes(){if(!codes)return;const url=URL.createObjectURL(new Blob([codes.join('\n')+'\n'],{type:'text/plain'}));const link=document.createElement('a');link.href=url;link.download='junk-collector-recovery-codes.txt';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);feedback.say('Codes downloaded. Keep the file somewhere private.');}
  const count=passkeys.rows?.length??0;
- return <div className="settings-you" data-unsaved={!!codes||!!password||!!confirmation} aria-busy={busy}>
+ return <div className="settings-you" data-unsaved={!!codes||makingCodes||!!password||!!confirmation} aria-busy={busy}>
   {loadError&&<p role="alert" className="notice error">Could not load your sign-in details: {loadError} <button type="button" onClick={()=>void load()}>Try again</button></p>}
   <p>You sign in with your password{count>0?<> or {count===1?'your passkey':`one of your ${count} passkeys`}</>:null}. Recovery codes get you back in if you forget your password.</p>
   <section aria-label="Password"><h3>Password</h3>

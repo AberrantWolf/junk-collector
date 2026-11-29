@@ -86,8 +86,8 @@ export const conditions:Choice<Condition>[]=[{id:'unknown',label:'Not recorded'}
 export const ownerships:Choice<Ownership>[]=[{id:'owned',label:'Owned'},{id:'borrowed',label:'Borrowed from someone'},{id:'unknown',label:'Not sure'}];
 export const whereabouts:Choice<ReturnedPossession>[]=[{id:'present',label:'In the collection'},{id:'elsewhere',label:'Somewhere else'},{id:'unknown',label:'Not sure where'}];
 const label=<Id extends string>(choices:Choice<Id>[],id:Id)=>choices.find(choice=>choice.id===id)?.label??id.replaceAll('_',' ');
-export const conditionLabel=(value:Condition)=>label(conditions,value);
-export const possessionLabel=(value:Possession)=>value==='lent'?'Lent out':label(whereabouts,value);
+const conditionLabel=(value:Condition)=>label(conditions,value);
+const possessionLabel=(value:Possession)=>value==='lent'?'Lent out':label(whereabouts,value);
 // A day such as 2026-09-10 in the reader's own style. Kept as the day it
 // names, whatever the time zone.
 export function formatDay(day:string):string{
@@ -152,7 +152,7 @@ export const removesPurchase=(draft:CopyDraft,current?:Specimen)=>!!current?.acq
 const dataCarriers:Partial<Record<PartKind,CarrierKind>>={cartridge:'cartridge',optical_disc:'optical_disc',tape:'tape',memory_card:'card',other_data:'other'};
 // A part that holds data (a disc, a cartridge) has a data carrier: the thing
 // imported files can be linked to. The server refuses one on a case or booklet.
-export const holdsData=(kind:PartKind)=>kind in dataCarriers;
+const holdsData=(kind:PartKind)=>kind in dataCarriers;
 export type PartDraft={label:string;kind:PartKind;position:string};
 export function partDraft(component:Component|undefined,kinds:Choice<PartKind>[],next:number):PartDraft{
  return component?{label:component.label,kind:component.kind,position:String(component.position)}:{label:'',kind:kinds[0]?.id??'other_physical',position:String(next)};
