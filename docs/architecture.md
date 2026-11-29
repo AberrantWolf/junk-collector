@@ -192,6 +192,12 @@ Schema version constants live in `collector-store`.
   revision already in the archive. A save that failed after its revision
   folder was moved into place therefore doesn't block later saves until a
   restart: a caller holding the older revision gets an ordinary Conflict.
+  When the entry's row moves forward this way, the rows of Capture revisions
+  that the same save wrote for the entry (it writes one for a Capture that
+  has no catalog row yet, as in entries from before Captures had their own
+  rows) move forward too, read with the same reader a full rebuild uses. The
+  normal save only compares the newest revision folder's name with the
+  catalog.
 - Catalog reads use separate read-only WAL connections, so browsing stays
   responsive during imports.
 

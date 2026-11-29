@@ -1178,8 +1178,9 @@ impl Store {
     /// row, leaves the catalog one revision behind; the next attempt would
     /// otherwise write that same revision number again with different bytes
     /// and be refused. (Startup rebuilds the catalog in that case anyway.)
-    /// Only the entry's own row moves forward: its captures and Evidence
-    /// have their own rows, and its artwork rows are caught up by
+    /// The entry's row moves forward, and so do the rows of any Capture
+    /// revisions the same save wrote for it. Evidence rows are adopted by
+    /// `committed_evidence_under_writer`, and artwork rows are caught up by
     /// `catch_up_asset_projection_under_writer` when they are next written.
     /// Every entry save runs this first. The caller holds the archive writer.
     pub(crate) fn catch_up_item_projection_under_writer(&self, id: ItemId) -> Result<()> {
@@ -1219,10 +1220,54 @@ impl Store {
             return Ok(());
         }
         let item = newest.into_item(vec![], current.assets);
-        let published = ["record.v3.json", "manifest.v3.toml"]
+        // The same failed save may also have written Capture revisions for
+        // this entry: it does that, after the entry's revision, for a
+        // Capture that had no catalog row yet (an entry from before Captures
+        // had their own rows). Read them with the reader a full rebuild uses
+        // and bring the rows forward too. This runs only after such a
+        // failure, so reading the collection's Capture records costs nothing
+        // in normal saves; no payload is read.
+        let collection_dir = item_path
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| Error::Storage("item path has no collection parent".into()))?;
+        let entry_captures = migration_v3::read_captures(collection_dir, current.collection_id)?
+            .into_iter()
+            .filter(|record| record.capture.association.item_id == Some(id))
+            .collect::<Vec<_>>();
+        let mut published = ["record.v3.json", "manifest.v3.toml"]
             .into_iter()
             .map(|file| relative(&self.archive, &latest.join(file)))
             .collect::<Result<Vec<_>>>()?;
+        let behind = {
+            let db = lock(&self.db)?;
+            let mut behind = Vec::new();
+            for record in entry_captures {
+                let projected = projected_revision(
+                    &db,
+                    "captures",
+                    &record.capture.id.to_string(),
+                    record.capture.collection_id,
+                )?;
+                if record.capture.revision.0 > projected {
+                    behind.push(record);
+                }
+            }
+            behind
+        };
+        for record in &behind {
+            let revision = collection_dir
+                .join("captures")
+                .join(record.capture.id.to_string())
+                .join("revisions")
+                .join(format!("{:020}", record.capture.revision.0));
+            for file in ["record.v3.json", "manifest.v3.toml"] {
+                let file = revision.join(file);
+                if file.try_exists().map_err(storage)? {
+                    published.push(relative(&self.archive, &file)?);
+                }
+            }
+        }
         let checkpoint = index_checkpoint::PublishedCheckpoint::observe(&self.archive, &published)?;
         let path = relative(&self.archive, &item_path)?;
         let mut db = lock(&self.db)?;
@@ -1236,6 +1281,21 @@ impl Store {
             },
             &path,
         )?;
+        for record in &behind {
+            project_capture(&tx, &record.capture)?;
+            if let Some(locator) = &record.legacy_root {
+                tx.execute(
+                    "INSERT INTO legacy_payload_locators(capture_id,item_id,relative_path) VALUES(?,?,?) ON CONFLICT(capture_id) DO UPDATE SET item_id=excluded.item_id,relative_path=excluded.relative_path",
+                    params![
+                        record.capture.id.to_string(),
+                        locator.item_id.to_string(),
+                        locator.relative_path
+                    ],
+                )
+                .map_err(storage)?;
+            }
+            tracing::info!(capture = %record.capture.id, "caught up a Capture revision published before a failure");
+        }
         checkpoint.apply(&tx)?;
         tx.commit().map_err(storage)?;
         tracing::info!(item = %id, "caught up an entry revision published before a failure");
@@ -1582,6 +1642,9 @@ impl Store {
             archive_v3::ItemRecordV3::from(&item),
             evidence_references,
         )?);
+        // The catalog rows written below match the archive: a Capture with
+        // no row yet is written with the revision number it is published as.
+        let mut capture_rows = Vec::with_capacity(item.captures.len());
         for capture in &item.captures {
             let projected = projected_revision(
                 &*lock(&self.db)?,
@@ -1591,6 +1654,10 @@ impl Store {
             )?;
             if projected == 0 {
                 let revision = Revision(capture.revision.0.max(1));
+                let capture = Capture {
+                    revision,
+                    ..capture.clone()
+                };
                 publications.push(publish_v3_revision(
                     self,
                     V3RevisionTarget {
@@ -1602,14 +1669,14 @@ impl Store {
                         revision,
                     },
                     archive_v3::CaptureRecordV3 {
-                        capture: Capture {
-                            revision,
-                            ..capture.clone()
-                        },
+                        capture: capture.clone(),
                         legacy_root: None,
                     },
                     vec![],
                 )?);
+                capture_rows.push(capture);
+            } else {
+                capture_rows.push(capture.clone());
             }
         }
         let mut db = lock(&self.db)?;
@@ -1622,10 +1689,11 @@ impl Store {
             )
             .map_err(storage)?;
         }
-        for capture in &item.captures {
+        for capture in &capture_rows {
             project_capture(&tx, capture)?;
         }
         tx.commit().map_err(storage)?;
+        item.captures = capture_rows;
         drop(db);
         for publication in publications {
             finish_v3_publication(self, publication)?;

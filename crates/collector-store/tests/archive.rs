@@ -19008,6 +19008,108 @@ fn a_save_that_fails_at_its_last_step_does_not_block_later_saves() {
     );
 }
 
+/// Fails the `nth` check of `point` (counting from 1), once.
+struct FailNthAt {
+    remaining: std::sync::atomic::AtomicUsize,
+    point: collector_store::PublicationFaultPoint,
+}
+
+impl collector_store::PublicationFaultInjector for FailNthAt {
+    fn check(&self, point: collector_store::PublicationFaultPoint) -> Result<()> {
+        if point == self.point
+            && self
+                .remaining
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                == Ok(1)
+        {
+            return Err(Error::Storage("injected publication failure".into()));
+        }
+        Ok(())
+    }
+}
+
+/// An entry save that carries a Capture with no catalog row yet (an entry
+/// from before Captures had their own rows) writes that Capture's revision
+/// after the entry's. When the save fails after both folders are in place,
+/// the next save brings the Capture's row forward first: the files show
+/// again without a restart, a save that names the Capture succeeds, and a
+/// rebuild and a restart agree.
+#[test]
+fn a_save_that_fails_after_writing_a_legacy_capture_catches_it_up() {
+    let (root, store, _actor, service, collection) = setup();
+    let saved = Catalog::save(&*store, item(collection.id), Revision(0)).unwrap();
+    drop(service);
+    drop(store);
+    let fail = Arc::new(FailNthAt {
+        remaining: std::sync::atomic::AtomicUsize::new(0),
+        point: collector_store::PublicationFaultPoint::RevisionCommitted,
+    });
+    let store = Arc::new(
+        Store::open_with_publication_fault(
+            root.path().join("archive"),
+            root.path().join("state"),
+            fail.clone(),
+        )
+        .unwrap(),
+    );
+    let capture = Capture {
+        purchase: None,
+        id: CaptureId::new(),
+        collection_id: collection.id,
+        revision: Revision(1),
+        association: CaptureAssociation {
+            item_id: Some(saved.id),
+            ..Default::default()
+        },
+        created_at: chrono::Utc::now(),
+        representations: vec![],
+    };
+    let mut first = saved.clone();
+    first.title = "Saved before the failure".into();
+    first.captures = vec![capture.clone()];
+    // The entry's revision is the first one committed, the Capture's the
+    // second: fail just after the Capture's folder is in place.
+    fail.remaining.store(2, Ordering::SeqCst);
+    assert!(Catalog::save(&*store, first.clone(), saved.revision).is_err());
+
+    assert!(
+        matches!(
+            Catalog::save(&*store, first, saved.revision),
+            Err(Error::Conflict)
+        ),
+        "retrying from the older revision is an ordinary Conflict"
+    );
+    let current = store.item(saved.id).unwrap();
+    assert_eq!(current.title, "Saved before the failure");
+    assert_eq!(
+        current
+            .captures
+            .iter()
+            .map(|value| value.id)
+            .collect::<Vec<_>>(),
+        vec![capture.id],
+        "the Capture written before the failure shows without a restart"
+    );
+    let mut next = current.clone();
+    next.title = "Saved after the failure".into();
+    next.captures = vec![capture.clone()];
+    let next = Catalog::save(&*store, next, current.revision).unwrap();
+    assert_eq!(next.captures.len(), 1);
+
+    store.reindex().unwrap();
+    let rebuilt = store.item(saved.id).unwrap();
+    assert_eq!(rebuilt.title, "Saved after the failure");
+    assert_eq!(rebuilt.captures.len(), 1);
+    assert_eq!(rebuilt.captures[0].id, capture.id);
+    drop(store);
+    let reopened = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
+    let reopened = reopened.item(saved.id).unwrap();
+    assert_eq!(reopened.title, "Saved after the failure");
+    assert_eq!(reopened.captures.len(), 1);
+}
+
 /// A fault at every step of an import's publication (a first import and a
 /// re-run): the next start opens the store and the import finishes, or it
 /// shows as failed and Retry finishes it. Retry in the same process works
