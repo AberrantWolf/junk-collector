@@ -47,6 +47,9 @@ assert.equal(model.sourceChoice('server','browser',true),'server');
  const twice=await model.readDrop([folder('/Disc 1',[file('/Disc 1/01 Harbour.flac')]),folder('/disc 1',[file('/disc 1/01 Night.flac')])]);
  assert.match(twice.error,/both called “disc 1”/);assert.match(twice.error,/one at a time/);
  assert.equal((await model.readDrop([folder('/Disc 1',[file('/Disc 1/a')]),folder('/Disc 2',[file('/Disc 2/a')])])).files.length,2);
+ // Two loose files with one name are refused too, and not called folders.
+ const files=await model.readDrop([file('/a/cover.jpg'),file('/b/cover.jpg')]);
+ assert.match(files.error,/cover\.jpg/);assert.doesNotMatch(files.error,/folder/);
 }
 // Loose files are one folder's files, as with Choose files, and get no path.
 {

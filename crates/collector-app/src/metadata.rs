@@ -1972,19 +1972,23 @@ impl CollectionService {
         // of it still works they are not known yet, as in the Review list.
         let mut track_reasons_pending = false;
         let mut album_playback_note = None;
+        // While an import works: why the album can't play as a whole.
+        let mut pending_issue = None;
         if self.modules.supports_listening(&item.domain.module) {
             let derived = crate::review_states::derived_reasons();
             live.retain(|(reason, _)| !derived.contains(reason));
             let playback = self.entry_album_playback(actor, &item)?;
             if self.care.entry_import_working(actor.user_id, item.id)? {
                 track_reasons_pending = true;
-                album_playback_note = match playback {
-                    Some(collector_api_types::AlbumPlaybackReadiness::NeedsAttention {
-                        sentence,
-                        ..
-                    }) => Some(sentence),
-                    _ => None,
-                };
+                if let Some(collector_api_types::AlbumPlaybackReadiness::NeedsAttention {
+                    sentence,
+                    issue,
+                    ..
+                }) = playback
+                {
+                    album_playback_note = Some(sentence);
+                    pending_issue = Some(issue);
+                }
             } else {
                 let found = self.track_reading_reasons(actor, item.id, playback.as_ref())?;
                 facts.extend(
@@ -1997,6 +2001,14 @@ impl CollectionService {
             }
         }
         facts.extend(live);
+        // A reason the entry already shows (such as discs that need
+        // numbers) may say the same thing as the album's sentence; then the
+        // sentence is left out.
+        if let Some(code) = pending_issue.and_then(crate::review_states::playback_reason)
+            && facts.iter().any(|(reason, _)| *reason == code)
+        {
+            album_playback_note = None;
+        }
         let review_reasons = review_reason_views(module, facts);
         let accepted_reasons = health
             .accepted

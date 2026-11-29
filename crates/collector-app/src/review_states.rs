@@ -309,6 +309,12 @@ pub(crate) fn playback_cover(
     }
 }
 
+/// The reason that says why an album can't play as a whole, if the issue
+/// has one.
+pub(crate) fn playback_reason(issue: AlbumPlaybackIssue) -> Option<ReviewReason> {
+    classify(State::Playback(issue)).reason()
+}
+
 impl CollectionService {
     /// The reasons worked out after an entry's tracks are read: album
     /// playback and how its CD imports fit the release. The library builder

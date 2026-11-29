@@ -175,6 +175,13 @@ try{
  // Phone Back from a section returns to the list, and Back from the list leaves Settings.
  const beforeSettings=await page.evaluate(()=>history.state.index)-1;
  await page.getByRole('navigation',{name:'Settings sections'}).getByRole('button',{name:'Appearance',exact:true}).click();await expect(page.getByRole('region',{name:'Appearance',exact:true})).toBeInViewport();
+ // A button disabled while it saves loses focus; the next Tab goes on to the
+ // control after it, and "Skip to content" stays hidden.
+ await page.locator('#workspace').evaluate(main=>{const box=document.createElement('div');box.id='focus-probe';for(const name of ['Before','Save','After']){const button=document.createElement('button');button.type='button';button.textContent=name;box.append(button);}main.append(box);const save=box.children[1];save.focus();save.disabled=true;});
+ await page.keyboard.press('Tab');
+ await expect(page.locator('#focus-probe').getByRole('button',{name:'After',exact:true})).toBeFocused();
+ await expect(page.locator('.skip-link')).not.toBeInViewport();
+ await page.locator('#focus-probe').evaluate(box=>box.remove());
  await page.goBack();await expect(page.getByRole('navigation',{name:'Settings sections'})).toBeVisible();assert.equal(new URL(page.url()).pathname,'/settings');
  await page.goBack();await expect.poll(()=>new URL(page.url()).pathname).not.toMatch(/^\/settings/);assert.equal(await page.evaluate(()=>history.state.index),beforeSettings);
  await page.goForward();await page.getByRole('navigation',{name:'Settings sections'}).waitFor();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);

@@ -54,7 +54,7 @@ function ComputerSource({state}:{state:ImportsState}){
  function drop(event:React.DragEvent){
   // Always take the drop, or the browser opens the file in place of the app.
   event.preventDefault();setOver(false);
-  if(locked){setError('Wait until the current step finishes, then drop the files again.');return;}
+  if(locked){setError(pending&&!again&&!sourceBusy?'An import you started hasn’t finished saving. Press Finish starting it, then drop the files again.':'Wait until the current step finishes, then drop the files again.');return;}
   // The entries must be read while the drop event lasts.
   const entries=Array.from(event.dataTransfer.items).filter(item=>item.kind==='file').map(item=>item.webkitGetAsEntry() as unknown as DropEntry|null);
   const loose=Array.from(event.dataTransfer.files);

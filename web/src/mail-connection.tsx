@@ -121,7 +121,7 @@ function MailboxPicker({folders,disabled,load,onChange,onSessionExpired}:{
 
 function ScanHealth({profile,connection}:{profile:Profile;connection:Connection|undefined}){
  const folders=connection?.folders??profile.folders??[];
- return <section aria-label="Receipt history progress"><h4>Receipt history</h4>{folders.map(folder=>{const p=connection?.progress?.find(p=>p.folder===folder);return <p key={folder}><code>{folder}</code>: {!p?'Not checked yet':p.caught_up?'Up to date':`Scanning · up to ${p.available_through-p.scanned_through} messages left`}{p?` · Checked ${new Date(p.checked_at).toLocaleString()}`:''}</p>;})}<p className="muted">Rescan to go through folder history again. Existing suggestions are kept.</p></section>;
+ return <section aria-label="Receipt history progress"><h4>Receipt history</h4>{folders.map(folder=>{const p=connection?.progress?.find(p=>p.folder===folder);return <p key={folder}><code>{folder}</code>: {!p?'Not checked yet':p.caught_up?'Up to date':`Scanning · up to ${p.available_through-p.scanned_through} messages left`}{p?` · Checked ${new Date(p.checked_at).toLocaleString()}`:''}</p>;})}<p className="muted">Rescan to go through folder history again. Receipts already found are kept.</p></section>;
 }
 function RepairConnection({profile,certificate,disabled,onSave}:{profile:Profile;certificate:string|undefined;disabled:boolean;onSave:(p:Profile,c:components['schemas']['RepairBridge'],key:string)=>Promise<boolean>}){
  const [draft,setDraft]=useState<{username:string;password:string;certificate:string;revision:number;confirmed:boolean;key:string}>();

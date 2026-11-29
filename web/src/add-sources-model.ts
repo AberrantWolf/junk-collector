@@ -72,7 +72,7 @@ export async function readDrop(entries:readonly (DropEntry|null)[],limit=fileLim
  for(const entry of list){
   const name=entry.fullPath.replace(/\/+$/,'').split('/').pop()||entry.fullPath;
   const key=name.toLocaleLowerCase();
-  if(seen.has(key))return {error:`Two dropped folders are both called “${name}”. Drop them one at a time, or rename one first.`};
+  if(seen.has(key))return {error:`Two dropped ${folders?'folders':'files'} are both called “${name}”. Drop them one at a time, or rename one first.`};
   seen.set(key,name);
  }
  const files:File[]=[];

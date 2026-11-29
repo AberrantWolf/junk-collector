@@ -35294,6 +35294,45 @@ fn grouped_disc_folders_without_disc_tags_play_as_one_album() {
     );
 }
 
+/// While an import of the album still works, the album's own sentence about
+/// playing as a whole is left out when a reason already says the same thing:
+/// here, the discs that need numbers.
+#[test]
+fn a_working_import_does_not_repeat_the_disc_numbers_reason_as_a_note() {
+    let (root, store, actor, service, collection) = setup();
+    let (_intake, items, _imports) = import_folders(
+        &service,
+        &store,
+        &actor,
+        collection.id,
+        &[
+            ("Night Songs CD1", &[("01 - Track 1.wav", WAV)]),
+            ("Night Songs (CD1)", &[("01 - Track 1.wav", WAV)]),
+        ],
+        true,
+    );
+    let item = items[0];
+    // As if one of the album's imports were still working.
+    let changed = rusqlite::Connection::open(root.path().join("state/private.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE guided_ingest_intents SET settled=0 WHERE target_item_id=?1",
+            [item.to_string()],
+        )
+        .unwrap();
+    assert!(changed > 0);
+    let review = service.metadata_review(&actor, item).unwrap();
+    assert!(review.track_reasons_pending, "an import still works");
+    assert!(
+        review
+            .review_reasons
+            .iter()
+            .any(|reason| reason.code == collector_app::review_reasons::DISCS_NEED_NUMBERS),
+        "the reason is shown"
+    );
+    assert_eq!(review.album_playback_note, None, "not said twice");
+}
+
 #[test]
 fn ambiguous_disc_folders_ask_for_numbers_with_a_form() {
     let (_root, store, actor, service, collection) = setup();
