@@ -11961,9 +11961,14 @@
         "type": "object",
         "description": "What deleting an attachment did.",
         "required": [
-          "freed_bytes"
+          "freed_bytes",
+          "cleanup_pending"
         ],
         "properties": {
+          "cleanup_pending": {
+            "type": "boolean",
+            "description": "The attachment is deleted, but some of its files couldn't be removed\nyet. Asking again, saving anything under the same id, or the next\nstart finishes it."
+          },
           "freed_bytes": {
             "type": "integer",
             "format": "int64",

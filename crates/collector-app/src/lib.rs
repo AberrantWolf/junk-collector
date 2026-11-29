@@ -401,6 +401,10 @@ pub struct HiddenAttachment {
 pub struct AssetPurgeResult {
     /// Disk space given back by removing the attachment's stored files.
     pub freed_bytes: u64,
+    /// The attachment is deleted, but some of its files couldn't be removed
+    /// yet. Asking again, saving anything under the same id, or the next
+    /// start finishes it.
+    pub cleanup_pending: bool,
 }
 
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
@@ -554,7 +558,7 @@ pub trait ContentPort: Send + Sync {
         _collection: CollectionId,
         _asset: AssetId,
         _expected: Revision,
-    ) -> Result<u64> {
+    ) -> Result<AssetPurgeResult> {
         Err(Error::Unavailable(
             "Deleting attachments is unavailable".into(),
         ))
@@ -4774,10 +4778,7 @@ impl CollectionService {
     ) -> Result<AssetPurgeResult> {
         self.authorize(actor, collection_id, Action::Curate)?;
         self.content_write_eligibility(actor, collection_id)?;
-        let freed_bytes = self
-            .content
-            .purge_asset(collection_id, asset_id, expected)?;
-        Ok(AssetPurgeResult { freed_bytes })
+        self.content.purge_asset(collection_id, asset_id, expected)
     }
     pub fn publish_cover(
         &self,

@@ -25,11 +25,11 @@ function Thumbnail({item,asset,label}:{item:Item;asset:Asset;label:string}){
 }
 const coverLabel=(asset:Asset,index:number)=>asset.alt_text||(asset.kind==='cover'?`Cover ${index+1}`:`${asset.kind[0].toUpperCase()}${asset.kind.slice(1)} ${index+1}`);
 
-function DeleteCover({item,asset,label,shown,frees,onClose,onDeleted,onSessionExpired}:{item:Item;asset:Asset;label:string;shown:boolean;frees?:number;onClose:()=>void;onDeleted:(freed:number)=>void;onSessionExpired:()=>void}){
+function DeleteCover({item,asset,label,shown,frees,onClose,onDeleted,onSessionExpired}:{item:Item;asset:Asset;label:string;shown:boolean;frees?:number;onClose:()=>void;onDeleted:(freed:number,later:boolean)=>void;onSessionExpired:()=>void}){
  const [busy,setBusy]=useState(false);const [error,setError]=useState('');const dialog=useDialogDismiss(()=>{if(!busy)onClose();});const heading=useId();
  async function remove(){
   setBusy(true);setError('');
-  try{const request=deleteRequest(item.collection_id,asset);const result=await api<components['schemas']['AssetPurgeResult']>(request.path,{method:'POST',body:request.body});onDeleted(result.freed_bytes);}
+  try{const request=deleteRequest(item.collection_id,asset);const result=await api<components['schemas']['AssetPurgeResult']>(request.path,{method:'POST',body:request.body});onDeleted(result.freed_bytes,result.cleanup_pending);}
   catch(failure){
    setBusy(false);
    if(isApiRequestError(failure)&&failure.code==='unauthenticated'){onSessionExpired();return;}
@@ -85,6 +85,6 @@ export default function IdentityCover({item,chosen,canUpdate,busy,setBusy,onChoo
     {blocked&&<small className="muted">{blocked}</small>}
    </li>;})}</ul>
   </details>}
-  {deleting&&<DeleteCover key={deleting.asset.id} item={item} asset={deleting.asset} label={deleting.label} shown={deleting.asset.id===shown} frees={deleting.frees} onSessionExpired={onSessionExpired} onClose={()=>setDeleting(undefined)} onDeleted={freed=>{const label=deleting.label;setDeleting(undefined);setReload(value=>value+1);onNotice(`Deleted “${label}”${freed>0?`, freeing ${sizeText(freed)}`:''}.`);void refresh();document.getElementById('identity-cover-heading')?.focus();}}/>}
+  {deleting&&<DeleteCover key={deleting.asset.id} item={item} asset={deleting.asset} label={deleting.label} shown={deleting.asset.id===shown} frees={deleting.frees} onSessionExpired={onSessionExpired} onClose={()=>setDeleting(undefined)} onDeleted={(freed,later)=>{const label=deleting.label;setDeleting(undefined);setReload(value=>value+1);onNotice(later?`Deleted “${label}”. Some of its files couldn't be removed yet; the server removes them, and frees their space, at its next start.`:`Deleted “${label}”${freed>0?`, freeing ${sizeText(freed)}`:''}.`);void refresh();document.getElementById('identity-cover-heading')?.focus();}}/>}
  </section>;
 }

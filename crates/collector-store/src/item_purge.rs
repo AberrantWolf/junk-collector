@@ -74,7 +74,9 @@ pub(crate) struct ItemPurgePlan {
 /// "Undo" moves folders back, restores combine records exactly and forgets the
 /// row; a deletion the person was told failed, or that a restore cancelled, is
 /// never finished. "Finish" only goes forward. A plan file an older release
-/// saved is always finished, never undone (see `convert_journals`). Neither
+/// saved is always finished, never undone (see `convert_journals`); while
+/// one waits, restoring its entry is refused and a new deletion of it
+/// finishes it first or refuses. Neither
 /// stops the server
 /// starting: a step that fails again is logged and tried at the next start
 /// or request, and meanwhile a rebuild leaves the deletion's folders out.
@@ -339,6 +341,16 @@ fn old_plans(state: &Path) -> Result<Vec<(PathBuf, ItemPurgePlan, bool)>> {
     Ok(found)
 }
 
+/// The plan file an older release saved that names this entry, as the entry
+/// it was asked for or one merged into it, with that plan.
+fn old_plan_naming(state: &Path, id: ItemId) -> Result<Option<(PathBuf, ItemPurgePlan)>> {
+    let id_text = id.to_string();
+    Ok(old_plans(state)?
+        .into_iter()
+        .find(|(_, plan, _)| plan.item_id == id || plan.items.contains(&id_text))
+        .map(|(path, plan, _)| (path, plan)))
+}
+
 /// Turn plan files an older release saved into rows. That release retired
 /// combine records before anything else and kept no copy, and it promised to
 /// finish every saved plan at the next start, so an unfinished plan is
@@ -348,9 +360,24 @@ fn old_plans(state: &Path) -> Result<Vec<(PathBuf, ItemPurgePlan, bool)>> {
 /// that can't be finished yet stays as a file, is logged and is tried at the
 /// next start; meanwhile a rebuild leaves its folders out. Returns the plans
 /// left, each with why.
+///
+/// A plan whose entry also has a deletion saved as a row is left alone: the
+/// two would share the entry's moved-aside folders, and finishing the old one
+/// would write over the newer one's row. Restores and new deletions refuse
+/// while an old plan names their entry, so this only guards against a state
+/// nothing here makes.
 fn convert_journals(db: &mut Connection, archive: &Path, state: &Path) -> Result<Vec<String>> {
     let mut left = Vec::new();
     for (path, plan, files_done) in old_plans(state)? {
+        if !files_done && !runs(db, Some(plan.item_id))?.is_empty() {
+            tracing::warn!(item = %plan.item_id, "an older saved permanent deletion names an entry with a newer saved deletion; leaving it alone");
+            left.push(format!(
+                "{} (an older release's saved deletion of an entry that has a newer saved deletion; with the server stopped, remove {} once that one is finished)",
+                plan.item_id,
+                path.display()
+            ));
+            continue;
+        }
         if files_done {
             db.execute(
                 "INSERT OR IGNORE INTO private.item_purge_runs(item_id,collection_id,phase,plan,updated_at) VALUES(?,?,?,?,?)",
@@ -400,12 +427,24 @@ fn convert_journals(db: &mut Connection, archive: &Path, state: &Path) -> Result
 
 /// Drop saved entry deletions in a collection that has itself been deleted,
 /// with the folders they had moved aside; there is no entry left for them.
-/// The caller holds the archive writer.
+/// That includes plan files an older release saved. The caller holds the
+/// archive writer.
 pub(crate) fn forget_runs_in_collection(
     db: &Connection,
     archive: &Path,
+    state: &Path,
     collection: CollectionId,
 ) -> Result<()> {
+    // An older release's plans in it, with what they had moved aside.
+    for (path, plan, _) in old_plans(state)? {
+        if plan.collection_id == collection {
+            let trash = archive.join(TRASH).join(plan.item_id.to_string());
+            if trash.try_exists().map_err(storage)? {
+                fs::remove_dir_all(&trash).map_err(|error| fs_error("remove", &trash, error))?;
+            }
+            fs::remove_file(&path).map_err(|error| fs_error("remove", &path, error))?;
+        }
+    }
     for run in runs(db, None)? {
         if run.plan.collection_id == collection {
             let trash = archive.join(TRASH).join(run.plan.item_id.to_string());
@@ -499,6 +538,16 @@ pub(crate) fn hidden(path: &Path) -> bool {
     })
 }
 
+/// Whether a saved entry deletion that can still be undone lists this
+/// attachment. Its folder may be moved aside, and the undo would move it
+/// back, so the attachment must not be deleted on its own meanwhile.
+pub(crate) fn undoable_run_lists_asset(db: &Connection, asset: AssetId) -> Result<bool> {
+    let asset = asset.to_string();
+    Ok(runs(db, None)?
+        .iter()
+        .any(|run| run.phase.undoable() && run.plan.assets.contains(&asset)))
+}
+
 /// Settle saved deletions at startup, before the catalog is checked: undo
 /// each one that hasn't passed the point of no return and finish the
 /// removing of files of the rest. Never fails: a step that fails again is
@@ -527,7 +576,19 @@ pub(crate) fn settle_at_startup(db: &mut Connection, archive: &Path, state: &Pat
 impl Store {
     /// A person restored this entry: undo any saved deletion of it that
     /// hasn't deleted anything yet. The caller holds the archive writer.
+    ///
+    /// Refuses while an older release's plan to delete the whole entry still
+    /// waits: that release retired the entry's combine records with no copy
+    /// and promised to finish the plan, so it can't be undone, and restoring
+    /// would let the next start delete an entry the person had restored.
     pub(crate) fn cancel_saved_purge(&self, id: ItemId) -> Result<()> {
+        if let Some((_, plan)) = old_plan_naming(&self.state, id)?
+            && plan.edit.is_none()
+        {
+            return Err(Error::Unavailable(
+                "An older version of Collector started deleting this entry permanently and couldn't finish yet, so it can't be restored. That deletion finishes at the next start once what stopped it is fixed (often permissions or a full or unavailable disk).".into(),
+            ));
+        }
         let db = lock(&self.db)?;
         for run in runs(&db, Some(id))? {
             // Deleting chosen files of an entry that stays doesn't conflict
@@ -623,6 +684,31 @@ impl Store {
         }
     }
 
+    /// Finish an older release's plan that names this entry before a new
+    /// deletion of it starts, so the two never share its moved-aside folders.
+    /// Refuses while that plan can't be finished.
+    fn finish_old_plan_naming(&self, id: ItemId) -> Result<()> {
+        let _writer = lock(&self.writer)?;
+        let _publication_gate = lock(&self.job_publication_gate)?;
+        if old_plan_naming(&self.state, id)?.is_none() {
+            return Ok(());
+        }
+        self.archive_guard.check()?;
+        let left = convert_journals(&mut *lock(&self.db)?, &self.archive, &self.state)?;
+        if old_plan_naming(&self.state, id)?.is_some() {
+            let id_text = id.to_string();
+            let why = left
+                .iter()
+                .find(|line| line.contains(&id_text))
+                .cloned()
+                .unwrap_or_else(|| id_text.clone());
+            return Err(Error::Unavailable(format!(
+                "An older version of Collector started deleting this entry permanently and couldn't finish yet, so nothing more was deleted: {why}. Fix what stops it (often permissions or a full or unavailable disk), then try again."
+            )));
+        }
+        Ok(())
+    }
+
     /// Settle every saved deletion, as before an export. Returns those left.
     pub(crate) fn settle_saved_purges(&self) -> Result<Vec<String>> {
         // An older release's plan files first: finishing one writes its row.
@@ -671,6 +757,7 @@ impl Store {
         expected: Revision,
         requester: UserId,
     ) -> Result<ItemPurgeResult> {
+        self.finish_old_plan_naming(id)?;
         let finished = self.settle_saved_purge(id)?;
         let _writer = lock(&self.writer)?;
         let _publication_gate = lock(&self.job_publication_gate)?;
@@ -751,6 +838,7 @@ impl Store {
         remove_copies: bool,
         requester: UserId,
     ) -> Result<ItemPurgeResult> {
+        self.finish_old_plan_naming(id)?;
         let finished = self.settle_saved_purge(id)?;
         let _writer = lock(&self.writer)?;
         let _publication_gate = lock(&self.job_publication_gate)?;
@@ -3018,6 +3106,92 @@ mod tests {
         drop(exported);
         let store = pair.open();
         pair.gone(&store);
+    }
+
+    /// An older release's plan that couldn't finish at startup still waits
+    /// to delete the entry. Restoring the entry meanwhile is refused, so the
+    /// plan never deletes an entry the person restored and kept editing.
+    /// An older release's plan file for Right, saved before it changed
+    /// anything in the archive, so the catalog is reused at the next start.
+    fn older_release_plan_only(pair: &Pair) -> PathBuf {
+        let store = pair.open();
+        let right = Catalog::item(&store, pair.right).unwrap();
+        let plan = whole_entry_plan(&store, &right);
+        drop(store);
+        let journals = pair.state.join(JOURNALS);
+        fs::create_dir_all(&journals).unwrap();
+        let file = journals.join(format!("{}.json", pair.right));
+        let mut saved = serde_json::to_value(&plan).unwrap();
+        saved["files_done"] = false.into();
+        fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+        file
+    }
+
+    #[test]
+    fn restoring_is_refused_while_an_older_release_s_deletion_waits() {
+        let pair = combined_pair();
+        let file = older_release_plan_only(&pair);
+        faults::arm(&[("entry.move", 1, faults::Mode::Fail)]);
+        let store = pair.open();
+        faults::disarm();
+        assert!(file.exists());
+        let right = Catalog::item(&store, pair.right).unwrap();
+        assert!(right.deleted);
+        let restored = store.change_item_removed(pair.right, right.revision, false);
+        assert!(
+            matches!(&restored, Err(Error::Unavailable(_))),
+            "{restored:?}"
+        );
+        assert!(Catalog::item(&store, pair.right).unwrap().deleted);
+        drop(store);
+        // The next start finishes what the older release promised.
+        let store = pair.open();
+        pair.gone(&store);
+        pair.clean();
+    }
+
+    /// A new deletion of an entry an older release's plan still names
+    /// finishes that plan first, and refuses while it can't, so the two
+    /// never share the entry's moved-aside folders.
+    #[test]
+    fn a_new_deletion_finishes_an_older_release_s_waiting_plan_first() {
+        let pair = combined_pair();
+        let file = older_release_plan_only(&pair);
+        faults::arm(&[("entry.move", 1, faults::Mode::Fail)]);
+        let store = pair.open();
+        faults::disarm();
+        assert!(file.exists());
+        faults::arm(&[("entry.move", 1, faults::Mode::Fail)]);
+        let refused = pair.purge(&store);
+        faults::disarm();
+        assert!(
+            matches!(&refused, Err(Error::Unavailable(_))),
+            "{refused:?}"
+        );
+        assert!(file.exists());
+        assert!(pair.whole(&store));
+        let right = Catalog::item(&store, pair.right).unwrap();
+        let finished = store.purge_removed_item(right.id, right.revision, pair.owner.user_id);
+        assert!(finished.is_ok(), "{finished:?}");
+        assert!(!file.exists());
+        pair.gone(&store);
+        pair.clean();
+    }
+
+    /// Deleting a collection drops an older release's waiting plans in it
+    /// too, so they aren't retried forever and don't block exports.
+    #[test]
+    fn deleting_a_collection_forgets_an_older_release_s_waiting_plans_in_it() {
+        let pair = combined_pair();
+        let file = older_release_stopped(&pair, 0);
+        faults::arm(&[("entry.move", 1, faults::Mode::Fail)]);
+        let store = pair.open();
+        faults::disarm();
+        assert!(file.exists());
+        let db = lock(&store.db).unwrap();
+        forget_runs_in_collection(&db, &store.archive, &store.state, pair.collection).unwrap();
+        drop(db);
+        assert!(!file.exists());
     }
 
     #[test]

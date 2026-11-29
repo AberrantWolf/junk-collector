@@ -1307,12 +1307,17 @@ impl Store {
     /// into place leaves its catalog row behind (or missing, for new
     /// artwork). Every artwork write runs this first. The caller holds the
     /// archive writer.
+    ///
+    /// An unfinished deletion of the same id is finished first, so its files
+    /// still on disk are neither brought back here nor left to remove a new
+    /// save later.
     pub(crate) fn catch_up_asset_projection_under_writer(
         &self,
         collection: &Path,
         collection_id: CollectionId,
         id: AssetId,
     ) -> Result<()> {
+        self.settle_asset_purge_under_writer(id)?;
         let projected: Option<u64> = lock(&self.db)?
             .query_row(
                 "SELECT revision FROM assets WHERE id=?",
@@ -1978,7 +1983,7 @@ impl ContentPort for Store {
         collection: CollectionId,
         asset: AssetId,
         expected: Revision,
-    ) -> Result<u64> {
+    ) -> Result<collector_app::AssetPurgeResult> {
         self.purge_asset_record(collection, asset, expected)
     }
 

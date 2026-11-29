@@ -147,8 +147,14 @@ Schema version constants live in `collector-store`.
   plan's folders aside, retires its records and deletes its rows, writing the
   row as "rows deleted" in that transaction, then removes the file. A plan
   that can't be finished yet, or can't be read, stays as a file and is
-  logged; a rebuild leaves its folders out meanwhile. An export tries to
-  finish such plans first and refuses, naming them, while any is left.
+  logged; a rebuild leaves its folders out meanwhile. While one waits,
+  restoring its entry is refused (the next start would otherwise delete the
+  restored entry), and a new deletion of that entry finishes it first or
+  refuses, so the two never share the entry's `.purge` folder. Startup
+  leaves alone a plan whose entry also has a deletion saved as a row.
+  Deleting a collection removes its old plan files with its rows. An export
+  tries to finish such plans first and refuses, naming them, while any is
+  left.
 
   A request whose step fails after the point of no return still succeeds,
   since the deletion happened: its answer says clean-up is still to do
@@ -161,6 +167,15 @@ Schema version constants live in `collector-store`.
   are what a retry is checked against: the person who asked may finish it,
   and so may anyone who can curate that collection now. Anyone else gets the
   same "not found" as for an entry that never existed.
+- Deleting one attachment deletes its catalog row and saves its plan
+  (`private.asset_purges`) in one transaction, then removes its files. A
+  failure removing them answers success with `cleanup_pending`; asking
+  again, the next start or an export finishes it, and an export refuses,
+  naming it, while it can't. Some attachment ids are worked out from their
+  inputs (a fetched cover's), so before anything is saved under an id, an
+  unfinished deletion of that id is finished, or the save refuses.
+  Deleting an attachment an entry deletion has moved aside, before that
+  deletion's point of no return, is refused until it is settled.
 - Deleting a whole collection drops its catalog rows and the private rows
   that make it visible or let work start, and saves a small plan in
   `private.collection_purges`, in one transaction checked against the caller's
@@ -206,17 +221,21 @@ Schema version constants live in `collector-store`.
   holds: a revision number an earlier failed save already put in place, or
   an artwork picture that every revision of that artwork shares. Startup
   undoes a publication whose move never happened without checking or
-  removing such a file. A save that finds its artwork picture already in
-  place records in its journal that it reuses that file before dropping its
-  own staged copy, so undoing it never removes the picture. It refuses until
-  the next start while another unfinished save moved that picture into place
-  and could still be undone. Undo also keeps any picture a saved revision of
+  removing such a file. A save that finds its artwork picture, or an import
+  publication that finds the import's files, already in place records in its
+  journal that it reuses those files before dropping its own staged copy, so
+  undoing it never removes them. It refuses until the next start while
+  another unfinished save moved those files into place and could still be
+  undone; a save whose revision is already in place counts as finished,
+  since startup never undoes it. Undo also keeps any picture a saved revision of
   that artwork lists, reading only that artwork's revision records.
 - Journals are format 2, which added that reuse record. Startup converts a
   format 1 journal before settling it and saves the conversion: in an
   artwork journal, every picture whose staged copy is gone while a file sits
   at its path counts as reused, since the earlier release already dropped
-  staged copies of pictures it reused. Other kinds convert unchanged. A
+  staged copies of pictures it reused. An import publication's journal
+  converts the same way for the import's files, which it also reused when it
+  found them already in the capture's folder. Other kinds convert unchanged. A
   release that only knows format 1 refuses to start on a format 2 journal.
 - Catalog reads use separate read-only WAL connections, so browsing stays
   responsive during imports.

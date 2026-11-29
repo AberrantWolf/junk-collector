@@ -49,6 +49,17 @@ impl Store {
         }
         let _writer = lock(&self.writer)?;
         let _gate = lock(&self.job_publication_gate)?;
+        // Nor an attachment deletion that removed its row but not its files:
+        // copied, those files would bring the attachment back on import.
+        // Checked under the same writer hold as the copy, so no deletion can
+        // stop part way in between.
+        let unfinished = self.finish_asset_purges_under_writer()?;
+        if !unfinished.is_empty() {
+            return Err(Error::Unavailable(format!(
+                "A deleted attachment's files couldn't all be removed yet: {}. Fix what stops them being removed (often permissions or a full or unavailable disk), then run the export again, which removes them first.",
+                unfinished.join("; ")
+            )));
+        }
         let destination = prospective_path(&std::path::absolute(destination).map_err(storage)?)?;
         if destination.starts_with(self.archive.canonicalize().map_err(storage)?)
             || destination.starts_with(&self.state)

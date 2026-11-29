@@ -13629,6 +13629,62 @@ fn unattached_import_publication_commits_preallocated_capture_payload_and_eviden
     );
 }
 
+/// Two publish jobs for one import: the first moves the files into place and
+/// then fails before its revision is saved. The second finds the files there.
+/// Undoing the first at the next start must not take away files the saved
+/// capture uses.
+#[test]
+fn undoing_a_failed_import_publication_keeps_files_another_publication_reused() {
+    let (root, store, actor, service, collection) = setup();
+    let reviewed = reviewed_unattached_import(&service, &actor, collection.id, "publish-twice");
+    let first = service
+        .enqueue_import_publication(&actor, reviewed.id, &command())
+        .unwrap();
+    let second = service
+        .enqueue_import_publication(&actor, reviewed.id, &command())
+        .unwrap();
+    assert_ne!(first, second);
+    drop(service);
+    drop(store);
+    let store = Arc::new(
+        Store::open_with_publication_fault(
+            root.path().join("archive"),
+            root.path().join("state"),
+            Arc::new(FailPublicationOnce {
+                point: collector_store::PublicationFaultPoint::PayloadPublished,
+                failed: AtomicBool::new(false),
+            }),
+        )
+        .unwrap(),
+    );
+    let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+    while service.run_next_job("publication-worker").unwrap() {}
+    drop(service);
+    drop(store);
+
+    // The next start undoes whatever didn't finish; publishing again after
+    // that must leave the capture with its files.
+    let store =
+        Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
+    let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+    if Catalog::capture(&*store, reviewed.capture_id).is_err() {
+        service.retry_job(&actor, second, &command()).unwrap();
+        while service.run_next_job("publication-worker").unwrap() {}
+    }
+    let capture = Catalog::capture(&*store, reviewed.capture_id).unwrap();
+    assert_eq!(
+        capture.representations[0].files[0].digest,
+        Digest::sha256(b"data")
+    );
+    let payload = find_file_with_bytes(&root.path().join("archive"), b"data")
+        .expect("the saved capture's original file is still in the archive");
+    assert!(
+        payload
+            .to_string_lossy()
+            .contains(&reviewed.capture_id.to_string())
+    );
+}
+
 #[test]
 fn queued_import_publication_cancellation_retains_scratch_without_publishing() {
     let (root, store, actor, service, collection) = setup();

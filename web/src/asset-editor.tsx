@@ -117,7 +117,7 @@ function DeleteDialog({item,asset,onClose,onDeleted,saved,fail}:{item:Item;asset
    const request=deleteRequest(item.collection_id,asset);
    const result=await api<components['schemas']['AssetPurgeResult']>(request.path,{method:'POST',body:request.body});
    onDeleted();
-   await reloadAfter(item,current=>({...current,assets:current.assets.filter(value=>value.id!==asset.id)}),`Deleted “${name}”${result.freed_bytes>0?`, freeing ${sizeText(result.freed_bytes)}`:''}.`,saved,fail);
+   await reloadAfter(item,current=>({...current,assets:current.assets.filter(value=>value.id!==asset.id)}),result.cleanup_pending?`Deleted “${name}”. Some of its files couldn't be removed yet; the server removes them, and frees their space, at its next start.`:`Deleted “${name}”${result.freed_bytes>0?`, freeing ${sizeText(result.freed_bytes)}`:''}.`,saved,fail);
   }catch(failure){
    setBusy(false);
    // 404: already deleted, for example by an earlier try whose answer was

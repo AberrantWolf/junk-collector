@@ -16,9 +16,8 @@
 //! so the attachment never comes back half there. A crash before step 1
 //! changes nothing.
 //!
-//! Bytes another record still names (another attachment's stored file, an
-//! older import's payload) are kept: only files nothing else refers to are
-//! removed.
+//! Bytes another attachment's record still names are kept: only files
+//! nothing else refers to are removed.
 use super::*;
 use std::collections::BTreeSet;
 
@@ -126,25 +125,25 @@ fn folders_of(
     Ok(folders)
 }
 
-/// Stored paths inside `folder` that other records name: another
-/// attachment's files, in any collection, or an import's older payload
-/// location. SQLite does the matching, so nothing is parsed per record.
+/// Stored paths inside `folder` that another attachment's record names, in
+/// any collection. SQLite does the matching, so nothing is parsed per record.
+/// An older import's files never sit in an attachment's folder: they live in
+/// the `files` folder of the entry they were first saved with.
 fn named_elsewhere(db: &Connection, asset: AssetId, folder: &str) -> Result<BTreeSet<String>> {
+    let mut statement = db
+        .prepare(
+            "SELECT json_extract(p.value,'$.relative_path') FROM assets a, json_each(a.record,'$.legacy_payloads') p
+             WHERE a.id<>?2 AND substr(json_extract(p.value,'$.relative_path'),1,length(?1)+1)=?1||'/'",
+        )
+        .map_err(storage)?;
     let mut named = BTreeSet::new();
-    for sql in [
-        "SELECT json_extract(p.value,'$.relative_path') FROM assets a, json_each(a.record,'$.legacy_payloads') p
-         WHERE a.id<>?2 AND substr(json_extract(p.value,'$.relative_path'),1,length(?1)+1)=?1||'/'",
-        "SELECT relative_path FROM legacy_payload_locators WHERE ?2=?2 AND substr(relative_path,1,length(?1)+1)=?1||'/'",
-    ] {
-        let mut statement = db.prepare(sql).map_err(storage)?;
-        for path in statement
-            .query_map(params![folder, asset.to_string()], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(storage)?
-        {
-            named.insert(path.map_err(storage)?);
-        }
+    for path in statement
+        .query_map(params![folder, asset.to_string()], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(storage)?
+    {
+        named.insert(path.map_err(storage)?);
     }
     Ok(named)
 }
@@ -275,6 +274,19 @@ fn finish(db: &Connection, archive: &Path, asset: AssetId, plan: &AssetPurgePlan
     Ok(())
 }
 
+/// `finish`, logging a failure. The deletion has happened by then; asking
+/// again, saving under the same id, or the next start finishes it.
+fn finish_or_log(
+    db: &Connection,
+    archive: &Path,
+    asset: AssetId,
+    plan: &AssetPurgePlan,
+) -> Result<()> {
+    finish(db, archive, asset, plan).inspect_err(|error| {
+        tracing::warn!(%asset, %error, "an attachment is deleted but its files couldn't all be removed yet; it will be finished later");
+    })
+}
+
 /// Finish, at startup and before the catalog is checked, every deletion a
 /// crash interrupted after its rows went. Never fails: one that fails again
 /// is logged and tried at the next start or the next request for it.
@@ -304,6 +316,59 @@ pub(crate) fn settle_at_startup(db: &mut Connection, archive: &Path) -> Result<(
 }
 
 impl Store {
+    /// Finish an unfinished deletion of this id before anything is saved
+    /// under it again. Some ids are worked out from their inputs (a fetched
+    /// cover's is), so the same id can come back while the files of its
+    /// deletion are still on disk; finishing that deletion later would remove
+    /// the new attachment. Refuses the write while it can't be finished. The
+    /// caller holds the archive writer.
+    pub(crate) fn settle_asset_purge_under_writer(&self, asset: AssetId) -> Result<()> {
+        let db = lock(&self.db)?;
+        let Some(run) = run(&db, asset)? else {
+            return Ok(());
+        };
+        if run.done {
+            return Ok(());
+        }
+        finish(&db, &self.archive, asset, &run.plan).map_err(|error| {
+            tracing::warn!(%asset, %error, "an earlier deletion of this attachment still can't remove its files");
+            Error::Unavailable(
+                "An earlier deletion of this attachment couldn't remove all its files yet, so nothing can be saved under it. Try again later, or restart the server."
+                    .into(),
+            )
+        })
+    }
+
+    /// Finish every attachment deletion that removed its row but not all its
+    /// files yet. Returns, for each one still not finished, its id and why.
+    /// The caller holds the archive writer.
+    pub(crate) fn finish_asset_purges_under_writer(&self) -> Result<Vec<String>> {
+        self.archive_guard.check()?;
+        let db = lock(&self.db)?;
+        let ids = {
+            let mut statement = db
+                .prepare("SELECT asset_id FROM private.asset_purges WHERE done=0 ORDER BY asset_id")
+                .map_err(storage)?;
+            statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(storage)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(storage)?
+        };
+        let mut left = Vec::new();
+        for id in ids {
+            let result = (|| -> Result<()> {
+                let asset: AssetId = id.parse().map_err(storage)?;
+                let run = run(&db, asset)?.ok_or(Error::NotFound)?;
+                finish_or_log(&db, &self.archive, asset, &run.plan)
+            })();
+            if let Err(error) = result {
+                left.push(format!("{id} ({error})"));
+            }
+        }
+        Ok(left)
+    }
+
     /// The bytes deleting this attachment now would free, from the same plan
     /// the delete uses: file sizes only, and files another record still names
     /// are not counted.
@@ -317,14 +382,16 @@ impl Store {
     /// Delete one attachment for good and return the bytes freed. Refuses an
     /// attachment of another collection (as not found) or another version
     /// than `expected` (as a conflict). Asking again after it is deleted
-    /// returns what the first request freed. The caller has checked the
-    /// actor may curate the collection.
+    /// returns what the first request freed. Once the row is gone the
+    /// deletion has happened: a failure removing its files after that is
+    /// answered as success with the clean-up still pending, not as an error.
+    /// The caller has checked the actor may curate the collection.
     pub(crate) fn purge_asset_record(
         &self,
         collection_id: CollectionId,
         asset: AssetId,
         expected: Revision,
-    ) -> Result<u64> {
+    ) -> Result<collector_app::AssetPurgeResult> {
         let _writer = lock(&self.writer)?;
         self.archive_guard.check()?;
         {
@@ -350,11 +417,19 @@ impl Store {
                     if run.collection != collection_id.to_string() {
                         return Err(Error::NotFound);
                     }
-                    if !run.done {
-                        finish(&db, &self.archive, asset, &run.plan)?;
-                    }
-                    return Ok(run.freed);
+                    let cleanup_pending =
+                        !run.done && finish_or_log(&db, &self.archive, asset, &run.plan).is_err();
+                    return Ok(collector_app::AssetPurgeResult {
+                        freed_bytes: run.freed,
+                        cleanup_pending,
+                    });
                 }
+            }
+            if crate::item_purge::undoable_run_lists_asset(&db, asset)? {
+                return Err(Error::Unavailable(
+                    "A permanent deletion of this attachment's entry stopped part way and hasn't been undone yet, so nothing was deleted. Try again in a few minutes; the server undoes it in the background."
+                        .into(),
+                ));
             }
         }
         let record = self.asset_record_v3(asset)?;
@@ -407,10 +482,11 @@ impl Store {
         .map_err(storage)?;
         index_checkpoint::reseal_if_current(&tx, &archive_name, was_current)?;
         tx.commit().map_err(storage)?;
-        finish(&db, &self.archive, asset, &plan).inspect_err(|error| {
-            tracing::warn!(%asset, %error, "an attachment is deleted but its files couldn't all be removed yet; it will be finished later");
-        })?;
-        Ok(freed)
+        let cleanup_pending = finish_or_log(&db, &self.archive, asset, &plan).is_err();
+        Ok(collector_app::AssetPurgeResult {
+            freed_bytes: freed,
+            cleanup_pending,
+        })
     }
 }
 
@@ -531,8 +607,14 @@ mod tests {
             }
             found.expect("the attachment's folder")
         }
+        /// The bytes freed, or an error; a deletion whose clean-up is
+        /// still pending counts as an error here.
         fn purge(&self, store: &Store) -> Result<u64> {
-            store.purge_asset_record(self.collection, self.asset, self.revision)
+            let result = store.purge_asset_record(self.collection, self.asset, self.revision)?;
+            if result.cleanup_pending {
+                return Err(Error::Unavailable("clean-up pending".into()));
+            }
+            Ok(result.freed_bytes)
         }
         /// The attachment is gone: no row, no files, nothing left to finish.
         fn gone(&self, store: &Store, bytes: &[u8]) {
@@ -626,10 +708,127 @@ mod tests {
         assert!(stored(&fixture.archive, again));
         let freed_again = store
             .purge_asset_record(fixture.collection, fixture.asset, state.revision)
-            .unwrap();
+            .unwrap()
+            .freed_bytes;
         assert!(freed_again >= again.len() as u64);
         assert_ne!(freed_again, freed, "the old answer was given");
         fixture.gone(&store, again);
+    }
+
+    /// A deletion that removed the row but not all its files is finished
+    /// before anything is saved again under the same id, so finishing it
+    /// later never removes the new attachment.
+    #[test]
+    fn an_attachment_added_again_while_its_deletion_is_unfinished_survives() {
+        let fixture = fixture(RECEIPT);
+        let store = fixture.open();
+        faults::arm(&[("asset.remove", 1, faults::Mode::Fail)]);
+        let _ = fixture.purge(&store);
+        faults::disarm();
+        let again = b"Second receipt under the same id, added before the clean-up.\n";
+        store
+            .create_asset(
+                fixture.asset,
+                collector_app::CreateAssetCommand {
+                    collection_id: fixture.collection,
+                    subject: AssetSubject::Item {
+                        item_id: fixture.item,
+                    },
+                    kind: AssetKind::Document,
+                    visibility: Visibility::Curators,
+                    alt_text: "Receipt again".into(),
+                },
+                again,
+                collector_app::AssetWriteContext::Manual,
+            )
+            .unwrap();
+        assert!(fixture.whole(&store, again));
+        assert!(!stored(&fixture.archive, RECEIPT), "the old file is left");
+        drop(store);
+        let store = fixture.open();
+        assert!(fixture.whole(&store, again), "the new attachment is gone");
+        store.reindex().unwrap();
+        assert!(fixture.whole(&store, again), "a rebuild left it out");
+    }
+
+    /// An export carries no private state, so it must not copy the files of
+    /// a deletion that hasn't finished: it finishes it first, or refuses.
+    #[test]
+    fn export_finishes_an_unfinished_deletion_or_refuses() {
+        for finishes in [true, false] {
+            let fixture = fixture(RECEIPT);
+            let store = fixture.open();
+            faults::arm(&[("asset.remove", 1, faults::Mode::Fail)]);
+            let answer = store
+                .purge_asset_record(fixture.collection, fixture.asset, fixture.revision)
+                .unwrap();
+            assert!(answer.cleanup_pending);
+            let destination = fixture._root.path().join("export");
+            if !finishes {
+                faults::arm(&[("asset.remove", 1, faults::Mode::Fail)]);
+                assert!(matches!(
+                    store.export_archive(&destination),
+                    Err(Error::Unavailable(_))
+                ));
+                faults::disarm();
+                assert!(
+                    !stored(&destination, RECEIPT),
+                    "a deleted file was exported"
+                );
+                continue;
+            }
+            faults::disarm();
+            store.export_archive(&destination).unwrap();
+            assert!(
+                !stored(&destination, RECEIPT),
+                "a deleted file was exported"
+            );
+            fixture.gone(&store, RECEIPT);
+        }
+    }
+
+    /// While an entry deletion that can still be undone has moved this
+    /// attachment's folder aside, deleting the attachment would find nothing
+    /// to remove, and the undo would bring it back. It is refused instead.
+    #[test]
+    fn deleting_waits_for_an_entry_deletion_that_moved_the_attachment_aside() {
+        let fixture = fixture(RECEIPT);
+        let store = fixture.open();
+        let item = Catalog::item(&store, fixture.item).unwrap();
+        let item = store
+            .change_item_removed(item.id, item.revision, true)
+            .unwrap();
+        let owner = store
+            .login("owner", "a long test password", "aside test")
+            .unwrap()
+            .1
+            .principal
+            .user_id;
+        // The entry deletion fails after moving its folders aside, and so
+        // does its undo, so it is left saved with the folders aside.
+        faults::arm(&[
+            ("entry.moved", 1, faults::Mode::Fail),
+            ("entry.move_back", 1, faults::Mode::Fail),
+        ]);
+        assert!(
+            store
+                .purge_removed_item(item.id, item.revision, owner)
+                .is_err()
+        );
+        let reached = faults::disarm();
+        assert!(reached.contains(&"entry.move_back"), "{reached:?}");
+        let refused = fixture.purge(&store);
+        assert!(
+            matches!(&refused, Err(Error::Unavailable(message)) if !message.contains("poisoned")),
+            "{refused:?}"
+        );
+        drop(store);
+        // The next start undoes the entry deletion; the attachment is whole
+        // and can be deleted for real.
+        let store = fixture.open();
+        assert!(fixture.whole(&store, RECEIPT));
+        fixture.purge(&store).unwrap();
+        fixture.gone(&store, RECEIPT);
     }
 
     #[test]
@@ -791,16 +990,21 @@ mod tests {
                 let store = fixture.open();
                 faults::arm(&[(point, 1, mode)]);
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    fixture.purge(&store)
+                    store.purge_asset_record(fixture.collection, fixture.asset, fixture.revision)
                 }));
                 assert!(faults::disarm().contains(point), "{point} was not reached");
-                assert!(
-                    !matches!(outcome, Ok(Ok(_))),
-                    "{point}: the fault didn't stop it"
-                );
-                // Before the row goes, nothing changes; after, the deletion is
-                // finished, never undone.
+                // Before the row goes, nothing changes and the answer is an
+                // error; after, the answer is success with the clean-up
+                // pending, and the deletion is finished, never undone.
                 let before_rows = *point == "asset.unlist";
+                match (&outcome, mode, before_rows) {
+                    (Ok(Err(_)), faults::Mode::Fail, true) | (Err(_), faults::Mode::Crash, _) => {}
+                    (Ok(Ok(result)), faults::Mode::Fail, false) => {
+                        assert!(result.cleanup_pending, "{point}");
+                        assert!(result.freed_bytes >= RECEIPT.len() as u64, "{point}");
+                    }
+                    _ => panic!("{point} {mode:?}: unexpected answer"),
+                }
                 drop(store);
                 let store = fixture.open();
                 if before_rows {
@@ -822,7 +1026,10 @@ mod tests {
         let fixture = fixture(RECEIPT);
         let store = fixture.open();
         faults::arm(&[("asset.remove", 1, faults::Mode::Fail)]);
-        assert!(fixture.purge(&store).is_err());
+        let answer = store
+            .purge_asset_record(fixture.collection, fixture.asset, fixture.revision)
+            .unwrap();
+        assert!(answer.cleanup_pending);
         faults::disarm();
         store.reindex().unwrap();
         assert!(matches!(

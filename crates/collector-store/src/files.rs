@@ -966,6 +966,16 @@ impl Store {
                     return Err(Error::Storage("orphan package differs from retry".into()));
                 }
             }
+            // Another publication already put these files here. Record that
+            // before the staged copies go, so undoing this one never removes
+            // files that publication may keep.
+            for artifact in journal
+                .artifacts
+                .iter()
+                .filter(|artifact| artifact.kind == publication::ArtifactKind::Payload)
+            {
+                journals.reuse_payload(transaction_id, &artifact.published_path)?;
+            }
             fs::remove_dir_all(&payload_stage).map_err(storage)?;
         } else {
             fs::rename(&payload_stage, &payload_destination).map_err(storage)?;

@@ -351,6 +351,8 @@ impl<'a> PublicationJournalStore<'a> {
     /// Refuses while another unfinished publication moved that file into
     /// place and could still be undone: undoing it would remove the file
     /// this one is about to rely on. The next start settles that one first.
+    /// A publication whose revision is already in place is never undone
+    /// (startup finishes it), even if it failed before recording that.
     pub(crate) fn reuse_payload(
         &self,
         transaction_id: TransactionId,
@@ -364,6 +366,7 @@ impl<'a> PublicationJournalStore<'a> {
             let other = self.read(&path)?;
             if other.transaction_id == transaction_id
                 || other.phase >= PublicationPhase::RevisionCommitted
+                || self.revision_in_place(&other)?
             {
                 continue;
             }
@@ -372,7 +375,7 @@ impl<'a> PublicationJournalStore<'a> {
                     && self.moved_into_place(&other, artifact)?
                 {
                     return Err(Error::Unavailable(
-                        "An earlier save of this picture didn't finish. Restart the server so it can finish or undo that save, then try again."
+                        "An earlier save of these files didn't finish. Restart the server so it can finish or undo that save, then try again."
                             .into(),
                     ));
                 }
@@ -396,20 +399,10 @@ impl<'a> PublicationJournalStore<'a> {
         let journal = self.read(&self.journal_path(transaction_id))?;
         // Check the commit marker before deleting *any* payload. A rename may
         // have committed even if advancing the journal failed afterward.
-        for artifact in &journal.artifacts {
-            if matches!(
-                artifact.kind,
-                ArtifactKind::Revision | ArtifactKind::GroupCommit
-            ) && self
-                .resolve(&artifact.published_path)?
-                .try_exists()
-                .map_err(storage)?
-                && self.moved_into_place(&journal, artifact)?
-            {
-                return Err(Error::Storage(
-                    "cannot abort committed revision bytes".into(),
-                ));
-            }
+        if self.revision_in_place(&journal)? {
+            return Err(Error::Storage(
+                "cannot abort committed revision bytes".into(),
+            ));
         }
         for artifact in &journal.artifacts {
             let published = self.resolve(&artifact.published_path)?;
@@ -446,6 +439,26 @@ impl<'a> PublicationJournalStore<'a> {
         }
         fs::remove_file(self.journal_path(transaction_id)).map_err(storage)?;
         sync_directory(&self.archive.join(".transactions"))
+    }
+
+    /// Whether this journal moved any of its revision (or group commit)
+    /// files into place. Once it has, the save counts as committed: startup
+    /// finishes it rather than undoing it.
+    fn revision_in_place(&self, journal: &PublicationJournal) -> Result<bool> {
+        for artifact in &journal.artifacts {
+            if matches!(
+                artifact.kind,
+                ArtifactKind::Revision | ArtifactKind::GroupCommit
+            ) && self
+                .resolve(&artifact.published_path)?
+                .try_exists()
+                .map_err(storage)?
+                && self.moved_into_place(journal, artifact)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether the file at an artifact's published path (the caller has seen
@@ -553,10 +566,13 @@ impl<'a> PublicationJournalStore<'a> {
     /// artwork journal, a picture whose staged copy is gone while a file sits
     /// at its path may belong to an earlier revision; it counts as reused and
     /// is never removed. At worst this keeps a picture no revision lists.
-    /// Other kinds never reused a payload, so they convert unchanged.
+    /// Import publications (`capture_import`) did the same with an import's
+    /// files already in the capture's folder, so they convert the same way:
+    /// at worst an undone import leaves its files behind. Other kinds never
+    /// reused a payload, so they convert unchanged.
     fn convert_format_one(&self, journal: &mut PublicationJournal) -> Result<()> {
         journal.schema_version = JOURNAL_SCHEMA;
-        if journal.entity_type != "asset" {
+        if !matches!(journal.entity_type.as_str(), "asset" | "capture_import") {
             return Ok(());
         }
         for artifact in &journal.artifacts {
@@ -968,6 +984,70 @@ mod tests {
             Err(Error::Unavailable(_))
         ));
         assert!(store.read_transaction(second).unwrap().reused.is_empty());
+
+        // Once the first save's revision is in place too, it is never undone,
+        // even though it failed before recording that. Reuse is allowed.
+        let revision = artifact(first, b"revision 2");
+        let revision_path = root.path().join(&revision.published_path);
+        fs::create_dir_all(revision_path.parent().unwrap()).unwrap();
+        fs::rename(root.path().join(&revision.staged_path), &revision_path).unwrap();
+        store
+            .reuse_payload(second, &payload(second).published_path)
+            .unwrap();
+        assert_eq!(
+            store.read_transaction(second).unwrap().reused,
+            vec![payload(second).published_path]
+        );
+    }
+
+    /// A format 1 import publication that found the import's files already
+    /// in the capture's folder dropped its staged copies without recording
+    /// it. Converting it must count those files as reused, so undoing it
+    /// keeps them.
+    #[test]
+    fn a_format_one_import_publication_keeps_files_it_found_in_place() {
+        let (root, store) = setup();
+        let transaction = TransactionId::new();
+        let published = "collections/test/captures/one/payload/rep/track.flac";
+        fs::create_dir_all(root.path().join(published).parent().unwrap()).unwrap();
+        fs::write(root.path().join(published), b"original").unwrap();
+        let revision = artifact(transaction, b"revision 1");
+        let staged_revision = root.path().join(&revision.staged_path);
+        fs::create_dir_all(staged_revision.parent().unwrap()).unwrap();
+        fs::write(&staged_revision, b"revision 1").unwrap();
+        let journal = serde_json::json!({
+            "schema_version": 1,
+            "transaction_id": transaction.to_string(),
+            "entity_type": "capture_import",
+            "entity_id": "one",
+            "expected_revision": 0,
+            "target_revision": 1,
+            "phase": "payload_published",
+            "artifacts": [
+                {
+                    "kind": "payload",
+                    "staged_path": format!(".staging/{transaction}/payload/track.flac"),
+                    "published_path": published,
+                    "sha256": Digest::sha256(b"original").hex,
+                },
+                revision,
+            ],
+        });
+        fs::write(
+            root.path()
+                .join(".transactions")
+                .join(format!("{transaction}.json")),
+            serde_json::to_vec(&journal).unwrap(),
+        )
+        .unwrap();
+        let report = store.inspect_and_reconcile().unwrap();
+        assert_eq!(report.pending, vec![transaction]);
+        assert_eq!(
+            store.read_transaction(transaction).unwrap().reused,
+            vec![published.to_owned()]
+        );
+        store.abort(transaction).unwrap();
+        assert_eq!(fs::read(root.path().join(published)).unwrap(), b"original");
     }
 
     #[test]

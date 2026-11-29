@@ -3569,6 +3569,12 @@ export interface components {
         /** @description What deleting an attachment did. */
         AssetPurgeResult: {
             /**
+             * @description The attachment is deleted, but some of its files couldn't be removed
+             *     yet. Asking again, saving anything under the same id, or the next
+             *     start finishes it.
+             */
+            cleanup_pending: boolean;
+            /**
              * Format: int64
              * @description Disk space given back by removing the attachment's stored files.
              */

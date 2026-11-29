@@ -1074,6 +1074,7 @@ impl Store {
             item_purge::forget_runs_in_collection(
                 &*lock(&self.db)?,
                 &self.archive,
+                &self.state,
                 plan.collection_id,
             )?;
             for entry in entries {
