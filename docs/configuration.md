@@ -233,9 +233,18 @@ happens:
   recovery codes. Collection access, lists and imports are kept.
 - **Make administrator…** / **Remove administrator…** change who manages the server.
 - **Make default account…** chooses who single-user mode signs in as.
+- **Collection access** lists every collection the account has a role in. Server
+  administrators are trusted with every collection: an administrator can raise
+  (up to Owner), lower or remove each role, or remove the account from all
+  collections at once, without a role in those collections themselves; each change
+  asks first and names the collections. A change to several collections is saved
+  all together or not at all, and each role change is written to the security audit
+  log (`collection_access_changed_by_administrator`) with who made it. Giving access to a new collection still needs an
+  Owner of it. Seeing a collection's entries still needs a role in it.
 
 The last enabled administrator can be neither disabled nor demoted, the default
-account cannot be disabled, and the only Owner of a collection cannot be disabled.
+account cannot be disabled, and the only Owner of a collection can be neither
+disabled nor removed from it.
 
 Each person's own settings are under **Settings → You**: Profile, Sign-in (password,
 passkeys and recovery codes), Devices and apps (signed-in browsers, connected apps,

@@ -2205,6 +2205,164 @@ async fn direct_grant_api_matches_owner_policy_and_removal_is_immediate() {
 }
 
 #[tokio::test]
+async fn administrators_see_and_change_one_account_s_access_across_collections() {
+    let (_root, mut state) = state();
+    state.exposure.public_administration = true;
+    let owner = state
+        .store
+        .create_user("owner", "a sufficiently long password", true)
+        .unwrap();
+    let member = state
+        .store
+        .create_user("member", "another sufficiently long password", false)
+        .unwrap();
+    let administrator = state
+        .store
+        .create_user("administrator", "administrator long password", true)
+        .unwrap();
+    let (owner_token, owner_auth) = state.store.issue_session(owner, "owner browser").unwrap();
+    let (member_token, _) = state.store.issue_session(member, "member browser").unwrap();
+    let (administrator_token, _) = state
+        .store
+        .issue_session(administrator, "administrator browser")
+        .unwrap();
+    let collection = state
+        .service
+        .create_collection(&owner_auth, typed_collection("Shared music"), &command())
+        .unwrap();
+    state
+        .service
+        .grant(&owner_auth, collection.id, member, Role::Viewer, &command())
+        .unwrap();
+    let app = router(state);
+    let send = |method: &str, user: UserId, token: &str, key: &str, body: Option<String>| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("/api/v1/admin/users/{user}/access"))
+            .header("origin", "https://collector.example")
+            .header("authorization", format!("Bearer {token}"))
+            .header("idempotency-key", key);
+        if body.is_some() {
+            request = request.header("content-type", "application/json");
+        }
+        let request = request
+            .body(body.map_or_else(Body::empty, Body::from))
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default(),
+            )
+        }
+    };
+
+    // Not an administrator: refused, even for their own access.
+    let (status, _) = send("GET", member, &member_token, "-", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let change = |revision: u64, role: &str| {
+        Some(format!(
+            "{{\"changes\":[{{\"collection_id\":\"{}\",\"expected_revision\":{revision},\"role\":{role}}}]}}",
+            collection.id
+        ))
+    };
+    let (status, _) = send("PUT", member, &member_token, "m", change(1, "null")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // An administrator with no role in the collection sees the grants.
+    let (status, owner_view) = send("GET", owner, &administrator_token, "-", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(owner_view["collections"][0]["role"], "owner");
+    assert_eq!(owner_view["collections"][0]["only_owner"], true);
+    let (status, member_view) = send("GET", member, &administrator_token, "-", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(member_view["account"]["username"], "member");
+    assert_eq!(member_view["collections"][0]["name"], "Shared music");
+    assert_eq!(member_view["collections"][0]["role"], "viewer");
+    let revision = member_view["collections"][0]["revision"].as_u64().unwrap();
+
+    // The only Owner can't be removed, with the People page's error.
+    let (status, refused) = send(
+        "PUT",
+        owner,
+        &administrator_token,
+        "remove-owner",
+        change(
+            owner_view["collections"][0]["revision"].as_u64().unwrap(),
+            "null",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["error"]["code"], "last_owner");
+
+    let (status, changed) = send(
+        "PUT",
+        member,
+        &administrator_token,
+        "raise-member",
+        change(revision, "\"curator\""),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(changed["collections"][0]["role"], "curator");
+    // Still no entries for the administrator: the view shows grants only.
+    let entries = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/items?collection_id={}", collection.id))
+                .header("authorization", format!("Bearer {administrator_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(entries.status(), StatusCode::NOT_FOUND);
+
+    // People: an Owner naming an account that doesn't exist is told so,
+    // not signed out. Someone who can't manage access learns nothing.
+    for (token, expected, code) in [
+        (&owner_token, StatusCode::NOT_FOUND, "unknown_account"),
+        (&member_token, StatusCode::FORBIDDEN, "forbidden"),
+    ] {
+        for method in ["GET", "PUT"] {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(format!(
+                    "/api/v1/collections/{}/grants/nobody-by-this-name",
+                    collection.id
+                ))
+                .header("origin", "https://collector.example")
+                .header("authorization", format!("Bearer {token}"))
+                .header("idempotency-key", format!("unknown-{method}-{code}"));
+            let body = if method == "PUT" {
+                request = request.header("content-type", "application/json");
+                Body::from("{\"expected_revision\":0,\"role\":\"viewer\"}")
+            } else {
+                Body::empty()
+            };
+            let response = app
+                .clone()
+                .oneshot(request.body(body).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{method} as {code}");
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"]["code"], code);
+        }
+    }
+}
+
+#[tokio::test]
 async fn account_revisions_and_last_admin_default_guards_surface_stable_errors() {
     let (_root, mut state) = state();
     state.exposure.public_administration = true;

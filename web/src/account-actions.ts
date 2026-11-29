@@ -67,7 +67,7 @@ export function describeAction(action:AccountAction,account:AccountFacts,context
    'Apps they used before need to be connected again, and they should make new recovery codes.',
   ]};
   case 'make-administrator':return {title:`Make ${who} an administrator`,danger:false,confirm:'Make administrator',blocked:account.enabled?undefined:`${who} is disabled. Enable the account first.`,effects:[
-   `${who} can manage accounts and server settings, and can rename or delete any collection.`,
+   `${who} can manage accounts and server settings, rename or delete any collection, and change or remove anyone’s existing collection access.`,
    'To see a collection’s entries, or to give people access to it, they still need a role on it (Owner to give access), set under This collection → People.',
   ]};
   case 'remove-administrator':return {title:self?'Stop being an administrator':`Remove administrator from ${who}`,danger:true,confirm:'Remove administrator',blocked:lastAdministrator(account,context)?`${who} is the only enabled administrator. Make another account an administrator first, or nobody could manage this server.`:undefined,effects:[

@@ -4,6 +4,7 @@ import {saveGrant} from './grant-command';
 import {CollectionChooser,useCollectionSearch} from './collection-chooser';
 import ActionMenu from './action-menu';
 import {accountActions,accountChange,actionLabel,describeAction,rowsShown,type AccountAction,type AccountsContext} from './account-actions';
+import {planAccess,doneMessage,roleLabel,type AccessIntent,type AccessRow} from './account-access';
 
 // Settings → Server → Accounts: who can sign in. Owned by chunk S4; ships
 // in administration.js. Every change to an existing account asks first and
@@ -13,6 +14,7 @@ type Settings=components['schemas']['ServerSettingsView'];
 type Account=components['schemas']['AccountView'];
 type AccountPage=components['schemas']['Page_AccountView'];
 type Collection=components['schemas']['PresentedCollection'];
+type Access=components['schemas']['AccountAccess'];
 type Role='viewer'|'curator'|'owner';
 type Feedback={kind:'success'|'error';text:string};
 export type ServerSectionProps={collections:Collection[];onSessionExpired:()=>void;onSection:(section:string)=>void};
@@ -34,7 +36,7 @@ export default function Accounts({collections,onSessionExpired,onSection}:Server
  const context:AccountsContext|undefined=settings&&{me:settings.current_user_id,defaultId:settings.default_user_id,enabledAdministrators:settings.enabled_administrators,multiUser:settings.multi_user};
  function changed(text:string){setOpen(undefined);setFeedback({kind:'success',text});setRevision(value=>value+1);}
  return <div className="server-accounts" aria-busy={busy}>
-  <p>An account is someone who can sign in. What they can see is separate: each collection gives people access under This collection → People. Administrators manage accounts and the server, and still need access to a collection to see its entries.</p>
+  <p>An account is someone who can sign in. What they can see is separate: each collection gives people access under This collection → People, and Collection access on an account shows every collection that person can reach. Administrators manage accounts and the server, and still need access to a collection to see its entries.</p>
   {settingsError&&<p role="alert" className="notice error">{settingsError} <button type="button" onClick={()=>setRevision(value=>value+1)}>Retry</button></p>}
   {settings&&!settings.multi_user&&<p className="notice">This server runs as a single user: the sign-in form signs in as the default account without asking for a username, and no accounts can be added. Switching to several accounts is a server file setting (<code>multi_user</code>) and needs a restart. <button type="button" className="link-button" onClick={()=>onSection('server-file')}>Server file settings</button></p>}
   {settings?.multi_user&&<CreateAccount onSessionExpired={onSessionExpired} onCreated={(account,text)=>{setSearch('');setFeedback({kind:'success',text});setRevision(value=>value+1);setOpen({id:account.id,action:'access'});setAccounts(list=>list.some(value=>value.id===account.id)?list:[account,...list]);}} busy={busy} setBusy={setBusy}/>}
@@ -75,10 +77,10 @@ function AccountRow({account,context,open,onOpen,collections,busy,setBusy,onSess
  return <li className="account-row">
   <div className="account-text"><strong>{account.display_name}</strong><small>{account.username}{tags.length?' · ':''}{tags.join(' · ')}</small></div>
   <div className="row-actions" ref={actions}>
-   <button type="button" disabled={busy||!account.enabled} aria-expanded={open==='access'} onClick={()=>onOpen(open==='access'?undefined:'access')}>Give collection access</button>
+   <button type="button" disabled={busy} aria-expanded={open==='access'} onClick={()=>onOpen(open==='access'?undefined:'access')}>Collection access</button>
    <ActionMenu label={`Change ${account.username}`}>{accountActions(account,context).map(action=><button key={action} type="button" disabled={busy} onClick={()=>onOpen(action)}>{actionLabel(action)}</button>)}</ActionMenu>
   </div>
-  {open==='access'&&<CollectionAccess account={account} collections={collections} busy={busy} setBusy={setBusy} onSessionExpired={onSessionExpired} onClose={close}/>}
+  {open==='access'&&<CollectionAccess account={account} self={account.id===context.me} collections={collections} busy={busy} setBusy={setBusy} onSessionExpired={onSessionExpired} onClose={close}/>}
   {open&&open!=='access'&&<ConfirmAction action={open} account={account} context={context} busy={busy} setBusy={setBusy} onSessionExpired={onSessionExpired} onStale={onStale} onCancel={close} onDone={onDone}/>}
  </li>;
 }
@@ -136,19 +138,81 @@ function ConfirmAction({action,account,context,busy,setBusy,onSessionExpired,onS
  </form>;
 }
 
-function CollectionAccess({account,collections,busy,setBusy,onSessionExpired,onClose}:{account:Account;collections:Collection[];busy:boolean;setBusy:(busy:boolean)=>void;onSessionExpired:()=>void;onClose:()=>void}){
+// One person's role in every collection, with a way to change or remove
+// each and to remove them from all at once, then a form to give access to
+// another collection. Every change asks first, naming the person and the
+// collections (account-access.ts). Giving new access still needs an Owner
+// of that collection; changing or removing existing access does not.
+function CollectionAccess({account,self,collections,busy,setBusy,onSessionExpired,onClose}:{account:Account;self:boolean;collections:Collection[];busy:boolean;setBusy:(busy:boolean)=>void;onSessionExpired:()=>void;onClose:()=>void}){
+ const who=account.display_name&&account.display_name!==account.username?`${account.display_name} (${account.username})`:account.username;
+ const [rows,setRows]=useState<AccessRow[]>();const [loadError,setLoadError]=useState('');const [reload,setReload]=useState(0);
+ const [intent,setIntent]=useState<AccessIntent>();const [error,setError]=useState('');const [done,setDone]=useState('');
+ const reads=useOperationScope(JSON.stringify([account.id,reload]));const request=useRef<{body:string;key:string}|undefined>(undefined);
+ const heading=useRef<HTMLHeadingElement>(null);
+ function adopt(access:Access){setRows(access.collections as AccessRow[]);}
+ useEffect(()=>{setLoadError('');void reads.run(attempt=>api<Access>(`/admin/users/${account.id}/access`,{signal:attempt.signal}),{success:adopt,failure:caught=>{if(isApiRequestError(caught)&&caught.code==='unauthenticated')onSessionExpired();else setLoadError(requestErrorMessage(caught,'This needs a server administrator.'));}});return()=>reads.cancel();},[account.id,reload]);
+ useEffect(()=>{if(intent)heading.current?.focus();},[intent]);
+ const plan=intent&&rows?planAccess(intent,rows,who,self):undefined;
+ function ask(next:AccessIntent){setError('');setDone('');setIntent(next);}
+ async function confirm(){
+  if(!plan||plan.blocked||!rows)return;
+  const body=JSON.stringify({changes:plan.changes});if(request.current?.body!==body)request.current={body,key:crypto.randomUUID()};
+  setBusy(true);setError('');
+  try{
+   const access=await api<Access>(`/admin/users/${account.id}/access`,{method:'PUT',headers:{'Idempotency-Key':request.current.key},body});request.current=undefined;
+   // Your own access changed: the sidebar's collections must be read again.
+   if(self){window.location.assign('/settings');return;}
+   setDone(doneMessage(plan,rows,account.username));setIntent(undefined);adopt(access);
+  }catch(caught){
+   if(isApiRequestError(caught)&&caught.code==='unauthenticated'){onSessionExpired();return;}
+   const code=isApiRequestError(caught)?caught.code:'';
+   setError(code==='last_owner'?`${who} became the only Owner of one of these collections meanwhile. Nothing was changed. The list has been read again.`
+    :code==='revision_conflict'?`Someone changed ${who}’s access meanwhile. Nothing was changed. The list has been read again; check it and choose again.`
+    :code==='not_found'?`One of these collections isn’t there any more; it may have been deleted. Nothing was changed. The list has been read again.`
+    :`${requestErrorMessage(caught,'This needs a server administrator.')} Nothing was changed.`);
+   if(code==='last_owner'||code==='revision_conflict'||code==='not_found'){request.current=undefined;setIntent(undefined);setReload(value=>value+1);}
+  }finally{setBusy(false);}
+ }
+ return <section className="account-confirm" aria-label="Account collection access">
+  <h4>{self?'Your collection access':`${who}’s collection access`}</h4>
+  {loadError&&<p role="alert" className="notice error">{loadError} <button type="button" onClick={()=>setReload(value=>value+1)}>Retry</button></p>}
+  {!rows&&!loadError&&<p role="status">Loading…</p>}
+  {rows&&!rows.length&&<p className="muted">{self?'You have':`${account.username} has`} no access to any collection.</p>}
+  {rows&&rows.length>0&&<ul className="people-list account-access-list">{rows.map(row=><li key={row.collection_id}>
+   <span className="person">{row.name}{row.only_owner&&<small className="muted"> (the only Owner)</small>}</span>
+   <select aria-label={`Role in ${row.name}`} title={row.only_owner?'A collection needs an Owner. Give it another Owner first.':!account.enabled?'Enable the account to change its roles. Its access can still be removed.':undefined} disabled={busy||row.only_owner||!account.enabled} value={intent?.kind==='role'&&intent.collection===row.collection_id?intent.role:row.role} onChange={event=>ask({kind:'role',collection:row.collection_id,role:event.target.value as AccessRow['role']})}>{roles.map(value=><option key={value.value} value={value.value}>{value.label}</option>)}</select>
+   <button type="button" disabled={busy||row.only_owner} aria-label={`Remove from ${row.name}`} onClick={()=>ask({kind:'remove',collection:row.collection_id})}>Remove</button>
+  </li>)}</ul>}
+  {rows&&rows.length>1&&<div className="row-actions"><button type="button" className="danger" disabled={busy} onClick={()=>ask({kind:'remove-all'})}>Remove from all collections…</button></div>}
+  {done&&<p role="status">{done}</p>}
+  {plan&&<form className={`account-confirm ${plan.danger?'account-confirm-danger':''}`} aria-labelledby={`access-${account.id}`} onSubmit={event=>{event.preventDefault();void confirm();}}>
+   <h5 id={`access-${account.id}`} ref={heading} tabIndex={-1}>{plan.title}</h5>
+   {plan.blocked?<p className="notice" role="note">{plan.blocked}</p>:<ul>{plan.effects.map(line=><li key={line}>{line}</li>)}</ul>}
+   <div className="row-actions">
+    {!plan.blocked&&<button className={plan.danger?'danger':'primary'} disabled={busy}>{busy?'Working…':plan.confirm}</button>}
+    <button type="button" disabled={busy} onClick={()=>{setIntent(undefined);setError('');}}>{plan.blocked?'Close':'Cancel'}</button>
+   </div>
+  </form>}
+  {error&&<p role="alert" className="notice error">{error}</p>}
+  <GiveAccess account={account} collections={collections} busy={busy} setBusy={setBusy} onSessionExpired={onSessionExpired} onGiven={()=>setReload(value=>value+1)}/>
+  <div className="row-actions"><button type="button" disabled={busy} onClick={onClose}>Done</button></div>
+ </section>;
+}
+
+function GiveAccess({account,collections,busy,setBusy,onSessionExpired,onGiven}:{account:Account;collections:Collection[];busy:boolean;setBusy:(busy:boolean)=>void;onSessionExpired:()=>void;onGiven:()=>void}){
  const [collection,setCollection]=useState('');const [role,setRole]=useState<Role>('viewer');const [saved,setSaved]=useState('');const [error,setError]=useState('');
  const choices=useCollectionSearch(collection,{minRole:2},collections.find(value=>value.id===collection&&value.effective_permissions.can_manage_access),onSessionExpired);
  const writes=useOperationScope(JSON.stringify([account.id,collection]));
  async function give(){if(!collection)return;setBusy(true);setError('');setSaved('');const name=choices.selected?.name??'the collection';
-  await writes.run(attempt=>saveGrant(attempt,collection,account.username,role),{success:()=>setSaved(`${account.username} is now ${roles.find(value=>value.value===role)!.label} of ${name}.`),failure:caught=>{if(isApiRequestError(caught)&&caught.code==='unauthenticated')onSessionExpired();else setError(requestErrorMessage(caught,'Only an Owner of that collection can give access to it.'));},settled:()=>setBusy(false)});}
- return <section className="account-confirm" aria-label="Account collection access">
-  <h4>Give {account.username} access to a collection</h4>
-  <p className="muted">This replaces any role they already have there. To see or remove who has access, open that collection’s People settings.</p>
+  await writes.run(attempt=>saveGrant(attempt,collection,account.username,role),{success:()=>{setSaved(`${account.username} is now ${roleLabel(role)} of ${name}.`);onGiven();},failure:caught=>{if(isApiRequestError(caught)&&caught.code==='unauthenticated')onSessionExpired();else setError(requestErrorMessage(caught,'Only an Owner of that collection can give access to it.'));},settled:()=>setBusy(false)});}
+ if(!account.enabled)return <p className="muted">{account.username} is disabled, so they can’t be given access to another collection until the account is enabled.</p>;
+ return <div className="account-give">
+  <h5>Give access to a collection</h5>
+  <p className="muted">You can give access to collections you are an Owner of. This replaces any role they already have there.</p>
   <CollectionChooser label="Collection" value={collection} onChange={value=>{setCollection(value);setSaved('');}} choices={choices} disabled={busy}/>
   <label>Role<select aria-label="Role" value={role} onChange={event=>{setRole(event.target.value as Role);setSaved('');}} disabled={busy}>{roles.map(value=><option key={value.value} value={value.value}>{value.label}: {value.can}</option>)}</select></label>
   {saved&&<p role="status">{saved}</p>}
   {error&&<p role="alert" className="notice error">{error}</p>}
-  <div className="row-actions"><button type="button" className="primary" disabled={busy||!collection} onClick={()=>void give()}>Give access</button><button type="button" disabled={busy} onClick={onClose}>Done</button></div>
- </section>;
+  <div className="row-actions"><button type="button" className="primary" disabled={busy||!collection} onClick={()=>void give()}>Give access</button></div>
+ </div>;
 }

@@ -365,6 +365,11 @@ div.collection-row{cursor:pointer}
 .account-confirm .notice{margin:0}
 .account-confirm label{margin-bottom:6px}
 .account-confirm .row-actions{justify-content:flex-start}
+.account-confirm h5{margin:0;font-size:15px;outline:none}
+.account-confirm .row-actions{padding:0}
+.account-confirm .account-access-list{max-width:none;padding-left:0;margin:0}
+@media(max-width:700px){.account-access-list .person{flex-basis:100%}}
+.account-give{display:grid;gap:8px;border-top:1px solid var(--line);padding-top:12px}
 .server-settings>section+section,.server-settings>section+p+section{border-top:1px solid var(--line);margin-top:24px}
 .server-facts{list-style:none;margin:0 0 12px;padding:0;border-top:1px solid var(--line);max-width:640px}
 .server-facts li{display:flex;flex-wrap:wrap;gap:4px 16px;padding:9px 0;border-bottom:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}

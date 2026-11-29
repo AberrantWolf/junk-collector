@@ -134,7 +134,7 @@ export default function MusicTracks({item,albumPlayback=true,onSessionExpired,on
  const notifiedOutputs=useRef<string|undefined>(undefined);
  function report(value:unknown){
   if(isApiRequestError(value)&&value.code==='unauthenticated')callbacks.current.onSessionExpired();
-  else setError(requestErrorMessage(value,'You no longer have access to this music.'));
+  else setError(requestErrorMessage(value,'You no longer have access to this music.','You no longer have access to this music.'));
  }
  useEffect(()=>{
   requests.current=new AbortController();notifiedOutputs.current=undefined;

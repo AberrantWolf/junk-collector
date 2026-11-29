@@ -549,6 +549,11 @@ impl IntoResponse for ApiError {
         let (status, code, message) = match &self.0 {
             Error::Invalid(m) => (StatusCode::BAD_REQUEST, "invalid_request", m.clone()),
             Error::NotFound => (StatusCode::NOT_FOUND, "not_found", "Not found".into()),
+            Error::UnknownAccount => (
+                StatusCode::NOT_FOUND,
+                "unknown_account",
+                "No account has that username".into(),
+            ),
             Error::Unauthenticated => (
                 StatusCode::UNAUTHORIZED,
                 "unauthenticated",
@@ -1054,6 +1059,7 @@ fn administration_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_users))
         .routes(routes!(update_user))
         .routes(routes!(reset_user_password))
+        .routes(routes!(account_access, change_account_access))
         .routes(routes!(reassign_default_user))
         .routes(routes!(create_collection))
         .routes(routes!(grant))
@@ -5984,6 +5990,44 @@ async fn update_user(
                 },
                 &context,
             )
+        })
+        .await?,
+    ))
+}
+
+/// Every collection one account has a role in, with that role.
+/// Server administrators only.
+#[utoipa::path(get, path = "/api/v1/admin/users/{id}/access", params(("id" = UserId, Path)), responses((status = 200, body = collector_app::AccountAccess), (status = 401), (status = 403), (status = 404)))]
+async fn account_access(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<UserId>,
+) -> ApiResult<Json<collector_app::AccountAccess>> {
+    let actor = principal(&state, &headers).await?;
+    let administration = administration_reachable(&state);
+    Ok(Json(
+        blocking(move || state.service.account_access(&actor, id, administration)).await?,
+    ))
+}
+
+/// Change or remove one account's role in one or more collections it
+/// already has access to. Every change is made, or none is: a refusal for
+/// one collection (`last_owner`, `revision_conflict`) changes nothing.
+#[utoipa::path(put, path = "/api/v1/admin/users/{id}/access", params(("id" = UserId, Path), ("Idempotency-Key" = String, Header)), request_body = collector_app::ChangeAccountAccess, responses((status = 200, body = collector_app::AccountAccess), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)))]
+async fn change_account_access(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<UserId>,
+    Json(input): Json<collector_app::ChangeAccountAccess>,
+) -> ApiResult<Json<collector_app::AccountAccess>> {
+    let actor = authenticated(&state, &headers).await?;
+    let context = command_context(&headers)?;
+    let administration = administration_reachable(&state);
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .change_account_access(&actor, id, input, administration, &context)
         })
         .await?,
     ))

@@ -41,6 +41,7 @@
   "people": "people-model",
   "grouping-model": "grouping-model",
   "account-actions": "account-actions-model",
+  "account-access": "account-access-model",
   "sources-model": "sources-model",
   "copies-model": "copies-model",
   "attachments-model": "attachments-model",

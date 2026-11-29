@@ -144,7 +144,7 @@ function RowTracks({id,row,onMessage:setMessage,onOpen,onAddTrackToList,onSessio
     const coverage=rows.length?await api<Coverage>(`/items/${row.id}/music-disc-coverage`,{signal}):undefined;
     if(signal.aborted)return;
     const value={revision:summary.tracks_revision,rows,coverage};remember(row.id,value);setTracks(value);setLoading(false);
-   }catch(e){if(signal.aborted)return;setLoading(false);if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setError(requestErrorMessage(e,'You no longer have access to these tracks.'));}
+   }catch(e){if(signal.aborted)return;setLoading(false);if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setError(requestErrorMessage(e,'You no longer have access to these tracks.','You no longer have access to these tracks.'));}
   }
   void load();return()=>{controller.abort();clearTimeout(timer);};
  },[row.id,retry]);

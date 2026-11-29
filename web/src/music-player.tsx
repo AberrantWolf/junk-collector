@@ -26,7 +26,7 @@ function DockIcon({name}:{name:keyof typeof dockIcons}){
 // A 404 can mean the album or its file is gone, or that access to its
 // collection was taken away (the server answers both alike), so one
 // sentence covers them, and 403 too.
-const unavailable='This album isn’t available to you any more.';
+const unavailable='This album isn’t available any more.';
 
 async function removedMessage(track:QueuedTrack,status:number,signal?:AbortSignal):Promise<string|undefined>{
  if(status===401)return undefined;

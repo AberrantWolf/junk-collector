@@ -4361,6 +4361,98 @@ impl AccessPort for Store {
     ) -> Result<Option<GrantView>> {
         self.set_grant_record(collection, user, expected, role)
     }
+
+    fn account_grants(&self, user: UserId) -> Result<Vec<collector_app::AccountGrant>> {
+        let db = self.read_db()?;
+        let mut statement = db
+            .prepare(
+                "SELECT g.collection_id,g.role,g.revision,(SELECT COUNT(*) FROM private.grants o JOIN private.users u ON u.id=o.user_id WHERE o.collection_id=g.collection_id AND o.user_id<>g.user_id AND o.role=?2 AND u.enabled=1) FROM private.grants g WHERE g.user_id=?1 ORDER BY g.collection_id",
+            )
+            .map_err(storage)?;
+        let rows = statement
+            .query_map(params![user.to_string(), Role::Owner as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, u64>(2)?,
+                    row.get::<_, u64>(3)?,
+                ))
+            })
+            .map_err(storage)?;
+        rows.map(|row| {
+            let (collection, role, revision, other_owners) = row.map_err(storage)?;
+            Ok(collector_app::AccountGrant {
+                collection_id: collection.parse().map_err(storage)?,
+                role: role_from_database(role)?,
+                revision: Revision(revision),
+                other_enabled_owners: other_owners,
+            })
+        })
+        .collect()
+    }
+
+    fn set_account_grants(
+        &self,
+        by: UserId,
+        user: UserId,
+        changes: &[collector_app::AccountAccessChange],
+    ) -> Result<()> {
+        let _authority = lock(&self.job_publication_gate)?;
+        let mut db = lock(&self.db)?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        // Each change goes through the one grant write, without the command
+        // receipt: that is completed once, below, in the same transaction.
+        let each = Self {
+            receipt: None,
+            ..self.clone()
+        };
+        for change in changes {
+            let exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?)",
+                    [change.collection_id.to_string()],
+                    |row| row.get(0),
+                )
+                .map_err(storage)?;
+            if !exists {
+                return Err(Error::NotFound);
+            }
+            let previous: Option<i64> = tx
+                .query_row(
+                    "SELECT role FROM private.grants WHERE collection_id=? AND user_id=?",
+                    params![change.collection_id.to_string(), user.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(storage)?;
+            let previous = previous.map(role_from_database).transpose()?;
+            each.set_grant_effect(
+                &tx,
+                change.collection_id,
+                user,
+                change.expected_revision,
+                change.role,
+            )?;
+            // Who changed whose access where, from what to what. The audit
+            // row commits with the change, or not at all.
+            auth::insert_security_audit(
+                &tx,
+                Some(user),
+                "collection_access_changed_by_administrator",
+                serde_json::json!({
+                    "by": by.to_string(),
+                    "collection_id": change.collection_id.to_string(),
+                    "old_role": previous,
+                    "new_role": change.role,
+                }),
+                self.clock.now().timestamp(),
+            )?;
+        }
+        self.record_command(&tx, &())?;
+        tx.commit().map_err(storage)
+    }
 }
 
 impl Store {

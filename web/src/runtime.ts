@@ -17,8 +17,16 @@ export function isApiRequestError(error:unknown):error is ApiRequestError{
  return error instanceof ApiRequestError;
 }
 
-export function requestErrorMessage(error:unknown,forbiddenMessage?:string):string{
+// `forbiddenMessage` is the caller's own sentence for a refusal.
+// `notFoundMessage` is for "not found". Someone who lost their role in a
+// collection gets that answer, the same as for something deleted, so the
+// server can't reveal which ids exist. Callers whose sentence is about lost
+// access pass it for both. A sentence about needing a role is never used
+// for "not found": then the page says plainly that the thing is gone.
+export const goneMessage='It isn’t there any more. It may have been deleted; reload to see what is there now.';
+export function requestErrorMessage(error:unknown,forbiddenMessage?:string,notFoundMessage?:string):string{
  if(isApiRequestError(error)&&error.code==='forbidden'&&forbiddenMessage)return forbiddenMessage;
+ if(isApiRequestError(error)&&error.code==='not_found'&&(notFoundMessage||forbiddenMessage))return notFoundMessage??goneMessage;
  if(error instanceof Error)return error.message;
  return 'The request could not be completed.';
 }

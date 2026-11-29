@@ -260,6 +260,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/users/{id}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every collection one account has a role in, with that role.
+         *     Server administrators only.
+         */
+        get: operations["account_access"];
+        /**
+         * Change or remove one account's role in one or more collections it
+         *     already has access to. Every change is made, or none is: a refusal for
+         *     one collection (`last_owner`, `revision_conflict`) changes nothing.
+         */
+        put: operations["change_account_access"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/users/{id}/password": {
         parameters: {
             query?: never;
@@ -3297,11 +3322,44 @@ export interface components {
             reason: string;
             state: string;
         };
+        AccountAccess: {
+            account: components["schemas"]["AccountView"];
+            /** @description Sorted by collection name. */
+            collections: components["schemas"]["AccountCollectionRole"][];
+        };
+        /**
+         * @description A new role in one collection the person already has access to, or
+         *     `role: null` to take that access away.
+         */
+        AccountAccessChange: {
+            collection_id: components["schemas"]["CollectionId"];
+            expected_revision: components["schemas"]["Revision"];
+            role?: components["schemas"]["Role"] | null;
+        };
         AccountChange: {
             administrator: boolean;
             display_name: string;
             enabled: boolean;
             expected_revision: components["schemas"]["Revision"];
+        };
+        /** @description One collection a person can reach, with their role in it. */
+        AccountCollectionRole: {
+            collection_id: components["schemas"]["CollectionId"];
+            name: string;
+            /**
+             * @description No other enabled account is an Owner of this collection, so the
+             *     person's role here can't be lowered or removed until it has one
+             *     (the same rule as the collection's People settings).
+             */
+            only_owner: boolean;
+            /**
+             * @description Send this back with a change, so a change someone made meanwhile is
+             *     refused instead of overwritten.
+             */
+            revision: components["schemas"]["Revision"];
+            role: components["schemas"]["Role"];
+            /** @description The collection type's name, when the type is known to this server. */
+            type_label?: string | null;
         };
         AccountView: {
             administrator: boolean;
@@ -3825,6 +3883,9 @@ export interface components {
             maximum_offset: number;
             opus_import?: components["schemas"]["OpusImportDefault"];
             revision: components["schemas"]["Revision"];
+        };
+        ChangeAccountAccess: {
+            changes: components["schemas"]["AccountAccessChange"][];
         };
         ChangePassword: {
             confirmation: string;
@@ -8371,6 +8432,112 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    account_access: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountAccess"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    change_account_access: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeAccountAccess"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountAccess"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

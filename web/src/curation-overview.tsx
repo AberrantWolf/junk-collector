@@ -34,7 +34,7 @@ export function TrackEditor({item,rows,coverage,onDirty,onCancel,onSaved,onSessi
  // whole import; tracks that disagree always show their own.
  const [perTrack,setPerTrack]=useState<Set<string>>(new Set());
  const requests=useRef(new AbortController());useEffect(()=>()=>requests.current.abort(),[]);
- function fail(value:unknown){if(isApiRequestError(value)&&value.code==='unauthenticated')onSessionExpired();else setError(requestErrorMessage(value,'You can no longer edit this entry.'));}
+ function fail(value:unknown){if(isApiRequestError(value)&&value.code==='unauthenticated')onSessionExpired();else setError(requestErrorMessage(value,'You can no longer edit this entry.','You can no longer edit this entry.'));}
  useEffect(()=>{const controller=new AbortController();setError('');
   api<Review>(`/items/${item.id}/metadata`,{signal:controller.signal}).then(value=>{if(!controller.signal.aborted)setReview(value);}).catch(value=>{if(!controller.signal.aborted)fail(value);});
   return()=>controller.abort();},[item.id,retry]);

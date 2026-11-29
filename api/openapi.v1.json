@@ -820,6 +820,103 @@
         }
       }
     },
+    "/api/v1/admin/users/{id}/access": {
+      "get": {
+        "summary": "Every collection one account has a role in, with that role.\nServer administrators only.",
+        "operationId": "account_access",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UserId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountAccess"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        }
+      },
+      "put": {
+        "summary": "Change or remove one account's role in one or more collections it\nalready has access to. Every change is made, or none is: a refusal for\none collection (`last_owner`, `revision_conflict`) changes nothing.",
+        "operationId": "change_account_access",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UserId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeAccountAccess"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountAccess"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
     "/api/v1/admin/users/{id}/password": {
       "put": {
         "summary": "An administrator sets another account's password. That account is\nsigned out of every browser and app; its passkeys and recovery codes keep\nworking. Your own password is changed under /security/password instead.",
@@ -10907,6 +11004,51 @@
         },
         "additionalProperties": false
       },
+      "AccountAccess": {
+        "type": "object",
+        "required": [
+          "account",
+          "collections"
+        ],
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/AccountView"
+          },
+          "collections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountCollectionRole"
+            },
+            "description": "Sorted by collection name."
+          }
+        }
+      },
+      "AccountAccessChange": {
+        "type": "object",
+        "description": "A new role in one collection the person already has access to, or\n`role: null` to take that access away.",
+        "required": [
+          "collection_id",
+          "expected_revision"
+        ],
+        "properties": {
+          "collection_id": {
+            "$ref": "#/components/schemas/CollectionId"
+          },
+          "expected_revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "AccountChange": {
         "type": "object",
         "required": [
@@ -10927,6 +11069,43 @@
           },
           "expected_revision": {
             "$ref": "#/components/schemas/Revision"
+          }
+        }
+      },
+      "AccountCollectionRole": {
+        "type": "object",
+        "description": "One collection a person can reach, with their role in it.",
+        "required": [
+          "collection_id",
+          "name",
+          "role",
+          "revision",
+          "only_owner"
+        ],
+        "properties": {
+          "collection_id": {
+            "$ref": "#/components/schemas/CollectionId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "only_owner": {
+            "type": "boolean",
+            "description": "No other enabled account is an Owner of this collection, so the\nperson's role here can't be lowered or removed until it has one\n(the same rule as the collection's People settings)."
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision",
+            "description": "Send this back with a change, so a change someone made meanwhile is\nrefused instead of overwritten."
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "type_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The collection type's name, when the type is known to this server."
           }
         }
       },
@@ -13056,6 +13235,20 @@
           }
         },
         "additionalProperties": false
+      },
+      "ChangeAccountAccess": {
+        "type": "object",
+        "required": [
+          "changes"
+        ],
+        "properties": {
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountAccessChange"
+            }
+          }
+        }
       },
       "ChangePassword": {
         "type": "object",

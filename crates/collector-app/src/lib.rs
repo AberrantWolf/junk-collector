@@ -39,6 +39,8 @@ mod music_search;
 pub use music_search::*;
 mod collection_lists;
 pub use collection_lists::*;
+mod account_access;
+pub use account_access::*;
 mod collection_management;
 pub use collection_management::*;
 mod bulk_library;
@@ -331,6 +333,17 @@ pub trait AccessPort: Send + Sync {
         expected: Revision,
         role: Option<Role>,
     ) -> Result<Option<GrantView>>;
+    /// Every role `user` holds, in any collection.
+    fn account_grants(&self, user: UserId) -> Result<Vec<AccountGrant>>;
+    /// Apply [`Self::set_grant`] for each change in one transaction: every
+    /// change is made, or none is. Each change is recorded in the security
+    /// audit log as made by the administrator `by`, in the same transaction.
+    fn set_account_grants(
+        &self,
+        by: UserId,
+        user: UserId,
+        changes: &[AccountAccessChange],
+    ) -> Result<()>;
 }
 
 pub trait MediaReader: Read + Seek + Send {}
@@ -7247,6 +7260,19 @@ impl CollectionService {
         }
         self.access.grants(collection, search, cursor, limit)
     }
+    /// The enabled account a collection Owner named when giving access.
+    /// The sign-in lookup answers `Unauthenticated` for an unknown name;
+    /// here it is a plain "no such account". This tells an Owner no more
+    /// than they could learn already: giving access by name works for any
+    /// enabled account.
+    fn account_named(&self, username: &str) -> Result<UserId> {
+        self.authentication
+            .user_by_name(username)
+            .map_err(|error| match error {
+                Error::Unauthenticated => Error::UnknownAccount,
+                other => other,
+            })
+    }
     pub fn grant_for_username(
         &self,
         actor: &Principal,
@@ -7254,7 +7280,7 @@ impl CollectionService {
         username: &str,
     ) -> Result<Option<GrantView>> {
         self.authorize(actor, collection, Action::ManageAccess)?;
-        let user = self.authentication.user_by_name(username)?;
+        let user = self.account_named(username)?;
         self.access.grant_for_user(collection, user)
     }
     pub fn set_grant(
@@ -7269,7 +7295,7 @@ impl CollectionService {
         self.require_recent_authentication(authenticated)?;
         let actor = &authenticated.principal;
         self.authorize(actor, collection, Action::ManageAccess)?;
-        let user = self.authentication.user_by_name(username)?;
+        let user = self.account_named(username)?;
         let request = (collection, user, expected, role);
         self.execute_command(actor, context, "grant.update", &request, |effects| {
             effects.set_grant(collection, user, expected, role)

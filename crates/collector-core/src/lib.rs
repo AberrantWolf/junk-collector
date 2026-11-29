@@ -1694,6 +1694,10 @@ pub enum Error {
     Invalid(String),
     #[error("not found")]
     NotFound,
+    /// A username, typed by someone allowed to give access by name, that
+    /// names no enabled account.
+    #[error("no account has that username")]
+    UnknownAccount,
     #[error("authentication required")]
     Unauthenticated,
     #[error("permission denied")]

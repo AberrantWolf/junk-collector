@@ -274,6 +274,20 @@ are stored once; equivalent lookups do not need a permanent history.
   they can't tell which ids exist. "Permission denied" is only for someone
   who can see the thing but lacks the role for the action, such as a viewer
   editing.
+- Where administration is reachable, a server administrator may list one
+  account's roles across every collection and change or remove them
+  (`CollectionService::account_access` / `change_account_access`), without a
+  role there. That shows grants, not entries. Several changes go through the
+  same grant write and only-Owner rule as a collection's People settings, in
+  one transaction with the command receipt: all are saved or none.
+- Server administrators are trusted with every collection's access. Through
+  that route they can raise (up to Owner), lower or remove any person's
+  existing role in any collection, without holding a role there themselves.
+  Giving someone a first role in a collection still goes through that
+  collection's Owners. Each change writes a
+  `collection_access_changed_by_administrator` entry to the security audit
+  log, recording who made it, whose access changed, the collection, and the
+  old and new role.
 - Passwords use Argon2id; passkeys use standard WebAuthn on one configured HTTPS
   origin. Browser sessions are HttpOnly, Secure, SameSite cookies, and
   state-changing requests require an exact allowed Origin.
@@ -404,7 +418,7 @@ and the status heading it replaces from `collection-types.ts`.
 | S1 Collections | `settings-collections.tsx`, `settings-collections-page.tsx` | The page loads from `curation.js`. |
 | S2 This collection | `settings-collection.tsx`, `type-settings-parts.tsx`, `collection-access.tsx`, `collection-general.tsx`, `collection-storage.tsx`, `people-changes.ts`, `game-catalogs.tsx`, `library-settings.tsx`, `purchase-inbox.tsx`, `mail-connection.tsx` | The forms load from `collection-access.js`; Game catalogs from `administration.js`, Import defaults from `curation.js`. |
 | S3 You | `settings-you.tsx`, `security.tsx`, `passkeys.ts`, `pair-device.tsx`, `remote-media-test.tsx`, `appearance.ts`, `playback-preference.ts` | |
-| S4 Server | `settings-server.tsx`, `administration.tsx`, `server-settings.tsx`, `server-accounts.tsx`, `account-actions.ts` | The sections load from `administration.js`; `administration.tsx` is only that bundle's list of exports. |
+| S4 Server | `settings-server.tsx`, `administration.tsx`, `server-settings.tsx`, `server-accounts.tsx`, `account-actions.ts`, `account-access.ts` | The sections load from `administration.js`; `administration.tsx` is only that bundle's list of exports. |
 | A1 Check step | `library-imports.tsx`, `add-check-step.tsx`, `add-model.tsx`, `import-file-tree.tsx`, `import-file-order.ts`, `ingest-status.tsx` | `library-imports.tsx` holds the page's state and composes the A parts. |
 | A2 Grouping | `add-grouping.tsx`, `add-grouping-model.ts`, `import-album-editor.tsx` | |
 | A3 Sources | `add-sources.tsx`, `add-sources-model.ts`, `inbox-package-chooser.tsx`, `package-upload.ts`, `destination-chooser.tsx`, `manual-entry.tsx`, `intake-drafts.ts` | Email receipts (`purchase-inbox.tsx`) is a source on Add and still loads from `purchase-inbox.js`. |

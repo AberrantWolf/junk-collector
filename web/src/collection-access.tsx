@@ -30,12 +30,15 @@ const roleLabel=(role:string)=>roles.find(value=>value.value===role)?.label??rol
 // collection's permissions again, so the page and sidebar follow.
 export default function CollectionAccess({collection,onChanged,onSessionExpired}:{collection:Collection;onChanged:()=>void;onSessionExpired:()=>void}){
  const collectionId=collection.id;const me=getApiIdentity()?.user_id;
- const [grants,setGrants]=useState<Grant[]>([]);const [loadedScope,setLoadedScope]=useState('');const [search,setSearch]=useState('');const [cursor,setCursor]=useState<string|null>(null);const [username,setUsername]=useState('');const [role,setRole]=useState<Role>('viewer');const [feedback,setFeedback]=useState<Feedback>();const [busy,setBusy]=useState(false);const [loading,setLoading]=useState(false);const [left,setLeft]=useState(false);
+ const [grants,setGrants]=useState<Grant[]>([]);const [loadedScope,setLoadedScope]=useState('');const [search,setSearch]=useState('');const [cursor,setCursor]=useState<string|null>(null);const [username,setUsername]=useState('');const [role,setRole]=useState<Role>('viewer');const [feedback,setFeedback]=useState<Feedback>();const [busy,setBusy]=useState(false);const [loading,setLoading]=useState(false);const [left,setLeft]=useState(false);const [nameError,setNameError]=useState('');
  const scope=JSON.stringify([collectionId,search]);const reads=useOperationScope(scope);const writes=useOperationScope(collectionId);
  const rowsCurrent=loadedScope===scope;
 
- function fail(error:unknown){
+ function fail(error:unknown,name?:string){
   if(isApiRequestError(error)&&error.code==='unauthenticated'){onSessionExpired();return;}
+  // A name typed into "Give someone access" that no account has: said
+  // next to the field, not as a page error.
+  if(isApiRequestError(error)&&error.code==='unknown_account'&&name){setNameError(`There is no account named “${name}”. Check the spelling.`);return;}
   const conflict=isApiRequestError(error)&&error.code==='revision_conflict';
   setFeedback({kind:'error',text:conflict?'Someone else changed this person’s access a moment ago. The list now shows it; choose again if needed.':requestErrorMessage(error,'Only a collection owner can change access.')});
   if(conflict)setLoadedScope('');
@@ -61,7 +64,7 @@ export default function CollectionAccess({collection,onChanged,onSessionExpired}
    if(loss&&!window.confirm(`${question}\n\n${loss}`))return;
   }
   const done=next===null?`${name} no longer has access.`:row&&row.role!==next?`${name} is now ${roleLabel(next)} instead of ${roleLabel(row.role)}.`:`${name} now has access as ${roleLabel(next)}.`;
-  setBusy(true);setFeedback(undefined);reads.cancel();
+  setBusy(true);setFeedback(undefined);setNameError('');reads.cancel();
   const path=`/collections/${collectionId}/grants/${encodeURIComponent(name)}`;
   await writes.run(async attempt=>{
    if(next===null)await attempt.wait(api(`${path}?expected_revision=${row!.revision}`,{method:'DELETE',signal:attempt.signal}));
@@ -74,7 +77,7 @@ export default function CollectionAccess({collection,onChanged,onSessionExpired}
    setFeedback({kind:'success',text:done});
    if(page)adopt(page);
    if(own){if(!stillManages(next))setLeft(true);onChanged();}
-  },failure:fail,settled:()=>{setBusy(false);setLoading(false);}});
+  },failure:error=>fail(error,row?undefined:name),settled:()=>{setBusy(false);setLoading(false);}});
  }
  const exact=username.trim();
  const soleOwner=onlyOwner(grants,me,rowsCurrent&&!cursor&&!search);
@@ -97,7 +100,7 @@ export default function CollectionAccess({collection,onChanged,onSessionExpired}
   <form aria-labelledby="people-add" onSubmit={event=>{event.preventDefault();void change(exact,role);}}>
    <h3 id="people-add">Give someone access</h3>
    <p className="muted">Someone who already has access gets the role chosen here instead.</p>
-   <div className="form-grid"><label>Username<input required disabled={busy} autoComplete="off" value={username} onChange={event=>setUsername(event.target.value)}/></label><label>Role<select aria-label="Role" disabled={busy} value={role} onChange={event=>setRole(event.target.value as Role)}>{roles.map(value=><option key={value.value} value={value.value}>{value.label}</option>)}</select></label></div>
+   <div className="form-grid"><label>Username<input required disabled={busy} autoComplete="off" value={username} aria-invalid={nameError?true:undefined} aria-describedby={nameError?'people-add-name-error':undefined} onChange={event=>{setUsername(event.target.value);setNameError('');}}/>{nameError&&<span id="people-add-name-error" role="alert" className="field-error">{nameError}</span>}</label><label>Role<select aria-label="Role" disabled={busy} value={role} onChange={event=>setRole(event.target.value as Role)}>{roles.map(value=><option key={value.value} value={value.value}>{value.label}</option>)}</select></label></div>
    <button className="primary" disabled={busy||!exact}>Give access</button>
   </form>
   {feedback&&<p role={feedback.kind==='error'?'alert':'status'} className={`notice ${feedback.kind==='error'?'error':''}`}>{feedback.text}</p>}
