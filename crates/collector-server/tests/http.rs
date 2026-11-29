@@ -2205,6 +2205,145 @@ async fn direct_grant_api_matches_owner_policy_and_removal_is_immediate() {
 }
 
 #[tokio::test]
+async fn people_changes_are_written_to_the_security_audit_log() {
+    let (root, mut state) = state();
+    state.exposure.public_curation = true;
+    let owner = state
+        .store
+        .create_user("owner", "a sufficiently long password", true)
+        .unwrap();
+    let member = state
+        .store
+        .create_user("member", "another sufficiently long password", false)
+        .unwrap();
+    let (owner_token, owner_auth) = state.store.issue_session(owner, "owner browser").unwrap();
+    let (member_token, _) = state.store.issue_session(member, "member browser").unwrap();
+    let collection = state
+        .service
+        .create_collection(&owner_auth, typed_collection("Audited"), &command())
+        .unwrap();
+    let app = router(state);
+    let send = |method: &'static str, token: &str, uri: String, key: &str, body: Option<&str>| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("origin", "https://collector.example")
+            .header("authorization", format!("Bearer {token}"))
+            .header("idempotency-key", key);
+        if body.is_some() {
+            request = request.header("content-type", "application/json");
+        }
+        app.clone().oneshot(
+            request
+                .body(body.map_or_else(Body::empty, |body| Body::from(body.to_owned())))
+                .unwrap(),
+        )
+    };
+    let grant = |username: &str| format!("/api/v1/collections/{}/grants/{username}", collection.id);
+    let audit = || {
+        let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
+        let mut statement = private
+            .prepare("SELECT user_id,metadata FROM security_audit WHERE event='collection_access_changed' ORDER BY created_at,rowid")
+            .unwrap();
+        statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .map(|row| {
+                let (user, metadata) = row.unwrap();
+                let metadata: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+                (
+                    user,
+                    metadata["by"].clone(),
+                    metadata["collection_id"].clone(),
+                    metadata["old_role"].clone(),
+                    metadata["new_role"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let entry = |old: serde_json::Value, new: serde_json::Value| {
+        (
+            member.to_string(),
+            serde_json::json!(owner.to_string()),
+            serde_json::json!(collection.id.to_string()),
+            old,
+            new,
+        )
+    };
+    let viewer = r#"{"expected_revision":0,"role":"viewer"}"#;
+
+    // Give access, and retry the same command: one entry.
+    for _ in 0..2 {
+        let added = send("PUT", &owner_token, grant("member"), "add", Some(viewer))
+            .await
+            .unwrap();
+        assert_eq!(added.status(), StatusCode::OK);
+    }
+    assert_eq!(
+        audit(),
+        [entry(serde_json::Value::Null, serde_json::json!("viewer"))]
+    );
+
+    // Refused: a stale revision, someone who isn't an Owner, the only Owner.
+    let stale = send("PUT", &owner_token, grant("member"), "stale", Some(viewer))
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let not_owner = send(
+        "PUT",
+        &member_token,
+        grant("member"),
+        "self",
+        Some(r#"{"expected_revision":1,"role":"owner"}"#),
+    )
+    .await
+    .unwrap();
+    assert_eq!(not_owner.status(), StatusCode::FORBIDDEN);
+    let last_owner = send(
+        "DELETE",
+        &owner_token,
+        format!("{}?expected_revision=1", grant("owner")),
+        "last-owner",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(last_owner.status(), StatusCode::CONFLICT);
+    assert_eq!(audit().len(), 1);
+
+    let changed = send(
+        "PUT",
+        &owner_token,
+        grant("member"),
+        "curator",
+        Some(r#"{"expected_revision":1,"role":"curator"}"#),
+    )
+    .await
+    .unwrap();
+    assert_eq!(changed.status(), StatusCode::OK);
+    let removed = send(
+        "DELETE",
+        &owner_token,
+        format!("{}?expected_revision=2", grant("member")),
+        "remove",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        audit(),
+        [
+            entry(serde_json::Value::Null, serde_json::json!("viewer")),
+            entry(serde_json::json!("viewer"), serde_json::json!("curator")),
+            entry(serde_json::json!("curator"), serde_json::Value::Null),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn administrators_see_and_change_one_account_s_access_across_collections() {
     let (_root, mut state) = state();
     state.exposure.public_administration = true;
@@ -2675,6 +2814,7 @@ async fn music_derivative_http_availability_preparation_ranges_revocation_and_re
         .unwrap();
     collector_app::AccessPort::set_grant(
         store.as_ref(),
+        UserId::new(),
         collection.id,
         viewer,
         Revision(0),
@@ -3483,8 +3623,15 @@ wait
         format!("bytes */{length}")
     );
 
-    collector_app::AccessPort::set_grant(store.as_ref(), collection.id, viewer, Revision(1), None)
-        .unwrap();
+    collector_app::AccessPort::set_grant(
+        store.as_ref(),
+        UserId::new(),
+        collection.id,
+        viewer,
+        Revision(1),
+        None,
+    )
+    .unwrap();
     let revoked = app
         .clone()
         .oneshot(

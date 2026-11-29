@@ -220,6 +220,11 @@ or under **Settings → This collection → People**:
 | Curator | Viewer plus inventory edits, imports, metadata/artwork and processing. |
 | Owner | Curator plus managing who can access the collection. |
 
+Each change an Owner makes in **People** (giving access, changing a role, removing
+someone) is written to the security audit log (`collection_access_changed`) with who
+made it, whose access changed, the collection, and the old and new role. A refused
+change writes nothing.
+
 Server administration is separate: an administrator cannot read a collection without a
 role on it.
 
@@ -239,8 +244,8 @@ happens:
   collections at once, without a role in those collections themselves; each change
   asks first and names the collections. A change to several collections is saved
   all together or not at all, and each role change is written to the security audit
-  log (`collection_access_changed_by_administrator`) with who made it. Giving access to a new collection still needs an
-  Owner of it. Seeing a collection's entries still needs a role in it.
+  log (`collection_access_changed_by_administrator`) with who made it. Giving access
+  to a new collection still needs an Owner of it. Seeing a collection's entries still needs a role in it.
 
 The last enabled administrator can be neither disabled nor demoted, the default
 account cannot be disabled, and the only Owner of a collection can be neither

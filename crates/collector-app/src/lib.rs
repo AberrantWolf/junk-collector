@@ -326,8 +326,12 @@ pub trait AccessPort: Send + Sync {
         cursor: Option<&str>,
         limit: u16,
     ) -> Result<Page<GrantView>>;
+    /// Give, change or remove (`None`) `user`'s role in `collection`, as
+    /// `by`. The change is recorded in the security audit log in the same
+    /// transaction; a refused change records nothing.
     fn set_grant(
         &self,
+        by: UserId,
         collection: CollectionId,
         user: UserId,
         expected: Revision,
@@ -7239,7 +7243,7 @@ impl CollectionService {
         let expected = current.map_or(Revision(0), |grant| grant.revision);
         let request = (collection, user, role);
         self.execute_command(actor, context, "grant.set", &request, |effects| {
-            effects.set_grant(collection, user, expected, Some(role))
+            effects.set_grant(actor.user_id, collection, user, expected, Some(role))
         })
         .map(|_| ())
     }
@@ -7298,7 +7302,7 @@ impl CollectionService {
         let user = self.account_named(username)?;
         let request = (collection, user, expected, role);
         self.execute_command(actor, context, "grant.update", &request, |effects| {
-            effects.set_grant(collection, user, expected, role)
+            effects.set_grant(actor.user_id, collection, user, expected, role)
         })
     }
 }

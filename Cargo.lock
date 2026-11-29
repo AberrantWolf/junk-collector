@@ -798,6 +798,7 @@ dependencies = [
  "rcgen 0.13.2",
  "reqwest",
  "rpassword",
+ "rusqlite",
  "rustls",
  "serde",
  "serde_json",

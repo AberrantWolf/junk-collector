@@ -4422,12 +4422,30 @@ impl AccessPort for Store {
 
     fn set_grant(
         &self,
+        by: UserId,
         collection: CollectionId,
         user: UserId,
         expected: Revision,
         role: Option<Role>,
     ) -> Result<Option<GrantView>> {
-        self.set_grant_record(collection, user, expected, role)
+        let _authority = lock(&self.job_publication_gate)?;
+        let mut db = lock(&self.db)?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        let result = self.audited_grant_effect(
+            &tx,
+            GrantAudit {
+                by,
+                event: "collection_access_changed",
+            },
+            collection,
+            user,
+            expected,
+            role,
+        )?;
+        tx.commit().map_err(storage)?;
+        Ok(result)
     }
 
     fn account_grants(&self, user: UserId) -> Result<Vec<collector_app::AccountGrant>> {
@@ -4487,35 +4505,16 @@ impl AccessPort for Store {
             if !exists {
                 return Err(Error::NotFound);
             }
-            let previous: Option<i64> = tx
-                .query_row(
-                    "SELECT role FROM private.grants WHERE collection_id=? AND user_id=?",
-                    params![change.collection_id.to_string(), user.to_string()],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(storage)?;
-            let previous = previous.map(role_from_database).transpose()?;
-            each.set_grant_effect(
+            each.audited_grant_effect(
                 &tx,
+                GrantAudit {
+                    by,
+                    event: "collection_access_changed_by_administrator",
+                },
                 change.collection_id,
                 user,
                 change.expected_revision,
                 change.role,
-            )?;
-            // Who changed whose access where, from what to what. The audit
-            // row commits with the change, or not at all.
-            auth::insert_security_audit(
-                &tx,
-                Some(user),
-                "collection_access_changed_by_administrator",
-                serde_json::json!({
-                    "by": by.to_string(),
-                    "collection_id": change.collection_id.to_string(),
-                    "old_role": previous,
-                    "new_role": change.role,
-                }),
-                self.clock.now().timestamp(),
             )?;
         }
         self.record_command(&tx, &())?;
@@ -4596,6 +4595,10 @@ impl Store {
         Ok(Page { items, next_cursor })
     }
 
+    /// A grant write that records no security audit entry. Only test setup
+    /// uses it (through `Catalog::grant`); access changes people make go
+    /// through [`AccessPort::set_grant`] or `set_account_grants`, which are
+    /// audited.
     fn set_grant_record(
         &self,
         collection: CollectionId,
@@ -4610,6 +4613,45 @@ impl Store {
             .map_err(storage)?;
         let result = self.set_grant_effect(&tx, collection, user, expected, role)?;
         tx.commit().map_err(storage)?;
+        Ok(result)
+    }
+
+    /// [`Self::set_grant_effect`], plus a security audit entry saying who
+    /// changed whose access in which collection, from what role to what role
+    /// (none for a new grant or a removal). The entry is written in `tx`, so
+    /// it is saved with the change or not at all; a refused change writes
+    /// none.
+    fn audited_grant_effect(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        audit: GrantAudit,
+        collection: CollectionId,
+        user: UserId,
+        expected: Revision,
+        role: Option<Role>,
+    ) -> Result<Option<GrantView>> {
+        let previous: Option<i64> = tx
+            .query_row(
+                "SELECT role FROM private.grants WHERE collection_id=? AND user_id=?",
+                params![collection.to_string(), user.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        let previous = previous.map(role_from_database).transpose()?;
+        let result = self.set_grant_effect(tx, collection, user, expected, role)?;
+        auth::insert_security_audit(
+            tx,
+            Some(user),
+            audit.event,
+            serde_json::json!({
+                "by": audit.by.to_string(),
+                "collection_id": collection.to_string(),
+                "old_role": previous,
+                "new_role": role,
+            }),
+            self.clock.now().timestamp(),
+        )?;
         Ok(result)
     }
 
@@ -4703,6 +4745,12 @@ impl Store {
         self.record_command(tx, &result)?;
         Ok(result)
     }
+}
+
+/// Who made a grant change, and the security audit event it is written as.
+struct GrantAudit {
+    by: UserId,
+    event: &'static str,
 }
 
 fn role_from_database(value: i64) -> Result<Role> {

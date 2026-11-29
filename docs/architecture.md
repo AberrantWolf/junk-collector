@@ -290,10 +290,18 @@ are stored once; equivalent lookups do not need a permanent history.
   that route they can raise (up to Owner), lower or remove any person's
   existing role in any collection, without holding a role there themselves.
   Giving someone a first role in a collection still goes through that
-  collection's Owners. Each change writes a
-  `collection_access_changed_by_administrator` entry to the security audit
-  log, recording who made it, whose access changed, the collection, and the
-  old and new role.
+  collection's Owners.
+- Both ways of changing someone's access are audited. A collection's People
+  settings write through `AccessPort::set_grant`, and an account's Collection
+  access through `AccessPort::set_account_grants`; both take who is making the
+  change and share one audited step, which adds a security audit entry in the
+  same transaction as the change and its command receipt. So both are saved
+  or neither is, a refused change writes none, and a retried command replays
+  its receipt without a second entry. An Owner's change through People is
+  recorded as `collection_access_changed`; an administrator's change through
+  Collection access as `collection_access_changed_by_administrator`. Both
+  record who made it, whose access changed, the collection, and the old and
+  new role (none for a new grant or a removal).
 - Passwords use Argon2id; passkeys use standard WebAuthn on one configured HTTPS
   origin. Browser sessions are HttpOnly, Secure, SameSite cookies, and
   state-changing requests require an exact allowed Origin.

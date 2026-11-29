@@ -2884,7 +2884,14 @@ fn concurrent_last_authority_changes_cannot_both_commit() {
         let barrier = barrier.clone();
         workers.push(std::thread::spawn(move || {
             barrier.wait();
-            AccessPort::set_grant(&*store, collection.id, grant.user_id, grant.revision, None)
+            AccessPort::set_grant(
+                &*store,
+                UserId::new(),
+                collection.id,
+                grant.user_id,
+                grant.revision,
+                None,
+            )
         }));
     }
     barrier.wait();
@@ -7547,7 +7554,13 @@ fn subprocess_command_receipt_worker() {
         .unwrap(),
         "grant.update" => serde_json::to_value(
             effects
-                .set_grant(collection, target, Revision(0), Some(Role::Viewer))
+                .set_grant(
+                    UserId::new(),
+                    collection,
+                    target,
+                    Revision(0),
+                    Some(Role::Viewer),
+                )
                 .unwrap(),
         )
         .unwrap(),
@@ -13019,7 +13032,15 @@ fn metadata_authority_refresh_selection_replay_and_reindex_preserve_manual_and_r
     service
         .update_metadata_authority(&curator, saved.id, curator_update.clone(), &curator_context)
         .unwrap();
-    AccessPort::set_grant(&*store, collection.id, curator_user, Revision(1), None).unwrap();
+    AccessPort::set_grant(
+        &*store,
+        UserId::new(),
+        collection.id,
+        curator_user,
+        Revision(1),
+        None,
+    )
+    .unwrap();
     assert!(matches!(
         service.update_metadata_authority(&curator, saved.id, curator_update, &curator_context,),
         Err(Error::NotFound)
@@ -13757,7 +13778,15 @@ fn revoked_curator_grant_before_import_commit_fails_without_publication() {
     let job = service
         .enqueue_import_publication(&curator, reviewed.id, &command())
         .unwrap();
-    AccessPort::set_grant(&*store, collection.id, curator_id, Revision(1), None).unwrap();
+    AccessPort::set_grant(
+        &*store,
+        UserId::new(),
+        collection.id,
+        curator_id,
+        Revision(1),
+        None,
+    )
+    .unwrap();
     assert!(service.run_next_job("revoked-worker").unwrap());
     assert_eq!(service.job(&curator, job).unwrap().state, JobState::Failed);
     assert!(matches!(
@@ -13806,7 +13835,15 @@ fn revoked_grant_after_import_commit_does_not_block_reconciliation() {
 
     let reopened =
         Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
-    AccessPort::set_grant(&*reopened, collection.id, curator_id, Revision(1), None).unwrap();
+    AccessPort::set_grant(
+        &*reopened,
+        UserId::new(),
+        collection.id,
+        curator_id,
+        Revision(1),
+        None,
+    )
+    .unwrap();
     let recovered = CollectionService::new(reopened.clone(), Arc::new(Registry::builtins()));
     assert!(recovered.run_next_job("new-worker").unwrap());
     assert_eq!(
@@ -15583,6 +15620,7 @@ fn album_requests_from_another_curator_keep_job_details_private_and_respect_role
     );
     AccessPort::set_grant(
         store.as_ref(),
+        UserId::new(),
         collection.id,
         user,
         Revision(1),
@@ -25519,7 +25557,15 @@ fn cover_art_retention_reuses_responses_with_item_owned_assets_and_durable_retri
     );
     assert_eq!(store.asset_states_for_item(items[0].id).unwrap().len(), 2);
     // Access loss cannot turn shared response ownership into a new write grant.
-    AccessPort::set_grant(&*store, collection.id, other_id, Revision(1), None).unwrap();
+    AccessPort::set_grant(
+        &*store,
+        UserId::new(),
+        collection.id,
+        other_id,
+        Revision(1),
+        None,
+    )
+    .unwrap();
     assert!(matches!(
         service.resolve_metadata(&other, items[0].id, pending_request.clone(), &command()),
         Err(Error::NotFound)
@@ -29296,6 +29342,7 @@ fn automatic_group_candidates_are_paged_and_require_a_current_curator() {
         .unwrap();
     AccessPort::set_grant(
         &*store,
+        UserId::new(),
         collection.id,
         curator,
         Revision(0),
@@ -29321,6 +29368,7 @@ fn automatic_group_candidates_are_paged_and_require_a_current_curator() {
         .unwrap();
     AccessPort::set_grant(
         &*store,
+        UserId::new(),
         collection.id,
         curator,
         grant.revision,
@@ -31737,7 +31785,15 @@ fn library_row_cache_reuses_compact_rows_and_fences_edits_roles_restart_and_rein
             .iter()
             .all(|source| source.cached.is_some())
     );
-    AccessPort::set_grant(&*store, collection.id, viewer_id, Revision(1), None).unwrap();
+    AccessPort::set_grant(
+        &*store,
+        UserId::new(),
+        collection.id,
+        viewer_id,
+        Revision(1),
+        None,
+    )
+    .unwrap();
     assert!(matches!(
         service.library_entries(&viewer, query.clone()),
         Err(Error::NotFound)

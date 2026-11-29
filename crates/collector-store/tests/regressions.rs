@@ -143,17 +143,29 @@ fn review_removed_grant_revision_must_not_repeat() {
     .unwrap()
     .id;
     store
-        .set_grant(collection, user, Revision(0), Some(Role::Viewer))
+        .set_grant(
+            UserId::new(),
+            collection,
+            user,
+            Revision(0),
+            Some(Role::Viewer),
+        )
         .unwrap();
     store
-        .set_grant(collection, user, Revision(1), None)
+        .set_grant(UserId::new(), collection, user, Revision(1), None)
         .unwrap();
     store
-        .set_grant(collection, user, Revision(0), Some(Role::Curator))
+        .set_grant(
+            UserId::new(),
+            collection,
+            user,
+            Revision(0),
+            Some(Role::Curator),
+        )
         .unwrap();
     assert!(
         store
-            .set_grant(collection, user, Revision(1), None)
+            .set_grant(UserId::new(), collection, user, Revision(1), None)
             .is_err(),
         "stale revocation removed newly issued grant"
     );
