@@ -1,7 +1,7 @@
 import React,{useState,useId,api,isApiRequestError,requestErrorMessage,collectionType,type Choice} from '@collector/runtime';
 import type {components} from './generated/api';
 import {PriceInputs,preferredCurrency,rememberCurrency} from './purchase-fields';
-import {activeLoan,formChanged,keepAfterClash,openForm,withRevision,type Opened,conditions,copyDetails,copyDraft,copySummary,formatDay,formatPrice,goneCommand,goneDraft,goneWays,nextPosition,ownerships,partDetails,partDraft,partKindChoices,partUse,pastLoans,removesPurchase,whereabouts,type CopyDraft,type GoneDraft,type PartDraft,type PartKind,type Possession,type ReturnedPossession} from './copies-model';
+import {activeLoan,copyDeletion,emptyUndoDraft,undoCommand,undoNeedsHolding,type UndoDraft,formChanged,keepAfterClash,openForm,withRevision,type Opened,conditions,copyDetails,copyDraft,copySummary,formatDay,formatPrice,goneCommand,goneDraft,goneWays,nextPosition,ownerships,partDetails,partDraft,partKindChoices,partUse,pastLoans,removesPurchase,whereabouts,type CopyDraft,type GoneDraft,type PartDraft,type PartKind,type Possession,type ReturnedPossession} from './copies-model';
 
 // Physical copies of one entry: what each copy is made of, who has it, and
 // what became of copies that are gone. Every change names the revision the
@@ -26,7 +26,9 @@ type FormBody=
  |{kind:'lend';specimenId:string;draft:LoanDraft}
  |{kind:'return';specimenId:string;loanId:string;draft:ReturnDraft}
  |{kind:'loan';specimenId:string;loanId:string;draft:LoanFixDraft}
- |{kind:'gone';specimenId:string;draft:GoneDraft};
+ |{kind:'gone';specimenId:string;draft:GoneDraft}
+ |{kind:'undo';specimenId:string;draft:UndoDraft}
+ |{kind:'delete';specimenId:string;draft:null};
 type Form=Opened<FormBody&{before:string}>;
 type Props={item:Item;busy:boolean;setBusy:(busy:boolean)=>void;onSaved:(item:Item,text:string)=>void;onError:(error:unknown)=>void};
 
@@ -100,12 +102,19 @@ export default function InventoryEditor({item,busy,setBusy,onSaved,onError}:Prop
    const loan=specimenOf(form.specimenId)?.loans?.find(value=>value.id===form.loanId);
    if(loan?.returned_at&&!returnedAt&&!window.confirm(`Make the loan to ${contact.trim()} current again? The copy will show as lent.`))return;
    await send(`${base}/${form.specimenId}/loans/${form.loanId}/correct`,{method:'POST',body:body(form,{command:{contact:contact.trim(),lent_at:lentAt,due_at:dueAt||null,returned_at:returnedAt||null}})},'Loan corrected.');
-  }else{
+  }else if(form.kind==='gone'){
    const specimen=specimenOf(form.specimenId);if(!specimen)return;
    const command=check(goneCommand(form.draft));if(!command)return;
    const correcting=specimen.ownership.state==='disposed';
-   if(!correcting&&!window.confirm(`Move “${specimen.label}” to past copies? Its parts, loans and purchase details stay as its history. You can correct what happened later, but not bring it back.`))return;
+   if(!correcting&&!window.confirm(`Move “${specimen.label}” to past copies? Its parts, loans and purchase details stay as its history. You can correct or undo it later.`))return;
    await send(`${base}/${form.specimenId}/dispose`,{method:'POST',body:body(form,{command})},correcting?'Correction saved.':'Moved to past copies.');
+  }else if(form.kind==='undo'){
+   const specimen=specimenOf(form.specimenId);if(!specimen)return;
+   const command=check(undoCommand(specimen,form.draft));if(!command)return;
+   await send(`${base}/${form.specimenId}/dispose/undo`,{method:'POST',body:body(form,{command})},`“${specimen.label}” is back with your copies.`);
+  }else{
+   const specimen=specimenOf(form.specimenId);if(!specimen)return;
+   await send(`${base}/${form.specimenId}?expected_revision=${form.revision}`,{method:'DELETE'},`Deleted the copy “${specimen.label}”.`);
   }
  }
  // Removing acts on the copy as the page shows it now. It closes an open
@@ -127,13 +136,16 @@ export default function InventoryEditor({item,busy,setBusy,onSaved,onError}:Prop
  const copyCard=(specimen:Specimen)=>{
   const loan=activeLoan(specimen);const past=pastLoans(specimen);const disposed=specimen.ownership.state==='disposed'?specimen.ownership:undefined;
   const number=item.specimens.indexOf(specimen)+1;const editing=formFor(specimen.id,'copy');
-  const partForm=formFor(specimen.id,'part');const lendForm=formFor(specimen.id,'lend');const returnForm=formFor(specimen.id,'return');const loanForm=formFor(specimen.id,'loan') as Extract<Form,{kind:'loan'}>|undefined;const fixLoan=(value:Loan)=>open({kind:'loan',specimenId:specimen.id,loanId:value.id,draft:{contact:value.contact,lentAt:value.lent_at,dueAt:value.due_at||'',returnedAt:value.returned_at||''}});const fixForm=(value:Loan)=>loanForm?.loanId===value.id?<LoanFixForm draft={loanForm.draft} setDraft={setDraft} returned={!!value.returned_at} mustStayReturned={!!disposed||(!!loan&&loan.id!==value.id)} {...formProps}/>:undefined;const goneForm=formFor(specimen.id,'gone');
+  const partForm=formFor(specimen.id,'part');const lendForm=formFor(specimen.id,'lend');const returnForm=formFor(specimen.id,'return');const loanForm=formFor(specimen.id,'loan') as Extract<Form,{kind:'loan'}>|undefined;const fixLoan=(value:Loan)=>open({kind:'loan',specimenId:specimen.id,loanId:value.id,draft:{contact:value.contact,lentAt:value.lent_at,dueAt:value.due_at||'',returnedAt:value.returned_at||''}});const fixForm=(value:Loan)=>loanForm?.loanId===value.id?<LoanFixForm draft={loanForm.draft} setDraft={setDraft} returned={!!value.returned_at} mustStayReturned={!!disposed||(!!loan&&loan.id!==value.id)} {...formProps}/>:undefined;const goneForm=formFor(specimen.id,'gone');const undoForm=formFor(specimen.id,'undo') as Extract<Form,{kind:'undo'}>|undefined;const deleteForm=formFor(specimen.id,'delete');
+  const deleting=copyDeletion(item,specimen);
+  const deleteBlock=<div className="record-block danger-zone">{deleteForm?<DeleteForm specimen={specimen} goes={deleting.goes} gone={!!disposed} {...formProps}/>:<div className="record-heading"><p className="muted">{deleting.blocked??(disposed?'Recorded by mistake? Delete its record for good.':'Added by mistake? Delete its record for good.')}</p><button type="button" disabled={busy||!!deleting.blocked} onClick={()=>open({kind:'delete',specimenId:specimen.id,draft:null})}>Delete this copy</button></div>}</div>;
   const summary=copySummary(specimen);
   if(editing)return <CopyForm key={specimen.id} draft={editing.draft as CopyDraft} setDraft={setDraft} specimen={specimen} {...formProps}/>;
   return <article className={`copy-record${disposed?' copy-gone':''}`} key={specimen.id} aria-labelledby={`copy-${specimen.id}`}>
    <header><div><span className="copy-number">Copy {number}</span><h4 id={`copy-${specimen.id}`}>{specimen.label}</h4>{summary&&<p>{summary}</p>}</div>
     {!disposed&&<div className="row-actions"><button type="button" disabled={busy} onClick={()=>open({kind:'copy',specimenId:specimen.id,draft:copyDraft(specimen,preferredCurrency())})}>Edit copy</button></div>}</header>
-   {disposed&&<p className="copy-gone-note"><strong>{disposed.reason}</strong> · {formatDay(disposed.date)}{specimen.possession!=='present'?'':' · still in the collection'} <button type="button" disabled={busy} onClick={()=>open({kind:'gone',specimenId:specimen.id,draft:goneDraft(specimen,today())})}>Correct</button></p>}
+   {disposed&&<p className="copy-gone-note"><strong>{disposed.reason}</strong> · {formatDay(disposed.date)}{specimen.possession!=='present'?'':' · still in the collection'} <button type="button" disabled={busy} onClick={()=>open({kind:'gone',specimenId:specimen.id,draft:goneDraft(specimen,today())})}>Correct</button> <button type="button" disabled={busy} aria-label={`Undo: “${specimen.label}” is not gone`} onClick={()=>open({kind:'undo',specimenId:specimen.id,draft:emptyUndoDraft})}>Undo</button></p>}
+   {undoForm&&disposed&&<UndoForm draft={undoForm.draft} setDraft={setDraft} specimen={specimen} {...formProps}/>}
    {loan&&<div className="copy-loan-now" role="note"><p>Lent to <strong>{loan.contact}</strong> since {formatDay(loan.lent_at)}{loan.due_at&&<>{' · '}{loan.due_at<today()?<strong>was due {formatDay(loan.due_at)}</strong>:<>due back {formatDay(loan.due_at)}</>}</>}</p>{!returnForm&&!fixForm(loan)&&<div className="row-actions"><button type="button" disabled={busy} aria-label={`Correct the loan to ${loan.contact}`} onClick={()=>fixLoan(loan)}>Correct</button><button type="button" disabled={busy} onClick={()=>open({kind:'return',specimenId:specimen.id,loanId:loan.id,draft:{returnedAt:today(),possession:'present'}})}>Mark as returned</button></div>}</div>}
    {loan&&fixForm(loan)}
    {returnForm&&loan&&<ReturnForm draft={returnForm.draft as ReturnDraft} setDraft={setDraft} lentAt={loan.lent_at} {...formProps}/>}
@@ -156,6 +168,7 @@ export default function InventoryEditor({item,busy,setBusy,onSaved,onError}:Prop
    </div>}
    {!disposed&&<div className="record-block danger-zone">{goneForm?<GoneForm draft={goneForm.draft as GoneDraft} setDraft={setDraft} correcting={false} {...formProps}/>:<div className="record-heading"><p className="muted">{loan?'Mark the loan as returned before recording that this copy is gone.':'Sold it, gave it away or lost it?'}</p><button type="button" disabled={busy||!!loan} onClick={()=>open({kind:'gone',specimenId:specimen.id,draft:goneDraft(specimen,today())})}>Record that it’s gone</button></div>}</div>}
    {disposed&&goneForm&&<div className="record-block danger-zone"><GoneForm draft={goneForm.draft as GoneDraft} setDraft={setDraft} correcting {...formProps}/></div>}
+   {deleteBlock}
   </article>;
  };
 
@@ -213,6 +226,24 @@ function GoneForm({draft,setDraft,correcting,busy,onSubmit,onCancel}:FormProps<G
   <div className="form-grid"><label>Date<input required type="date" value={draft.date} onChange={e=>set({date:e.target.value})}/></label>{draft.way==='other'&&<label>Where is it now?<select aria-label="Where is it now?" value={draft.possession} onChange={e=>set({possession:e.target.value as ReturnedPossession})}>{whereabouts.map(value=><option value={value.id} key={value.id}>{value.label}</option>)}</select></label>}</div>
   <label>{draft.way==='other'?'What happened':'Details (optional)'}<textarea required={draft.way==='other'} maxLength={4000} placeholder={draft.way==='sold'?'For example: to a friend, for 20 dollars':undefined} value={draft.details} onChange={e=>set({details:e.target.value})}/></label>
  </fieldset><Buttons busy={busy} onCancel={onCancel} save={correcting?'Save correction':'Move to past copies'}/></form>;
+}
+// Undoing a record that a copy is gone. A record made before the copy's
+// earlier state was kept asks how it is held now.
+function UndoForm({draft,setDraft,specimen,busy,onSubmit,onCancel}:FormProps<UndoDraft>&{specimen:Specimen}){
+ const ask=undoNeedsHolding(specimen);
+ const set=(patch:Partial<UndoDraft>)=>setDraft({...draft,...patch});
+ return <form aria-label="Undo: it’s not gone" className="ledger-form inset" onSubmit={onSubmit}><h5>Bring “{specimen.label}” back to your copies?</h5>
+  <p className="muted">{ask?'What was recorded about it being gone is dropped. Its parts, loans and purchase details stay as they are. This record is older, so say how you hold it now.':'It goes back to how it was before it was recorded as gone, and what was recorded about that is dropped. Its parts, loans and purchase details stay as they are.'}</p>
+  {ask&&<fieldset disabled={busy}><div className="form-grid"><label>Ownership<select required aria-label="Ownership" value={draft.ownership} onChange={e=>set({ownership:e.target.value as UndoDraft['ownership']})}><option value="" disabled>Choose…</option>{ownerships.map(value=><option value={value.id} key={value.id}>{value.label}</option>)}</select></label><label>Where is it?<select required aria-label="Where is it?" value={draft.possession} onChange={e=>set({possession:e.target.value as ReturnedPossession})}><option value="" disabled>Choose…</option>{whereabouts.map(value=><option value={value.id} key={value.id}>{value.label}</option>)}</select></label></div></fieldset>}
+  <Buttons busy={busy} onCancel={onCancel} save="Bring it back"/></form>;
+}
+// Deleting a copy's record is for good, so the panel names the copy and
+// everything that goes with it, and what stays.
+function DeleteForm({specimen,goes,gone,busy,onSubmit,onCancel}:{specimen:Specimen;goes:string[];gone:boolean;busy:boolean;onSubmit:(event:React.FormEvent)=>void;onCancel:()=>void}){
+ return <form aria-label={`Delete ${specimen.label}`} className="ledger-form inset disposal-form" onSubmit={onSubmit}><h5>Delete “{specimen.label}” for good?</h5>
+  <p>{goes.length?`This deletes the copy’s record: ${goes.length>1?`${goes.slice(0,-1).join(', ')} and ${goes.at(-1)}`:goes[0]}.`:'This deletes the copy’s record.'} It can’t be undone. Imported files, attachments and the other copies stay.</p>
+  {!gone&&<p className="muted">If you sold it, gave it away or lost it, use Record that it’s gone instead: that keeps its history and can be undone.</p>}
+  <div className="button-row"><button type="button" disabled={busy} onClick={onCancel}>Keep the copy</button><button className="danger" disabled={busy}>Delete this copy</button></div></form>;
 }
 function PastLoan({loan,busy,form,onCorrect}:{loan:Loan;busy:boolean;form?:React.ReactNode;onCorrect:()=>void}){
  if(form)return <li className="component-editing">{form}</li>;

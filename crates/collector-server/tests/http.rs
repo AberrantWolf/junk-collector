@@ -1541,6 +1541,16 @@ async fn physical_lifecycle_routes_follow_curation_listener_composition() {
             format!("/api/v1/items/{id}/specimens/{specimen}/dispose"),
             serde_json::json!({"expected_revision":1,"command":{"date":"2026-09-12","reason":"test","possession":"elsewhere"}}),
         ),
+        (
+            "POST",
+            format!("/api/v1/items/{id}/specimens/{specimen}/dispose/undo"),
+            serde_json::json!({"expected_revision":1}),
+        ),
+        (
+            "DELETE",
+            format!("/api/v1/items/{id}/specimens/{specimen}?expected_revision=1"),
+            serde_json::Value::Null,
+        ),
     ];
     for enabled in [false, true] {
         let (_root, mut state) = state();

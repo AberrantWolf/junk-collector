@@ -21,7 +21,7 @@ type Item=components['schemas']['PresentedItem'];
 // (including which release disc each CD is) are chosen in "Edit tracks",
 // anything else on the Files tab.
 type PlaybackWords={play:string;queue:string};
-const editTrackIssues=new Set<string>(['discs_unnumbered','duplicate_disc_numbers','alternative_imports','cd_discs_unplaced']);
+const editTrackIssues=new Set<string>(['discs_unnumbered','alternative_imports','cd_discs_unplaced']);
 function AlbumPlayback({item,canEdit,onOpenFiles,onSessionExpired,words={play:'Play',queue:'Add to queue'}}:EntryPartProps&{words?:PlaybackWords}){
  const [tracks,setTracks]=useState<number>();const [busy,setBusy]=useState(false);const [message,setMessage]=useState<{error:boolean;text:string;fix?:'files'|'tracks'}>();const request=useRef<AbortController|null>(null);
  useEffect(()=>()=>request.current?.abort(),[]);

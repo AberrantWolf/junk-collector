@@ -559,7 +559,7 @@ pub fn shared(reason: ReviewReason, singular: &str, facts: &ReasonFacts<'_>) -> 
             // Missing and repeated numbers alike: Library shows the same
             // words, so they carry no count.
             format!(
-                "This {singular} can't play as a whole yet: each of its imports needs its own disc number."
+                "This {singular} can't play as a whole yet: each of its imports needs a disc number."
             ),
             vec![way(NUMBER_DISCS, "Number the discs")],
         ),

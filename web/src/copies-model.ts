@@ -217,6 +217,43 @@ export function goneCommand(draft:GoneDraft):Result<S['DisposeSpecimenCommand']>
  return {ok:true,value:{date:draft.date,reason,possession:goneWays.find(way=>way.id===draft.way)?.possession??draft.possession}};
 }
 
+// Undoing a record that a copy is gone restores how it was held before. A
+// record made before that was kept needs the person to say it.
+// Its fields start empty: nothing is recorded that the person didn't choose.
+export type UndoDraft={ownership:Ownership|'';possession:ReturnedPossession|''};
+export const emptyUndoDraft:UndoDraft={ownership:'',possession:''};
+export const undoNeedsHolding=(specimen:Specimen)=>specimen.ownership.state==='disposed'&&!specimen.ownership.before;
+export function undoCommand(specimen:Specimen,draft:UndoDraft):Result<S['UndoDisposalCommand']>{
+ if(!undoNeedsHolding(specimen))return {ok:true,value:{}};
+ if(!draft.ownership||!draft.possession)return {ok:false,message:'Choose whether you own it and where it is.'};
+ return {ok:true,value:{ownership:draft.ownership,possession:draft.possession}};
+}
+
+// ---- Deleting a copy ---------------------------------------------------
+
+const count=(n:number,one:string,many:string)=>`${n} ${n===1?one:many}`;
+// What deleting a copy's record takes with it, and why it can't be deleted
+// now (the server refuses the same). Imported files, attachments and other
+// copies are never deleted with it.
+export function copyDeletion(item:Pick<Item,'captures'|'assets'>,specimen:Specimen):{blocked:string|null;goes:string[]}{
+ const parts=new Set(specimen.components.map(component=>component.id));
+ const carriers=new Set(specimen.components.flatMap(component=>component.carrier?[component.carrier.id]:[]));
+ const files=item.captures.some(({association:a})=>a.specimen_id===specimen.id||(!!a.component_id&&parts.has(a.component_id))||(!!a.carrier_id&&carriers.has(a.carrier_id)));
+ const attachments=item.assets.some(asset=>(asset.subject.kind==='specimen'&&asset.subject.specimen_id===specimen.id)||(asset.subject.kind==='component'&&parts.has(asset.subject.component_id)));
+ const blocked=activeLoan(specimen)?'It is lent out. Mark it as returned first, so you don’t lose track of who has it.'
+  :files?'Imported files belong to it. Delete them on the Files tab, which can delete this copy with them.'
+  :attachments?'Attachments belong to it or its parts. Delete them on the Attachments tab first.'
+  :null;
+ const loans=specimen.loans?.length??0;
+ const goes=[
+  specimen.components.length>0&&count(specimen.components.length,'part','parts'),
+  loans>0&&count(loans,'past loan','past loans'),
+  !!specimen.acquisition&&'its purchase details',
+  !!specimen.private_notes&&'its private note',
+ ].filter((value):value is string=>!!value);
+ return {blocked,goes};
+}
+
 // ---- Imports bought as files -------------------------------------------
 
 type Capture=S['PresentedCapture'];

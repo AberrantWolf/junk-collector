@@ -65,25 +65,60 @@ fn chosen(source: &DiscSource, overrides: &MusicMetadataOverrides) -> Option<u16
     })
 }
 
-fn imports(sources: &[DiscSource], overrides: &MusicMetadataOverrides) -> Vec<DiscImport> {
-    sources
-        .iter()
-        .map(|source| DiscImport {
-            name: source.name.clone(),
-            order: source.order,
-            chosen: chosen(source, overrides),
-            recorded: source.tracks.iter().map(|(_, disc)| *disc).collect(),
+/// Whether a person left every track of this import out of the album, such
+/// as a second copy of a disc kept beside the one that plays. Album playback
+/// leaves such an import out too, so it needs no disc number.
+fn left_out(source: &DiscSource, overrides: &MusicMetadataOverrides) -> bool {
+    !source.tracks.is_empty()
+        && source.tracks.iter().all(|(position, _)| {
+            overrides.track_overrides.iter().any(|edit| {
+                edit.source_representation_id == source.id
+                    && edit.track_position == *position
+                    && edit.album_selected == Some(false)
+            })
         })
-        .collect()
 }
 
-/// How the album's imports get their disc numbers now.
+/// How the album's imports get their disc numbers now. Imports left out of
+/// the album take no part; indexes are those of `sources`.
 pub(crate) fn plan(
     sources: &[DiscSource],
     overrides: &MusicMetadataOverrides,
     use_order: bool,
 ) -> DiscNumbering {
-    collector_modules::music::number_album_discs(&imports(sources, overrides), use_order)
+    let kept = (0..sources.len())
+        .filter(|index| !left_out(&sources[*index], overrides))
+        .collect::<Vec<_>>();
+    let imports = kept
+        .iter()
+        .map(|index| {
+            let source = &sources[*index];
+            DiscImport {
+                name: source.name.clone(),
+                order: source.order,
+                chosen: chosen(source, overrides),
+                recorded: source.tracks.iter().map(|(_, disc)| *disc).collect(),
+            }
+        })
+        .collect::<Vec<_>>();
+    let numbering = collector_modules::music::number_album_discs(&imports, use_order);
+    DiscNumbering {
+        settled: numbering
+            .settled
+            .into_iter()
+            .map(|(index, discs)| (kept[index], discs))
+            .collect(),
+        assign: numbering
+            .assign
+            .into_iter()
+            .map(|(index, disc)| (kept[index], disc))
+            .collect(),
+        open: numbering
+            .open
+            .into_iter()
+            .map(|(index, disc)| (kept[index], disc))
+            .collect(),
+    }
 }
 
 /// Whether the album can't play as a whole for want of disc numbers: some
@@ -161,8 +196,9 @@ pub(crate) fn number_automatically(
 }
 
 /// Write the numbers a person chose. Every named import must belong to the
-/// album, and afterwards no two imports may share a disc, counting the
-/// imports not named in this request.
+/// album and gets one number. Several imports may share a disc: they are
+/// copies of it (two rips of disc 1, say), and the album then asks which one
+/// plays.
 pub(crate) fn number_explicitly(
     overrides: &mut MusicMetadataOverrides,
     sources: &[DiscSource],
@@ -184,58 +220,10 @@ pub(crate) fn number_explicitly(
         }
         chosen_now.insert(index, choice.disc_position);
     }
-    // Imports not named here keep their numbers, chosen or from tags.
-    let before = plan(sources, overrides, false);
-    for (index, disc) in &chosen_now {
-        if let Some((other, _)) = before.settled.iter().find(|(other, discs)| {
-            !chosen_now.contains_key(other) && discs.contains(disc) && *other != index
-        }) {
-            return Err(Error::Invalid(format!(
-                "Disc {disc} is already “{}”. Give each import its own disc.",
-                sources[*other]
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| "another import".into())
-            )));
-        }
-    }
-    let mut next = overrides.clone();
     let mut changed = false;
-    for (index, disc) in &chosen_now {
-        changed |= write(&mut next, &sources[*index], *disc);
+    for (index, disc) in chosen_now {
+        changed |= write(overrides, &sources[index], disc);
     }
-    let after = plan(sources, &next, false);
-    let mut owners = BTreeMap::<u16, usize>::new();
-    for (index, discs) in &after.settled {
-        for disc in discs {
-            if let Some(other) = owners.insert(*disc, *index) {
-                let name = |index: usize| {
-                    sources[index]
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| "another import".into())
-                };
-                return Err(Error::Invalid(format!(
-                    "Disc {disc} is given to both “{}” and “{}”. Give each import its own disc.",
-                    name(other),
-                    name(*index)
-                )));
-            }
-        }
-    }
-    // A chosen number that loses to another import's tags is a clash too.
-    for (index, disc) in &chosen_now {
-        if !after
-            .settled
-            .get(index)
-            .is_some_and(|discs| discs.contains(disc))
-        {
-            return Err(Error::Invalid(format!(
-                "Disc {disc} is already another import's. Give each import its own disc."
-            )));
-        }
-    }
-    *overrides = next;
     Ok(changed)
 }
 
@@ -351,24 +339,71 @@ mod tests {
         assert_eq!(disc(2), vec![Some(1)]);
     }
 
-    #[test]
-    fn duplicate_numbers_are_refused_across_requests_and_tags() {
-        let sources = [
-            source(1, "A", &[None]),
-            source(2, "B", &[None]),
-            source(3, "C", &[Some(3)]),
-        ];
-        let mut overrides = MusicMetadataOverrides::default();
-        let one = |id: u128, disc| DiscNumber {
+    fn one(id: u128, disc: u16) -> DiscNumber {
+        DiscNumber {
             source_representation_id: RepresentationId(uuid::Uuid::from_u128(id)),
             disc_position: disc,
-        };
-        assert!(number_explicitly(&mut overrides, &sources, &[one(1, 1)]).unwrap());
-        // B can't take A's disc in a later request.
-        assert!(number_explicitly(&mut overrides, &sources, &[one(2, 1)]).is_err());
-        // Nor C's disc, which its tags give.
-        assert!(number_explicitly(&mut overrides, &sources, &[one(2, 3)]).is_err());
-        assert!(number_explicitly(&mut overrides, &sources, &[one(2, 2)]).unwrap());
+        }
+    }
+
+    #[test]
+    fn any_number_of_imports_can_be_copies_of_one_disc() {
+        // Three rips of disc 1, all tagged disc 1, and one of disc 2.
+        let sources = [
+            source(1, "First pressing", &[Some(1), Some(1)]),
+            source(2, "Second pressing", &[Some(1), Some(1)]),
+            source(3, "Library copy", &[Some(1), Some(1)]),
+            source(4, "Bonus disc", &[None]),
+        ];
+        let mut overrides = MusicMetadataOverrides::default();
+        // Tags that agree with each other don't say whether these are copies
+        // or a mis-tagged set, so a person is asked.
+        assert!(discs_unnumbered(&sources, &overrides));
+        assert!(
+            number_explicitly(
+                &mut overrides,
+                &sources,
+                &[one(1, 1), one(2, 1), one(3, 1), one(4, 2)]
+            )
+            .unwrap()
+        );
+        assert!(!discs_unnumbered(&sources, &overrides));
+        // Numbering an import again, in a later request, as a copy of a disc
+        // another import already has is accepted too.
+        assert!(number_explicitly(&mut overrides, &sources, &[one(4, 1)]).unwrap());
+        assert!(!discs_unnumbered(&sources, &overrides));
+    }
+
+    #[test]
+    fn an_import_is_numbered_once_per_request_from_1() {
+        let sources = [source(1, "A", &[None]), source(2, "B", &[None])];
+        let mut overrides = MusicMetadataOverrides::default();
+        assert!(number_explicitly(&mut overrides, &sources, &[one(1, 1), one(1, 2)]).is_err());
+        assert!(number_explicitly(&mut overrides, &sources, &[one(1, 0)]).is_err());
+        assert!(number_explicitly(&mut overrides, &sources, &[one(9, 1)]).is_err());
+        assert!(
+            overrides.track_overrides.is_empty(),
+            "a refusal wrote nothing"
+        );
+    }
+
+    #[test]
+    fn an_import_left_out_of_the_album_needs_no_number() {
+        // Two copies of disc 1; the person left the second out of the album.
+        let sources = [
+            source(1, "Disc one", &[Some(1)]),
+            source(2, "Disc one again", &[Some(1)]),
+        ];
+        let mut overrides = MusicMetadataOverrides::default();
+        assert!(discs_unnumbered(&sources, &overrides));
+        overrides.track_overrides.push(TrackMetadataOverride {
+            album_selected: Some(false),
+            source_representation_id: sources[1].id,
+            track_position: 1,
+            title: None,
+            disc_position: None,
+            display_position: None,
+        });
         assert!(!discs_unnumbered(&sources, &overrides));
     }
 

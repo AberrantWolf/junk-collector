@@ -119,6 +119,12 @@ pub(crate) fn install(connection: &Connection) -> Result<()> {
     }
     install_cursor_clocks(&tx)?;
     db.execute("DELETE FROM library_entries WHERE NOT EXISTS(SELECT 1 FROM library_track_entries t WHERE t.item_id=library_entries.item_id AND t.namespace=library_entries.namespace AND t.language=library_entries.language AND t.role=library_entries.role AND t.token=library_entries.token)", []).map_err(storage)?;
+    // Rows built when two imports on one disc number had their own playback
+    // issue ("duplicate_disc_numbers") are worked out again: such numbers
+    // nearly always came from tags, which now ask for disc numbers rather
+    // than which copy plays. A rebuilt row no longer holds the code, so this
+    // does nothing on later starts.
+    db.execute("UPDATE library_entry_versions SET token=hex(randomblob(16)) WHERE item_id IN (SELECT item_id FROM library_entries WHERE instr(record,'\"duplicate_disc_numbers\"')>0 UNION SELECT item_id FROM library_track_entries WHERE instr(record,'\"duplicate_disc_numbers\"')>0)", []).map_err(storage)?;
     tx.commit().map_err(storage)
 }
 

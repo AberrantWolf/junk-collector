@@ -7305,6 +7305,68 @@
             "description": "Unprocessable Entity"
           }
         }
+      },
+      "delete": {
+        "summary": "Deletes a copy's record for good: its parts, loans and purchase details.\nRefused while it is lent, or while imported files or attachments belong\nto it.",
+        "operationId": "delete_specimen",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          },
+          {
+            "name": "specimen_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpecimenId"
+            }
+          },
+          {
+            "name": "expected_revision",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Revision"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PresentedItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
       }
     },
     "/api/v1/items/{id}/specimens/{specimen_id}/components": {
@@ -7575,6 +7637,73 @@
           },
           "422": {
             "description": "Unprocessable Entity"
+          }
+        }
+      }
+    },
+    "/api/v1/items/{id}/specimens/{specimen_id}/dispose/undo": {
+      "post": {
+        "summary": "Undoes a record that a copy is gone, so it is held again as it was.",
+        "operationId": "undo_disposal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          },
+          {
+            "name": "specimen_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpecimenId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UndoDisposal"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PresentedItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
           }
         }
       }
@@ -11175,6 +11304,7 @@
       },
       "ActiveOwnership": {
         "type": "string",
+        "description": "Ownership of a copy that is not gone.",
         "enum": [
           "owned",
           "borrowed",
@@ -11405,7 +11535,6 @@
         "description": "Why an album can't play as a whole.",
         "enum": [
           "discs_unnumbered",
-          "duplicate_disc_numbers",
           "cd_discs_unplaced",
           "alternative_imports",
           "tracks_not_read",
@@ -15694,6 +15823,23 @@
             "minimum": 0
           }
         }
+      },
+      "HoldingBefore": {
+        "type": "object",
+        "description": "A copy's ownership and whereabouts as they were before it was recorded\nas gone.",
+        "required": [
+          "ownership",
+          "possession"
+        ],
+        "properties": {
+          "ownership": {
+            "$ref": "#/components/schemas/ActiveOwnership"
+          },
+          "possession": {
+            "$ref": "#/components/schemas/Possession"
+          }
+        },
+        "additionalProperties": false
       },
       "IdentityResponse": {
         "type": "object",
@@ -21381,6 +21527,17 @@
               "state"
             ],
             "properties": {
+              "before": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/HoldingBefore",
+                    "description": "How the copy was held just before it was recorded as gone, so the\nrecord can be undone exactly. Disposals recorded before this was\nkept have none."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "date": {
                 "type": "string",
                 "format": "date"
@@ -26886,6 +27043,48 @@
           "not_configured",
           "dns_name_required"
         ]
+      },
+      "UndoDisposal": {
+        "type": "object",
+        "required": [
+          "expected_revision"
+        ],
+        "properties": {
+          "command": {
+            "$ref": "#/components/schemas/UndoDisposalCommand"
+          },
+          "expected_revision": {
+            "$ref": "#/components/schemas/Revision"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UndoDisposalCommand": {
+        "type": "object",
+        "description": "Undoes a record that a copy is gone. `ownership` and `possession` are\nread only for a disposal recorded before the copy's earlier state was\nkept; otherwise the kept state is restored and these are ignored.",
+        "properties": {
+          "ownership": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActiveOwnership"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "possession": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReturnedPossession"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "UpdateAssetCommand": {
         "type": "object",

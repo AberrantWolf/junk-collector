@@ -7,8 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 /// beside them, so nothing matches on the words.
 pub const ALBUM_DISCS_UNNUMBERED: &str =
     "Give each import a disc number so the album can play as a whole.";
-pub const ALBUM_DUPLICATE_DISCS: &str =
-    "Two imports are numbered as the same disc. Give each its own disc number.";
 pub const ALBUM_ALTERNATIVE_IMPORTS: &str =
     "Several imports offer the same disc. Choose which one plays.";
 pub const ALBUM_TRACKS_NOT_READ: &str = "The tracks of one import haven't been read yet.";
@@ -32,7 +30,6 @@ pub fn album_playback_issue(reason: &str) -> collector_api_types::AlbumPlaybackI
     use collector_api_types::AlbumPlaybackIssue as Issue;
     match reason {
         ALBUM_DISCS_UNNUMBERED => Issue::DiscsUnnumbered,
-        ALBUM_DUPLICATE_DISCS => Issue::DuplicateDiscNumbers,
         ALBUM_CDS_UNPLACED => Issue::CdDiscsUnplaced,
         ALBUM_ALTERNATIVE_IMPORTS | ALBUM_CHOOSE_ALTERNATES => Issue::AlternativeImports,
         ALBUM_TRACKS_NOT_READ | ALBUM_DISC_LAYOUT_UNKNOWN | ALBUM_NO_TRACKS => Issue::TracksNotRead,
@@ -327,8 +324,12 @@ impl CollectionService {
         // on its own. Tracks left out by default (an MP3 beside a FLAC, or a
         // file this listener can't see) don't count: they don't say the curator
         // chose another copy.
+        let edits = if track.is_none() {
+            self.listening_track_overrides(item)?
+        } else {
+            vec![]
+        };
         let unused = if track.is_none() {
-            let edits = self.listening_track_overrides(item)?;
             let left_out = |row: &collector_api_types::MusicTrackAvailability| {
                 edits.iter().any(|edit| {
                     edit.source_representation_id == row.source_representation_id
@@ -533,19 +534,42 @@ impl CollectionService {
                     .into(),
                 ));
             }
-            let mut digital_discs = BTreeMap::new();
+            // Several file imports on one disc are copies of it when a
+            // person numbered them so; then one has to be chosen to play.
+            // When a number only comes from tags or folder names, it may
+            // just as well be a set whose discs are tagged alike, so the
+            // person numbers them (as disc numbering asks too).
+            let mut digital_discs = BTreeMap::<u16, BTreeSet<RepresentationId>>::new();
+            let mut guessed = BTreeSet::new();
             for row in rows.iter().filter(|row| {
                 row.primary_playback()
                     && file_sources.contains(&row.source_representation_id)
                     && row.album_selection == collector_api_types::MusicAlbumSelection::Included
             }) {
-                if let Some(disc) = row.disc_position
-                    && digital_discs
-                        .insert(disc, row.source_representation_id)
-                        .is_some_and(|source| source != row.source_representation_id)
-                {
-                    return Err(Error::Invalid(ALBUM_DUPLICATE_DISCS.into()));
+                if let Some(disc) = row.disc_position {
+                    digital_discs
+                        .entry(disc)
+                        .or_default()
+                        .insert(row.source_representation_id);
+                    if !edits.iter().any(|edit| {
+                        edit.source_representation_id == row.source_representation_id
+                            && edit.track_position == row.track_position
+                            && edit.disc_position == Some(disc)
+                    }) {
+                        guessed.insert(disc);
+                    }
                 }
+            }
+            let shared = digital_discs
+                .iter()
+                .filter(|(_, sources)| sources.len() > 1)
+                .map(|(disc, _)| *disc)
+                .collect::<Vec<_>>();
+            if shared.iter().any(|disc| guessed.contains(disc)) {
+                return Err(Error::Invalid(ALBUM_DISCS_UNNUMBERED.into()));
+            }
+            if !shared.is_empty() {
+                return Err(Error::Invalid(ALBUM_ALTERNATIVE_IMPORTS.into()));
             }
             discs.values().flat_map(|v| v.iter().copied()).collect()
         };

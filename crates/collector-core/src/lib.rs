@@ -869,7 +869,51 @@ pub enum Ownership {
     Owned,
     Borrowed,
     Unknown,
-    Disposed { date: NaiveDate, reason: String },
+    Disposed {
+        date: NaiveDate,
+        reason: String,
+        /// How the copy was held just before it was recorded as gone, so the
+        /// record can be undone exactly. Disposals recorded before this was
+        /// kept have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<HoldingBefore>,
+    },
+}
+/// Ownership of a copy that is not gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ActiveOwnership {
+    Owned,
+    Borrowed,
+    Unknown,
+}
+impl From<ActiveOwnership> for Ownership {
+    fn from(value: ActiveOwnership) -> Self {
+        match value {
+            ActiveOwnership::Owned => Self::Owned,
+            ActiveOwnership::Borrowed => Self::Borrowed,
+            ActiveOwnership::Unknown => Self::Unknown,
+        }
+    }
+}
+impl Ownership {
+    /// The ownership of a copy that is not gone; `None` when it is gone.
+    pub fn active(&self) -> Option<ActiveOwnership> {
+        match self {
+            Self::Owned => Some(ActiveOwnership::Owned),
+            Self::Borrowed => Some(ActiveOwnership::Borrowed),
+            Self::Unknown => Some(ActiveOwnership::Unknown),
+            Self::Disposed { .. } => None,
+        }
+    }
+}
+/// A copy's ownership and whereabouts as they were before it was recorded
+/// as gone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HoldingBefore {
+    pub ownership: ActiveOwnership,
+    pub possession: Possession,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]

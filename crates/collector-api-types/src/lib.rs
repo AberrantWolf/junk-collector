@@ -350,10 +350,11 @@ pub enum AlbumPlaybackReadiness {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AlbumPlaybackIssue {
-    /// Some imports have no disc number.
+    /// Some imports have no disc number, or share one only by their tags or
+    /// folder names. Library records saved when shared disc numbers had
+    /// their own issue read as this; startup also rebuilds them.
+    #[serde(alias = "duplicate_disc_numbers")]
     DiscsUnnumbered,
-    /// Two imports claim the same disc.
-    DuplicateDiscNumbers,
     /// CD images can't be placed on discs until a release is chosen.
     CdDiscsUnplaced,
     /// Several imports offer the same disc; one must be chosen to play.

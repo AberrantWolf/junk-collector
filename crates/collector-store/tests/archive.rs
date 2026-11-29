@@ -15,7 +15,7 @@ use collector_app::{
     RefreshProviderMetadataCommand, ReturnLoanCommand, ReturnedPossession, ReviewImportCommand,
     SaveItemCommand, SnapshotPort, SnapshotQuery, SnapshotRecord, SpecimenDetails,
     StartIngestCommand, StartLoanCommand, StartProcessingCommand, StreamingProviderPort,
-    UpdateAssetCommand, UpdateMetadataAuthorityCommand,
+    UndoDisposalCommand, UpdateAssetCommand, UpdateMetadataAuthorityCommand,
 };
 use collector_core::*;
 use collector_modules::*;
@@ -6723,6 +6723,368 @@ fn focused_inventory_commands_preserve_history_and_are_idempotent() {
         Ownership::Borrowed
     ));
     assert!(durable.specimens[1].loans.is_empty());
+}
+
+/// A copy, its parts, a returned loan and purchase details, for the copy
+/// delete and disposal undo tests.
+fn copy_with_history(
+    service: &CollectionService,
+    actor: &Principal,
+    collection: CollectionId,
+    key: &str,
+) -> (Item, SpecimenId) {
+    let day = |d: u32| chrono::NaiveDate::from_ymd_opt(2026, 9, d).unwrap();
+    let base = save_inventory(service, actor, item(collection), Revision(0)).unwrap();
+    let mut saved = base;
+    for (index, (label, ownership, possession)) in [
+        (
+            "Keep this copy",
+            ActiveOwnership::Owned,
+            Possession::Present,
+        ),
+        (
+            "Shop copy",
+            ActiveOwnership::Borrowed,
+            Possession::Elsewhere,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        saved = service
+            .create_specimen(
+                actor,
+                saved.id,
+                saved.revision,
+                SpecimenDetails {
+                    label: label.into(),
+                    condition: Condition::Good,
+                    ownership,
+                    possession,
+                    acquisition: Some(Acquisition {
+                        date: Some(day(1)),
+                        cost: None,
+                        source: Some("A shop".into()),
+                        coordinates: None,
+                    }),
+                    private_notes: Some("Obi kept".into()),
+                },
+                &CommandContext::new(format!("{key}-copy-{index}")).unwrap(),
+            )
+            .unwrap();
+    }
+    let specimen = saved.specimens[1].id;
+    saved = service
+        .create_component(
+            actor,
+            saved.id,
+            specimen,
+            saved.revision,
+            ComponentDetails {
+                label: "Disc 1".into(),
+                kind: ComponentKind::OpticalDisc,
+                position: 1,
+                carrier: None,
+            },
+            &CommandContext::new(format!("{key}-part")).unwrap(),
+        )
+        .unwrap();
+    saved = service
+        .start_loan(
+            actor,
+            saved.id,
+            specimen,
+            saved.revision,
+            StartLoanCommand {
+                contact: "Sam".into(),
+                lent_at: day(2),
+                due_at: None,
+            },
+            &CommandContext::new(format!("{key}-lend")).unwrap(),
+        )
+        .unwrap();
+    let loan = saved.specimens[1].loans[0].id;
+    saved = service
+        .return_loan(
+            actor,
+            (saved.id, specimen, loan),
+            saved.revision,
+            ReturnLoanCommand {
+                returned_at: day(3),
+                possession: ReturnedPossession::Elsewhere,
+            },
+            &CommandContext::new(format!("{key}-return")).unwrap(),
+        )
+        .unwrap();
+    (saved, specimen)
+}
+
+#[test]
+fn a_copy_is_deleted_with_its_parts_loans_and_purchase_and_nothing_else() {
+    let (root, store, actor, service, collection) = setup();
+    let (saved, specimen) = copy_with_history(&service, &actor, collection.id, "delete");
+    let kept = serde_json::to_value(&saved.specimens[0]).unwrap();
+    let viewer_id = store
+        .create_user("viewer", "another long password", false)
+        .unwrap();
+    store.grant(collection.id, viewer_id, Role::Viewer).unwrap();
+    let viewer = Principal {
+        user_id: viewer_id,
+        administrator: false,
+        device_id: None,
+    };
+    // A viewer can't delete a copy.
+    assert!(matches!(
+        service.delete_specimen(
+            &viewer,
+            (saved.id, specimen),
+            saved.revision,
+            &CommandContext::new("delete-as-viewer").unwrap(),
+        ),
+        Err(Error::Forbidden)
+    ));
+    // A request from an older version is a clash.
+    assert!(matches!(
+        service.delete_specimen(
+            &actor,
+            (saved.id, specimen),
+            Revision(saved.revision.0 - 1),
+            &CommandContext::new("delete-stale").unwrap(),
+        ),
+        Err(Error::Conflict)
+    ));
+    // A copy that isn't the entry's is not found.
+    assert!(matches!(
+        service.delete_specimen(
+            &actor,
+            (saved.id, SpecimenId::new()),
+            saved.revision,
+            &CommandContext::new("delete-missing").unwrap(),
+        ),
+        Err(Error::NotFound)
+    ));
+    let context = CommandContext::new("delete-copy").unwrap();
+    let deleted = service
+        .delete_specimen(&actor, (saved.id, specimen), saved.revision, &context)
+        .unwrap();
+    assert_eq!(deleted.specimens.len(), 1);
+    assert_eq!(serde_json::to_value(&deleted.specimens[0]).unwrap(), kept);
+    // Repeating the same request returns the same result.
+    let replay = service
+        .delete_specimen(&actor, (saved.id, specimen), saved.revision, &context)
+        .unwrap();
+    assert_eq!(replay.revision, deleted.revision);
+    // The delete is durable.
+    store.reindex().unwrap();
+    drop(service);
+    drop(store);
+    let reopened = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
+    let durable = reopened.item(saved.id).unwrap();
+    assert_eq!(durable.specimens.len(), 1);
+    assert_eq!(serde_json::to_value(&durable.specimens[0]).unwrap(), kept);
+}
+
+#[test]
+fn a_copy_that_is_lent_or_has_files_or_attachments_is_not_deleted() {
+    let (_root, store, actor, service, collection) = setup();
+    let (saved, specimen) = copy_with_history(&service, &actor, collection.id, "refuse");
+    let refused = |copy, key: &str| {
+        let revision = store.item(saved.id).unwrap().revision;
+        let result = service.delete_specimen(
+            &actor,
+            (saved.id, copy),
+            revision,
+            &CommandContext::new(key).unwrap(),
+        );
+        assert!(
+            matches!(result, Err(Error::Invalid(_))),
+            "{key}: {result:?}"
+        );
+        assert_eq!(store.item(saved.id).unwrap().specimens.len(), 2, "{key}");
+    };
+    // Lent out: who has it would be forgotten.
+    let lent = service
+        .start_loan(
+            &actor,
+            saved.id,
+            specimen,
+            saved.revision,
+            StartLoanCommand {
+                contact: "Alex".into(),
+                lent_at: chrono::NaiveDate::from_ymd_opt(2026, 9, 5).unwrap(),
+                due_at: None,
+            },
+            &CommandContext::new("refuse-lend-again").unwrap(),
+        )
+        .unwrap();
+    refused(specimen, "refuse-lent");
+    let loan = lent.specimens[1].loans[1].id;
+    let back = service
+        .return_loan(
+            &actor,
+            (saved.id, specimen, loan),
+            lent.revision,
+            ReturnLoanCommand {
+                returned_at: chrono::NaiveDate::from_ymd_opt(2026, 9, 6).unwrap(),
+                possession: ReturnedPossession::Present,
+            },
+            &CommandContext::new("refuse-return-again").unwrap(),
+        )
+        .unwrap();
+    // An attachment on one of its parts.
+    let part = back.specimens[1].components[0].id;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(2, 2)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    service
+        .create_asset(
+            &actor,
+            CreateAssetCommand {
+                collection_id: collection.id,
+                subject: AssetSubject::Component { component_id: part },
+                kind: AssetKind::Photo,
+                visibility: Visibility::Curators,
+                alt_text: "Disc face".into(),
+            },
+            png.get_ref(),
+            &CommandContext::new("refuse-photo").unwrap(),
+        )
+        .unwrap();
+    refused(specimen, "refuse-attachment");
+    // Imported files that belong to the other copy.
+    let other = saved.specimens[0].id;
+    save_capture_record(
+        &service,
+        &actor,
+        Capture {
+            purchase: None,
+            id: CaptureId::new(),
+            collection_id: collection.id,
+            revision: Revision(0),
+            association: CaptureAssociation {
+                item_id: Some(saved.id),
+                specimen_id: Some(other),
+                ..Default::default()
+            },
+            created_at: chrono::Utc::now(),
+            representations: vec![],
+        },
+        Revision(0),
+    )
+    .unwrap();
+    refused(other, "refuse-files");
+}
+
+#[test]
+fn a_disposal_is_undone_exactly() {
+    let (_root, store, actor, service, collection) = setup();
+    let (saved, specimen) = copy_with_history(&service, &actor, collection.id, "undo");
+    let before = serde_json::to_value(&saved.specimens[1]).unwrap();
+    let dispose = |revision, reason: &str, key: &str| {
+        service.dispose_specimen(
+            &actor,
+            saved.id,
+            specimen,
+            revision,
+            DisposeSpecimenCommand {
+                date: chrono::NaiveDate::from_ymd_opt(2026, 9, 8).unwrap(),
+                reason: reason.into(),
+                possession: ReturnedPossession::Unknown,
+            },
+            &CommandContext::new(key).unwrap(),
+        )
+    };
+    let gone = dispose(saved.revision, "Sold", "undo-dispose").unwrap();
+    // Correcting what happened keeps the state the first record kept.
+    let gone = dispose(gone.revision, "Given away", "undo-correct").unwrap();
+    assert!(matches!(
+        &gone.specimens[1].ownership,
+        Ownership::Disposed { reason, before: Some(_), .. } if reason == "Given away"
+    ));
+    let viewer_id = store
+        .create_user("viewer", "another long password", false)
+        .unwrap();
+    store.grant(collection.id, viewer_id, Role::Viewer).unwrap();
+    let viewer = Principal {
+        user_id: viewer_id,
+        administrator: false,
+        device_id: None,
+    };
+    assert!(matches!(
+        service.undo_disposal(
+            &viewer,
+            (saved.id, specimen),
+            gone.revision,
+            UndoDisposalCommand::default(),
+            &CommandContext::new("undo-as-viewer").unwrap(),
+        ),
+        Err(Error::Forbidden)
+    ));
+    let undone = service
+        .undo_disposal(
+            &actor,
+            (saved.id, specimen),
+            gone.revision,
+            UndoDisposalCommand::default(),
+            &CommandContext::new("undo-undo").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(serde_json::to_value(&undone.specimens[1]).unwrap(), before);
+    // A copy that isn't gone has nothing to undo.
+    assert!(matches!(
+        service.undo_disposal(
+            &actor,
+            (saved.id, specimen),
+            undone.revision,
+            UndoDisposalCommand::default(),
+            &CommandContext::new("undo-again").unwrap(),
+        ),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn a_disposal_recorded_without_its_earlier_state_is_undone_only_as_the_person_says() {
+    let (_root, store, actor, service, collection) = setup();
+    let (saved, specimen) = copy_with_history(&service, &actor, collection.id, "old");
+    // A disposal saved before the earlier state was kept, as an older
+    // release wrote it.
+    let mut old = store.item(saved.id).unwrap();
+    old.specimens[1].ownership = serde_json::from_value(serde_json::json!({
+        "state": "disposed", "date": "2026-09-08", "reason": "Lost"
+    }))
+    .unwrap();
+    old.specimens[1].possession = Possession::Unknown;
+    let old = Catalog::save(&*store, old, saved.revision).unwrap();
+    assert!(matches!(
+        service.undo_disposal(
+            &actor,
+            (saved.id, specimen),
+            old.revision,
+            UndoDisposalCommand::default(),
+            &CommandContext::new("old-undo-unsaid").unwrap(),
+        ),
+        Err(Error::Invalid(_))
+    ));
+    let undone = service
+        .undo_disposal(
+            &actor,
+            (saved.id, specimen),
+            old.revision,
+            UndoDisposalCommand {
+                ownership: Some(ActiveOwnership::Owned),
+                possession: Some(ReturnedPossession::Present),
+            },
+            &CommandContext::new("old-undo").unwrap(),
+        )
+        .unwrap();
+    let copy = &undone.specimens[1];
+    assert!(matches!(copy.ownership, Ownership::Owned));
+    assert_eq!(copy.possession, Possession::Present);
+    assert_eq!(copy.loans.len(), 1);
+    assert_eq!(copy.components.len(), 1);
+    assert!(copy.acquisition.is_some());
 }
 
 #[test]
@@ -34933,7 +35295,7 @@ fn grouped_disc_folders_without_disc_tags_play_as_one_album() {
 }
 
 #[test]
-fn ambiguous_disc_folders_ask_for_numbers_with_a_form_and_refuse_duplicates() {
+fn ambiguous_disc_folders_ask_for_numbers_with_a_form() {
     let (_root, store, actor, service, collection) = setup();
     // Two folders that both say "CD1": guessing could put both on one disc.
     let (intake, items, imports) = import_folders(
@@ -35049,8 +35411,6 @@ fn ambiguous_disc_folders_ask_for_numbers_with_a_form_and_refuse_duplicates() {
             .is_err()
     );
     number(sources[1], 1).unwrap();
-    // The other import can't take disc 1 in a later request.
-    assert!(number(sources[0], 1).is_err());
     number(sources[0], 2).unwrap();
     drain_imports_and_library(&service);
     let snapshot = service.album_playback_snapshot(&actor, item, None).unwrap();
@@ -37037,11 +37397,16 @@ fn cds_not_placed_on_discs_of_the_release_are_a_reason() {
 }
 
 #[test]
-fn an_import_added_with_a_disc_number_already_taken_asks_for_numbers() {
+fn copies_of_one_disc_share_its_number_and_one_is_chosen_to_play() {
     use collector_app::{IngestAnalysisPolicy, IngestDestination};
     use collector_modules::review::{actions, reasons};
     let (_root, store, actor, service, collection) = setup();
-    // Both files are tagged disc 1; the second is added to the first's entry.
+    // Two files are tagged disc 1 and a third has no tag; the later ones are
+    // added to the first's entry. They are three copies of one disc.
+    let policy = (
+        IngestAnalysisPolicy::Automatic,
+        IngestEnrichmentPolicy::None,
+    );
     let (first_import, item) = guided_folder_import(
         &service,
         &actor,
@@ -37051,43 +37416,50 @@ fn an_import_added_with_a_disc_number_already_taken_asks_for_numbers() {
             "01.flac",
             include_bytes!("fixtures/digital-audio/01.flac").as_slice(),
         )],
-        (
-            IngestAnalysisPolicy::Automatic,
-            IngestEnrichmentPolicy::None,
-        ),
+        policy,
         None,
     );
-    let (second_import, added) = guided_folder_import(
-        &service,
-        &actor,
-        collection.id,
-        "Disc one again",
-        &[(
+    let mut imports = vec![first_import];
+    for (name, file, bytes) in [
+        (
+            "Disc one again",
             "01.flac",
             include_bytes!("fixtures/digital-audio/disc-one-again.flac").as_slice(),
-        )],
-        (
-            IngestAnalysisPolicy::Automatic,
-            IngestEnrichmentPolicy::None,
         ),
-        Some(IngestDestination {
-            item_id: item,
-            expected_revision: store.item(item).unwrap().revision,
-        }),
-    );
-    assert_eq!(added, item);
+        ("Disc one, third copy", "01.wav", WAV),
+    ] {
+        let (import, added) = guided_folder_import(
+            &service,
+            &actor,
+            collection.id,
+            name,
+            &[(file, bytes)],
+            policy,
+            Some(IngestDestination {
+                item_id: item,
+                expected_revision: store.item(item).unwrap().revision,
+            }),
+        );
+        assert_eq!(added, item);
+        imports.push(import);
+    }
+    drain_imports_and_library(&service);
+    // Tags alone can't say whether these are copies or a set tagged alike.
     let reason = reason_on(&service, &actor, item, reasons::DISCS_NEED_NUMBERS)
-        .expect("two imports on one disc number ask for numbers");
+        .expect("imports sharing a disc only by their tags ask for numbers");
     assert_eq!(reason.level, collector_app::ReviewLevel::Blocked);
     assert_eq!(ways(&reason), [actions::NUMBER_DISCS]);
-    assert_eq!(reason.discs.as_ref().map(Vec::len), Some(2));
+    assert_eq!(reason.discs.as_ref().map(Vec::len), Some(3));
     assert_eq!(
         library_playback_agrees(&service, &actor, item, &reason),
-        collector_app::AlbumPlaybackIssue::DuplicateDiscNumbers
+        collector_app::AlbumPlaybackIssue::DiscsUnnumbered
     );
     assert_views_agree(&service, &actor, collection.id, item);
-    // "Number the discs".
-    let source = |import| store.import_record(import).unwrap().view.representation_id;
+    // "Number the discs": all three are disc 1.
+    let sources = imports
+        .iter()
+        .map(|import| store.import_record(*import).unwrap().view.representation_id)
+        .collect::<Vec<_>>();
     let revision = service.metadata_review(&actor, item).unwrap().revision;
     service
         .update_metadata_authority(
@@ -37096,16 +37468,13 @@ fn an_import_added_with_a_disc_number_already_taken_asks_for_numbers() {
             UpdateMetadataAuthorityCommand {
                 expected_revision: revision,
                 change: MetadataAuthorityChange::NumberDiscs {
-                    discs: vec![
-                        collector_app::DiscNumber {
-                            source_representation_id: source(first_import),
+                    discs: sources
+                        .iter()
+                        .map(|source| collector_app::DiscNumber {
+                            source_representation_id: *source,
                             disc_position: 1,
-                        },
-                        collector_app::DiscNumber {
-                            source_representation_id: source(second_import),
-                            disc_position: 2,
-                        },
-                    ],
+                        })
+                        .collect(),
                 },
             },
             &command(),
@@ -37113,7 +37482,159 @@ fn an_import_added_with_a_disc_number_already_taken_asks_for_numbers() {
         .unwrap();
     drain_imports_and_library(&service);
     assert!(reason_on(&service, &actor, item, reasons::DISCS_NEED_NUMBERS).is_none());
+    // Now the album asks which copy plays, never playing disc 1 three times.
+    let reason = reason_on(&service, &actor, item, reasons::ALBUM_PLAYBACK)
+        .expect("copies of one disc ask which one plays");
+    assert_eq!(ways(&reason), [actions::EDIT_TRACKS]);
+    assert_eq!(
+        library_playback_agrees(&service, &actor, item, &reason),
+        collector_app::AlbumPlaybackIssue::AlternativeImports
+    );
+    assert_views_agree(&service, &actor, collection.id, item);
+    // "Choose what plays": the second and third copies are left out.
+    let revision = service.metadata_review(&actor, item).unwrap().revision;
+    let edits = sources
+        .iter()
+        .enumerate()
+        .map(|(index, source)| {
+            serde_json::json!({
+                "source_representation_id": source,
+                "track_position": 1,
+                "disc_position": 1,
+                "album_selected": if index == 0 { serde_json::Value::Null } else { false.into() },
+            })
+        })
+        .collect::<Vec<_>>();
+    service
+        .update_metadata_authority(
+            &actor,
+            item,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: revision,
+                change: MetadataAuthorityChange::SetDomainOverrides {
+                    overrides: ModuleData {
+                        module: ModuleId("org.junk.music".into()),
+                        schema_version: 1,
+                        payload: RawJson::from_value(serde_json::json!({"track_overrides": edits})),
+                    },
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    drain_imports_and_library(&service);
+    assert!(reason_on(&service, &actor, item, reasons::ALBUM_PLAYBACK).is_none());
+    assert!(reason_on(&service, &actor, item, reasons::DISCS_NEED_NUMBERS).is_none());
     assert!(plays_as_a_whole(&service, &actor, item));
+    let whole = service.album_playback_snapshot(&actor, item, None).unwrap();
+    assert_eq!(whole.tracks.len(), 1);
+    assert_eq!(whole.tracks[0].source_representation_id, sources[0]);
+    // A copy left out still plays on its own.
+    let alone = service
+        .album_playback_snapshot(&actor, item, Some(sources[2]))
+        .unwrap();
+    assert_eq!(alone.tracks.len(), 1);
+    assert_eq!(alone.tracks[0].source_representation_id, sources[2]);
+}
+
+#[test]
+fn a_library_row_saved_with_the_old_duplicate_disc_issue_asks_for_disc_numbers_again() {
+    use collector_app::{IngestAnalysisPolicy, IngestDestination};
+    let (root, store, actor, service, collection) = setup();
+    // A two-disc set whose discs are both tagged disc 1.
+    let policy = (
+        IngestAnalysisPolicy::Automatic,
+        IngestEnrichmentPolicy::None,
+    );
+    let (_, item) = guided_folder_import(
+        &service,
+        &actor,
+        collection.id,
+        "Set disc A",
+        &[(
+            "01.flac",
+            include_bytes!("fixtures/digital-audio/01.flac").as_slice(),
+        )],
+        policy,
+        None,
+    );
+    guided_folder_import(
+        &service,
+        &actor,
+        collection.id,
+        "Set disc B",
+        &[(
+            "01.flac",
+            include_bytes!("fixtures/digital-audio/disc-one-again.flac").as_slice(),
+        )],
+        policy,
+        Some(IngestDestination {
+            item_id: item,
+            expected_revision: store.item(item).unwrap().revision,
+        }),
+    );
+    drain_imports_and_library(&service);
+    let query = BrowseQuery {
+        collection_id: Some(collection.id),
+        ..Default::default()
+    };
+    let issue = |service: &CollectionService| {
+        service
+            .library_entries(&actor, query.clone())
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|row| row.id == item)
+            .and_then(|row| row.album_playback)
+    };
+    assert!(matches!(
+        issue(&service),
+        Some(collector_app::AlbumPlaybackReadiness::NeedsAttention {
+            issue: collector_app::AlbumPlaybackIssue::DiscsUnnumbered,
+            ..
+        })
+    ));
+    // The cached row as an older release saved it.
+    drop(service);
+    drop(store);
+    let db = rusqlite::Connection::open(root.path().join("state/catalog.sqlite")).unwrap();
+    let changed = db
+        .execute(
+            "UPDATE library_entries SET record=replace(record,'\"discs_unnumbered\"','\"duplicate_disc_numbers\"') WHERE item_id=?",
+            [item.to_string()],
+        )
+        .unwrap();
+    assert!(changed > 0, "the cached row holds the issue");
+    drop(db);
+    let store =
+        Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
+    let service = CollectionService::new(
+        store.clone(),
+        Arc::new(collector_modules::Registry::builtins()),
+    );
+    // Startup marked it to be worked out again: until it is, the row shows
+    // no readiness at all, never a choice of which copy plays.
+    assert_eq!(issue(&service), None);
+    while service.rebuild_next_library_entry().unwrap() {}
+    assert!(matches!(
+        issue(&service),
+        Some(collector_app::AlbumPlaybackReadiness::NeedsAttention {
+            issue: collector_app::AlbumPlaybackIssue::DiscsUnnumbered,
+            ..
+        })
+    ));
+    // A later start finds nothing left to mark.
+    drop(service);
+    drop(store);
+    let db = rusqlite::Connection::open(root.path().join("state/catalog.sqlite")).unwrap();
+    let left: i64 = db
+        .query_row(
+            "SELECT count(*) FROM library_entries WHERE instr(record,'\"duplicate_disc_numbers\"')>0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
 }
 
 #[test]

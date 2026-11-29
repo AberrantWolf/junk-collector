@@ -2192,7 +2192,12 @@ export interface paths {
         get?: never;
         put: operations["update_specimen"];
         post?: never;
-        delete?: never;
+        /**
+         * Deletes a copy's record for good: its parts, loans and purchase details.
+         *     Refused while it is lent, or while imported files or attachments belong
+         *     to it.
+         */
+        delete: operations["delete_specimen"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2240,6 +2245,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["dispose_specimen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/items/{id}/specimens/{specimen_id}/dispose/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Undoes a record that a copy is gone, so it is held again as it was. */
+        post: operations["undo_disposal"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3362,7 +3384,10 @@ export interface components {
         ActivateCatalogSnapshotCommand: {
             snapshot_id: components["schemas"]["SnapshotId"];
         };
-        /** @enum {string} */
+        /**
+         * @description Ownership of a copy that is not gone.
+         * @enum {string}
+         */
         ActiveOwnership: "owned" | "borrowed" | "unknown";
         AlbumGroupChoices: {
             artwork_from?: components["schemas"]["ItemId"] | null;
@@ -3418,7 +3443,7 @@ export interface components {
          * @description Why an album can't play as a whole.
          * @enum {string}
          */
-        AlbumPlaybackIssue: "discs_unnumbered" | "duplicate_disc_numbers" | "cd_discs_unplaced" | "alternative_imports" | "tracks_not_read" | "tracks_unplayable";
+        AlbumPlaybackIssue: "discs_unnumbered" | "cd_discs_unplaced" | "alternative_imports" | "tracks_not_read" | "tracks_unplayable";
         /** @description Recorded album eligibility, independent of device codecs and network routes. */
         AlbumPlaybackReadiness: {
             /** @enum {string} */
@@ -4548,6 +4573,14 @@ export interface components {
              *     another record still uses are not counted.
              */
             frees_bytes: number;
+        };
+        /**
+         * @description A copy's ownership and whereabouts as they were before it was recorded
+         *     as gone.
+         */
+        HoldingBefore: {
+            ownership: components["schemas"]["ActiveOwnership"];
+            possession: components["schemas"]["Possession"];
         };
         IdentityResponse: {
             /** Format: int32 */
@@ -5995,6 +6028,7 @@ export interface components {
             /** @enum {string} */
             state: "unknown";
         } | {
+            before?: components["schemas"]["HoldingBefore"] | null;
             /** Format: date */
             date: string;
             reason: string;
@@ -7388,6 +7422,19 @@ export interface components {
         TransactionId: string;
         /** @enum {string} */
         UnavailableReason: "not_configured" | "dns_name_required";
+        UndoDisposal: {
+            command?: components["schemas"]["UndoDisposalCommand"];
+            expected_revision: components["schemas"]["Revision"];
+        };
+        /**
+         * @description Undoes a record that a copy is gone. `ownership` and `possession` are
+         *     read only for a disposal recorded before the copy's earlier state was
+         *     kept; otherwise the kept state is restored and these are ignored.
+         */
+        UndoDisposalCommand: {
+            ownership?: components["schemas"]["ActiveOwnership"] | null;
+            possession?: components["schemas"]["ReturnedPossession"] | null;
+        };
         UpdateAssetCommand: {
             alt_text: string;
             visibility: components["schemas"]["Visibility"];
@@ -14083,6 +14130,60 @@ export interface operations {
             };
         };
     };
+    delete_specimen: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["ItemId"];
+                specimen_id: components["schemas"]["SpecimenId"];
+                expected_revision: components["schemas"]["Revision"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresentedItem"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     create_component: {
         parameters: {
             query?: never;
@@ -14296,6 +14397,63 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    undo_disposal: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["ItemId"];
+                specimen_id: components["schemas"]["SpecimenId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UndoDisposal"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresentedItem"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -167,4 +167,42 @@ const specimen=(more={})=>({id:'s1',label:'First pressing',condition:'good',owne
  assert.equal(model.parsePrice('1.234,56','EUR').ok,false);
  assert.match(model.parsePrice('abc','USD').message,/number/);
 }
+
+// Deleting a copy is refused while it is lent or while files or attachments
+// belong to it, for the copy itself and for any of its parts; another copy's
+// files don't stop it. What goes with it is listed.
+{
+ const parts=[{id:'c1',label:'Disc 1',kind:'optical_disc',position:1,carrier:{id:'k1',label:'Disc 1',kind:'optical_disc'}}];
+ const copy=specimen({components:parts,loans:[{id:'l1',contact:'Sam',lent_at:'2026-09-01',returned_at:'2026-09-02'}]});
+ const none={captures:[],assets:[]};
+ const free=model.copyDeletion(none,copy);
+ assert.equal(free.blocked,null);
+ assert.equal(free.goes.length,4,'parts, loans, purchase details and the note');
+ assert.equal(model.copyDeletion(none,specimen({components:[],loans:[],acquisition:null,private_notes:null})).goes.length,0);
+ for(const [why,item,value] of [
+  ['lent',none,specimen({loans:[{id:'l2',contact:'Alex',lent_at:'2026-09-03'}],possession:'lent'})],
+  ['files on the copy',{captures:[{association:{specimen_id:'s1'}}],assets:[]},copy],
+  ['files on a part',{captures:[{association:{component_id:'c1'}}],assets:[]},copy],
+  ['files on a carrier',{captures:[{association:{carrier_id:'k1'}}],assets:[]},copy],
+  ['attachment on the copy',{captures:[],assets:[{subject:{kind:'specimen',specimen_id:'s1'}}]},copy],
+  ['attachment on a part',{captures:[],assets:[{subject:{kind:'component',component_id:'c1'}}]},copy],
+ ])assert.ok(model.copyDeletion(item,value).blocked,`refused: ${why}`);
+ assert.equal(model.copyDeletion({captures:[{association:{specimen_id:'s2',component_id:'c9'}}],assets:[{subject:{kind:'specimen',specimen_id:'s2'}}]},copy).blocked,null,'another copy\'s files and attachments');
+}
+
+// Undoing a disposal sends the kept state back untouched; only an older
+// record without it sends what the person chose.
+{
+ const kept=specimen({ownership:{state:'disposed',date:'2026-09-12',reason:'Sold',before:{ownership:'borrowed',possession:'elsewhere'}},possession:'elsewhere'});
+ const older=specimen({ownership:{state:'disposed',date:'2026-09-12',reason:'Sold'},possession:'elsewhere'});
+ const draft={ownership:'owned',possession:'present'};
+ assert.equal(model.undoNeedsHolding(kept),false);
+ assert.deepEqual(model.undoCommand(kept,model.emptyUndoDraft),{ok:true,value:{}});
+ assert.equal(model.undoNeedsHolding(older),true);
+ assert.deepEqual(model.undoCommand(older,draft),{ok:true,value:draft});
+ // An older record needs both chosen; the form starts with neither.
+ assert.equal(model.undoCommand(older,model.emptyUndoDraft).ok,false);
+ assert.equal(model.undoCommand(older,{...model.emptyUndoDraft,ownership:'owned'}).ok,false);
+ assert.equal(model.undoNeedsHolding(specimen()),false,'a copy that is not gone');
+}
 console.log('Copies model tests passed');

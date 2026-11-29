@@ -36,8 +36,8 @@ use collector_app::{
     PresentedEvidence, PresentedItem, ProcessingSummary, PublishProviderArtworkCommand,
     RecoveryCodesStatus, ResolveMetadataCommand, RetryIngestCommand, ReturnLoanCommand,
     ReviewImportCommand, SaveItemCommand, SaveItemEditCommand, SessionView, SpecimenDetails,
-    StartIngestCommand, StartLoanCommand, StartProcessingCommand, UpdateAssetCommand,
-    UpdateMetadataAuthorityCommand, UpdateMetadataPreferences,
+    StartIngestCommand, StartLoanCommand, StartProcessingCommand, UndoDisposalCommand,
+    UpdateAssetCommand, UpdateMetadataAuthorityCommand, UpdateMetadataPreferences,
 };
 use collector_client::Pairing;
 use collector_core::*;
@@ -835,13 +835,14 @@ fn curation_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(purge_item))
         .routes(routes!(purge_item_files))
         .routes(routes!(create_specimen))
-        .routes(routes!(update_specimen))
+        .routes(routes!(update_specimen, delete_specimen))
         .routes(routes!(create_component))
         .routes(routes!(update_component, remove_component))
         .routes(routes!(start_loan))
         .routes(routes!(return_loan))
         .routes(routes!(correct_loan))
         .routes(routes!(dispose_specimen))
+        .routes(routes!(undo_disposal))
         .routes(routes!(verify))
         .routes(routes!(start_processing_operation))
         .routes(routes!(processing_plan))
@@ -2651,6 +2652,14 @@ struct DisposeSpecimen {
     command: DisposeSpecimenCommand,
 }
 
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+struct UndoDisposal {
+    expected_revision: Revision,
+    #[serde(default)]
+    command: UndoDisposalCommand,
+}
+
 #[utoipa::path(post, path = "/api/v1/items/{id}/specimens", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = SpecimenChange, responses((status = 200, body = PresentedItem), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn create_specimen(
     State(state): State<AppState>,
@@ -2692,6 +2701,32 @@ async fn update_specimen(
                 specimen_id,
                 input.expected_revision,
                 input.details,
+                &context,
+            )?;
+            state.service.item_presented(&actor, saved.id)
+        })
+        .await?,
+    ))
+}
+
+/// Deletes a copy's record for good: its parts, loans and purchase details.
+/// Refused while it is lent, or while imported files or attachments belong
+/// to it.
+#[utoipa::path(delete, path = "/api/v1/items/{id}/specimens/{specimen_id}", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ExpectedRevision, ("Idempotency-Key" = String, Header)), responses((status = 200, body = PresentedItem), (status = 400), (status = 403), (status = 404), (status = 409)))]
+async fn delete_specimen(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, specimen_id)): Path<(ItemId, SpecimenId)>,
+    Query(query): Query<ExpectedRevision>,
+) -> ApiResult<Json<PresentedItem>> {
+    let actor = principal(&state, &headers).await?;
+    let context = command_context(&headers)?;
+    Ok(Json(
+        blocking(move || {
+            let saved = state.service.delete_specimen(
+                &actor,
+                (id, specimen_id),
+                query.expected_revision,
                 &context,
             )?;
             state.service.item_presented(&actor, saved.id)
@@ -2862,6 +2897,30 @@ async fn dispose_specimen(
                 &actor,
                 id,
                 specimen_id,
+                input.expected_revision,
+                input.command,
+                &context,
+            )?;
+            state.service.item_presented(&actor, saved.id)
+        })
+        .await?,
+    ))
+}
+/// Undoes a record that a copy is gone, so it is held again as it was.
+#[utoipa::path(post, path = "/api/v1/items/{id}/specimens/{specimen_id}/dispose/undo", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ("Idempotency-Key" = String, Header)), request_body = UndoDisposal, responses((status = 200, body = PresentedItem), (status = 400), (status = 403), (status = 404), (status = 409)))]
+async fn undo_disposal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, specimen_id)): Path<(ItemId, SpecimenId)>,
+    Json(input): Json<UndoDisposal>,
+) -> ApiResult<Json<PresentedItem>> {
+    let actor = principal(&state, &headers).await?;
+    let context = command_context(&headers)?;
+    Ok(Json(
+        blocking(move || {
+            let saved = state.service.undo_disposal(
+                &actor,
+                (id, specimen_id),
                 input.expected_revision,
                 input.command,
                 &context,

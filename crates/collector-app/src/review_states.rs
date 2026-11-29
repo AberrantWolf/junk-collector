@@ -106,9 +106,7 @@ pub fn classify(state: State) -> Class {
             }
         },
         State::Playback(issue) => match issue {
-            AlbumPlaybackIssue::DiscsUnnumbered | AlbumPlaybackIssue::DuplicateDiscNumbers => {
-                NeedsPerson(R::DISCS_NEED_NUMBERS)
-            }
+            AlbumPlaybackIssue::DiscsUnnumbered => NeedsPerson(R::DISCS_NEED_NUMBERS),
             AlbumPlaybackIssue::CdDiscsUnplaced => NeedsPerson(R::CDS_NEED_PLACING),
             AlbumPlaybackIssue::TracksNotRead => NeedsPerson(R::TRACKS_NOT_READ),
             AlbumPlaybackIssue::AlternativeImports => NeedsPerson(R::ALBUM_PLAYBACK),
@@ -230,12 +228,7 @@ pub fn fixture(state: &State) -> Option<&'static str> {
         State::AudioCheck(AudioVerificationStatus::Mismatched) => {
             "an_accuraterip_mismatch_is_a_reason_until_accepted"
         }
-        State::Playback(P::DiscsUnnumbered) => {
-            "ambiguous_disc_folders_ask_for_numbers_with_a_form_and_refuse_duplicates"
-        }
-        State::Playback(P::DuplicateDiscNumbers) => {
-            "an_import_added_with_a_disc_number_already_taken_asks_for_numbers"
-        }
+        State::Playback(P::DiscsUnnumbered) => "ambiguous_disc_folders_ask_for_numbers_with_a_form",
         State::Playback(P::CdDiscsUnplaced) => {
             "cds_not_placed_on_discs_of_the_release_are_a_reason"
         }
@@ -657,7 +650,6 @@ pub fn all_states() -> Vec<State> {
     states.extend(
         [
             AlbumPlaybackIssue::DiscsUnnumbered,
-            AlbumPlaybackIssue::DuplicateDiscNumbers,
             AlbumPlaybackIssue::CdDiscsUnplaced,
             AlbumPlaybackIssue::AlternativeImports,
             AlbumPlaybackIssue::TracksNotRead,
@@ -729,7 +721,7 @@ mod tests {
             State::Job { .. } => 12,
             State::Summary(_) => 3,
             State::Content(_) => 4,
-            State::Playback(_) => 6,
+            State::Playback(_) => 5,
             State::AudioCheck(_) => 7,
             State::DiscMatch(_) => 10,
             State::Integrity(_) => 4,

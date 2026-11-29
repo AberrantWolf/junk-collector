@@ -176,8 +176,12 @@ is used at once; a cover you no longer want can be deleted for good, except the
 one you chose, until you choose another. **Copies** records the physical copies you own (with
 their parts, such as discs, case and booklet), who has one on loan (a loan's
 name and dates can be corrected later), copies you sold, gave away or lost
-(kept under **Past copies**), and purchase details: a copy's own, and under
-**Bought as files** those of imported downloads. **Files** lists each import,
+(kept under **Past copies**, where **Undo** brings one back as it was), and
+purchase details: a copy's own, and under **Bought as files** those of imported
+downloads. **Delete this copy** removes a copy's record for good, with its parts,
+loans and purchase details, after naming all of it; it is refused while the copy
+is lent or while imported files or attachments belong to it, and never touches
+those or the other copies. **Files** lists each import,
 named by when and where its files came from ("Imported 3 Mar 2026 from
 server folder “music”", "by upload", or "Imported again … from the saved
 originals" after **Run this import again**), with its original files (each downloadable, and an audio file can be added to
@@ -215,6 +219,9 @@ while you navigate. A game's page offers **Play soundtrack** in the same place.
 
 To correct track titles, numbers, disc numbers or which version of a track plays,
 turn on **Edit tracks** above the album's tracks on its Overview tab and save.
+Several imports can share a disc number when they are copies of the same disc
+(two rips of disc 1, say); the album then asks which one plays, and the others
+still play on their own.
 
 The site follows the system color theme; **Settings → Appearance** overrides it
 for this browser.

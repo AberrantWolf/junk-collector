@@ -2566,23 +2566,7 @@ impl From<Item> for SaveItemCommand {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ActiveOwnership {
-    Owned,
-    Borrowed,
-    Unknown,
-}
-
-impl From<ActiveOwnership> for Ownership {
-    fn from(value: ActiveOwnership) -> Self {
-        match value {
-            ActiveOwnership::Owned => Self::Owned,
-            ActiveOwnership::Borrowed => Self::Borrowed,
-            ActiveOwnership::Unknown => Self::Unknown,
-        }
-    }
-}
+pub use collector_core::{ActiveOwnership, HoldingBefore};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -2655,6 +2639,18 @@ pub struct CorrectLoanCommand {
     pub lent_at: chrono::NaiveDate,
     pub due_at: Option<chrono::NaiveDate>,
     pub returned_at: Option<chrono::NaiveDate>,
+}
+
+/// Undoes a record that a copy is gone. `ownership` and `possession` are
+/// read only for a disposal recorded before the copy's earlier state was
+/// kept; otherwise the kept state is restored and these are ignored.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UndoDisposalCommand {
+    #[serde(default)]
+    pub ownership: Option<ActiveOwnership>,
+    #[serde(default)]
+    pub possession: Option<ReturnedPossession>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -3967,11 +3963,137 @@ impl CollectionService {
                         "Mark the loan as returned before recording that this copy is gone.".into(),
                     ));
                 }
+                // The first record keeps how the copy was held, so it can be
+                // undone exactly; a correction keeps what the first kept.
+                let before = match &specimen.ownership {
+                    Ownership::Disposed { before, .. } => before.clone(),
+                    held => Some(HoldingBefore {
+                        ownership: held.active().ok_or(Error::Conflict)?,
+                        possession: specimen.possession.clone(),
+                    }),
+                };
                 specimen.ownership = Ownership::Disposed {
                     date: command.date,
                     reason: command.reason,
+                    before,
                 };
                 specimen.possession = command.possession.into();
+                Ok(())
+            },
+        )
+    }
+
+    /// Undo a record that a copy is gone: the copy is held again exactly as
+    /// it was before. Its parts, loans and purchase details were never
+    /// changed by the record. A disposal recorded before the earlier state
+    /// was kept needs the person to say how the copy is held now.
+    pub fn undo_disposal(
+        &self,
+        actor: &Principal,
+        target: (ItemId, SpecimenId),
+        expected: Revision,
+        command: UndoDisposalCommand,
+        context: &CommandContext,
+    ) -> Result<Item> {
+        let (id, specimen_id) = target;
+        let request = (id, specimen_id, expected, command.clone());
+        self.update_inventory(
+            actor,
+            (id, expected),
+            context,
+            "specimen.undo_disposal",
+            &request,
+            move |item| {
+                let specimen = specimen_mut(item, specimen_id)?;
+                let Ownership::Disposed { before, .. } = &specimen.ownership else {
+                    return Err(Error::Invalid("This copy isn't recorded as gone.".into()));
+                };
+                let (ownership, possession) = match (before, command.ownership, command.possession)
+                {
+                    (Some(before), _, _) => (before.ownership, before.possession.clone()),
+                    (None, Some(ownership), Some(possession)) => (ownership, possession.into()),
+                    (None, _, _) => {
+                        return Err(Error::Invalid(
+                            "This copy was recorded as gone before its earlier state was kept. Say whether you own it and where it is."
+                                .into(),
+                        ));
+                    }
+                };
+                specimen.ownership = ownership.into();
+                specimen.possession = possession;
+                Ok(())
+            },
+        )
+    }
+
+    /// Delete a copy's record for good: its parts, loans and purchase
+    /// details. Imported files, attachments and the entry's other copies are
+    /// never touched, so a copy that files or attachments belong to, or that
+    /// is lent out, is refused with what to do first.
+    pub fn delete_specimen(
+        &self,
+        actor: &Principal,
+        target: (ItemId, SpecimenId),
+        expected: Revision,
+        context: &CommandContext,
+    ) -> Result<Item> {
+        let (id, specimen_id) = target;
+        let request = (id, specimen_id, expected);
+        self.update_inventory(
+            actor,
+            (id, expected),
+            context,
+            "specimen.delete",
+            &request,
+            move |item| {
+                let specimen = item
+                    .specimens
+                    .iter()
+                    .find(|specimen| specimen.id == specimen_id)
+                    .ok_or(Error::NotFound)?;
+                if specimen.loans.iter().any(|loan| loan.returned_at.is_none()) {
+                    return Err(Error::Invalid(
+                        "This copy is lent out. Mark it as returned before deleting it, so you don't lose track of who has it."
+                            .into(),
+                    ));
+                }
+                let components = specimen
+                    .components
+                    .iter()
+                    .map(|component| component.id)
+                    .collect::<std::collections::BTreeSet<_>>();
+                let carriers = specimen
+                    .components
+                    .iter()
+                    .filter_map(|component| component.carrier.as_ref().map(|carrier| carrier.id))
+                    .collect::<std::collections::BTreeSet<_>>();
+                if item.captures.iter().any(|capture| {
+                    capture.association.specimen_id == Some(specimen_id)
+                        || capture
+                            .association
+                            .component_id
+                            .is_some_and(|id| components.contains(&id))
+                        || capture
+                            .association
+                            .carrier_id
+                            .is_some_and(|id| carriers.contains(&id))
+                }) {
+                    return Err(Error::Invalid(
+                        "Imported files belong to this copy. Delete them on the Files tab, which can delete the copy with them."
+                            .into(),
+                    ));
+                }
+                if item.assets.iter().any(|asset| match asset.subject {
+                    AssetSubject::Specimen { specimen_id: owner } => owner == specimen_id,
+                    AssetSubject::Component { component_id } => components.contains(&component_id),
+                    _ => false,
+                }) {
+                    return Err(Error::Invalid(
+                        "Attachments belong to this copy or its parts. Delete them on the Attachments tab first."
+                            .into(),
+                    ));
+                }
+                item.specimens.retain(|specimen| specimen.id != specimen_id);
                 Ok(())
             },
         )
