@@ -185,11 +185,13 @@ function useAllMembers(intake:string,ready:boolean){
 }
 
 export function AfterImport({state}:{state:ImportsState}){
- const {userId,collection,itemId,onQuery,onReview,onChanged,onSessionExpired,session,setSession,admissionJob,members,cursor,setError,busy,tick,setTick,pending,start,mutate,transfer,problems,loadingMembers,setLoadingMembers,loadedPages,setPageCount,memberRow}=state;
+ const {userId,collection,itemId,onQuery,onReview,onChanged,onSessionExpired,session,setSession,admissionJob,members,cursor,setError,busy,tick,setTick,pending,start,mutate,transfer,problems,loadingMembers,setLoadingMembers,loadedPages,setPageCount,memberRow,importMissing}=state;
  const summary=useBatchSummary(itemId,session?.id===itemId?session.state:undefined,tick);
  const finished=!!summary?.finished;
  const all=useAllMembers(itemId,finished);
- if(!session||session.id!==itemId)return null;
+ // Until the import has been read: the way back, and a line saying why the
+ // page is empty. An import that can't be found says so.
+ if(!session||session.id!==itemId)return <div className="after-import"><div className="after-import-actions"><button onClick={()=>onQuery({item:''})}>Back to Add</button></div>{importMissing?<p className="notice">This import isn’t there any more. It may have been discarded, or it belongs to someone else.</p>:<p role="status" className="muted">Loading the import…</p>}</div>;
  const key=userId+':'+session.id;
  const running=!['completed','cancelled','cancelling'].includes(session.state);
  const uploading=!!transfer?.running;
@@ -208,10 +210,10 @@ export function AfterImport({state}:{state:ImportsState}){
   {session.state==='draft'&&<>
    <p>This import is saved but not started. {session.package_count<folders?'Its list of folders is still saving: resume saving first.':'Start it when you are ready.'}</p>
    {pending?.id===session.id&&<button disabled={busy} onClick={()=>void start()}>Resume saving and start import</button>}
-   <button disabled={busy||!session.package_count||session.package_count!==folders||session.file_count!==session.expected_files} onClick={()=>void mutate(async()=>{setSession(await api<Session>(`/intakes/${session.id}/start`,{method:'POST',body:JSON.stringify({expected_revision:session.revision})}));setTick(v=>v+1);})}>Start saved import</button>
+   <button disabled={busy||!session.package_count||session.package_count!==folders||session.file_count!==session.expected_files} onClick={()=>void mutate(async()=>{setSession(await api<Session>(`/intakes/${session.id}/start`,{method:'POST',body:JSON.stringify({expected_revision:session.revision})}));setTick(v=>v+1);},'Starting the import…')}>Start saved import</button>
   </>}
-  {running&&!finished&&<button disabled={busy} onClick={()=>void mutate(async()=>{setSession(await api<Session>(`/intakes/${session.id}/cancel`,{method:'POST'}));transfers.get(key)?.controller.abort();})}>Cancel remaining work</button>}
-  {admissionJob?.state==='failed'&&<p role="alert" className="notice error">Some folders could not start: {admissionJob.error}. Folders already started keep their saved originals. {admissionJob.retryable&&<button disabled={busy} onClick={()=>void mutate(async()=>{await api(`/jobs/${admissionJob.id}/retry`,{method:'POST'});setTick(v=>v+1);})}>Retry remaining imports</button>}</p>}
+  {running&&!finished&&<button disabled={busy} onClick={()=>void mutate(async()=>{setSession(await api<Session>(`/intakes/${session.id}/cancel`,{method:'POST'}));transfers.get(key)?.controller.abort();},'Cancelling…')}>Cancel remaining work</button>}
+  {admissionJob?.state==='failed'&&<p role="alert" className="notice error">Some folders could not start: {admissionJob.error}. Folders already started keep their saved originals. {admissionJob.retryable&&<button disabled={busy} onClick={()=>void mutate(async()=>{await api(`/jobs/${admissionJob.id}/retry`,{method:'POST'});setTick(v=>v+1);},'Starting the remaining folders…')}>Retry remaining imports</button>}</p>}
   {transfer?.progress&&<UploadMeter value={transfer.progress}/>}
   {uploading&&<p className="notice">Keep this browser tab open until the upload finishes. You can use other pages meanwhile; the bar at the top shows how far it has got.</p>}
   {transfer?.error&&<p role="alert" className="notice error">{transfer.error}</p>}

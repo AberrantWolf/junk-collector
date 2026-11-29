@@ -11,7 +11,7 @@ import {CollectionChooser,useCollectionSearch} from './collection-chooser';
 // with two pickers), a server folder, email receipts, or no files at all.
 // The check step (A1, A2) follows for the first two. Owned by chunk A3.
 export function SourceChooser({state,children}:{state:ImportsState;children:React.ReactNode}){
- const {collection,attach,onQuery,destination,setDestination,pending,sourceBusy,reviewLocked,start,currentCollection,collectionStatus,onRetrySelected,onSessionExpired,choice,chooseSource,manual,receipt,setReceipt,musicCollection,packages}=state;
+ const {collection,attach,onQuery,destination,setDestination,pending,sourceBusy,reviewLocked,start,currentCollection,collectionStatus,onRetrySelected,onSessionExpired,choice,chooseSource,manual,receipt,dropReceipt,musicCollection,packages}=state;
  const noun=collectionTypeOf(currentCollection).nouns.entry;
  // Adding files to one entry: receipts and "no files" don't apply.
  const offered:{id:SourceChoice;label:string}[]=[{id:'computer',label:'This computer'},{id:'server',label:'Server folder'},...(attach?[]:[{id:'receipts' as const,label:'Email receipts'},{id:'record' as const,label:'No files, just record it'}])];
@@ -25,7 +25,7 @@ export function SourceChooser({state,children}:{state:ImportsState;children:Reac
    <fieldset className="add-source-choice" disabled={reviewLocked}><legend>Add from</legend>
     {offered.map(option=><label key={option.id}><input type="radio" name="add-source" value={option.id} checked={choice===option.id} onChange={()=>chooseSource(option.id)}/> {option.label}</label>)}
    </fieldset>
-   {receipt&&files&&<p className="notice add-receipt-note" role="status">Choose the files for <strong>{receipt.title}</strong> ({receipt.store}).{receipt.purchase&&musicCollection?' The receipt’s store, date and order reference fill in the purchase details of downloaded music folders.':''}{packages.length?' The check below was made before; choosing files starts a new one for this receipt.':''} {receipt.order.status==='unknown'||receipt.order.title.startsWith('Unparsed receipt')?'This receipt can’t be recorded until its title and status are checked with Record purchase, so it stays in Email receipts after the import. ':`Once they are imported, the receipt is recorded on the new ${noun.one} while Add is open in this browser. `}<button type="button" onClick={()=>setReceipt(undefined)}>Not for this receipt</button></p>}
+   {receipt&&files&&<p className="notice add-receipt-note" role="status">Choose the files for <strong>{receipt.title}</strong> ({receipt.store}).{receipt.purchase&&musicCollection?' The receipt’s store, date and order reference fill in the purchase details of downloaded music folders.':''}{packages.length?' The check below was made before; choosing files starts a new one for this receipt.':''} {receipt.order.status==='unknown'||receipt.order.title.startsWith('Unparsed receipt')?'This receipt can’t be recorded until its title and status are checked with Record purchase, so it stays in Email receipts after the import. ':`Once they are imported, the receipt is recorded on the new ${noun.one} while Add is open in this browser. `}<button type="button" onClick={dropReceipt}>Not for this receipt</button></p>}
    {choice==='computer'&&<ComputerSource state={state}/>}
    {choice==='server'&&<ServerFolderSource state={state}/>}
    {choice==='receipts'&&collectionStatus.kind==='ready'&&<ReceiptsSource state={state}/>}
@@ -99,13 +99,13 @@ function ServerFolderSource({state}:{state:ImportsState}){
 // Receipts found in mail. Recording one can make or pick the entry and then
 // lead to adding its files; "Add its files" goes to the files first.
 function ReceiptsSource({state}:{state:ImportsState}){
- const {userId,collection,currentCollection,onSessionExpired,onChanged,setReceipt,chooseSource,onQuery}=state;
+ const {userId,collection,currentCollection,onSessionExpired,onChanged,setReceipt,dropReceipt,chooseSource,onQuery}=state;
  const type=collectionTypeOf(currentCollection);
  return <section className="add-receipts" aria-label="Email receipts">
   <p className="muted">Receipts found in your email wait here. The mail connection is in Settings → This collection → Email receipts.</p>
   <LazyManagement key={collection} name="purchase-inbox" props={{userId,collection,canCurate:true,canCreate:type.purchasesCreateEntries,noun:type.nouns.entry.one,onSessionExpired,onChanged,
    onAddFiles:(receipt:ReceiptFiles)=>{setReceipt(receipt);chooseSource('computer');},
-   onAddFilesTo:(item:string)=>{setReceipt(undefined);onQuery({attach:item,tab:'computer'});}}}/>
+   onAddFilesTo:(item:string)=>{dropReceipt();onQuery({attach:item,tab:'computer'});}}}/>
  </section>;
 }
 

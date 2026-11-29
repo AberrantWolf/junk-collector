@@ -96,4 +96,18 @@ assert.equal(model.sourceChoice('server','browser',true),'server');
  assert.equal(model.folderLayoutAsked([{music_actions_available:true},{music_actions_available:true}],'c1',undefined,asks),true);
  assert.equal(model.folderLayoutAsked([{music_actions_available:true},{music_actions_available:false}],'c1',music,asks),false);
 }
+// Switching collections from the check: what goes along.
+{
+ const inbox=(name,skipped=false)=>({skipped,package:{source:{kind:'inbox',label:'rips',package_name:name}}});
+ const browser=name=>({package:{source:{kind:'browser',label:null,package_name:name}}});
+ assert.deepEqual(model.carryCheck([inbox('A'),inbox('B',true)],[]),{kind:'inbox',label:'rips',names:['A']},'skipped server folders stay behind');
+ assert.deepEqual(model.carryCheck([inbox('A',true)],[]),{kind:'nothing'},'every folder skipped: nothing to take');
+ assert.deepEqual(model.carryCheck([browser('A')],[]),{kind:'reselect'},'files the browser no longer holds must be chosen again first');
+ const files=[{webkitRelativePath:'A/1.flac'}];
+ assert.deepEqual(model.carryCheck([browser('A')],files),{kind:'files',files,folder:true});
+ // Hand-overs expire.
+ assert.equal(model.freshCarry({value:1,at:0},model.carryKeptMs),1);
+ assert.equal(model.freshCarry({value:1,at:0},model.carryKeptMs+1),undefined,'an old hand-over is dropped');
+ assert.equal(model.freshCarry(undefined,0),undefined);
+}
 console.log('Add sources model passed: source choice, dropped folders and files, refusals, receipt purchase details and music folder layout once the collection is known.');

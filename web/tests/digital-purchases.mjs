@@ -775,8 +775,11 @@ try{
  await combinedEdit.click();
  const other=await playsFrom.locator('option').nth(1).getAttribute('value')===chosen?await playsFrom.locator('option').nth(2).getAttribute('value'):await playsFrom.locator('option').nth(1).getAttribute('value');
  await playsFrom.selectOption(other);await saveCombined();
+ await expect(combinedTracks.getByRole('form',{name:'Edit tracks'})).toHaveCount(0);
  await expect.poll(async()=>{const now=await sources();return now.length===1&&now[0]!==kept;}).toBe(true);
- await combinedEdit.click();
+ // The track list reads the entry again after the save; open the form only
+ // once it shows the saved choice, so it is not redrawn under the click.
+ await combinedEdit.click();await expect(playsFrom).toHaveValue(other);
  await combinedTracks.getByRole('button',{name:'Use every copy'}).click();
  await expect(playsFrom).toHaveValue('');
  await saveCombined();await expect(combinedTracks.getByRole('form',{name:'Edit tracks'})).toHaveCount(0);

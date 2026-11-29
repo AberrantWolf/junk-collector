@@ -35,8 +35,17 @@ function SwitchCollection({module,disabled,onChoose,onSessionExpired}:{module:st
  const choices=useCollectionSearch('',{minRole:1,module},undefined,onSessionExpired);
  const name=typeName(module)?.toLowerCase();
  const kind=name?`${name} collection`:'collection of this type';
- if(!choices.search&&!choices.loading&&!choices.error&&!choices.items.length)return <p>There’s no {kind} you can add to. An administrator can create one in Settings → Collections, or give you access to one.</p>;
+ if(!choices.search&&!choices.loading&&!choices.error&&!choices.items.length)return <p>There’s no {kind} you can add to. An administrator can create one in Settings → Server → Collections, or give you access to one.</p>;
  return <CollectionChooser label={`Switch to a ${kind}`} value="" onChange={onChoose} choices={choices} disabled={disabled} selectable={item=>item.content_permissions.can_edit}/>;
+}
+
+// What switching does with this check, said before the person switches.
+function switchNote(kind:ImportsState['carry']['kind']){
+ const stays='This check, with your grouping choices, stays saved here.';
+ if(kind==='files')return `The same files are checked again there. ${stays}`;
+ if(kind==='inbox')return `The same server folders, except any skipped here, are checked again there. ${stays}`;
+ if(kind==='reselect')return 'First choose the same files again above: after a reload the browser needs them again before they can be checked in another collection.';
+ return 'Every folder is skipped, so there is nothing to take to another collection. Bring one back first.';
 }
 
 const names=(list:string[])=>list.length>3?`${list.slice(0,2).join(', ')} and ${list.length-2} more`:list.length>1?`${list.slice(0,-1).join(', ')} and ${list[list.length-1]}`:list[0]??'';
@@ -51,7 +60,7 @@ function useWide(){
 }
 
 export function CheckStep({state}:{state:ImportsState}){
- const {packages,checked,raised,setRaised,readyLimit,setReadyLimit,unassigned,unassignedPage,setUnassignedPage,reviewingAudioOutsideMusic,currentCollection,reviewLocked,onQuery,onSessionExpired}=state;
+ const {packages,checked,raised,setRaised,readyLimit,setReadyLimit,unassigned,unassignedPage,setUnassignedPage,reviewingAudioOutsideMusic,currentCollection,reviewLocked,switchCollection,carry,onSessionExpired}=state;
  const deciding=checked.decide.map(pos=>folderKey(packages[pos]));
  useEffect(()=>{if(deciding.some(key=>!raised.has(key)))setRaised(current=>new Set([...current,...deciding]));},[deciding.join('\n'),raised]);
  if(!packages.length)return null;
@@ -64,8 +73,8 @@ export function CheckStep({state}:{state:ImportsState}){
   <h2 id="check-step-heading">Check</h2>
   <p className="check-summary">{plural(packages.length,'folder','folders')} found{checked.skipped.length?`, ${checked.skipped.length} skipped`:''} · {plural(checked.files,'file','files')} · {bytes(checked.bytes)}{checked.skipped.length&&included?' to import':''}</p>
   {reviewingAudioOutsideMusic&&<div className="notice" role="region" aria-label="Audio import destination">
-   <p><strong>{currentCollection?.name??'This collection'}</strong> is not a music collection. To import these files as playable albums, switch to a music collection.</p>
-   {albumTypes.map(module=><SwitchCollection key={module} module={module} disabled={reviewLocked} onChoose={id=>onQuery({collection:id,item:''})} onSessionExpired={onSessionExpired}/>)}
+   <p><strong>{currentCollection?.name??'This collection'}</strong> is not a music collection. To import these files as playable albums, switch to a music collection. {switchNote(carry.kind)}</p>
+   {albumTypes.map(module=><SwitchCollection key={module} module={module} disabled={reviewLocked||(carry.kind!=='files'&&carry.kind!=='inbox')} onChoose={switchCollection} onSessionExpired={onSessionExpired}/>)}
   </div>}
   <GroupingSuggestions state={state}/>
   {decisionRows.length>0&&<section className="check-group" aria-label="Folders that need you">

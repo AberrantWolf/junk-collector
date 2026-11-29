@@ -151,6 +151,12 @@ const keyOf=entry=>model.groupKeyOf(entry);
  // An empty form clears the details instead of sending empty ones.
  const blank={store:null,source_url:null,date:null,cost:null,order_reference:null};
  assert.ok(model.purchaseForAll(all,plans(),blank).every(entry=>entry.package.purchase==null));
+ // "Not for this receipt" takes back what the receipt filled in, but keeps
+ // details the person changed on a folder since.
+ const undone=model.withoutPurchase(mixed,purchase);
+ assert.deepEqual(undone.map(entry=>entry.package.purchase??null),[null,null,{...purchase,store:'Other'},null,null]);
+ assert.equal(model.withoutPurchase(undone,purchase),undone,'nothing left to take back: the same list');
+ assert.equal(model.withoutPurchase(all,null),all,'a receipt with no details takes nothing back');
 }
 // A folder ticked before a suggestion groups it keeps no say over that
 // group: "Group as one album" acts on whole groups only, so Disc 1 can't be

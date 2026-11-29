@@ -162,4 +162,13 @@ export function purchaseForAll(packages:readonly Package[],plans:readonly (Plan|
  const value=emptyPurchase(purchase)?null:purchase;
  return packages.map((entry,pos)=>targets.has(pos)?{...entry,package:{...entry.package,purchase:value}}:entry);
 }
+// A receipt that turns out not to be for these files ("Not for this
+// receipt") takes back the purchase details it filled in. Folders whose
+// details the person has changed since keep them; only details still equal
+// to the receipt's are cleared. Returns the same list when nothing changes.
+export function withoutPurchase(packages:Package[],purchase:Purchase|null):Package[]{
+ if(emptyPurchase(purchase))return packages;
+ const filled=(entry:Package)=>!emptyPurchase(entry.package.purchase)&&samePurchase(entry.package.purchase,purchase);
+ return packages.some(filled)?packages.map(entry=>filled(entry)?{...entry,package:{...entry.package,purchase:null}}:entry):packages;
+}
 

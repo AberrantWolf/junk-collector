@@ -125,4 +125,48 @@ assert.deepEqual(queueReturn({...first,list:'polish'}),{page:'metadata',collecti
  assert.deepEqual(seen,['c','d'],'a passed entry is not shown again');
  // It still counts as passed after the address is read back.
  assert.deepEqual(decodeQueue(encodeQueue(state)).passed,['b']);}
+// A passed entry that now stands before a later step still counts: the step
+// is the row's place in the list, so "N of M" reaches M and Previous opens
+// the entry shown before, not the passed one.
+{const list=server(['a','b','c','d']);const two=(await look(first,'a',list.read)).next;
+ list.move('b','cc');
+ const moved=await look(two.queue,'b',list.read);assert.equal(moved.next.id,'c');assert.equal(moved.next.queue.at,2);
+ const after=await look(moved.next.queue,'c',list.read);assert.equal(after.next.id,'d');assert.equal(after.next.queue.at,4,'the passed entry before d is counted');
+ const back=await previous(after.next.queue,list.read);assert.equal(back.id,'c','Previous steps over the passed entry');assert.equal(back.queue.at,2);
+ const again=await look(back.queue,'c',list.read);assert.equal(again.next.id,'d');assert.equal(again.next.queue.at,4);}
+// A refused cursor on a list that has become shorter than the step starts
+// again from the first row instead of saying nothing is left.
+{const list=server(['a','b','c','d']);const three=(await look((await look(first,'a',list.read)).next.queue,'b',list.read)).next;
+ list.refuseOnce.add(three.queue.after);list.ids=['c'];
+ const where=await look(three.queue,'c',list.read);assert.equal(where.place,'here');assert.equal(where.state.at,1);
+ list.rows=[{id:'a',key:'a'},{id:'x',key:'x'}];list.refuseOnce.add(three.queue.after);
+ const other=await look(three.queue,'c',list.read);assert.equal(other.place,'gone');assert.equal(other.next.id,'a');assert.equal(other.next.queue.at,1);}
+// Ticks follow the list: a row's latest version, and none for rows gone.
+{const {shownSelection,acceptableShown}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
+ const a={id:'a',reasons:[]},b={id:'b',reasons:[]},a2={id:'a',reasons:[{code:'no_match'}]};
+ const ticked=[a,b];
+ assert.equal(shownSelection(ticked,[a,b,{id:'c'}]),ticked,'nothing changed: the same ticks');
+ assert.deepEqual(shownSelection(ticked,[a2]),[a2],'a row that left the list loses its tick; a changed row is its new self');
+ // Accept as is accepts only reasons that were shown and still can be accepted.
+ const can=reason=>reason.ok;
+ const now=[{code:'shown',ok:true},{code:'new',ok:true},{code:'needs_fix',ok:false}];
+ const chosen=acceptableShown([{code:'shown'},{code:'needs_fix'},{code:'fixed_since'}],now,can);
+ assert.deepEqual(chosen.accept.map(r=>r.code),['shown'],'a reason that appeared later is never accepted');
+ assert.equal(chosen.unseen,1);
+ assert.equal(chosen.needsFix,1,'a shown reason that needs a fix is counted');
+ assert.deepEqual(acceptableShown([],now,can),{accept:[],unseen:3,needsFix:0,resolved:false},'a row showing no reasons accepts nothing');
+ assert.equal(acceptableShown([{code:'gone'}],[],can).resolved,true,'every shown reason settled elsewhere: nothing left to do');}
+// What Accept as is says afterwards: rows still updating are named as
+// updating, never as having new reasons or needing a fix.
+{const {acceptSummary}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
+ const none={accepted:0,updating:0,unseen:0,needsFix:0};
+ assert.equal(acceptSummary({...none,accepted:2}),'','all accepted: nothing more to say');
+ const updatingOnly=acceptSummary({...none,updating:2});
+ assert.match(updatingOnly,/still updating/);assert.doesNotMatch(updatingOnly,/need a fix|appeared after/,'updating rows are not blamed on new or unfixable reasons');
+ const mixed=acceptSummary({accepted:1,updating:1,unseen:0,needsFix:0});
+ assert.match(mixed,/still updating/);assert.doesNotMatch(mixed,/appeared after/);
+ assert.match(acceptSummary({...none,needsFix:1}),/need a fix/,'only unfixable reasons: they need a fix');
+ assert.match(acceptSummary({...none,accepted:1,unseen:1}),/appeared after/);
+ const settled=acceptSummary({...none,resolved:1});
+ assert.match(settled,/already settled/);assert.doesNotMatch(settled,/need a fix/,'reasons settled elsewhere are not said to need a fix');}
 console.log('Review list decisions match what grouping accepts and what the lists show; the queue walks the list without loading it.');

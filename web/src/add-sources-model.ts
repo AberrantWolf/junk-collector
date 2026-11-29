@@ -117,3 +117,31 @@ function withPath(file:File,path:string):File{
  Object.defineProperty(file,'webkitRelativePath',{value:path,configurable:true});
  return file;
 }
+
+// "Switch to a music collection" on the check: what can be taken to the
+// other collection, where it is checked again.
+// - `inbox`: the server folders not skipped, from the same server folder;
+// - `files`: the files chosen on this computer, all of them (they are
+//   sorted into folders again there);
+// - `reselect`: the check came back from a saved draft (after a reload or a
+//   later visit), so the browser no longer holds the files; they must be
+//   chosen again here first;
+// - `nothing`: every server folder is skipped.
+type CarrySource={skipped?:boolean;package:{source:{kind:string;label?:string|null;package_name:string}}};
+export type Carry<F>={kind:'inbox';label:string;names:string[]}|{kind:'files';files:F[];folder:boolean}|{kind:'reselect'}|{kind:'nothing'};
+export function carryCheck<F extends {webkitRelativePath:string}>(packages:readonly CarrySource[],files:readonly F[]):Carry<F>{
+ if(packages.length&&packages.every(entry=>entry.package.source.kind==='inbox')){
+  const kept=packages.filter(entry=>!entry.skipped);
+  return kept.length?{kind:'inbox',label:kept[0].package.source.label??'',names:kept.map(entry=>entry.package.source.package_name)}:{kind:'nothing'};
+ }
+ if(!files.length)return {kind:'reselect'};
+ return {kind:'files',files:[...files],folder:files.some(file=>!!file.webkitRelativePath)};
+}
+
+// A hand-over waits only a few minutes: one the new page never took (it
+// couldn't load the collection, say) must not run when Add is opened there
+// much later.
+export const carryKeptMs=5*60*1000;
+export function freshCarry<T>(entry:{value:T;at:number}|undefined,now:number):T|undefined{
+ return entry&&now-entry.at<=carryKeptMs?entry.value:undefined;
+}

@@ -90,3 +90,45 @@ export function needsCountsPath(filters:Omit<NeedsFilters,'polish'>):string{cons
 
 // How many entries (not imports that never became one) Needs you lists.
 export function needsEntryCount(counts:components['schemas']['ReviewCounts'],polish:boolean):number{return counts.needs_you_entries+(polish?counts.nice_to_haves:0);}
+
+// Ticked rows as the list shows them now: each ticked row's latest version
+// (its reasons may have changed since it was ticked), in the order ticked.
+// Rows that have left the list (fixed elsewhere, removed) lose their tick,
+// so the bar never counts or acts on a row the list no longer shows. Returns
+// the same array when nothing changed, so React does not draw again.
+export function shownSelection<T extends {id:string}>(selected:readonly T[],rows:readonly T[]):T[]{
+ const byId=new Map(rows.map(row=>[row.id,row]));
+ const kept=selected.flatMap(row=>{const now=byId.get(row.id);return now?[now]:[];});
+ return kept.length===selected.length&&kept.every((row,index)=>row===selected[index])?selected as T[]:kept;
+}
+
+// What "Accept as is" accepts on one ticked row: only the reasons the list
+// shows for it (`shown`) that the entry still has (`current`, read just
+// before accepting) and that can be accepted without a fix. A reason the
+// entry gained after the list was drawn was never seen, so it is left for
+// the person (`unseen` counts them). `needsFix` counts the shown reasons
+// that can't be accepted without a fix. `resolved`: every shown reason is
+// already gone (settled elsewhere just before), so there is nothing to do.
+export function acceptableShown<R extends {code:string}>(shown:readonly {code:string}[],current:readonly R[],accepts:(reason:R)=>boolean):{accept:R[];unseen:number;needsFix:number;resolved:boolean}{
+ const seen=new Set(shown.map(reason=>reason.code));
+ const kept=current.filter(reason=>seen.has(reason.code));
+ return {accept:kept.filter(accepts),unseen:current.length-kept.length,needsFix:kept.filter(reason=>!accepts(reason)).length,resolved:shown.length>0&&!kept.length};
+}
+
+// What "Accept as is" says afterwards, from how many ticked entries ended
+// each way: reasons accepted (`accepted` counts reasons), rows still
+// updating (they show no reasons, so nothing was accepted on them), rows
+// with a reason that appeared after the list was shown (left alone), and
+// rows whose shown reasons need a fix, and rows whose shown reasons were
+// all settled elsewhere just before (`resolved`: nothing left to accept,
+// which is not a fix they need). Empty when everything ticked was accepted
+// and there is nothing more to say.
+export function acceptSummary({accepted,updating,unseen,needsFix,resolved=0}:{accepted:number;updating:number;unseen:number;needsFix:number;resolved?:number}):string{
+ const entries=(count:number)=>count===1?'One entry':`${count} entries`;
+ const lines:string[]=[];
+ if(needsFix)lines.push(!accepted&&!updating&&!unseen&&!resolved?'Nothing selected can be accepted as is; those reasons need a fix.':`${entries(needsFix)} ${needsFix===1?'has':'have'} a reason that needs a fix, so ${needsFix===1?'it was':'they were'} left.`);
+ if(resolved)lines.push(`${entries(resolved)} had nothing left to accept: ${resolved===1?'its reasons were':'their reasons were'} already settled elsewhere.`);
+ if(updating)lines.push(`${entries(updating)} ${updating===1?'was':'were'} still updating, so nothing was accepted on ${updating===1?'it':'them'}. Try again once ${updating===1?'it settles':'they settle'}.`);
+ if(unseen)lines.push(`${entries(unseen)} ${unseen===1?'has':'have'} a reason that appeared after the list was shown; it was left for you to look at.`);
+ return lines.join(' ');
+}

@@ -1,4 +1,4 @@
-import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,retainUnchanged,collectionType} from '@collector/runtime';
+import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,retainUnchanged,collectionType,knownCollectionTypes} from '@collector/runtime';
 import {useBrowseScrollRestore,type BrowseRestore} from './browse-scroll-restore';
 import type {components} from './generated/api';
 import GuidedIngest from './guided-ingest';
@@ -8,7 +8,8 @@ import {plainAccept,type ReviewReasonView} from './review-reasons';
 import BulkReview from './bulk-library-review';
 import AlbumGrouping from './album-grouping';
 import {bytes} from './work-progress';
-import {filtersHideImports,groupingAllowed,maxGroupedAlbums,needsCountsPath,needsEntriesPath,niceToHaveOnly,offeredReasons,reviewTab,splitReason,tabCount,type NeedsFilters,type OfferedGroup} from './review-list';
+import {acceptSummary,acceptableShown,filtersHideImports,groupingAllowed,maxGroupedAlbums,needsCountsPath,needsEntriesPath,needsFilterParams,niceToHaveOnly,offeredReasons,reviewTab,shownSelection,splitReason,tabCount,type NeedsFilters,type OfferedGroup} from './review-list';
+import {useReadAlerts} from './read-alerts';
 import {startQueue} from './review-queue';
 import {RemoveEntryDialog} from './remove-entry';
 import {afterDeleting} from './deletion-notice';
@@ -39,25 +40,29 @@ function Cover({item}:{item:Item|Row}){const row='assets' in item?toRow(item):it
 
 // Loads a cursor-paged list and keeps loading as the end of the list scrolls
 // into view, so nothing hides behind a button. Polling refreshes the rows
-// already shown without losing the reader's place.
-function usePagedList<T>(key:string,path:(cursor:string|null)=>string,poll:number|((items:T[])=>number),onError:(error:unknown)=>void){
- const [items,setItems]=useState<T[]>([]),[cursor,setCursor]=useState<string|null>(null),[loading,setLoading]=useState(true),[pages,setPages]=useState(1),[version,setVersion]=useState(0);
- const fail=useRef(onError);fail.current=onError;
+// already shown without losing the reader's place. Each read tells `report`
+// whether it worked, so a failed poll's alert goes away once a later read
+// succeeds; a list that is not shown (`off`) reports as fine. `reads` counts
+// the reads that succeeded.
+type ReadReport={failed:(error:unknown)=>void;succeeded:()=>void};
+function usePagedList<T>(key:string,path:(cursor:string|null)=>string,poll:number|((items:T[])=>number),report:ReadReport){
+ const [items,setItems]=useState<T[]>([]),[cursor,setCursor]=useState<string|null>(null),[loading,setLoading]=useState(true),[pages,setPages]=useState(1),[version,setVersion]=useState(0),[reads,setReads]=useState(0);
+ const told=useRef(report);told.current=report;
  const latestItems=useRef<T[]>([]);latestItems.current=items;
  const delay=()=>typeof poll==='function'?poll(latestItems.current):poll;
  useEffect(()=>{setItems([]);setCursor(null);setPages(1);},[key]);
- useEffect(()=>{if(key==='off'){setLoading(false);return;}const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
+ useEffect(()=>{if(key==='off'){setLoading(false);told.current.succeeded();return;}const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
   // A catalog that changed or was busy mid-read is read again once at once,
   // rather than showing an error for a normal concurrent update.
   async function read(cursor:string|null,retried=false):Promise<Page<T>>{try{return await api<Page<T>>(path(cursor),{signal:controller.signal});}catch(error){if(!retried&&isApiRequestError(error)&&['revision_conflict','catalog_busy'].includes(error.code))return read(cursor,true);throw error;}}
   // Background refreshes keep the list as it is; only new reads show loading.
   async function load(background=false){if(!background)setLoading(true);try{const rows:T[]=[];let next:string|null=null;for(let n=0;n<pages;n++){const page:Page<T>=await read(next);rows.push(...page.items);next=page.next_cursor;if(!next)break;}
-   if(controller.signal.aborted)return;latestItems.current=rows;setItems(current=>retainUnchanged(current,rows));setCursor(next);}
-  catch(error){if(!controller.signal.aborted)fail.current(error);}
+   if(controller.signal.aborted)return;latestItems.current=rows;setItems(current=>retainUnchanged(current,rows));setCursor(next);setReads(value=>value+1);told.current.succeeded();}
+  catch(error){if(!controller.signal.aborted)told.current.failed(error);}
   finally{if(!controller.signal.aborted){setLoading(false);const wait=delay();if(wait)timer=setTimeout(()=>void load(true),wait);}}}
   void load();return()=>{controller.abort();if(timer)clearTimeout(timer);};
  },[key,pages,version]);
- return {items,more:!!cursor,loading,loadMore:()=>{if(cursor)setPages(value=>value+1);},reload:()=>setVersion(value=>value+1)};
+ return {items,more:!!cursor,loading,reads,loadMore:()=>{if(cursor)setPages(value=>value+1);},reload:()=>setVersion(value=>value+1)};
 }
 
 function AutoMore({more,loading,onMore,shown,label}:{more:boolean;loading:boolean;onMore:()=>void;shown:number;label:string}){
@@ -80,6 +85,17 @@ function ReasonChips({reasons}:{reasons:ReviewReasonView[]}){
 // A row still being identified or updated shows that instead of its reasons.
 const identifying=(row:Row)=>!!row.matching&&['queued','running','cancel_requested'].includes(row.matching.state);
 const settling=(row:Row)=>identifying(row)||row.summary_state!=='ready';
+// The second line of a row with no subtitle names what is missing in the
+// type's own words.
+const noDetails=(row:Row)=>collectionType(row.module).noDetails;
+// Entries waiting for a catalog (Review's counts list them by system): the
+// type whose Settings section gives catalogs (the one that fixes
+// `game_catalogs`) names the entries and the place. The registry is filled
+// before Review draws, so this is looked up when it is drawn.
+function catalogWaitWords(){
+ for(const type of knownCollectionTypes())for(const section of type.components.settings??[])if(section.fixes?.includes('game_catalogs'))return {noun:type.nouns.entry,place:`Settings → This collection → ${section.label}`};
+ return {noun:collectionType(undefined).nouns.entry,place:'Settings → This collection'};
+}
 
 function ingestState(summary:Ingest){
  if(summary.permissions.can_resume_upload)return 'Waiting for files';
@@ -104,35 +120,46 @@ export default function Review({restore,navigationRevision,userId,collection,sea
  // Leaving an open import asks before dropping an unsaved destination or
  // pausing an upload.
  function leave(action:()=>void){const panel=document.querySelector('.care-review');if(panel?.querySelector('[data-uploading="true"]')&&!window.confirm('Pause this upload and leave? To resume, select the same files again.'))return;if(!panel?.querySelector('[data-uploading="true"]')&&(panel?.matches('[data-unsaved="true"]')||panel?.querySelector('[data-unsaved="true"]'))&&!window.confirm('Discard unsaved changes and leave?'))return;action();}
- const reasonParams=(q:URLSearchParams)=>{if(reasonFilter.code)q.set('reason',reasonFilter.code);if(reasonFilter.module)q.set('module',reasonFilter.module);};
- const [error,setError]=useState('');const [busy,setBusy]=useState(false);const [removal,setRemoval]=useState<Item>();const [removalNotice,setRemovalNotice]=useState<{text:string;removed?:Item}>();const [grouped,setGrouped]=useState<{text:string;destination:string;collection:string}>();
+ const [error,setError]=useState('');const [acceptNote,setAcceptNote]=useState('');const [busy,setBusy]=useState(false);const [removal,setRemoval]=useState<Item>();const [removalNotice,setRemovalNotice]=useState<{text:string;removed?:Item}>();const [grouped,setGrouped]=useState<{text:string;destination:string;collection:string}>();
  const [counts,setCounts]=useState<Counts>();const [selection,setSelection]=useState<Row[]>([]);const [all,setAll]=useState<S['MetadataCareQuery']>();const [exclusions,setExclusions]=useState<string[]>([]);const [groupItems,setGroupItems]=useState<Item[]>([]);const [revision,setRevision]=useState(0);const [countReads,setCountReads]=useState(0);
+ // `error` is about what the person did; `reads` holds the alerts of the
+ // lists and counts that read themselves again, each cleared by its own
+ // next successful read.
+ const reads=useReadAlerts();
  function fail(e:unknown){if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setError(requestErrorMessage(e));}
+ const read=(name:string):ReadReport=>({failed:e=>{if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else reads.failed(name,requestErrorMessage(e));},succeeded:()=>reads.succeeded(name)});
  // The collection's type decides which reasons can be filtered by.
  const [reasonGroups,setReasonGroups]=useState<{key:string;groups:ReasonGroup[]}>();
  const reasonKey=JSON.stringify([userId,collection]);
- useEffect(()=>{setReasonGroups(undefined);const controller=new AbortController();api<ReasonGroup[]>(`/review/reasons${collection?`?collection_id=${encodeURIComponent(collection)}`:''}`,{signal:controller.signal}).then(groups=>setReasonGroups({key:reasonKey,groups})).catch(e=>{if(!controller.signal.aborted)fail(e);});return()=>controller.abort();},[userId,collection]);
- const scope=new URLSearchParams();if(collection)scope.set('collection_id',collection);
+ useEffect(()=>{setReasonGroups(undefined);const controller=new AbortController();api<ReasonGroup[]>(`/review/reasons${collection?`?collection_id=${encodeURIComponent(collection)}`:''}`,{signal:controller.signal}).then(groups=>{setReasonGroups({key:reasonKey,groups});read('reasons').succeeded();}).catch(e=>{if(!controller.signal.aborted)read('reasons').failed(e);});return()=>controller.abort();},[userId,collection]);
  const needsFilters:NeedsFilters={collection,search,reason,system,intake,polish};
  const entryQuery=(cursor:string|null)=>needsEntriesPath(needsFilters,cursor,50);
- const ingestQuery=(status:'active'|'attention'|'added')=>(cursor:string|null)=>{const q=new URLSearchParams(scope);q.set('status',status);q.set('limit','50');if(intake)q.set('intake_id',intake);if(status==='attention'){if(search)q.set('search',search);reasonParams(q);}if(cursor)q.set('cursor',cursor);return `/ingests?${q}`;};
+ // Imports that stopped are narrowed by search and reason like the entries
+ // (a catalog wait hides them, see filtersHideImports); the other lists by
+ // collection and batch import only.
+ const listParams=(filtered:boolean,cursor:string|null)=>{const q=needsFilterParams(filtered?{...needsFilters,system:''}:{collection,intake,search:'',reason:'',system:''});q.set('limit','50');if(cursor)q.set('cursor',cursor);return q;};
+ const ingestQuery=(status:'active'|'attention')=>(cursor:string|null)=>{const q=listParams(status==='attention',cursor);q.set('status',status);return `/ingests?${q}`;};
  const entryKey=JSON.stringify([userId,collection,search,reason,system,tab,intake,revision]);
  // Rows still updating or being identified refresh quickly; settled lists slowly.
- const entries=usePagedList<Row>(needsTab?entryKey:'off',entryQuery,rows=>rows.some(row=>row.summary_state!=='ready'||row.matching&&['queued','running','cancel_requested'].includes(row.matching.state))?2000:10000,fail);
+ const entries=usePagedList<Row>(needsTab?entryKey:'off',entryQuery,rows=>rows.some(settling)?2000:10000,read('entries'));
  useEffect(()=>{setAll(undefined);setExclusions([]);},[entryKey]);
  // A selection belongs to the list it was made in; leaving that list drops it.
  useEffect(()=>{if(!groupIds)setSelection([]);},[userId,collection,search,reason,system,tab]);
- const problems=usePagedList<Ingest>(needsTab&&!hideImports?JSON.stringify([userId,collection,intake,search,reason,'attention',revision]):'off',ingestQuery('attention'),5000,fail);
- const running=usePagedList<Ingest>(tab==='progress'?JSON.stringify([userId,collection,intake,'active',revision]):'off',ingestQuery('active'),2000,fail);
+ // After each read the ticks follow the list: a ticked row shows its latest
+ // reasons, and one that left the list loses its tick. The grouping screen
+ // holds its own entries, so it is left alone; leaving it takes the list's.
+ useEffect(()=>{if(!groupIds&&entries.reads)setSelection(current=>shownSelection(current,entries.items));},[entries.reads,groupIds]);
+ const problems=usePagedList<Ingest>(needsTab&&!hideImports?JSON.stringify([userId,collection,intake,search,reason,'attention',revision]):'off',ingestQuery('attention'),5000,read('imports'));
+ const running=usePagedList<Ingest>(tab==='progress'?JSON.stringify([userId,collection,intake,'active',revision]):'off',ingestQuery('active'),2000,read('working'));
  // Done recently lists entries: a grouped album is one row,
  // and an entry that needs you is under Needs you only. It is what a finished
  // import's summary on Add counts as added.
- const doneQuery=(cursor:string|null)=>{const q=new URLSearchParams(scope);q.set('limit','50');if(intake)q.set('intake_id',intake);if(cursor)q.set('cursor',cursor);return `/review/done?${q}`;};
- const added=usePagedList<S['ReviewDoneEntry']>(tab==='added'?JSON.stringify([userId,collection,intake,'done',revision]):'off',doneQuery,10000,fail);
+ const doneQuery=(cursor:string|null)=>`/review/done?${listParams(false,cursor)}`;
+ const added=usePagedList<S['ReviewDoneEntry']>(tab==='added'?JSON.stringify([userId,collection,intake,'done',revision]):'off',doneQuery,10000,read('done'));
  useEffect(()=>{const controller=new AbortController();let timer:ReturnType<typeof setTimeout>;async function load(){try{const value=await api<Counts>(needsCountsPath(needsFilters),{signal:controller.signal});if(controller.signal.aborted)return;setCounts(current=>retainUnchanged(current,value));
    // The sidebar badge counts everything in the collection, so filtered
    // counts are not passed up.
-   if(!intake&&!narrowed)onCounts?.(value);}catch(e){if(!controller.signal.aborted)fail(e);}if(!controller.signal.aborted)timer=setTimeout(()=>void load(),5000);}void load();return()=>{controller.abort();clearTimeout(timer);};},[userId,collection,intake,search,reason,system,revision,countReads]);
+   if(!intake&&!narrowed)onCounts?.(value);read('counts').succeeded();}catch(e){if(!controller.signal.aborted)read('counts').failed(e);}if(!controller.signal.aborted)timer=setTimeout(()=>void load(),5000);}void load();return()=>{controller.abort();clearTimeout(timer);};},[userId,collection,intake,search,reason,system,revision,countReads]);
  const offered=reasonGroups?.key===reasonKey?offeredReasons(reasonGroups.groups,polish):undefined;
  // A reason the filter no longer offers (the switch was turned off, or the
  // collection changed) is dropped, so the list and the select always agree.
@@ -150,9 +177,20 @@ export default function Review({restore,navigationRevision,userId,collection,sea
  // shared navigation restore.
  useBrowseScrollRestore(restore,!screen&&!ingestId&&!entries.loading&&entries.items.length>0,navigationRevision,true);
  async function previewBulk(){setBusy(true);setError('');try{const result=await api<S['BulkLibrarySummary']>('/bulk-library/preview',{method:'POST',body:JSON.stringify({kind:'metadata',selection:all?{selection:'all_matching',query:all,exclusions}:{selection:'explicit',items:selection.map(i=>i.id)},sources:{}})});onScreen({batch:result.id},tickedRow());}catch(e){fail(e);}finally{setBusy(false);}}
- // Accepting needs each entry's current review state, so it is read first;
- // an entry that changed meanwhile keeps its reasons.
- async function acceptSelected(){setBusy(true);setError('');let accepted=0;try{for(const row of selection){const review=await api<S['MetadataReviewView']>(`/items/${row.id}/metadata`);let revisionNow=review.revision;for(const value of review.review_reasons.filter(reason=>plainAccept(reason))){const next=await api<S['MetadataReviewView']>(`/items/${row.id}/metadata`,{method:'PUT',body:JSON.stringify({expected_revision:revisionNow,change:{change:'accept_review',reason:value.code,state:review.review_state}})});revisionNow=next.revision;accepted++;}}setSelection([]);setRevision(v=>v+1);setError(accepted?'':'Nothing selected can be accepted as is; those reasons need a fix.');}catch(e){fail(e);}finally{setBusy(false);}}
+ // Accepting needs each entry's current review state, so it is read first.
+ // Only the reasons the list shows on the ticked row are accepted (the
+ // ticks follow each read, so that is what is on screen now; a row still
+ // updating shows none, so nothing is accepted on it). A reason the entry
+ // gained since then was never seen, so it stays; the row stays in the
+ // list with it. The note afterwards (acceptSummary) says what was left
+ // and why, as information, not as an error.
+ async function acceptSelected(){setBusy(true);setError('');setAcceptNote('');const tally={accepted:0,updating:0,unseen:0,needsFix:0,resolved:0};try{for(const row of selection){
+   // A row still updating shows no reasons, so nothing on it was seen.
+   if(settling(row)){tally.updating++;continue;}
+   const review=await api<S['MetadataReviewView']>(`/items/${row.id}/metadata`);let revisionNow=review.revision;const chosen=acceptableShown(row.reasons,review.review_reasons,plainAccept);if(chosen.unseen)tally.unseen++;if(chosen.needsFix)tally.needsFix++;if(chosen.resolved)tally.resolved++;
+   for(const value of chosen.accept){const next=await api<S['MetadataReviewView']>(`/items/${row.id}/metadata`,{method:'PUT',body:JSON.stringify({expected_revision:revisionNow,change:{change:'accept_review',reason:value.code,state:review.review_state}})});revisionNow=next.revision;tally.accepted++;}}
+  setSelection([]);setRevision(v=>v+1);setAcceptNote(acceptSummary(tally));}catch(e){fail(e);}finally{setBusy(false);}}
+ const catalogWait=catalogWaitWords();
  const label=(value:typeof shownTabs[number])=>value==='progress'?'Working':value==='added'?'Done recently':'Needs you';
  const filtersOn=narrowed||!!intake;
  // Row buttons: the same fixes the entry page's problem strip makes. After
@@ -165,17 +203,17 @@ export default function Review({restore,navigationRevision,userId,collection,sea
  const openImport=(summary:Ingest)=>leave(()=>onQuery({ingest:summary.import_id}));
  async function removeFromRow(id:string){try{setRemoval(await api<Item>(`/items/${encodeURIComponent(id)}`));}catch(e){fail(e);}}
  const rowFixes=(reasons:readonly ReviewReasonView[],module:string,collectionId:string,entry?:{id:string;collection_id:string;title:string})=><ReviewRowFixes reasons={reasons} entry={entry} context={fixContext(module)} onRemove={id=>void removeFromRow(id)} onOpenSettings={section=>leave(()=>onOpenSettings?.(section,collectionId))} onOpenWork={work=>leave(()=>onOpenWork(work))} onDone={rowDone} onSessionExpired={onSessionExpired}/>;
- const notices=<>{grouped&&<div role="status" className="notice">{grouped.text} <button onClick={()=>onOpenEntry(grouped.destination,grouped.collection)}>Open it</button><button onClick={()=>setGrouped(undefined)} aria-label="Dismiss notice">×</button></div>}{removalNotice&&<div role="status" className="notice">{removalNotice.text}{removalNotice.removed&&<button onClick={()=>onLibrary(removalNotice.removed!)}>Open in Library</button>}<button onClick={()=>setRemovalNotice(undefined)} aria-label="Dismiss notice">×</button></div>}</>;
+ const notices=<>{grouped&&<div role="status" className="notice">{grouped.text} <button onClick={()=>onOpenEntry(grouped.destination,grouped.collection)}>Open it</button><button onClick={()=>setGrouped(undefined)} aria-label="Dismiss notice">×</button></div>}{acceptNote&&<div role="status" className="notice">{acceptNote}<button onClick={()=>setAcceptNote('')} aria-label="Dismiss notice">×</button></div>}{removalNotice&&<div role="status" className="notice">{removalNotice.text}{removalNotice.removed&&<button onClick={()=>onLibrary(removalNotice.removed!)}>Open in Library</button>}<button onClick={()=>setRemovalNotice(undefined)} aria-label="Dismiss notice">×</button></div>}</>;
  // A bulk lookup, or the grouping of the ticked entries, shows in place of
  // the list; leaving it returns to the list as it was.
  if(batchId)return <section className="care-workspace review-workspace" aria-label="Review"><button className="care-return" onClick={onLeaveScreen}>Back to the list</button><BulkReview key={batchId} id={batchId} onOpen={(item,itemCollection)=>onOpenEntry(item,itemCollection||collection)} onSessionExpired={onSessionExpired}/></section>;
  if(groupIds)return <section className="care-workspace review-workspace" aria-label="Review">{error&&<p role="alert" className="notice error">{error} <button onClick={()=>{setError('');onLeaveScreen();}}>Back to the list</button></p>}{!error&&!groupItems.length&&<p role="status" className="muted">Loading the entries to combine…</p>}{!!groupItems.length&&<AlbumGrouping key={groupIds} userId={userId} items={groupItems} onCancel={onLeaveScreen} onCompleted={(destination,result)=>{const into=groupItems.find(item=>item.id===destination);setSelection([]);setRevision(value=>value+1);setGrouped({text:`Combined ${result.sources.length+1} entries into ${into?`“${into.title}”`:'one album'}.`,destination,collection:into?.collection_id||collection});onQuery({group:''},true);}}/>}</section>;
  return <section className={`care-workspace review-workspace ${ingestId?'care-review-open':''}`} aria-label="Review"><nav className="review-tabs" aria-label="Review lists">{shownTabs.map(value=>{const current=value==='needs'?needsTab:tab===value;const n=counts&&tabCount(value,tab,counts);return <button key={value} aria-current={current?'page':undefined} onClick={()=>leave(()=>onQuery({tab:value==='needs'&&polish?'polish':value,ingest:''}))}>{label(value)}{n!==undefined&&<span className="review-tab-count">{n}</span>}</button>;})}</nav><div className="care-list">
   
-  {!!counts?.setup_systems.length&&<section className="notice review-setup" aria-label="Waiting for game catalogs"><p>{counts.setup} {counts.setup===1?'game is':'games are'} waiting for a game catalog. Each system is a separate catalog download in Settings → This collection → Game catalogs; entries are checked again automatically once one is activated.</p><ul>{counts.setup_systems.map(group=><li key={group.key}><strong>{group.systems.length?group.systems.join(' or '):'System not detected'}</strong> · {group.entries} {group.entries===1?'entry':'entries'} <button aria-current={system===group.key?'true':undefined} onClick={()=>leave(()=>onQuery({tab:polish?'polish':'needs',reason:'',system:group.key,ingest:''}))}>Show</button></li>)}</ul>{system&&<button onClick={()=>onQuery({system:''})}>Show every system</button>}</section>}
+  {!!counts?.setup_systems.length&&<section className="notice review-setup" aria-label={`${catalogWait.noun.many[0].toUpperCase()}${catalogWait.noun.many.slice(1)} waiting for a catalog`}><p>{counts.setup} {counts.setup===1?`${catalogWait.noun.one} is`:`${catalogWait.noun.many} are`} waiting for a catalog. Each system is a separate catalog download in {catalogWait.place}; entries are checked again automatically once one is activated.</p><ul>{counts.setup_systems.map(group=><li key={group.key}><strong>{group.systems.length?group.systems.join(' or '):'System not detected'}</strong> · {group.entries} {group.entries===1?'entry':'entries'} <button aria-current={system===group.key?'true':undefined} onClick={()=>leave(()=>onQuery({tab:polish?'polish':'needs',reason:'',system:group.key,ingest:''}))}>Show</button></li>)}</ul>{system&&<button onClick={()=>onQuery({system:''})}>Show every system</button>}</section>}
   {intake&&<p className="notice">Showing one import only: every list and count on this page. <button onClick={()=>onQuery({intake:''})}>Show all imports</button></p>}
   {needsTab&&<div className="care-filters"><ReasonFilter offered={offered??[]} value={reason} onChange={value=>onQuery({reason:value})}/><label className="review-polish-switch"><input type="checkbox" role="switch" checked={polish} onChange={event=>leave(()=>onQuery({tab:event.target.checked?'polish':'needs'}))}/>Also show nice-to-haves{counts?` (${counts.nice_to_haves})`:''}</label></div>}
-  {error&&<p role="alert" className="notice error">{error}</p>}{notices}
+  {error&&<p role="alert" className="notice error">{error}</p>}{reads.alert&&<p role="alert" className="notice error">{reads.alert}</p>}{notices}
   {needsTab&&<section className="review-group" aria-label="Needs you">
    {(!!selection.length||all)&&<div className="care-selection" role="region" aria-label="Selected entries"><strong>{all?'All matching entries':selection.length+' selected'}{all&&exclusions.length?` except ${exclusions.length}`:''}</strong>{!all&&<button disabled={busy} onClick={()=>void acceptSelected()}>Accept as is</button>}<button disabled={busy} onClick={()=>void previewBulk()}>Look up again</button>{!all&&selection.length>0&&selection.every(item=>combinesEntries(item.module))&&<button disabled={!groupingAllowed(selection,combinesEntries)} aria-describedby={selection.length>maxGroupedAlbums?'group-limit':undefined} onClick={()=>onScreen({group:selection.map(i=>i.id).join(',')},tickedRow())}>Group as one album</button>}{!all&&selection.length>maxGroupedAlbums&&selection.every(item=>combinesEntries(item.module))&&<span id="group-limit">Group up to {maxGroupedAlbums} albums at a time.</span>}<button onClick={()=>{setSelection([]);setAll(undefined);setExclusions([]);}}>Clear selection</button></div>}
    {/* Queue mode: the entry page, one entry at a time, in this list's order and under these filters. */}
@@ -183,7 +221,7 @@ export default function Review({restore,navigationRevision,userId,collection,sea
    {entries.items.length>0&&!all&&<button className="review-select-all" onClick={()=>{setAll({collection_id:collection||null,search,reason:(reasonFilter.code||null) as S['MetadataCareQuery']['reason'],module:reasonFilter.module||null,level:null,needs_attention:true,setup_system:system||null,intake_id:intake||null,include_polish:polish,cursor:null,limit:null});setExclusions([]);setSelection([]);}}>Select all matching entries</button>}
    {/* One list: an import that never became an entry is its own row, first;
        every other import's trouble is a reason on its entry's row. */}
-   <div className="care-rows" aria-busy={entries.loading||problems.loading}>{problems.items.map(summary=><IngestRow key={summary.import_id} summary={summary} selected={ingestId===summary.import_id} onOpen={()=>openImport(summary)} action={rowFixes(summary.reasons??[],'',summary.collection_id)}/>)}{!problems.more&&entries.items.map((row,index)=>{const nice=polish&&niceToHaveOnly(row.reasons);return <React.Fragment key={row.id}>{nice&&(index===0||!niceToHaveOnly(entries.items[index-1].reasons))&&<h3 className="review-divider">Nice-to-haves</h3>}<div className={`review-row ${nice?'nice-to-have':''}`}><label className="review-select"><input type="checkbox" aria-label={`Select ${row.title}`} checked={all?!exclusions.includes(row.id):selection.some(value=>value.id===row.id)} onChange={event=>{ticked.current=row.id;if(all)setExclusions(current=>event.target.checked?current.filter(id=>id!==row.id):[...current,row.id]);else setSelection(current=>event.target.checked?[...current,row]:current.filter(value=>value.id!==row.id));}}/></label><button className="review-row-main care-row" data-item-id={row.id} onClick={()=>openEntry(row)}><Cover item={row}/><span className="row-text"><strong>{row.title}</strong><small>{row.subtitle||(row.module==='org.junk.games'?'No system or edition details':'No artist or edition details')}</small>{settling(row)?<small>{!identifying(row)?'Updating':row.matching!.phase==='queued'?'Queued':'Identifying'}</small>:<ReasonChips reasons={row.reasons}/>}</span></button>{!settling(row)&&rowFixes(row.reasons,row.module,row.collection_id,row)}</div></React.Fragment>;})}</div>
+   <div className="care-rows" aria-busy={entries.loading||problems.loading}>{problems.items.map(summary=><IngestRow key={summary.import_id} summary={summary} selected={ingestId===summary.import_id} onOpen={()=>openImport(summary)} action={rowFixes(summary.reasons??[],'',summary.collection_id)}/>)}{!problems.more&&entries.items.map((row,index)=>{const nice=polish&&niceToHaveOnly(row.reasons);return <React.Fragment key={row.id}>{nice&&(index===0||!niceToHaveOnly(entries.items[index-1].reasons))&&<h3 className="review-divider">Nice-to-haves</h3>}<div className={`review-row ${nice?'nice-to-have':''}`}><label className="review-select"><input type="checkbox" aria-label={`Select ${row.title}`} checked={all?!exclusions.includes(row.id):selection.some(value=>value.id===row.id)} onChange={event=>{ticked.current=row.id;if(all)setExclusions(current=>event.target.checked?current.filter(id=>id!==row.id):[...current,row.id]);else setSelection(current=>event.target.checked?[...current,row]:current.filter(value=>value.id!==row.id));}}/></label><button className="review-row-main care-row" data-item-id={row.id} onClick={()=>openEntry(row)}><Cover item={row}/><span className="row-text"><strong>{row.title}</strong><small>{row.subtitle||noDetails(row)}</small>{settling(row)?<small>{!identifying(row)?'Updating':row.matching!.phase==='queued'?'Queued':'Identifying'}</small>:<ReasonChips reasons={row.reasons}/>}</span></button>{!settling(row)&&rowFixes(row.reasons,row.module,row.collection_id,row)}</div></React.Fragment>;})}</div>
    {!entries.items.length&&!problems.items.length&&!entries.loading&&!problems.loading&&<p className="review-empty">{filtersOn?'Nothing here matches these filters.':polish?'Nothing needs you, and nothing could be better.':'Nothing needs you right now.'}</p>}
    {problems.more?<AutoMore more loading={problems.loading} onMore={problems.loadMore} shown={problems.items.length} label="rows"/>:<AutoMore more={entries.more} loading={entries.loading} onMore={entries.loadMore} shown={entries.items.length+problems.items.length} label="rows"/>}
   </section>}

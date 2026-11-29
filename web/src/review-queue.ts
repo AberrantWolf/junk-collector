@@ -82,11 +82,14 @@ async function cursorBefore(state:QueueState,at:number,read:Read):Promise<string
 }
 
 // The first row after `cursor` that is not an entry already passed, with
-// the cursor just before it.
-async function head(state:QueueState,cursor:string,read:Read,skip:ReadonlySet<string>):Promise<{row?:Row;before:string;next:string|null}>{
- let page=await read(rows(state,cursor,1));
- while(page.items[0]&&skip.has(page.items[0].id)){if(!page.next_cursor)return {before:cursor,next:null};cursor=page.next_cursor;page=await read(rows(state,cursor,1));}
- return {row:page.items[0],before:cursor,next:page.next_cursor};
+// the cursor just before it. `skipped` counts the passed entries stepped
+// over: they still stand in the list, so the step number counts them too
+// (the step is the row's place in the list, which Previous and a refused
+// cursor find again by counting rows).
+async function head(state:QueueState,cursor:string,read:Read,skip:ReadonlySet<string>):Promise<{row?:Row;before:string;next:string|null;skipped:number}>{
+ let page=await read(rows(state,cursor,1));let skipped=0;
+ while(page.items[0]&&skip.has(page.items[0].id)){skipped++;if(!page.next_cursor)return {before:cursor,next:null,skipped};cursor=page.next_cursor;page=await read(rows(state,cursor,1));}
+ return {row:page.items[0],before:cursor,next:page.next_cursor,skipped};
 }
 
 // Where the current entry stands:
@@ -107,19 +110,24 @@ export async function look(state:QueueState,current:string,read:Read,found=false
   // Found once; a second refusal is a real failure.
   if(found||!refused(error)||!state.after)throw error;
   const after=await cursorBefore(state,state.at,read);
-  if(after===undefined)return {place:await placeOf(state,current,read),state};
+  // The list is now shorter than this step: start again from its first
+  // row, so what is left can still be worked through.
+  if(after===undefined)return look({...state,at:1,after:''},current,read,true);
   return look({...state,after},current,read,true);
  }
+ // The step of the row found: passed entries stepped over still count.
+ const at=state.at+first.skipped;
  if(first.row?.id===current){
-  if(!first.next)return {place:'here',state};
+  const here=first.skipped?{...state,at,after:first.before}:state;
+  if(!first.next)return {place:'here',state:here};
   const following=await head(state,first.next,read,skip);
-  return {place:'here',next:following.row&&{id:following.row.id,queue:{...state,at:state.at+1,after:following.before}},state};
+  return {place:'here',next:following.row&&{id:following.row.id,queue:{...state,at:at+1+following.skipped,after:following.before}},state:here};
  }
  // Something else is at this step: the current entry has left the list or
- // moved within it. The entry now here comes next, at the same step.
+ // moved within it. The entry now here comes next, at this step.
  const place=await placeOf(state,current,read);
  const passed=place==='moved'?[...state.passed.filter(id=>id!==current),current].slice(-passedKept):state.passed;
- return {place,next:first.row&&{id:first.row.id,queue:{...state,after:first.before,passed}},state};
+ return {place,next:first.row&&{id:first.row.id,queue:{...state,at,after:first.before,passed}},state};
 }
 
 async function placeOf(state:QueueState,current:string,read:Read):Promise<Place>{
@@ -127,12 +135,18 @@ async function placeOf(state:QueueState,current:string,read:Read):Promise<Place>
 }
 
 // The entry one step back, with its queue, or undefined on the first step
-// or when the list has become shorter than that.
+// or when the list has become shorter than that. A passed entry (one that
+// moved further down after it was shown) is stepped over, as "Done, next"
+// steps over it, so Previous opens the entry shown before this one.
 export async function previous(state:QueueState,read:Read):Promise<{id:string;queue:QueueState}|undefined>{
- const at=state.at-1;if(at<1)return undefined;
- const after=await cursorBefore(state,at,read);if(after===undefined)return undefined;
- const page=await read(rows(state,after,1));const row=page.items[0];
- return row&&{id:row.id,queue:{...state,at,after}};
+ const skip=new Set(state.passed);
+ for(let at=state.at-1;at>=1;at--){
+  const after=await cursorBefore(state,at,read);if(after===undefined)return undefined;
+  const page=await read(rows(state,after,1));const row=page.items[0];
+  if(!row)return undefined;
+  if(!skip.has(row.id))return {id:row.id,queue:{...state,at,after}};
+ }
+ return undefined;
 }
 
 // The line the bar shows (and a screen reader announces) for the current
