@@ -18811,6 +18811,338 @@ fn a_failed_or_dismissed_publication_shows_its_saved_files() {
     assert!(tried > 0, "no checkpoint failed after the files were saved");
 }
 
+/// Runs jobs until none is left, tolerating the failures a fault causes.
+fn drain_tolerating_faults(service: &CollectionService) {
+    for _ in 0..40 {
+        let _ = service.resume_guided_ingests();
+        match service.run_next_job("faulted") {
+            Ok(true) | Err(_) => {}
+            Ok(false) => return,
+        }
+    }
+}
+
+/// Retries every failed job of this import's publication or staging.
+fn retry_failed_jobs(service: &CollectionService, actor: &Principal) {
+    for job in service.jobs(actor).unwrap() {
+        if job.state == JobState::Failed {
+            service
+                .retry_job(actor, job.id, &command())
+                .unwrap_or_else(|error| panic!("Retry of {} refused: {error}", job.kind));
+        }
+    }
+}
+
+/// After a crash, or a failure in the same process, the import finishes on
+/// its own or after Retry; the entry then shows exactly its new files, and a
+/// full rebuild and another start both succeed.
+#[allow(clippy::too_many_arguments)]
+fn assert_publication_settles(
+    service: &CollectionService,
+    store: &Store,
+    actor: &Principal,
+    import: ImportId,
+    entry: ItemId,
+    old_capture: Option<CaptureId>,
+    when: &str,
+) {
+    drain_tolerating_faults(service);
+    if service.ingest_detail(actor, import).unwrap().import.phase != ImportPhase::Published {
+        retry_failed_jobs(service, actor);
+        drain_tolerating_faults(service);
+    }
+    assert_eq!(
+        service.ingest_detail(actor, import).unwrap().import.phase,
+        ImportPhase::Published,
+        "{when}: the import neither finished nor finished after Retry; jobs: {:?}",
+        service
+            .jobs(actor)
+            .unwrap()
+            .into_iter()
+            .map(|job| (job.kind, job.state, job.error))
+            .collect::<Vec<_>>()
+    );
+    let saved = store.item(entry).unwrap();
+    assert_eq!(saved.captures.len(), 1, "{when}");
+    assert_ne!(Some(saved.captures[0].id), old_capture, "{when}");
+    let presented = service.item_presented(actor, entry).unwrap();
+    assert_eq!(
+        presented.captures.iter().map(|c| c.id).collect::<Vec<_>>(),
+        [saved.captures[0].id],
+        "{when}"
+    );
+    store
+        .reindex()
+        .unwrap_or_else(|error| panic!("{when}: full rebuild refused: {error}"));
+}
+
+/// Fails the next publication step at `point` once, while armed.
+struct FailOnceAt {
+    armed: AtomicBool,
+    point: collector_store::PublicationFaultPoint,
+}
+
+impl collector_store::PublicationFaultInjector for FailOnceAt {
+    fn check(&self, point: collector_store::PublicationFaultPoint) -> Result<()> {
+        if point == self.point && self.armed.swap(false, Ordering::SeqCst) {
+            return Err(Error::Storage("injected publication failure".into()));
+        }
+        Ok(())
+    }
+}
+
+/// An entry save or an artwork save that fails at its last step, after its
+/// revision is in the archive but before its catalog row is written, doesn't
+/// block later saves until a restart. The saved change shows, a caller
+/// still holding the older revision gets an ordinary Conflict, and a save
+/// from the newer revision succeeds.
+#[test]
+fn a_save_that_fails_at_its_last_step_does_not_block_later_saves() {
+    let (root, store, actor, service, collection) = setup();
+    let saved = Catalog::save(&*store, item(collection.id), Revision(0)).unwrap();
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(24, 24, image::Rgb([12, 34, 56]))
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+    let artwork = service
+        .create_asset(
+            &actor,
+            CreateAssetCommand {
+                collection_id: collection.id,
+                subject: AssetSubject::Item { item_id: saved.id },
+                kind: AssetKind::Cover,
+                visibility: Visibility::Shared,
+                alt_text: "Cover".into(),
+            },
+            &encoded.into_inner(),
+            &command(),
+        )
+        .unwrap();
+    drop(service);
+    drop(store);
+    let fail = Arc::new(FailOnceAt {
+        armed: AtomicBool::new(false),
+        point: collector_store::PublicationFaultPoint::RevisionCommitted,
+    });
+    let store = Arc::new(
+        Store::open_with_publication_fault(
+            root.path().join("archive"),
+            root.path().join("state"),
+            fail.clone(),
+        )
+        .unwrap(),
+    );
+    let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+
+    // The entry.
+    let before = store.item(saved.id).unwrap();
+    let mut first = before.clone();
+    first.title = "Saved before the failure".into();
+    fail.armed.store(true, Ordering::SeqCst);
+    assert!(Catalog::save(&*store, first, before.revision).is_err());
+    let mut stale = before.clone();
+    stale.title = "From the older revision".into();
+    assert!(
+        matches!(
+            Catalog::save(&*store, stale, before.revision),
+            Err(Error::Conflict)
+        ),
+        "a save from the older revision is an ordinary Conflict"
+    );
+    let current = store.item(saved.id).unwrap();
+    assert_eq!(current.revision, Revision(before.revision.0 + 1));
+    assert_eq!(current.title, "Saved before the failure");
+    let mut next = current.clone();
+    next.title = "Saved after the failure".into();
+    let next = Catalog::save(&*store, next, current.revision).unwrap();
+    assert_eq!(store.item(saved.id).unwrap().title, next.title);
+
+    // The artwork.
+    let alt = |text: &str| UpdateAssetCommand {
+        visibility: Visibility::Shared,
+        alt_text: text.into(),
+    };
+    fail.armed.store(true, Ordering::SeqCst);
+    assert!(
+        service
+            .update_asset(
+                &actor,
+                artwork.id,
+                artwork.revision,
+                alt("Saved before the failure"),
+                &command()
+            )
+            .is_err()
+    );
+    assert!(matches!(
+        service.update_asset(
+            &actor,
+            artwork.id,
+            artwork.revision,
+            alt("From the older revision"),
+            &command()
+        ),
+        Err(Error::Conflict)
+    ));
+    let current = collector_app::ContentPort::asset_state(&*store, artwork.id).unwrap();
+    assert_eq!(current.revision, Revision(artwork.revision.0 + 1));
+    assert_eq!(current.asset.alt_text, "Saved before the failure");
+    let updated = service
+        .update_asset(
+            &actor,
+            artwork.id,
+            current.revision,
+            alt("Saved after the failure"),
+            &command(),
+        )
+        .unwrap();
+    assert_eq!(updated.alt_text, "Saved after the failure");
+
+    store.reindex().unwrap();
+    drop(service);
+    drop(store);
+    let reopened = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
+    assert_eq!(
+        reopened.item(saved.id).unwrap().title,
+        "Saved after the failure"
+    );
+}
+
+/// A fault at every step of an import's publication (a first import and a
+/// re-run): the next start opens the store and the import finishes, or it
+/// shows as failed and Retry finishes it. Retry in the same process works
+/// too. Nothing is lost either way.
+#[test]
+fn a_fault_at_any_publication_step_is_finished_on_restart_or_by_retry() {
+    let wav = include_bytes!("fixtures/digital-audio/03.wav").as_slice();
+    for rerun in [false, true] {
+        for restart in [true, false] {
+            let mut tried = 0;
+            for from in 1.. {
+                let (root, store, actor, service, collection) = setup();
+                let (entry, old_capture, request) = if rerun {
+                    let original = reimport_original(&store, &service, &actor, collection.id);
+                    let request = reimport_retained_command(&service, &actor, &original);
+                    (original.id, Some(original.captures[0].id), request)
+                } else {
+                    let original = store.save(item(collection.id), Revision(0)).unwrap();
+                    let plan = reimport_plan(
+                        &service,
+                        &actor,
+                        collection.id,
+                        vec![UploadFile {
+                            visibility: Default::default(),
+                            name: "03.wav".into(),
+                            bytes: ByteLength(wav.len() as u64),
+                            sha256: None,
+                        }],
+                    );
+                    let request = StartIngestCommand {
+                        purchase: None,
+                        clean_reimport: None,
+                        plan,
+                        analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
+                        enrichment: IngestEnrichmentPolicy::None,
+                        prepare_music: false,
+                        audio_preparation: None,
+                        destination: Some(collector_app::IngestDestination {
+                            item_id: original.id,
+                            expected_revision: original.revision,
+                        }),
+                    };
+                    (original.id, None, request)
+                };
+                let import = service
+                    .start_ingest(&actor, request, &command())
+                    .unwrap()
+                    .imports[0]
+                    .import_id;
+                drop(service);
+                drop(store);
+                let fail = Arc::new(FailFromCheckpoint {
+                    armed: AtomicBool::new(true),
+                    from,
+                    count: Default::default(),
+                });
+                let store = Arc::new(
+                    Store::open_with_publication_fault(
+                        root.path().join("archive"),
+                        root.path().join("state"),
+                        fail.clone(),
+                    )
+                    .unwrap(),
+                );
+                let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+                if !rerun {
+                    service
+                        .stage_provisional_import_chunk(&actor, import, 0, 0, wav)
+                        .unwrap();
+                }
+                drain_tolerating_faults(&service);
+                if fail.count.load(Ordering::SeqCst) < from {
+                    // The publication finished before this step: all tried.
+                    assert_eq!(
+                        service.ingest_detail(&actor, import).unwrap().import.phase,
+                        ImportPhase::Published
+                    );
+                    break;
+                }
+                tried += 1;
+                let when = format!(
+                    "{} {} at step {from}",
+                    if rerun { "re-run" } else { "first import" },
+                    if restart { "restarted" } else { "retried" }
+                );
+                if restart {
+                    // Everything after the fault fails, as after a crash; then
+                    // the server starts again without the fault.
+                    drop(service);
+                    drop(store);
+                    let store = Arc::new(
+                        Store::open(root.path().join("archive"), root.path().join("state"))
+                            .unwrap_or_else(|error| {
+                                panic!("{when}: the store did not open: {error}")
+                            }),
+                    );
+                    // A full rebuild before the import settles works too.
+                    store.reindex().unwrap_or_else(|error| {
+                        panic!("{when}: rebuild before settling refused: {error}")
+                    });
+                    let service =
+                        CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+                    assert_publication_settles(
+                        &service,
+                        &store,
+                        &actor,
+                        import,
+                        entry,
+                        old_capture,
+                        &when,
+                    );
+                    drop(service);
+                    drop(store);
+                    Store::open(root.path().join("archive"), root.path().join("state"))
+                        .unwrap_or_else(|error| {
+                            panic!("{when}: the store did not open after settling: {error}")
+                        });
+                } else {
+                    fail.armed.store(false, Ordering::SeqCst);
+                    assert_publication_settles(
+                        &service,
+                        &store,
+                        &actor,
+                        import,
+                        entry,
+                        old_capture,
+                        &when,
+                    );
+                }
+            }
+            assert!(tried > 3, "too few publication steps were faulted");
+        }
+    }
+}
+
 #[test]
 fn clean_reimport_checks_retained_bytes_and_retries_after_repair() {
     let (root, store, actor, service, collection) = setup();

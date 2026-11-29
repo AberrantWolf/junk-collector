@@ -179,6 +179,19 @@ Schema version constants live in `collector-store`.
   detected across hosts — the operator must prevent it.
 - Imports stage and verify payload bytes on the archive filesystem before taking
   the writer; a single publication worker then promotes them.
+- An import's publication writes its files, then its integrity Evidence, then
+  the entry revision that lists that Evidence, each as its own revision. A stop
+  between any two leaves whole records, and the next start or a Retry finishes
+  it: a rebuild keeps Evidence the entry doesn't list yet when every file set
+  it names belongs to one of the entry's own Captures (every new entry
+  revision lists all of the entry's Evidence), and otherwise leaves it out of
+  the catalog but keeps it in the archive. A retry reuses a Capture, Evidence
+  or entry revision already in the archive instead of writing that revision
+  number again with new bytes.
+- Every entry save and artwork save first brings its catalog row up to a
+  revision already in the archive. A save that failed after its revision
+  folder was moved into place therefore doesn't block later saves until a
+  restart: a caller holding the older revision gets an ordinary Conflict.
 - Catalog reads use separate read-only WAL connections, so browsing stays
   responsive during imports.
 

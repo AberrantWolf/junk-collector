@@ -712,6 +712,8 @@ impl Store {
         let mut capture_locators = Vec::new();
         let mut assets_v3 = Vec::new();
         let mut evidence_v3 = Vec::new();
+        let mut unlisted_evidence = Vec::new();
+        let mut listed_evidence = std::collections::BTreeSet::new();
         // Saved deletions that couldn't be settled are left out whole.
         let hidden = item_purge::HideRuns::new(&*lock(&self.db)?, &self.archive, &self.state)?;
         let pending_evidence = &hidden.evidence;
@@ -819,16 +821,17 @@ impl Store {
                                 ));
                             }
                         }
-                        for evidence in evidence_v3
-                            .iter()
-                            .filter(|evidence| evidence.item_id == Some(item.id))
-                        {
-                            if !referenced.contains_key(&evidence.id) {
-                                return Err(Error::Storage(
-                                    "schema-3 Item omits associated Evidence reference".into(),
-                                ));
-                            }
-                        }
+                        listed_evidence.extend(referenced.keys().copied());
+                        // Decided below, once every Capture has been read.
+                        unlisted_evidence.extend(
+                            evidence_v3
+                                .iter()
+                                .filter(|evidence| {
+                                    evidence.item_id == Some(item.id)
+                                        && !referenced.contains_key(&evidence.id)
+                                })
+                                .map(|evidence| (item.id, evidence.id)),
+                        );
                         records.push((
                             RevisionRecord {
                                 item: item.into_item(vec![], vec![]),
@@ -880,6 +883,56 @@ impl Store {
                     capture_locators.push((record.capture.id, locator));
                 }
                 captures.push(record.capture);
+            }
+        }
+        // Evidence is published before the entry revision that lists it, so
+        // a stop between the two leaves a whole record the entry doesn't
+        // list yet. It is kept when every file set it names belongs to one
+        // of the entry's own Captures (an import's files are saved before
+        // its Evidence); the entry's next revision (the resumed or retried
+        // publication, or any later save) then lists it, since every
+        // revision lists all of the entry's catalog Evidence. Anything else
+        // would make the entry claim checks on files it doesn't have, so it
+        // is left out of the catalog, but stays in the archive. Neither case
+        // stops the server from starting.
+        for (item_id, evidence_id) in unlisted_evidence {
+            if listed_evidence.contains(&evidence_id) {
+                // Another entry's revision lists it; that check passed above.
+                continue;
+            }
+            let Some(index) = evidence_v3
+                .iter()
+                .position(|evidence| evidence.id == evidence_id)
+            else {
+                continue;
+            };
+            let evidence = &evidence_v3[index];
+            let own = captures
+                .iter()
+                .filter(|capture| {
+                    capture.collection_id == evidence.collection_id
+                        && capture.association.item_id == Some(item_id)
+                })
+                .flat_map(|capture| capture.representations.iter().map(|value| value.id))
+                .collect::<std::collections::BTreeSet<_>>();
+            if !evidence.representation_ids.is_empty()
+                && evidence
+                    .representation_ids
+                    .iter()
+                    .all(|id| own.contains(id))
+            {
+                tracing::warn!(
+                    item = %item_id,
+                    evidence = %evidence_id,
+                    "entry's latest revision does not list this Evidence yet; kept for its next revision"
+                );
+            } else {
+                tracing::warn!(
+                    item = %item_id,
+                    evidence = %evidence_id,
+                    "Evidence names files outside its entry and the entry doesn't list it; left out of the catalog, kept in the archive"
+                );
+                evidence_v3.remove(index);
             }
         }
         for (record, _) in &mut records {
@@ -1119,6 +1172,132 @@ impl Store {
             .ok_or(Error::NotFound)?;
         Ok(self.archive.join(path))
     }
+    /// Brings the catalog row of an entry up to its newest revision in the
+    /// archive. A publication in this process that failed after moving the
+    /// entry's revision folder into place, but before writing the catalog
+    /// row, leaves the catalog one revision behind; the next attempt would
+    /// otherwise write that same revision number again with different bytes
+    /// and be refused. (Startup rebuilds the catalog in that case anyway.)
+    /// Only the entry's own row moves forward: its captures and Evidence
+    /// have their own rows, and its artwork rows are caught up by
+    /// `catch_up_asset_projection_under_writer` when they are next written.
+    /// Every entry save runs this first. The caller holds the archive writer.
+    pub(crate) fn catch_up_item_projection_under_writer(&self, id: ItemId) -> Result<()> {
+        let projected: Option<(u64, String)> = lock(&self.db)?
+            .query_row(
+                "SELECT revision,path FROM items WHERE id=?",
+                [id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(storage)?;
+        let Some((projected, path)) = projected else {
+            return Ok(());
+        };
+        let item_path = self.archive.join(&path);
+        // New revisions go under the entry's bare id (see
+        // `publish_v3_revision_controlled`), whatever folder the catalog
+        // row names.
+        let revisions_path = item_path
+            .parent()
+            .ok_or_else(|| Error::Storage("Item archive path has no parent".into()))?
+            .join(id.to_string())
+            .join("revisions");
+        let Some(latest) = newer_revision(&revisions_path, projected)? else {
+            return Ok(());
+        };
+        if !latest
+            .join("manifest.v3.toml")
+            .try_exists()
+            .map_err(storage)?
+        {
+            return Ok(());
+        }
+        let current = self.item(id)?;
+        let (newest, _) = migration_v3::read_item(&latest, current.collection_id)?;
+        if newest.id != id || newest.revision <= current.revision {
+            return Ok(());
+        }
+        let item = newest.into_item(vec![], current.assets);
+        let published = ["record.v3.json", "manifest.v3.toml"]
+            .into_iter()
+            .map(|file| relative(&self.archive, &latest.join(file)))
+            .collect::<Result<Vec<_>>>()?;
+        let checkpoint = index_checkpoint::PublishedCheckpoint::observe(&self.archive, &published)?;
+        let path = relative(&self.archive, &item_path)?;
+        let mut db = lock(&self.db)?;
+        let tx = db.transaction().map_err(storage)?;
+        project(
+            &tx,
+            &RevisionRecord {
+                item,
+                evidence: vec![],
+                legacy: None,
+            },
+            &path,
+        )?;
+        checkpoint.apply(&tx)?;
+        tx.commit().map_err(storage)?;
+        tracing::info!(item = %id, "caught up an entry revision published before a failure");
+        Ok(())
+    }
+
+    /// The same as `catch_up_item_projection_under_writer`, for one artwork
+    /// record: a save that failed after moving the artwork's revision folder
+    /// into place leaves its catalog row behind (or missing, for new
+    /// artwork). Every artwork write runs this first. The caller holds the
+    /// archive writer.
+    pub(crate) fn catch_up_asset_projection_under_writer(
+        &self,
+        collection: &Path,
+        collection_id: CollectionId,
+        id: AssetId,
+    ) -> Result<()> {
+        let projected: Option<u64> = lock(&self.db)?
+            .query_row(
+                "SELECT revision FROM assets WHERE id=?",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        let revisions_path = collection
+            .join("assets")
+            .join(id.to_string())
+            .join("revisions");
+        let Some(latest) = newer_revision(&revisions_path, projected.unwrap_or(0))? else {
+            return Ok(());
+        };
+        let record = migration_v3::read_asset_revision(collection, collection_id, &latest)?;
+        if record.asset.id != id {
+            return Err(Error::Storage(
+                "schema-3 Asset envelope identity mismatch".into(),
+            ));
+        }
+        let published = ["record.v3.json", "manifest.v3.toml"]
+            .into_iter()
+            .map(|file| relative(&self.archive, &latest.join(file)))
+            .collect::<Result<Vec<_>>>()?;
+        let checkpoint = index_checkpoint::PublishedCheckpoint::observe(&self.archive, &published)?;
+        let mut db = lock(&self.db)?;
+        let tx = db.transaction().map_err(storage)?;
+        tx.execute(
+            "INSERT INTO assets(id,collection_id,revision,record,deleted) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET collection_id=excluded.collection_id,revision=excluded.revision,record=excluded.record,deleted=excluded.deleted",
+            params![
+                record.asset.id.to_string(),
+                record.collection_id.to_string(),
+                record.revision.0,
+                serde_json::to_string(&record).map_err(storage)?,
+                record.deleted
+            ],
+        )
+        .map_err(storage)?;
+        checkpoint.apply(&tx)?;
+        tx.commit().map_err(storage)?;
+        tracing::info!(asset = %id, "caught up an artwork revision published before a failure");
+        Ok(())
+    }
+
     pub(crate) fn publish(
         &self,
         item: Item,
@@ -1179,6 +1358,11 @@ impl Store {
                 catalog.digest.validate()?;
             }
         }
+        // A save that failed after its revision folder was moved into place
+        // left the catalog behind; without this, every later save would
+        // write that revision number again and be refused until a restart.
+        // A caller holding the older revision now gets an ordinary Conflict.
+        self.catch_up_item_projection_under_writer(item.id)?;
         let previous = self.item(item.id);
         let (current, item_path) = match previous {
             Ok(previous) => {
@@ -1275,22 +1459,14 @@ impl Store {
                 id: converted.id,
                 sha256: Digest::sha256(&canonical).hex,
             });
-            let existing: Option<String> = lock(&self.db)?
-                .query_row(
-                    "SELECT record FROM evidence WHERE id=?",
-                    [converted.id.to_string()],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(storage)?;
+            let existing = self.committed_evidence_under_writer(
+                collection_path,
+                item.collection_id,
+                converted.id,
+            )?;
             match existing {
                 Some(existing)
-                    if serde_json::to_vec_pretty(
-                        &serde_json::from_str::<archive_v3::EvidenceRecordV3>(&existing)
-                            .map_err(storage)?,
-                    )
-                    .map_err(storage)?
-                        == canonical => {}
+                    if serde_json::to_vec_pretty(&existing).map_err(storage)? == canonical => {}
                 Some(_) => {
                     return Err(Error::Storage(format!(
                         "Evidence identity {} conflicts with its immutable body",
@@ -1316,6 +1492,11 @@ impl Store {
         let mut asset_records = Vec::new();
         let mut staged_assets = Vec::new();
         for asset in &item.assets {
+            self.catch_up_asset_projection_under_writer(
+                collection_path,
+                item.collection_id,
+                asset.id,
+            )?;
             let existing: Option<String> = lock(&self.db)?
                 .query_row(
                     "SELECT record FROM assets WHERE id=?",
@@ -4634,6 +4815,56 @@ fn project_evidence_record(tx: &Connection, evidence: &archive_v3::EvidenceRecor
     }
 }
 
+impl Store {
+    /// The Evidence record already published under `id`, if any. When an
+    /// earlier publication stopped after moving its revision folder into the
+    /// archive but before writing the catalog row, the folder is read back,
+    /// its bytes checked against its manifest, and its catalog row written
+    /// now. Publishing it again would make new bytes (a new transaction id)
+    /// and be refused as a conflict, so callers reuse what this returns.
+    /// The caller holds the archive writer.
+    pub(crate) fn committed_evidence_under_writer(
+        &self,
+        collection: &Path,
+        collection_id: CollectionId,
+        id: EvidenceId,
+    ) -> Result<Option<archive_v3::EvidenceRecordV3>> {
+        let projected: Option<String> = lock(&self.db)?
+            .query_row(
+                "SELECT record FROM evidence WHERE id=?",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        if let Some(record) = projected {
+            return serde_json::from_str(&record).map(Some).map_err(storage);
+        }
+        let Some(record) = migration_v3::read_published_evidence(collection, collection_id, id)?
+        else {
+            return Ok(None);
+        };
+        let revisions = collection
+            .join("evidence")
+            .join(id.to_string())
+            .join("revisions");
+        let mut published = Vec::new();
+        for revision in directories(&revisions)? {
+            for file in ["record.v3.json", "manifest.v3.toml"] {
+                published.push(relative(&self.archive, &revision.join(file))?);
+            }
+        }
+        let checkpoint = index_checkpoint::PublishedCheckpoint::observe(&self.archive, &published)?;
+        let mut db = lock(&self.db)?;
+        let tx = db.transaction().map_err(storage)?;
+        project_evidence_record(&tx, &record)?;
+        checkpoint.apply(&tx)?;
+        tx.commit().map_err(storage)?;
+        tracing::info!(evidence = %id, "adopted Evidence published before an interruption");
+        Ok(Some(record))
+    }
+}
+
 pub(crate) fn hydrate_captures(db: &Connection, item: &mut Item) -> Result<()> {
     let mut statement = db
         .prepare("SELECT record FROM captures WHERE item_id=? AND collection_id=? ORDER BY id")
@@ -5337,6 +5568,23 @@ fn relative(root: &Path, path: &Path) -> Result<String> {
         .map(str::to_owned)
         .ok_or_else(|| Error::Invalid("non-UTF8 archive path".into()))
 }
+/// The newest revision folder under `revisions`, when its number is above
+/// `projected` (the revision the catalog holds). Only folder names are read.
+fn newer_revision(revisions: &Path, projected: u64) -> Result<Option<PathBuf>> {
+    if !revisions.try_exists().map_err(storage)? {
+        return Ok(None);
+    }
+    let mut found = directories(revisions)?;
+    found.sort();
+    Ok(found.pop().filter(|latest| {
+        latest
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.parse::<u64>().ok())
+            .is_some_and(|number| number > projected)
+    }))
+}
+
 fn directories(path: &Path) -> Result<Vec<PathBuf>> {
     fs::read_dir(path)
         .map_err(storage)?

@@ -2205,6 +2205,11 @@ impl Store {
         if record.view.revision != initial.view.revision {
             return Err(Error::Conflict);
         }
+        // An earlier attempt may have stopped just after it wrote one of the
+        // entry revisions below into the archive.
+        if let Some(item_id) = record.view.association.item_id {
+            self.catch_up_item_projection_under_writer(item_id)?;
+        }
         // Revision checks guard a new publication, not completion of an
         // irreversible archive commit recovered after process interruption.
         let committed_capture = match self.capture(record.view.capture_id) {
@@ -2424,16 +2429,20 @@ impl Store {
             created_at: record.view.created_at,
         };
         evidence.validate()?;
-        let evidence_exists: Option<String> = lock(&self.db)?
-            .query_row(
-                "SELECT record FROM evidence WHERE id=?",
-                [evidence.id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(storage)?;
-        if let Some(existing) = evidence_exists {
-            if existing != serde_json::to_string(&evidence).map_err(storage)? {
+        // An earlier attempt may have published this record already, even
+        // when it stopped before the catalog row was written. Reuse it. A
+        // record written by an older release of this same check differs only
+        // in the version it names, and says the same thing.
+        if let Some(existing) =
+            self.committed_evidence_under_writer(&collection, evidence.collection_id, evidence.id)?
+        {
+            let same_claim = archive_v3::EvidenceRecordV3 {
+                implementation_version: existing.implementation_version.clone(),
+                ..evidence.clone()
+            };
+            if serde_json::to_value(&existing).map_err(storage)?
+                != serde_json::to_value(&same_claim).map_err(storage)?
+            {
                 return Err(Error::Storage(
                     "preallocated Evidence identity has different published content".into(),
                 ));
@@ -2627,3 +2636,6 @@ impl Store {
         self.save_import(record, revision)
     }
 }
+
+#[cfg(test)]
+mod recovery_tests;

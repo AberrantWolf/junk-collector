@@ -47,6 +47,55 @@ pub(crate) fn read_item(
     Ok((envelope.record, envelope.evidence))
 }
 
+/// Reads one Evidence record's latest committed revision, if it has one. A
+/// publication stopped after its revision folder was moved into place
+/// leaves exactly this, with no catalog row yet.
+pub(crate) fn read_published_evidence(
+    collection: &Path,
+    collection_id: CollectionId,
+    id: EvidenceId,
+) -> Result<Option<EvidenceRecordV3>> {
+    let directory = collection.join("evidence").join(id.to_string());
+    if !directory.join("revisions").try_exists().map_err(storage)? {
+        return Ok(None);
+    }
+    let record = read_evidence_revisions(&directory, collection_id)?;
+    if record.id != id {
+        return Err(Error::Storage(
+            "schema-3 Evidence envelope identity mismatch".into(),
+        ));
+    }
+    Ok(Some(record))
+}
+
+fn read_evidence_revisions(
+    directory: &Path,
+    collection_id: CollectionId,
+) -> Result<EvidenceRecordV3> {
+    let mut revisions = directories(&directory.join("revisions"))?;
+    revisions.sort();
+    let revision = revisions
+        .last()
+        .ok_or_else(|| Error::Storage("schema-3 Evidence has no committed revision".into()))?;
+    let manifest: V3Manifest =
+        toml::from_str(&fs::read_to_string(revision.join("manifest.v3.toml")).map_err(storage)?)
+            .map_err(storage)?;
+    let bytes = fs::read(revision.join("record.v3.json")).map_err(storage)?;
+    verify_manifest(&manifest, "evidence", collection_id, &bytes)?;
+    let envelope: RevisionEnvelopeV3<EvidenceRecordV3> =
+        serde_json::from_slice(&bytes).map_err(storage)?;
+    envelope.record.validate()?;
+    if envelope.schema_version != 3
+        || envelope.record.id.to_string() != manifest.entity_id
+        || envelope.record.collection_id != collection_id
+    {
+        return Err(Error::Storage(
+            "schema-3 Evidence envelope identity mismatch".into(),
+        ));
+    }
+    Ok(envelope.record)
+}
+
 pub(crate) fn read_evidence(
     collection: &Path,
     collection_id: CollectionId,
@@ -58,29 +107,7 @@ pub(crate) fn read_evidence(
     let mut records = Vec::new();
     for directory in directories(&root)? {
         if directory.join("revisions").try_exists().map_err(storage)? {
-            let mut revisions = directories(&directory.join("revisions"))?;
-            revisions.sort();
-            let revision = revisions.last().ok_or_else(|| {
-                Error::Storage("schema-3 Evidence has no committed revision".into())
-            })?;
-            let manifest: V3Manifest = toml::from_str(
-                &fs::read_to_string(revision.join("manifest.v3.toml")).map_err(storage)?,
-            )
-            .map_err(storage)?;
-            let bytes = fs::read(revision.join("record.v3.json")).map_err(storage)?;
-            verify_manifest(&manifest, "evidence", collection_id, &bytes)?;
-            let envelope: RevisionEnvelopeV3<EvidenceRecordV3> =
-                serde_json::from_slice(&bytes).map_err(storage)?;
-            envelope.record.validate()?;
-            if envelope.schema_version != 3
-                || envelope.record.id.to_string() != manifest.entity_id
-                || envelope.record.collection_id != collection_id
-            {
-                return Err(Error::Storage(
-                    "schema-3 Evidence envelope identity mismatch".into(),
-                ));
-            }
-            records.push(envelope.record);
+            records.push(read_evidence_revisions(&directory, collection_id)?);
             continue;
         }
         let manifest: V3Manifest = toml::from_str(
@@ -118,34 +145,43 @@ pub(crate) fn read_assets(
         let Some(revision) = revisions.last() else {
             continue;
         };
-        let manifest: V3Manifest = toml::from_str(
-            &fs::read_to_string(revision.join("manifest.v3.toml")).map_err(storage)?,
-        )
-        .map_err(storage)?;
-        let bytes = fs::read(revision.join("record.v3.json")).map_err(storage)?;
-        verify_manifest(&manifest, "asset", collection_id, &bytes)?;
-        let envelope: RevisionEnvelopeV3<AssetRecordV3> =
-            serde_json::from_slice(&bytes).map_err(storage)?;
-        if envelope.schema_version != 3
-            || envelope.record.asset.id.to_string() != manifest.entity_id
-            || envelope.record.collection_id != collection_id
-            || envelope.record.revision != manifest.revision
-        {
-            return Err(Error::Storage(
-                "schema-3 Asset envelope identity mismatch".into(),
-            ));
-        }
-        for locator in &envelope.record.legacy_payloads {
-            let path = archive_root(collection)?.join(&locator.relative_path);
-            if Digest::sha256(&fs::read(path).map_err(storage)?).hex != locator.sha256 {
-                return Err(Error::Storage(
-                    "legacy Asset locator digest mismatch".into(),
-                ));
-            }
-        }
-        records.push(envelope.record);
+        records.push(read_asset_revision(collection, collection_id, revision)?);
     }
     Ok(records)
+}
+
+/// Reads one Asset revision folder, checking its bytes against its manifest
+/// and its payload locators against their digests.
+pub(crate) fn read_asset_revision(
+    collection: &Path,
+    collection_id: CollectionId,
+    revision: &Path,
+) -> Result<AssetRecordV3> {
+    let manifest: V3Manifest =
+        toml::from_str(&fs::read_to_string(revision.join("manifest.v3.toml")).map_err(storage)?)
+            .map_err(storage)?;
+    let bytes = fs::read(revision.join("record.v3.json")).map_err(storage)?;
+    verify_manifest(&manifest, "asset", collection_id, &bytes)?;
+    let envelope: RevisionEnvelopeV3<AssetRecordV3> =
+        serde_json::from_slice(&bytes).map_err(storage)?;
+    if envelope.schema_version != 3
+        || envelope.record.asset.id.to_string() != manifest.entity_id
+        || envelope.record.collection_id != collection_id
+        || envelope.record.revision != manifest.revision
+    {
+        return Err(Error::Storage(
+            "schema-3 Asset envelope identity mismatch".into(),
+        ));
+    }
+    for locator in &envelope.record.legacy_payloads {
+        let path = archive_root(collection)?.join(&locator.relative_path);
+        if Digest::sha256(&fs::read(path).map_err(storage)?).hex != locator.sha256 {
+            return Err(Error::Storage(
+                "legacy Asset locator digest mismatch".into(),
+            ));
+        }
+    }
+    Ok(envelope.record)
 }
 
 pub(crate) fn read_captures(

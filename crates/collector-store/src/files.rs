@@ -911,6 +911,32 @@ impl Store {
             artifacts,
         )?;
         let journals = publication::PublicationJournalStore::new(&self.archive);
+        // The transaction id comes from the Job, so a retry in the same
+        // process finds the journal of an attempt that failed part-way. Its
+        // record bytes are the same as this attempt's. If that attempt got as
+        // far as moving its revision into place, finish it; otherwise undo it
+        // (its payload copies are provisional; the import keeps its sources)
+        // and start again. Startup does the same for a crash.
+        if journals.phase(transaction_id)?.is_some() {
+            let revision_destination = self.archive.join(&revision_relative);
+            if revision_destination.try_exists().map_err(storage)? {
+                if fs::read(revision_destination.join("record.v3.json")).map_err(storage)?
+                    != record_bytes
+                    || fs::read(revision_destination.join("manifest.v3.toml")).map_err(storage)?
+                        != manifest_bytes
+                {
+                    return Err(Error::Storage(
+                        "orphan Capture revision differs from retry".into(),
+                    ));
+                }
+                journals.advance(
+                    transaction_id,
+                    publication::PublicationPhase::RevisionCommitted,
+                )?;
+                return self.finish_capture_publication(transaction_id, capture);
+            }
+            journals.abort(transaction_id)?;
+        }
         journals.write_new(&journal)?;
         self.publication_fault
             .check(PublicationFaultPoint::Prepared)?;
@@ -1000,7 +1026,16 @@ impl Store {
         }
         self.publication_fault
             .check(PublicationFaultPoint::RevisionCommitted)?;
+        self.finish_capture_publication(transaction_id, capture)
+    }
 
+    /// Writes the catalog row for a committed Capture revision and closes its
+    /// journal.
+    fn finish_capture_publication(
+        &self,
+        transaction_id: TransactionId,
+        capture: Capture,
+    ) -> Result<Capture> {
         let mut db = lock(&self.db)?;
         let tx = db.transaction().map_err(storage)?;
         project_capture(&tx, &capture)?;
@@ -1374,6 +1409,10 @@ impl Store {
                 "asset subject is outside the selected collection".into(),
             ));
         }
+        {
+            let collection = collection_path(&*lock(&self.db)?, &self.archive, collection_id)?;
+            self.catch_up_asset_projection_under_writer(&collection, collection_id, asset_id)?;
+        }
         match self.asset_record_v3(asset_id) {
             Ok(mut current) => {
                 let ExistingAsset::Reuse { restore_archived } = existing else {
@@ -1489,7 +1528,7 @@ impl Store {
             return Err(Error::Invalid("alt text exceeds upload limit".into()));
         }
         let _writer = lock(&self.writer)?;
-        let current = self.asset_record_v3(asset_id)?;
+        let current = self.caught_up_asset_record_under_writer(asset_id)?;
         if current.deleted {
             return Err(Error::NotFound);
         }
@@ -1516,7 +1555,7 @@ impl Store {
         expected: Revision,
     ) -> Result<AssetState> {
         let _writer = lock(&self.writer)?;
-        let current = self.asset_record_v3(asset_id)?;
+        let current = self.caught_up_asset_record_under_writer(asset_id)?;
         if current.deleted {
             return Err(Error::NotFound);
         }
@@ -1534,6 +1573,18 @@ impl Store {
         record.deleted = true;
         record.updated_at = self.clock.now();
         self.publish_asset_state(record, &collection, false)
+    }
+
+    /// The artwork's catalog record, first brought up to a revision a failed
+    /// save left in the archive. The caller holds the archive writer.
+    fn caught_up_asset_record_under_writer(
+        &self,
+        asset_id: AssetId,
+    ) -> Result<archive_v3::AssetRecordV3> {
+        let current = self.asset_record_v3(asset_id)?;
+        let collection = collection_path(&*lock(&self.db)?, &self.archive, current.collection_id)?;
+        self.catch_up_asset_projection_under_writer(&collection, current.collection_id, asset_id)?;
+        self.asset_record_v3(asset_id)
     }
 
     pub(crate) fn asset_record_v3(&self, asset_id: AssetId) -> Result<archive_v3::AssetRecordV3> {
