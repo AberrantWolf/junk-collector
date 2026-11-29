@@ -28,7 +28,8 @@ SHELL_FILES = [
     "album-playback.ts", "entry-page.tsx", "entry-tab.ts", "entry-parts.tsx",
     "settings-page.tsx", "settings-sections.tsx", "action-menu.tsx", "more-button.tsx",
     "info-help.tsx", "dialog.ts", "authentication-coordinator.ts", "operation-scope.ts",
-    "use-operation-scope.ts", "work-progress.tsx", "collection-chooser.tsx", "grant-command.ts",
+    "use-operation-scope.ts", "work-progress.tsx", "collection-chooser.tsx", "selected-collection-model.ts",
+    "grant-command.ts",
 ]
 TYPE_ID = re.compile(r"org\.junk\.[a-z]")
 
