@@ -167,7 +167,8 @@ export default function LibraryPage(props:Props){
     if(isCurrent()&&summary?.catalog_revision===result.catalogRevision&&summary.total_is_exact)setLibraryTotal(summary.total_items);
    }catch(error){
     if(!isCurrent())return;
-    const accessLost=isApiRequestError(error)&&['forbidden','unauthenticated'].includes(error.code);
+    // A collection the person lost every role in answers as not found.
+    const accessLost=isApiRequestError(error)&&['forbidden','not_found','unauthenticated'].includes(error.code);
     if(!background||accessLost){pageCache=undefined;setCursor(null);}
     if(accessLost){setItems([]);setLibraryTotal(null);setLibraryLoaded(0);}
     if(isApiRequestError(error)&&['revision_conflict','catalog_busy'].includes(error.code)){

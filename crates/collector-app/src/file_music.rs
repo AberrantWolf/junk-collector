@@ -288,7 +288,7 @@ impl CollectionService {
         user: UserId,
         use_playback_numbers: bool,
     ) -> Result<Vec<MusicTrackAvailability>> {
-        let role = self.reader.role(user, item.collection_id)?;
+        let role = self.visible_role(user, item.collection_id)?;
         let manual = item
             .domain
             .payload

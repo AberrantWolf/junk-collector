@@ -19,6 +19,7 @@
 //! Shared data stays: works, editions, snapshots, list entries (they show as a
 //! removed entry), and analysis results that another dump's records point at.
 use super::*;
+use collector_app::{ItemPurgeResult, UnfinishedPurge};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
@@ -50,6 +51,12 @@ pub(crate) struct ItemPurgePlan {
     jobs: Vec<String>,
     /// The surviving entry's new revision, when only some originals go.
     edit: Option<KeptEntryEdit>,
+    /// Who asked for the deletion. Once the entry's rows are gone, this and
+    /// `collection_id` are all an access check has left: the person who
+    /// asked may finish it, and so may anyone who can curate the
+    /// collection. Absent in deletions saved before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    requested_by: Option<UserId>,
 }
 
 /// Where one deletion stands, as its row in `private.item_purge_runs` says.
@@ -507,7 +514,7 @@ pub(crate) fn settle_at_startup(db: &mut Connection, archive: &Path, state: &Pat
             undo(db, archive, &run.plan)
         } else {
             tracing::info!(%item, "finishing a permanent deletion that stopped after deleting its rows");
-            remove_files(db, archive, state, &run.plan, run.phase).map(|_| ())
+            remove_files(db, archive, state, &run.plan, run.phase, &mut 0)
         };
         if let Err(error) = result {
             tracing::warn!(%item, %error, "could not settle a permanent deletion yet; will retry");
@@ -540,10 +547,11 @@ impl Store {
     }
 
     /// Settle an earlier deletion of this entry: undo it before the point of
-    /// no return, or finish it after. Returns the bytes freed when it
-    /// finished one. Takes the archive writer itself, and rebuilds the
-    /// catalog when an undone deletion had been left out of a rebuild.
-    fn settle_saved_purge(&self, id: ItemId) -> Result<Option<u64>> {
+    /// no return, or finish it after. Returns what finishing one did; a step
+    /// that fails again leaves it saved and the result says clean-up is still
+    /// to do. Takes the archive writer itself, and rebuilds the catalog when
+    /// an undone deletion had been left out of a rebuild.
+    fn settle_saved_purge(&self, id: ItemId) -> Result<Option<ItemPurgeResult>> {
         let (finished, rebuild) = {
             let _writer = lock(&self.writer)?;
             let _publication_gate = lock(&self.job_publication_gate)?;
@@ -561,19 +569,58 @@ impl Store {
                 })?;
                 (None, run.hidden)
             } else {
-                let freed = {
-                    let db = lock(&self.db)?;
-                    remove_files(&db, &self.archive, &self.state, &run.plan, run.phase)
-                        .inspect_err(|error| record_failure(&db, id, error))?
-                };
-                self.finish_kept_entry(&run.plan)?;
-                (Some(freed), false)
+                let mut freed = 0;
+                let removed = remove_files(
+                    &*lock(&self.db)?,
+                    &self.archive,
+                    &self.state,
+                    &run.plan,
+                    run.phase,
+                    &mut freed,
+                );
+                let finished = removed.and_then(|()| self.finish_kept_entry(&run.plan));
+                if let Err(error) = &finished {
+                    tracing::warn!(item = %id, %error, "an earlier permanent deletion is done but couldn't be cleaned up yet; it will be finished later");
+                    record_failure(&*lock(&self.db)?, id, error);
+                }
+                (
+                    Some(ItemPurgeResult {
+                        freed_bytes: freed,
+                        cleanup_pending: finished.is_err(),
+                    }),
+                    false,
+                )
             }
         };
         if rebuild {
             self.reindex_catalog(false)?;
         }
         Ok(finished)
+    }
+
+    /// The entries with a saved deletion, which only a restart, a request or
+    /// [`Store::finish_saved_purge`] settles. Only reads the table.
+    pub(crate) fn saved_purges(&self) -> Result<Vec<ItemId>> {
+        Ok(runs(&*lock(&self.db)?, None)?
+            .into_iter()
+            .map(|run| run.plan.item_id)
+            .collect())
+    }
+
+    /// Settle one saved deletion while the server runs, so one whose
+    /// clean-up failed finishes without waiting for a restart. It is settled
+    /// as a new request for that entry would settle it, under the archive
+    /// writer, so it can't interleave with a request. Returns whether it is
+    /// settled.
+    pub(crate) fn finish_saved_purge(&self, id: ItemId) -> Result<bool> {
+        match self.settle_saved_purge(id) {
+            Ok(Some(result)) => Ok(!result.cleanup_pending),
+            Ok(None) => Ok(true),
+            Err(error) => {
+                tracing::warn!(item = %id, %error, "could not settle a saved permanent deletion yet; will retry");
+                Ok(false)
+            }
+        }
     }
 
     /// Settle every saved deletion, as before an export. Returns those left.
@@ -591,26 +638,49 @@ impl Store {
             .map(|run| run.plan.item_id)
             .collect::<Vec<_>>();
         for id in ids {
-            if let Err(error) = self.settle_saved_purge(id) {
-                left.push(format!("{id} ({error})"));
+            match self.settle_saved_purge(id) {
+                Err(error) => left.push(format!("{id} ({error})")),
+                Ok(Some(result)) if result.cleanup_pending => {
+                    let failure: Option<String> = lock(&self.db)?
+                        .query_row(
+                            "SELECT failure FROM private.item_purge_runs WHERE item_id=?",
+                            [id.to_string()],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(storage)?
+                        .flatten();
+                    left.push(format!(
+                        "{id} ({})",
+                        failure.as_deref().unwrap_or("its clean-up failed again")
+                    ));
+                }
+                Ok(_) => {}
             }
         }
         Ok(left)
     }
 
     /// Permanently delete a removed entry and the data it owns, including the
-    /// placeholders of entries merged into it. Returns the bytes freed. The
-    /// caller has checked the actor may write the collection.
-    pub(crate) fn purge_removed_item(&self, id: ItemId, expected: Revision) -> Result<u64> {
+    /// placeholders of entries merged into it, for `requester`. The caller
+    /// has checked the actor may write the collection, or, once the rows are
+    /// gone, may finish this deletion.
+    pub(crate) fn purge_removed_item(
+        &self,
+        id: ItemId,
+        expected: Revision,
+        requester: UserId,
+    ) -> Result<ItemPurgeResult> {
         let finished = self.settle_saved_purge(id)?;
         let _writer = lock(&self.writer)?;
         let _publication_gate = lock(&self.job_publication_gate)?;
         self.archive_guard.check()?;
         let item = match Catalog::item(self, id) {
             // A retried request whose deletion only had to be finished.
-            Err(Error::NotFound) if finished.is_some() => return Ok(finished.unwrap_or(0)),
+            Err(Error::NotFound) => return finished.ok_or(Error::NotFound),
             other => other?,
         };
+        refuse_while_cleaning_up(finished.as_ref())?;
         if item.revision != expected {
             return Err(Error::Conflict);
         }
@@ -654,7 +724,7 @@ impl Store {
             }
             all
         };
-        let plan = self.purge_plan(
+        let mut plan = self.purge_plan(
             id,
             item.collection_id,
             Scope {
@@ -665,20 +735,22 @@ impl Store {
                 kept: None,
             },
         )?;
+        plan.requested_by = Some(requester);
         self.run_plan(plan)
     }
 
     /// Permanently delete chosen originals of an entry that stays, with their
     /// saved formats, covers and check results. `remove_copies` also deletes
     /// the physical copy records those originals came from, when no remaining
-    /// original belongs to them. Returns the bytes freed.
+    /// original belongs to them.
     pub(crate) fn purge_item_files(
         &self,
         id: ItemId,
         expected: Revision,
         captures: &[CaptureId],
         remove_copies: bool,
-    ) -> Result<u64> {
+        requester: UserId,
+    ) -> Result<ItemPurgeResult> {
         let finished = self.settle_saved_purge(id)?;
         let _writer = lock(&self.writer)?;
         let _publication_gate = lock(&self.job_publication_gate)?;
@@ -705,13 +777,14 @@ impl Store {
         let mut specimens = BTreeSet::new();
         let mut components = BTreeSet::new();
         // A retried request whose deletion only had to be finished.
-        if let Some(freed) = finished
+        if let Some(result) = &finished
             && chosen
                 .iter()
                 .all(|capture| !owned.contains(&capture.to_string()))
         {
-            return Ok(freed);
+            return Ok(result.clone());
         }
+        refuse_while_cleaning_up(finished.as_ref())?;
         for capture in &chosen {
             if !owned.contains(&capture.to_string()) {
                 return Err(Error::NotFound);
@@ -747,7 +820,7 @@ impl Store {
             specimens.insert(specimen.to_string());
             components.extend(copy.components.iter().map(|c| c.id.to_string()));
         }
-        let plan = self.purge_plan(
+        let mut plan = self.purge_plan(
             id,
             item.collection_id,
             Scope {
@@ -758,13 +831,29 @@ impl Store {
                 kept: Some(id),
             },
         )?;
+        plan.requested_by = Some(requester);
         self.run_plan(plan)
     }
 
+    /// What a request needs to check access to a deletion whose entry's rows
+    /// are already gone, so it can finish it. None when there is no such
+    /// deletion.
+    pub(crate) fn unfinished_purge(&self, id: ItemId) -> Result<Option<UnfinishedPurge>> {
+        Ok(runs(&*lock(&self.db)?, Some(id))?
+            .pop()
+            .filter(|run| !run.phase.undoable())
+            .map(|run| UnfinishedPurge {
+                collection_id: run.plan.collection_id,
+                requested_by: run.plan.requested_by,
+            }))
+    }
+
     /// Save the plan as a new deletion and run it. The caller holds the
-    /// archive writer.
-    fn run_plan(&self, plan: ItemPurgePlan) -> Result<u64> {
-        let freed = {
+    /// archive writer. Past the point of no return a failing step doesn't
+    /// fail the request, since the deletion happened: the result says
+    /// clean-up is still to do, and a retry or the next start finishes it.
+    fn run_plan(&self, plan: ItemPurgePlan) -> Result<ItemPurgeResult> {
+        let mut result = {
             let mut db = lock(&self.db)?;
             faults::point("entry.plan_write")?;
             let added = db
@@ -786,8 +875,14 @@ impl Store {
             }
             delete_files(&mut db, &self.archive, &self.state, &plan)?
         };
-        self.finish_kept_entry(&plan)?;
-        Ok(freed)
+        if !result.cleanup_pending
+            && let Err(error) = self.finish_kept_entry(&plan)
+        {
+            tracing::warn!(item = %plan.item_id, %error, "deleted files of an entry but couldn't save the entry yet; it will be finished later");
+            record_failure(&*lock(&self.db)?, plan.item_id, &error);
+            result.cleanup_pending = true;
+        }
+        Ok(result)
     }
 
     /// The last step for an entry that stays: save it without the deleted
@@ -1244,6 +1339,7 @@ impl Store {
             imports,
             jobs,
             edit,
+            requested_by: None,
         })
     }
 }
@@ -1336,13 +1432,13 @@ fn strings(db: &Connection, sql: &str, value: &str) -> Result<Vec<String>> {
 /// Run a new deletion from its first phase. Up to the point of no return a
 /// failure undoes it, so the person is told nothing was deleted and nothing
 /// was; after it, a failure leaves the deletion for the next start or
-/// request to finish.
+/// request to finish, and the result says so.
 fn delete_files(
     db: &mut Connection,
     archive: &Path,
     state: &Path,
     plan: &ItemPurgePlan,
-) -> Result<u64> {
+) -> Result<ItemPurgeResult> {
     let reversible = (|| -> Result<()> {
         move_aside(archive, plan)?;
         faults::point("entry.moved")?;
@@ -1367,10 +1463,27 @@ fn delete_files(
             return Err(error);
         }
     }
-    remove_files(db, archive, state, plan, Phase::RowsDeleted).inspect_err(|error| {
+    let mut freed = 0;
+    let removed = remove_files(db, archive, state, plan, Phase::RowsDeleted, &mut freed);
+    if let Err(error) = &removed {
         tracing::warn!(item = %plan.item_id, %error, "a permanent deletion is done but its files couldn't all be removed yet; it will be finished later");
         record_failure(db, plan.item_id, error);
+    }
+    Ok(ItemPurgeResult {
+        freed_bytes: freed,
+        cleanup_pending: removed.is_err(),
     })
+}
+
+/// A new deletion must not start while an earlier one of the same entry is
+/// still being cleaned up: its plan would replace one that has work left.
+fn refuse_while_cleaning_up(finished: Option<&ItemPurgeResult>) -> Result<()> {
+    if finished.is_some_and(|result| result.cleanup_pending) {
+        return Err(Error::Busy(
+            "An earlier permanent deletion of this entry is still being cleaned up, so nothing more was deleted. Try again later.".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Move every folder into `.purge/<entry>`, then copy each combine record
@@ -1403,22 +1516,23 @@ fn move_aside(archive: &Path, plan: &ItemPurgePlan) -> Result<()> {
 
 /// Past the point of no return: remove what was moved aside and the
 /// scratch folders, then forget the deletion (an entry that stays is saved
-/// first, by [`Store::finish_kept_entry`]). Safe to repeat. Returns the
-/// bytes freed.
+/// first, by [`Store::finish_kept_entry`]). Safe to repeat. Adds the bytes
+/// freed to `freed`, also when a later step fails.
 fn remove_files(
     db: &Connection,
     archive: &Path,
     state: &Path,
     plan: &ItemPurgePlan,
     phase: Phase,
-) -> Result<u64> {
-    let mut freed = 0;
+    freed: &mut u64,
+) -> Result<()> {
     if phase == Phase::RowsDeleted {
         let trash = archive.join(TRASH).join(plan.item_id.to_string());
         if trash.try_exists().map_err(storage)? {
-            freed = derivatives::directory_bytes(&trash)?;
+            let bytes = derivatives::directory_bytes(&trash)?;
             faults::point("entry.trash_remove")?;
             fs::remove_dir_all(&trash).map_err(|error| fs_error("remove", &trash, error))?;
+            *freed += bytes;
         }
         // Leave no empty folder behind for backups to copy.
         remove_empty_trash_root(archive)?;
@@ -1444,7 +1558,7 @@ fn remove_files(
         )
         .map_err(storage)?;
     }
-    Ok(freed)
+    Ok(())
 }
 
 /// Every row statement step one runs, in order. A test checks that every
@@ -1847,7 +1961,7 @@ mod tests {
                 .change_item_removed(committed.id, committed.revision, true)
                 .unwrap();
             store
-                .purge_removed_item(removed.id, removed.revision)
+                .purge_removed_item(removed.id, removed.revision, UserId::new())
                 .unwrap();
             upload
         };
@@ -2062,7 +2176,7 @@ mod tests {
             .change_item_removed(saved.id, saved.revision, true)
             .unwrap();
         store
-            .purge_removed_item(removed.id, removed.revision)
+            .purge_removed_item(removed.id, removed.revision, UserId::new())
             .unwrap();
         let retired: bool = lock(&store.db)
             .unwrap()
@@ -2334,7 +2448,7 @@ mod tests {
         );
         let captures = collection.join("captures");
         fs::set_permissions(&captures, fs::Permissions::from_mode(0o555)).unwrap();
-        let result = store.purge_removed_item(removed.id, removed.revision);
+        let result = store.purge_removed_item(removed.id, removed.revision, UserId::new());
         fs::set_permissions(&captures, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(result.is_err());
         // Nothing was deleted, everything is back in place, nothing is armed.
@@ -2365,6 +2479,9 @@ mod tests {
         record: PathBuf,
         original: Vec<u8>,
         evidence: usize,
+        /// The person who made both entries, and their collection.
+        owner: Principal,
+        collection: CollectionId,
     }
 
     fn upload_into(
@@ -2522,9 +2639,9 @@ mod tests {
             let record = archive.join(&record_relative);
             fs::create_dir_all(record.parent().unwrap()).unwrap();
             fs::write(&record, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
-            (left.id, right.id, record, collection.id)
+            (left.id, right.id, record, (collection.id, actor))
         };
-        let _ = collection_id;
+        let (collection_id, owner) = collection_id;
         // Reopen so the catalog is rebuilt with the record in place, then
         // remove Right.
         let store = Store::open(&archive, &state).unwrap();
@@ -2544,6 +2661,8 @@ mod tests {
             record,
             original,
             evidence,
+            owner,
+            collection: collection_id,
         }
     }
 
@@ -2601,9 +2720,9 @@ mod tests {
             );
         }
 
-        fn purge(&self, store: &Store) -> Result<u64> {
+        fn purge(&self, store: &Store) -> Result<ItemPurgeResult> {
             let right = Catalog::item(store, self.right)?;
-            store.purge_removed_item(right.id, right.revision)
+            store.purge_removed_item(right.id, right.revision, self.owner.user_id)
         }
     }
 
@@ -2638,13 +2757,19 @@ mod tests {
         assert!(faults::disarm().contains(&point), "{point} was not reached");
         let whole = before_rows(point);
         match &outcome {
+            // After the point of no return the person is told the entry is
+            // deleted and that the rest is still to do.
+            Ok(Ok(result)) if !whole => {
+                assert!(result.cleanup_pending, "{point}");
+                pair.gone(&store);
+            }
             Ok(Ok(_)) => panic!("{point}: the fault didn't stop the deletion"),
             // A failure before the point of no return is undone at once.
             Ok(Err(_)) if whole => {
                 assert!(pair.whole(&store), "{point}");
                 pair.clean();
             }
-            Ok(Err(_)) => pair.gone(&store),
+            Ok(Err(error)) => panic!("{point}: a deletion that happened was reported as {error}"),
             Err(_) => {}
         }
         drop(store);
@@ -2689,7 +2814,7 @@ mod tests {
         let item = Catalog::item(&store, id).unwrap();
         faults::arm(&[(point, 1, mode)]);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            store.purge_item_files(id, item.revision, &[capture], false)
+            store.purge_item_files(id, item.revision, &[capture], false, UserId::new())
         }));
         assert!(faults::disarm().contains(&point), "{point} was not reached");
         let whole = before_rows(point);
@@ -2707,8 +2832,13 @@ mod tests {
             }
         };
         match &outcome {
+            Ok(Ok(result)) if !whole => {
+                assert!(result.cleanup_pending, "{point}");
+                check(&store);
+            }
             Ok(Ok(_)) => panic!("{point}: the fault didn't stop the deletion"),
-            Ok(Err(_)) => check(&store),
+            Ok(Err(_)) if whole => check(&store),
+            Ok(Err(error)) => panic!("{point}: a deletion that happened was reported as {error}"),
             Err(_) => {}
         }
         drop(store);
@@ -2895,7 +3025,7 @@ mod tests {
         let pair = combined_pair();
         let store = pair.open();
         faults::arm(&[("entry.trash_remove", 1, faults::Mode::Fail)]);
-        assert!(pair.purge(&store).is_err());
+        assert!(pair.purge(&store).unwrap().cleanup_pending);
         faults::disarm();
         let right_revision = {
             // The entry's rows are gone; the request is repeated with what
@@ -2903,8 +3033,211 @@ mod tests {
             pair.gone(&store);
             Revision(0)
         };
-        assert!(store.purge_removed_item(pair.right, right_revision).is_ok());
+        assert!(
+            store
+                .purge_removed_item(pair.right, right_revision, pair.owner.user_id)
+                .is_ok()
+        );
         pair.clean();
+    }
+
+    /// A person with `role` in the pair's collection, or none.
+    fn person(store: &Store, pair: &Pair, name: &str, role: Option<Role>) -> Principal {
+        store
+            .create_user(name, "a long test password", false)
+            .unwrap();
+        let principal = store
+            .login(name, "a long test password", "test")
+            .unwrap()
+            .1
+            .principal;
+        if let Some(role) = role {
+            Catalog::grant(store, pair.collection, principal.user_id, role).unwrap();
+        }
+        principal
+    }
+
+    fn service(store: &Arc<Store>) -> CollectionService {
+        CollectionService::new(
+            store.clone(),
+            Arc::new(collector_modules::Registry::builtins()),
+        )
+    }
+
+    /// Delete Right as `actor`, with removing its files from disk failing,
+    /// so the rows are gone and the deletion is left to finish.
+    fn delete_leaving_clean_up(
+        pair: &Pair,
+        store: &Store,
+        service: &CollectionService,
+        actor: &Principal,
+    ) {
+        let revision = Catalog::item(store, pair.right).unwrap().revision;
+        faults::arm(&[("entry.trash_remove", 1, faults::Mode::Fail)]);
+        let result = service.purge_item(actor, pair.right, revision);
+        faults::disarm();
+        // The person is told it is deleted, and that clean-up is left.
+        assert!(result.unwrap().cleanup_pending);
+        assert_eq!(
+            saved_run(&pair.state, pair.right).as_deref(),
+            Some("rows_deleted")
+        );
+    }
+
+    #[test]
+    fn the_person_who_asked_can_finish_a_deletion_after_its_rows_are_gone() {
+        let pair = combined_pair();
+        let store = Arc::new(pair.open());
+        let service = service(&store);
+        let asker = person(&store, &pair, "asker", Some(Role::Curator));
+        let stranger = person(&store, &pair, "stranger", None);
+        let viewer = person(&store, &pair, "viewer", Some(Role::Viewer));
+        delete_leaving_clean_up(&pair, &store, &service, &asker);
+        pair.gone(&store);
+        // Someone who can't curate the collection learns nothing, and
+        // nothing is finished for them.
+        for other in [&stranger, &viewer] {
+            assert!(matches!(
+                service.purge_item(other, pair.right, Revision(0)),
+                Err(Error::NotFound)
+            ));
+        }
+        assert!(pair.archive.join(TRASH).exists());
+        // The asker may finish it even after losing curator access.
+        Catalog::grant(store.as_ref(), pair.collection, asker.user_id, Role::Viewer).unwrap();
+        let finished = service.purge_item(&asker, pair.right, Revision(0)).unwrap();
+        assert!(!finished.cleanup_pending);
+        assert!(finished.freed_bytes > 0);
+        pair.clean();
+        // Once it is finished, the entry is simply not found for anyone.
+        assert!(matches!(
+            service.purge_item(&asker, pair.right, Revision(0)),
+            Err(Error::NotFound)
+        ));
+    }
+
+    #[test]
+    fn a_curator_of_the_collection_can_finish_someone_else_s_deletion() {
+        let pair = combined_pair();
+        let store = Arc::new(pair.open());
+        let service = service(&store);
+        let curator = person(&store, &pair, "curator", Some(Role::Curator));
+        delete_leaving_clean_up(&pair, &store, &service, &pair.owner);
+        assert!(
+            !service
+                .purge_item(&curator, pair.right, Revision(0))
+                .unwrap()
+                .cleanup_pending
+        );
+        pair.gone(&store);
+        pair.clean();
+    }
+
+    #[test]
+    fn a_deletion_saved_without_who_asked_can_be_finished_by_a_curator_only() {
+        let pair = combined_pair();
+        let store = Arc::new(pair.open());
+        let service = service(&store);
+        let stranger = person(&store, &pair, "stranger", None);
+        delete_leaving_clean_up(&pair, &store, &service, &pair.owner);
+        // As an older release saved it: no requester in the plan.
+        lock(&store.db)
+            .unwrap()
+            .execute(
+                "UPDATE private.item_purge_runs SET plan=json_remove(plan,'$.requested_by')",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            service.purge_item(&stranger, pair.right, Revision(0)),
+            Err(Error::NotFound)
+        ));
+        assert!(
+            !service
+                .purge_item(&pair.owner, pair.right, Revision(0))
+                .unwrap()
+                .cleanup_pending
+        );
+        pair.clean();
+    }
+
+    #[test]
+    fn a_deletion_left_unfinished_finishes_while_the_server_runs() {
+        let pair = combined_pair();
+        let store = Arc::new(pair.open());
+        faults::arm(&[("entry.trash_remove", 1, faults::Mode::Fail)]);
+        assert!(pair.purge(&store).unwrap().cleanup_pending);
+        faults::disarm();
+        assert_eq!(store.saved_purges().unwrap(), vec![pair.right]);
+        // While the cause lasts it stays saved, to be tried again.
+        faults::arm(&[("entry.trash_remove", 1, faults::Mode::Fail)]);
+        assert!(!store.finish_saved_purge(pair.right).unwrap());
+        faults::disarm();
+        assert!(pair.archive.join(TRASH).exists());
+        // Then it finishes with no restart, even alongside a person's retry.
+        let background = {
+            let store = store.clone();
+            let id = pair.right;
+            std::thread::spawn(move || store.finish_saved_purge(id).unwrap())
+        };
+        let retried = store.purge_removed_item(pair.right, Revision(0), pair.owner.user_id);
+        assert!(background.join().unwrap());
+        assert!(
+            matches!(&retried, Ok(result) if !result.cleanup_pending)
+                || matches!(retried, Err(Error::NotFound))
+        );
+        pair.gone(&store);
+        pair.clean();
+        assert!(store.saved_purges().unwrap().is_empty());
+    }
+
+    #[test]
+    fn deleting_files_of_an_entry_that_stays_finishes_while_the_server_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let (archive, state) = (root.path().join("archive"), root.path().join("state"));
+        let (store, item) = uploaded_entry(&archive, &state);
+        faults::arm(&[("entry.kept_save", 1, faults::Mode::Fail)]);
+        let result = store
+            .purge_item_files(
+                item.id,
+                item.revision,
+                &[item.captures[0].id],
+                false,
+                UserId::new(),
+            )
+            .unwrap();
+        faults::disarm();
+        assert!(result.cleanup_pending);
+        let before = Catalog::item(store.as_ref(), item.id).unwrap().revision;
+        assert!(store.finish_saved_purge(item.id).unwrap());
+        // The entry is saved again without the deleted files' history.
+        let saved = Catalog::item(store.as_ref(), item.id).unwrap();
+        assert!(saved.revision > before);
+        assert!(saved.captures.is_empty());
+        assert!(saved.lifecycle.historical_captures.is_empty());
+        assert_eq!(saved_run(&state, item.id), None);
+    }
+
+    #[test]
+    fn a_failure_after_the_rows_are_gone_says_the_entry_was_deleted() {
+        // Each step after the point of no return, as a failure: the request
+        // succeeds and says clean-up is left; the next start finishes it.
+        for point in ["entry.trash_remove", "entry.files_removed"] {
+            let pair = combined_pair();
+            let store = Arc::new(pair.open());
+            let service = service(&store);
+            let revision = Catalog::item(store.as_ref(), pair.right).unwrap().revision;
+            faults::arm(&[(point, 1, faults::Mode::Fail)]);
+            let result = service.purge_item(&pair.owner, pair.right, revision);
+            faults::disarm();
+            assert!(result.unwrap().cleanup_pending, "{point}");
+            pair.gone(&store);
+            drop(service);
+            drop(store);
+            let store = pair.open();
+            pair.gone(&store);
+            pair.clean();
+        }
     }
 
     #[test]
@@ -3116,7 +3449,7 @@ mod tests {
             )
             .unwrap();
         store
-            .purge_removed_item(removed.id, removed.revision)
+            .purge_removed_item(removed.id, removed.revision, UserId::new())
             .unwrap();
         // Entry deletion keeps stored answers (a retry is refused because the
         // id is never reused) and records the deleted id.

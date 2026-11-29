@@ -1342,7 +1342,7 @@ impl CollectionService {
         recorded_only: bool,
     ) -> Result<(Vec<MusicTrackAvailability>, bool)> {
         let item_id = item.id;
-        let role = self.reader.role(user_id, item.collection_id)?;
+        let role = self.visible_role(user_id, item.collection_id)?;
         if item.deleted {
             return Err(Error::NotFound);
         }

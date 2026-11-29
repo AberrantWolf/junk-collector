@@ -25,7 +25,7 @@ import Sidebar from './sidebar';
 import UploadBar from './upload-bar';
 import {useRunningWork} from './running-work';
 import {Login,RecentAuthentication} from './sign-in';
-import {bytes} from './work-progress';
+import {afterDeleting} from './deletion-notice';
 import type {EntryMenuHandlers} from './entry-parts';
 import type {EntryPlace} from './entry-problems';
 import type {Props as PreparationPageProps} from './library-preparation';
@@ -257,7 +257,7 @@ function App(){
    {page()}
   </main>
   <MediaDock key={actor.user_id} onSessionExpired={expired}/>
-  {removal&&<LazyManagement key={removal.id} name="curation" part="RemoveEntryDialog" props={{item:removal,onClose:()=>setRemoval(undefined),onSessionExpired:expired,onDone:({removed,kept,freed}:{removed?:Item;kept?:boolean;freed?:number})=>{const entry=removal;setRemoval(undefined);if(kept){setNotice(`Deleted the files of “${entry.title}” and freed ${bytes(freed??0)}. The entry stays.`);if(route.page!=='entry')navigate({item:entry.id});}else if(freed!==undefined){setNotice(`Deleted “${entry.title}” permanently and freed ${bytes(freed)}.`);navigate({page:'library',item:''});}else if(removed){setNotice('Entry removed.');navigate({page:'library',filter:'removed',item:removed.id});}setRefresh(value=>value+1);}}}/>}
+  {removal&&<LazyManagement key={removal.id} name="curation" part="RemoveEntryDialog" props={{item:removal,onClose:()=>setRemoval(undefined),onSessionExpired:expired,onDone:({removed,kept,freed,later}:{removed?:Item;kept?:boolean;freed?:number;later?:boolean})=>{const entry=removal;setRemoval(undefined);if(kept){setNotice(`Deleted the files of “${entry.title}”${afterDeleting({freed,later})} The entry stays.`);if(route.page!=='entry')navigate({item:entry.id});}else if(freed!==undefined){setNotice(`Deleted “${entry.title}” permanently${afterDeleting({freed,later})}`);navigate({page:'library',item:''});}else if(removed){setNotice('Entry removed.');navigate({page:'library',filter:'removed',item:removed.id});}setRefresh(value=>value+1);}}}/>}
   {listAddition&&<CollectionListChooser key={`${actor.user_id}/${listAddition.item.id}/${listAddition.source}/${listAddition.track}`} userId={actor.user_id} collectionId={listAddition.item.collection_id} itemId={listAddition.item.id} kind={listAddition.audio?collectionType(listAddition.item.module).lists.parts:collectionType(listAddition.item.module).lists.whole} label={listLabel} source={listAddition.source} track={listAddition.track} onClose={()=>setListAddition(undefined)} onOpen={list=>{setListAddition(undefined);navigate({page:'lists',collection:listAddition.item.collection_id,list,item:''});}} onSessionExpired={expired}/>}
   {reauthDialog}
  </div>;

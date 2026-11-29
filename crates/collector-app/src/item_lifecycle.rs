@@ -55,17 +55,47 @@ impl CollectionService {
     /// covers, metadata, evidence, import records and history. This can't be
     /// undone. Entries that were part of a combined album are refused; they
     /// can only stay removed.
+    ///
+    /// A retry after the entry's rows are gone finishes the deletion. With no
+    /// entry left to check access against, the deletion's own record decides:
+    /// the person who asked for it may finish it, and so may anyone who can
+    /// curate its collection now. Anyone else is told it was not found, as
+    /// for any entry that doesn't exist, so they don't learn it existed.
     pub fn purge_item(
         &self,
         actor: &Principal,
         id: ItemId,
         expected: Revision,
     ) -> Result<ItemPurgeResult> {
-        let item = self.reader.item(id)?;
+        let item = match self.reader.item(id) {
+            Err(Error::NotFound) => {
+                let saved = self.reader.unfinished_purge(id)?.ok_or(Error::NotFound)?;
+                let curator = self
+                    .reader
+                    .role(actor.user_id, saved.collection_id)
+                    .is_ok_and(|role| role.allows(Action::Curate));
+                if saved.requested_by != Some(actor.user_id) && !curator {
+                    return Err(Error::NotFound);
+                }
+                return self.writer.purge_removed_item(id, expected, actor.user_id);
+            }
+            other => other?,
+        };
         self.authorize(actor, item.collection_id, Action::Curate)?;
         self.content_write_eligibility(actor, item.collection_id)?;
-        let freed_bytes = self.writer.purge_removed_item(id, expected)?;
-        Ok(ItemPurgeResult { freed_bytes })
+        self.writer.purge_removed_item(id, expected, actor.user_id)
+    }
+
+    /// Entries whose permanent deletion is saved but not settled, for
+    /// example because a clean-up step after the point of no return failed.
+    /// The server retries them in the background so they finish without a
+    /// restart.
+    pub fn unfinished_entry_deletions(&self) -> Result<Vec<ItemId>> {
+        self.writer.unfinished_entry_deletions()
+    }
+    /// Settle one, as startup would. Returns whether it is settled.
+    pub fn finish_entry_deletion(&self, id: ItemId) -> Result<bool> {
+        self.writer.finish_entry_deletion(id)
     }
 
     /// Permanently delete chosen originals of an entry, keeping the entry. Used
@@ -80,13 +110,13 @@ impl CollectionService {
         let item = self.reader.item(id)?;
         self.authorize(actor, item.collection_id, Action::Curate)?;
         self.content_write_eligibility(actor, item.collection_id)?;
-        let freed_bytes = self.writer.purge_item_files(
+        self.writer.purge_item_files(
             id,
             command.expected_revision,
             &command.captures,
             command.remove_copies,
-        )?;
-        Ok(ItemPurgeResult { freed_bytes })
+            actor.user_id,
+        )
     }
 }
 
@@ -104,8 +134,22 @@ pub struct PurgeItemFiles {
 /// What a permanent deletion did.
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ItemPurgeResult {
-    /// Disk space given back by deleting the entry's files.
+    /// Disk space given back so far by deleting the entry's files.
     pub freed_bytes: u64,
+    /// The deletion happened, but a clean-up step after it failed: removing
+    /// the deleted files from disk, or saving the entry that stays. The
+    /// server keeps retrying it in the background, and a retry or the next
+    /// start also finishes it, so `freed_bytes` may not count everything
+    /// yet.
+    pub cleanup_pending: bool,
+}
+
+/// What an access check needs for a deletion whose entry's rows are gone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnfinishedPurge {
+    pub collection_id: CollectionId,
+    /// Absent for deletions saved before the requester was recorded.
+    pub requested_by: Option<UserId>,
 }
 
 /// Evaluate replacement scope and authority resets from writer-locked facts.

@@ -3882,8 +3882,13 @@ impl Catalog for Store {
     fn set_item_removed(&self, id: ItemId, expected: Revision, removed: bool) -> Result<Item> {
         self.change_item_removed(id, expected, removed)
     }
-    fn purge_removed_item(&self, id: ItemId, expected: Revision) -> Result<u64> {
-        Store::purge_removed_item(self, id, expected)
+    fn purge_removed_item(
+        &self,
+        id: ItemId,
+        expected: Revision,
+        requester: UserId,
+    ) -> Result<collector_app::ItemPurgeResult> {
+        Store::purge_removed_item(self, id, expected, requester)
     }
     fn purge_item_files(
         &self,
@@ -3891,8 +3896,18 @@ impl Catalog for Store {
         expected: Revision,
         captures: &[CaptureId],
         remove_copies: bool,
-    ) -> Result<u64> {
-        Store::purge_item_files(self, id, expected, captures, remove_copies)
+        requester: UserId,
+    ) -> Result<collector_app::ItemPurgeResult> {
+        Store::purge_item_files(self, id, expected, captures, remove_copies, requester)
+    }
+    fn unfinished_purge(&self, id: ItemId) -> Result<Option<collector_app::UnfinishedPurge>> {
+        Store::unfinished_purge(self, id)
+    }
+    fn unfinished_entry_deletions(&self) -> Result<Vec<ItemId>> {
+        self.saved_purges()
+    }
+    fn finish_entry_deletion(&self, id: ItemId) -> Result<bool> {
+        self.finish_saved_purge(id)
     }
     fn retire_item_if_unchanged(
         &self,

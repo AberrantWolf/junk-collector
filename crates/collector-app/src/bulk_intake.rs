@@ -867,9 +867,12 @@ impl CollectionService {
             &CommandContext::new(format!("release-suggested-title-{}", item.id))?,
         ) {
             Ok(_) => Ok(Some(true)),
-            // Another change won, the person may not change it, or the
+            // Another change won, the person may not change it (a role too
+            // low, or none at all, which answers as not found), or the
             // release already ran once (its key is taken): leave the title.
-            Err(Error::Conflict | Error::Forbidden | Error::IdempotencyConflict) => Ok(Some(false)),
+            Err(
+                Error::Conflict | Error::Forbidden | Error::NotFound | Error::IdempotencyConflict,
+            ) => Ok(Some(false)),
             Err(error) => Err(error),
         }
     }

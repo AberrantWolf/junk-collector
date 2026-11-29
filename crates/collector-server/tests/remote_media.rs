@@ -449,8 +449,8 @@ async fn isolated_media_enforces_grants_exact_bytes_and_socket_revocation() {
         .unwrap();
     assert_eq!(
         denied.status(),
-        403,
-        "normal audio must retain collection authorization"
+        404,
+        "normal audio must retain collection authorization, answering as for a missing entry"
     );
     let routes = normal
         .oneshot(

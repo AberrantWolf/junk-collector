@@ -980,7 +980,7 @@ async fn provisional_import_routes_converge_sources_and_hide_inbox_paths_and_oth
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     let response = app
         .clone()
@@ -2119,7 +2119,12 @@ async fn direct_grant_api_matches_owner_policy_and_removal_is_immediate() {
         .unwrap();
     assert_eq!(added.status(), StatusCode::OK);
 
-    for token in [&member_token, &administrator_token] {
+    // A viewer is told they lack the role; an administrator with no grant
+    // gets the same answer as for a collection that doesn't exist.
+    for (token, refused) in [
+        (&member_token, StatusCode::FORBIDDEN),
+        (&administrator_token, StatusCode::NOT_FOUND),
+    ] {
         let denied = app
             .clone()
             .oneshot(
@@ -2131,7 +2136,7 @@ async fn direct_grant_api_matches_owner_policy_and_removal_is_immediate() {
             )
             .await
             .unwrap();
-        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(denied.status(), refused);
         let exact_denied = app
             .clone()
             .oneshot(
@@ -2146,7 +2151,7 @@ async fn direct_grant_api_matches_owner_policy_and_removal_is_immediate() {
             )
             .await
             .unwrap();
-        assert_eq!(exact_denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(exact_denied.status(), refused);
     }
 
     let removed = app
@@ -2178,7 +2183,7 @@ async fn direct_grant_api_matches_owner_policy_and_removal_is_immediate() {
         )
         .await
         .unwrap();
-    assert_eq!(no_access.status(), StatusCode::FORBIDDEN);
+    assert_eq!(no_access.status(), StatusCode::NOT_FOUND);
 
     let last_owner = app
         .oneshot(
@@ -4176,6 +4181,7 @@ async fn viewer_item_dto_omits_private_fields_and_admin_without_grant_is_denied(
     assert!(body["captures"][0].get("legacy_payload_locator").is_none());
 
     let response = app
+        .clone()
         .oneshot(
             Request::builder()
                 .uri(format!("/api/v1/items/{}", saved.id))
@@ -4185,7 +4191,60 @@ async fn viewer_item_dto_omits_private_fields_and_admin_without_grant_is_denied(
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // Someone with no access to the collection can't tell an entry that
+    // exists from one that doesn't: same status, same body, for reads and
+    // writes alike.
+    let answer = |method: &'static str, path: String, token: String| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header("origin", "https://collector.example")
+                        .header("authorization", format!("Bearer {token}"))
+                        .header("idempotency-key", ItemId::new().to_string())
+                        .header("content-type", "application/json")
+                        .body(Body::from("{\"expected_revision\":1}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 8192)
+                .await
+                .unwrap();
+            (status, body)
+        }
+    };
+    let missing = ItemId::new();
+    for (method, suffix) in [("GET", ""), ("POST", "/remove"), ("POST", "/purge")] {
+        let existing = answer(
+            method,
+            format!("/api/v1/items/{}{suffix}", saved.id),
+            admin_token.clone(),
+        )
+        .await;
+        let absent = answer(
+            method,
+            format!("/api/v1/items/{missing}{suffix}"),
+            admin_token.clone(),
+        )
+        .await;
+        assert_eq!(existing.0, StatusCode::NOT_FOUND, "{method} {suffix}");
+        assert_eq!(existing, absent, "{method} {suffix}");
+    }
+    // A viewer can see the entry, so is told they lack the role to change it.
+    let edit = answer(
+        "POST",
+        format!("/api/v1/items/{}/remove", saved.id),
+        viewer_token.clone(),
+    )
+    .await;
+    assert_eq!(edit.0, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -4519,7 +4578,7 @@ async fn asset_routes_filter_metadata_and_bytes_before_role_aware_artwork_select
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     let response = app
         .clone()
@@ -4578,7 +4637,7 @@ async fn asset_routes_filter_metadata_and_bytes_before_role_aware_artwork_select
     let doc = document["id"].as_str().unwrap();
     for (scope, token, expected) in [
         (collection.id, &viewer_token, StatusCode::OK),
-        (collection.id, &stranger_token, StatusCode::FORBIDDEN),
+        (collection.id, &stranger_token, StatusCode::NOT_FOUND),
         (other_collection.id, &owner_token, StatusCode::NOT_FOUND),
     ] {
         let response = app
@@ -4645,7 +4704,7 @@ async fn asset_routes_filter_metadata_and_bytes_before_role_aware_artwork_select
     };
     for (scope, token, expected) in [
         (collection.id, &viewer_token, StatusCode::FORBIDDEN),
-        (collection.id, &stranger_token, StatusCode::FORBIDDEN),
+        (collection.id, &stranger_token, StatusCode::NOT_FOUND),
         (other_collection.id, &owner_token, StatusCode::NOT_FOUND),
     ] {
         let response = app.clone().oneshot(purge(scope, token)).await.unwrap();
@@ -6489,7 +6548,7 @@ async fn collection_rename_and_delete_follow_roles_listener_and_confirmation() {
         )
         .await
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::NOT_FOUND
     );
 }
 

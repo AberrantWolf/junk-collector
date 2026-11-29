@@ -61,7 +61,9 @@ mod inbox_cleanup;
 pub use guided_ingest::{is_inbox_cleanup_directory, is_intake_housekeeping};
 pub use inbox_cleanup::*;
 mod item_lifecycle;
-pub use item_lifecycle::{ItemPurgeResult, PurgeItemFiles, prepare_clean_reimport};
+pub use item_lifecycle::{
+    ItemPurgeResult, PurgeItemFiles, UnfinishedPurge, prepare_clean_reimport,
+};
 mod cd_checks;
 pub use cd_checks::*;
 mod library_settings;
@@ -149,11 +151,19 @@ pub trait Catalog: Send + Sync {
         query: MusicSearchQuery,
     ) -> Result<Page<MusicSearchRecord>>;
     fn item(&self, id: ItemId) -> Result<Item>;
+    /// A permanent deletion of this entry that is past deleting its rows.
+    fn unfinished_purge(&self, id: ItemId) -> Result<Option<UnfinishedPurge>>;
     fn save(&self, item: Item, expected: Revision) -> Result<Item>;
     fn set_item_removed(&self, id: ItemId, expected: Revision, removed: bool) -> Result<Item>;
-    /// Permanently delete a removed entry and the data it owns; returns the
-    /// bytes freed. Refuses entries that were part of a combined album.
-    fn purge_removed_item(&self, id: ItemId, expected: Revision) -> Result<u64>;
+    /// Permanently delete a removed entry and the data it owns, recording
+    /// `requester` with the deletion. Refuses entries that were part of a
+    /// combined album.
+    fn purge_removed_item(
+        &self,
+        id: ItemId,
+        expected: Revision,
+        requester: UserId,
+    ) -> Result<ItemPurgeResult>;
     /// Permanently delete chosen originals of an entry that stays, and with
     /// `remove_copies` the copy records they alone came from.
     fn purge_item_files(
@@ -162,7 +172,13 @@ pub trait Catalog: Send + Sync {
         expected: Revision,
         captures: &[CaptureId],
         remove_copies: bool,
-    ) -> Result<u64>;
+        requester: UserId,
+    ) -> Result<ItemPurgeResult>;
+    /// Entries with a saved permanent deletion that isn't settled yet.
+    fn unfinished_entry_deletions(&self) -> Result<Vec<ItemId>>;
+    /// Settle one saved permanent deletion as startup would; returns whether
+    /// it is settled.
+    fn finish_entry_deletion(&self, id: ItemId) -> Result<bool>;
     /// Compare the complete hydrated item and authority revision under the writer lock.
     fn retire_item_if_unchanged(
         &self,
@@ -200,6 +216,8 @@ pub trait CollectionReadPort: Send + Sync {
         query: MusicSearchQuery,
     ) -> Result<Page<MusicSearchRecord>>;
     fn item(&self, id: ItemId) -> Result<Item>;
+    /// A permanent deletion of this entry that is past deleting its rows.
+    fn unfinished_purge(&self, id: ItemId) -> Result<Option<UnfinishedPurge>>;
     fn work(&self, id: WorkId) -> Result<Work>;
     fn edition(&self, id: EditionId) -> Result<Edition>;
     fn capture(&self, id: CaptureId) -> Result<Capture>;
@@ -241,6 +259,9 @@ impl<T: Catalog + ?Sized> CollectionReadPort for T {
     fn item(&self, id: ItemId) -> Result<Item> {
         Catalog::item(self, id)
     }
+    fn unfinished_purge(&self, id: ItemId) -> Result<Option<UnfinishedPurge>> {
+        Catalog::unfinished_purge(self, id)
+    }
     fn work(&self, id: WorkId) -> Result<Work> {
         Catalog::work(self, id)
     }
@@ -259,9 +280,15 @@ pub trait CollectionWritePort: Send + Sync {
     fn create_collection(&self, user: UserId, collection: Collection) -> Result<Collection>;
     fn save(&self, item: Item, expected: Revision) -> Result<Item>;
     fn set_item_removed(&self, id: ItemId, expected: Revision, removed: bool) -> Result<Item>;
-    /// Permanently delete a removed entry and the data it owns; returns the
-    /// bytes freed. Refuses entries that were part of a combined album.
-    fn purge_removed_item(&self, id: ItemId, expected: Revision) -> Result<u64>;
+    /// Permanently delete a removed entry and the data it owns, recording
+    /// `requester` with the deletion. Refuses entries that were part of a
+    /// combined album.
+    fn purge_removed_item(
+        &self,
+        id: ItemId,
+        expected: Revision,
+        requester: UserId,
+    ) -> Result<ItemPurgeResult>;
     /// Permanently delete chosen originals of an entry that stays, and with
     /// `remove_copies` the copy records they alone came from.
     fn purge_item_files(
@@ -270,7 +297,13 @@ pub trait CollectionWritePort: Send + Sync {
         expected: Revision,
         captures: &[CaptureId],
         remove_copies: bool,
-    ) -> Result<u64>;
+        requester: UserId,
+    ) -> Result<ItemPurgeResult>;
+    /// Entries with a saved permanent deletion that isn't settled yet.
+    fn unfinished_entry_deletions(&self) -> Result<Vec<ItemId>>;
+    /// Settle one saved permanent deletion as startup would; returns whether
+    /// it is settled.
+    fn finish_entry_deletion(&self, id: ItemId) -> Result<bool>;
     /// Compare the complete hydrated item and authority revision under the writer lock.
     fn retire_item_if_unchanged(
         &self,
@@ -1911,8 +1944,13 @@ impl<T: Catalog + ?Sized> CollectionWritePort for T {
     fn set_item_removed(&self, id: ItemId, expected: Revision, removed: bool) -> Result<Item> {
         Catalog::set_item_removed(self, id, expected, removed)
     }
-    fn purge_removed_item(&self, id: ItemId, expected: Revision) -> Result<u64> {
-        Catalog::purge_removed_item(self, id, expected)
+    fn purge_removed_item(
+        &self,
+        id: ItemId,
+        expected: Revision,
+        requester: UserId,
+    ) -> Result<ItemPurgeResult> {
+        Catalog::purge_removed_item(self, id, expected, requester)
     }
     fn purge_item_files(
         &self,
@@ -1920,8 +1958,15 @@ impl<T: Catalog + ?Sized> CollectionWritePort for T {
         expected: Revision,
         captures: &[CaptureId],
         remove_copies: bool,
-    ) -> Result<u64> {
-        Catalog::purge_item_files(self, id, expected, captures, remove_copies)
+        requester: UserId,
+    ) -> Result<ItemPurgeResult> {
+        Catalog::purge_item_files(self, id, expected, captures, remove_copies, requester)
+    }
+    fn unfinished_entry_deletions(&self) -> Result<Vec<ItemId>> {
+        Catalog::unfinished_entry_deletions(self)
+    }
+    fn finish_entry_deletion(&self, id: ItemId) -> Result<bool> {
+        Catalog::finish_entry_deletion(self, id)
     }
     fn retire_item_if_unchanged(
         &self,
@@ -3026,13 +3071,25 @@ impl CollectionService {
             effects.create_collection(actor.user_id, collection.clone())
         })
     }
+    /// The person's role in a collection. Someone with no access to it at
+    /// all gets the same answer as for a collection or entry that doesn't
+    /// exist, so they can't tell which ids exist; callers answer Forbidden
+    /// only to someone who can see it but lacks the role for an action.
+    pub(crate) fn visible_role(&self, user: UserId, collection: CollectionId) -> Result<Role> {
+        self.reader
+            .role(user, collection)
+            .map_err(|error| match error {
+                Error::Forbidden => Error::NotFound,
+                other => other,
+            })
+    }
     pub fn authorize(
         &self,
         actor: &Principal,
         collection: CollectionId,
         action: Action,
     ) -> Result<Role> {
-        let role = self.reader.role(actor.user_id, collection)?;
+        let role = self.visible_role(actor.user_id, collection)?;
         if !role.allows(action) {
             return Err(Error::Forbidden);
         }

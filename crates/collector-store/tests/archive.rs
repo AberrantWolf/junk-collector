@@ -2704,7 +2704,7 @@ fn exact_collection_read_checks_grant_and_rejects_invalid_page_inputs() {
     );
     assert!(matches!(
         service.presented_collection(&outsider, collection.id),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     assert!(matches!(
         service.collections_page(&owner, "", Some("invalid"), 50, None, None),
@@ -9025,7 +9025,7 @@ fn ingest_activity_distinguishes_upload_wait_queue_claim_and_cancellation() {
     assert!(service.ingest_detail(&outsider, id).is_err());
     assert!(matches!(
         service.item_presented(&outsider, target.id),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     assert!(
         store
@@ -12641,7 +12641,7 @@ fn processing_summary_marks_changed_input_historical_and_denies_other_collection
     };
     assert!(matches!(
         service.processing_summaries(&stranger, query),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
 }
 
@@ -13022,7 +13022,7 @@ fn metadata_authority_refresh_selection_replay_and_reindex_preserve_manual_and_r
     AccessPort::set_grant(&*store, collection.id, curator_user, Revision(1), None).unwrap();
     assert!(matches!(
         service.update_metadata_authority(&curator, saved.id, curator_update, &curator_context,),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
 
     AdministrationPort::reindex(&*store).unwrap();
@@ -13065,7 +13065,7 @@ fn metadata_authority_refresh_selection_replay_and_reindex_preserve_manual_and_r
             },
             &command(),
         ),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
 
     let archive = root.path().join("archive");
@@ -19532,7 +19532,7 @@ fn durable_metadata_resolution_preserves_language_receipts_manual_fields_and_reo
     };
     assert!(matches!(
         service.metadata_resolutions(&stranger, saved.id),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     let query = collector_app::MetadataCareQuery {
         collection_id: Some(collection.id),
@@ -19590,11 +19590,11 @@ fn durable_metadata_resolution_preserves_language_receipts_manual_fields_and_reo
     );
     assert!(matches!(
         service.review_counts(&stranger, review_counts_query(collection.id, None)),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     assert!(matches!(
         service.metadata_care(&stranger, query),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
 }
 
@@ -21911,7 +21911,7 @@ fn collection_lists_enforce_collection_roles_and_frozen_source_revisions() {
                 limit: None
             }
         ),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     let other = service
         .create_collection(
@@ -22614,7 +22614,7 @@ fn song_search_is_literal_unicode_paged_authorized_and_rebuilt_with_manual_metad
     };
     assert!(matches!(
         service.music_search(&stranger, collection.id, query("", None, 50)),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     let authority = service.metadata_view(&actor, saved.id).unwrap();
     service
@@ -24764,7 +24764,7 @@ fn cover_art_retention_reuses_responses_with_item_owned_assets_and_durable_retri
     AccessPort::set_grant(&*store, collection.id, other_id, Revision(1), None).unwrap();
     assert!(matches!(
         service.resolve_metadata(&other, items[0].id, pending_request.clone(), &command()),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     let payload = files_named(&root.path().join("archive"), "source.bin")
         .into_iter()
@@ -26753,8 +26753,9 @@ fn an_entry_in_the_older_archive_layout_can_be_deleted_permanently() {
     let representation = item.captures[0].representations[0].id.to_string();
     assert!(!archive_paths_mentioning(root.path(), &representation).is_empty());
     let removed = Catalog::set_item_removed(&*store, item_id, item.revision, true).unwrap();
-    let freed = Catalog::purge_removed_item(&*store, item_id, removed.revision).unwrap();
-    assert!(freed > 0);
+    let freed =
+        Catalog::purge_removed_item(&*store, item_id, removed.revision, UserId::new()).unwrap();
+    assert!(freed.freed_bytes > 0 && !freed.cleanup_pending);
     assert!(matches!(
         Catalog::item(&*store, item_id),
         Err(Error::NotFound)
@@ -27009,6 +27010,7 @@ fn a_rebuild_between_the_two_steps_of_deleting_a_disc_still_loads() {
         .unwrap(),
     );
     let service = CollectionService::new(faulty.clone(), Arc::new(Registry::builtins()));
+    // The files are deleted; only saving the album is left to do.
     assert!(
         service
             .purge_item_files(
@@ -27020,7 +27022,8 @@ fn a_rebuild_between_the_two_steps_of_deleting_a_disc_still_loads() {
                     remove_copies: false,
                 },
             )
-            .is_err()
+            .unwrap()
+            .cleanup_pending
     );
     assert!(deletion_saved(&root, album));
     drop(service);
@@ -27067,7 +27070,7 @@ fn a_later_deletion_finishes_an_earlier_one_that_stopped_part_way() {
             },
         )
     };
-    assert!(delete(current.revision).is_err());
+    assert!(delete(current.revision).unwrap().cleanup_pending);
     assert!(deletion_saved(&root, album));
     // The next deletion on this entry saves the earlier one's new revision
     // first, so its plan is never replaced while it still has work left.
@@ -28103,7 +28106,7 @@ fn unregistered_disc_uses_selected_release_tracks_and_preserves_manual_titles_af
     };
     assert!(matches!(
         service.music_album_coverage(&outsider, items[0].id),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
 }
 
@@ -30206,6 +30209,7 @@ fn accurate_rip_member_pages_skip_exclusions_before_pagination() {
         None,
         1,
         BulkMemberFilter::All,
+        None,
     )
     .unwrap()
     .items
@@ -30978,7 +30982,7 @@ fn library_row_cache_reuses_compact_rows_and_fences_edits_roles_restart_and_rein
     AccessPort::set_grant(&*store, collection.id, viewer_id, Revision(1), None).unwrap();
     assert!(matches!(
         service.library_entries(&viewer, query.clone()),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     drop(db);
     drop(service);
@@ -34516,7 +34520,7 @@ fn saved_formats_list_their_origin_and_can_be_removed_without_touching_originals
     };
     assert!(matches!(
         service.saved_formats(&stranger, query.clone()),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     let target = &flac.captures[0];
     let before = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
@@ -36000,6 +36004,40 @@ fn releasing_suggested_titles_goes_on_past_an_entry_that_fails() {
     set(kept[0], "Day Songs");
     let pass = service.release_suggested_album_titles().unwrap();
     assert_eq!((pass.released, pass.failed.len()), (0, 0));
+    assert_eq!(
+        typed_title(&store, collection.id, kept[0]).as_deref(),
+        Some("Day Songs")
+    );
+
+    // The importer then loses every role in the collection: the check is
+    // settled with the title left, not retried on every pass. (The earlier
+    // release's key is forgotten, so the pass gets as far as the access
+    // check.)
+    make_legacy(kept[0], "Day Songs");
+    private
+        .execute(
+            "DELETE FROM command_receipts WHERE idempotency_key=?",
+            [format!("release-suggested-title-{}", kept[0])],
+        )
+        .unwrap();
+    private
+        .execute(
+            "DELETE FROM grants WHERE user_id=? AND collection_id=?",
+            [actor.user_id.to_string(), collection.id.to_string()],
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let pass = service.release_suggested_album_titles().unwrap();
+        assert_eq!((pass.released, pass.failed.len()), (0, 0));
+    }
+    let checked: bool = private
+        .query_row(
+            "SELECT json_extract(bulk_context,'$.title_release_checked') IS NOT NULL FROM guided_ingest_intents WHERE target_item_id=?",
+            [kept[0].to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(checked, "the check is marked done");
     assert_eq!(
         typed_title(&store, collection.id, kept[0]).as_deref(),
         Some("Day Songs")

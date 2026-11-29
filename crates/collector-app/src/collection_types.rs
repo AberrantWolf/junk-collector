@@ -294,8 +294,7 @@ impl CollectionService {
         collection_id: CollectionId,
     ) -> Result<ContentWriteEligibility> {
         if !self
-            .reader
-            .role(user_id, collection_id)?
+            .visible_role(user_id, collection_id)?
             .allows(Action::Curate)
         {
             return Err(Error::Forbidden);

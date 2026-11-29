@@ -149,6 +149,18 @@ Schema version constants live in `collector-store`.
   that can't be finished yet, or can't be read, stays as a file and is
   logged; a rebuild leaves its folders out meanwhile. An export tries to
   finish such plans first and refuses, naming them, while any is left.
+
+  A request whose step fails after the point of no return still succeeds,
+  since the deletion happened: its answer says clean-up is still to do
+  (`cleanup_pending`). A background worker settles every saved deletion the
+  way a new request for that entry would, under the archive writer: a newly
+  saved one within seconds, then, while it keeps failing, each one twice as
+  long after the last try, up to ten minutes. A retry or the next start
+  also finishes it. The plan
+  records the collection and who asked. Once the entry's rows are gone those
+  are what a retry is checked against: the person who asked may finish it,
+  and so may anyone who can curate that collection now. Anyone else gets the
+  same "not found" as for an entry that never existed.
 - Deleting a whole collection drops its catalog rows and the private rows
   that make it visible or let work start, and saves a small plan in
   `private.collection_purges`, in one transaction checked against the caller's
@@ -244,6 +256,11 @@ are stored once; equivalent lookups do not need a permanent history.
   optional private TLS listener on a named interface.
 - Exposure grants no collection role; roles (Viewer, Curator, Owner) are always
   enforced, and server administrators get no implicit collection access.
+  Someone with no role in a collection gets "not found" for it and for its
+  entries and batches, the same answer as for an id that doesn't exist, so
+  they can't tell which ids exist. "Permission denied" is only for someone
+  who can see the thing but lacks the role for the action, such as a viewer
+  editing.
 - Passwords use Argon2id; passkeys use standard WebAuthn on one configured HTTPS
   origin. Browser sessions are HttpOnly, Secure, SameSite cookies, and
   state-changing requests require an exact allowed Origin.
@@ -370,7 +387,7 @@ and the status heading it replaces from `collection-types.ts`.
 | E3 Copies | `entry-copies.tsx`, `curation-copies.tsx`, `inventory-editor.tsx`, `copies-model.ts`, `purchase-details.tsx`, `purchase-fields.tsx` | |
 | E4 Files | `entry-files.tsx`, `entry-stored-files.tsx`, `curation-files.tsx`, `type-files-parts.tsx`, `extra-formats.tsx`, `extra-formats-model.ts`, `processing-workspace.tsx`, `import-workspace.tsx`, `clean-reimport.tsx`, `accuraterip-check.tsx`, `saved-formats.tsx`, `library-preparation.tsx` | `import-workspace.tsx` is used only by Activity (an import left without an entry). `entry-stored-files.tsx` is the read-only Files tab for readers who cannot edit; it is in the main bundle. |
 | E5 Attachments | `entry-attachments.tsx`, `curation-attachments.tsx`, `asset-editor.tsx`, `asset-upload.tsx`, `document-attachments.tsx`, `attachments-model.ts`, `assets.css` | |
-| E6 Clean-up | `curation.tsx`, `curation-part.ts`, `remove-entry.tsx`, `entry-problems.ts` | `entry-problems.ts` decides what each problem strip button does. |
+| E6 Clean-up | `curation.tsx`, `curation-part.ts`, `remove-entry.tsx`, `deletion-notice.ts`, `entry-problems.ts` | `entry-problems.ts` decides what each problem strip button does. `deletion-notice.ts` words what a permanent deletion did, for the shell and the entry page alike. |
 | S1 Collections | `settings-collections.tsx`, `settings-collections-page.tsx` | The page loads from `curation.js`. |
 | S2 This collection | `settings-collection.tsx`, `type-settings-parts.tsx`, `collection-access.tsx`, `collection-general.tsx`, `collection-storage.tsx`, `people-changes.ts`, `game-catalogs.tsx`, `library-settings.tsx`, `purchase-inbox.tsx`, `mail-connection.tsx` | The forms load from `collection-access.js`; Game catalogs from `administration.js`, Import defaults from `curation.js`. |
 | S3 You | `settings-you.tsx`, `security.tsx`, `passkeys.ts`, `pair-device.tsx`, `remote-media-test.tsx`, `appearance.ts`, `playback-preference.ts` | |

@@ -33,7 +33,7 @@ async function withRetry<T>(request:()=>Promise<T>,refresh:()=>Promise<void>){
 // good: only its files (the entry and its copy records stay, for example after
 // giving a copy away), or everything. An already removed entry can only be
 // deleted entirely.
-export function RemoveEntryDialog({item,onClose,onDone,onSessionExpired}:{item:Item;onClose:()=>void;onDone:(result:{removed?:Item;kept?:boolean;freed?:number})=>void;onSessionExpired:()=>void}){
+export function RemoveEntryDialog({item,onClose,onDone,onSessionExpired}:{item:Item;onClose:()=>void;onDone:(result:{removed?:Item;kept?:boolean;freed?:number;later?:boolean})=>void;onSessionExpired:()=>void}){
  const already=item.deleted;
  const [choice,setChoice]=useState<Choice>(already?'everything':'hide');
  const [busy,setBusy]=useState(false);
@@ -51,14 +51,14 @@ export function RemoveEntryDialog({item,onClose,onDone,onSessionExpired}:{item:I
    if(choice==='files'){
     let current=item;
     const result=await withRetry(()=>api<Purge>(`/items/${item.id}/files/purge`,{method:'POST',body:JSON.stringify({expected_revision:current.revision,captures:current.captures.map(capture=>capture.id),remove_copies:false})}),async()=>{current=await api<Item>(`/items/${item.id}`);});
-    onDone({kept:true,freed:result.freed_bytes});return;
+    onDone({kept:true,freed:result.freed_bytes,later:result.cleanup_pending});return;
    }
    removed=already?item:removedHere??await api<Item>(`/items/${item.id}/remove`,{method:'POST',body:JSON.stringify({expected_revision:item.revision})});
    if(choice==='hide'){onDone({removed});return;}
    if(!already)setRemovedHere(removed);
    let current=removed;
    const result=await withRetry(()=>api<Purge>(`/items/${item.id}/purge`,{method:'POST',body:JSON.stringify({expected_revision:current.revision})}),async()=>{current=await api<Item>(`/items/${item.id}`);});
-   onDone({removed,freed:result.freed_bytes});
+   onDone({removed,freed:result.freed_bytes,later:result.cleanup_pending});
   }catch(failure){
    if(isApiRequestError(failure)&&failure.code==='unauthenticated'){onSessionExpired();return;}
    const message=requestErrorMessage(failure);
@@ -91,7 +91,7 @@ export function RemoveEntryDialog({item,onClose,onDone,onSessionExpired}:{item:I
 // Deletes one original (a disc or a purchase) from an entry that stays. The
 // physical copy it came from keeps its record unless the box is ticked, and
 // only when no other original of that copy remains.
-export function DeleteFilesDialog({item,captureId,title,onClose,onDone,onSessionExpired}:{item:Item;captureId:string;title:string;onClose:()=>void;onDone:(freed:number)=>void;onSessionExpired:()=>void}){
+export function DeleteFilesDialog({item,captureId,title,onClose,onDone,onSessionExpired}:{item:Item;captureId:string;title:string;onClose:()=>void;onDone:(result:{freed:number;later:boolean})=>void;onSessionExpired:()=>void}){
  const [removeCopy,setRemoveCopy]=useState(false);
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState('');
@@ -106,7 +106,7 @@ export function DeleteFilesDialog({item,captureId,title,onClose,onDone,onSession
   try{
    let current=item;
    const result=await withRetry(()=>api<Purge>(`/items/${item.id}/files/purge`,{method:'POST',body:JSON.stringify({expected_revision:current.revision,captures:[captureId],remove_copies:removeCopy})}),async()=>{current=await api<Item>(`/items/${item.id}`);});
-   onDone(result.freed_bytes);
+   onDone({freed:result.freed_bytes,later:result.cleanup_pending});
   }catch(failure){
    if(isApiRequestError(failure)&&failure.code==='unauthenticated'){onSessionExpired();return;}
    setError(requestErrorMessage(failure));

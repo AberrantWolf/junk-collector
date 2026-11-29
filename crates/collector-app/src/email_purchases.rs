@@ -36,6 +36,8 @@ pub struct PurchaseSuggestion {
     pub owner: UserId,
     pub collection_id: CollectionId,
     pub purchase: PurchaseOrder,
+    /// The advice saved with the receipt when it was found. Older receipts
+    /// keep older wording, so screens show their own sentence instead.
     pub reason: String,
     pub dismissed: bool,
     #[serde(default)]

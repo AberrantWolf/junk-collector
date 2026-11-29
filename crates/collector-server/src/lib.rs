@@ -150,6 +150,42 @@ impl Drop for JobRuntime {
 /// retry delay in the store, so it never holds up another.
 const CLEANUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The longest wait between tries at a deletion whose clean-up keeps failing.
+const ENTRY_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// When each unfinished entry deletion is next tried, and how long it waited
+/// last. A newly seen one is tried at once; one that fails again waits twice
+/// as long each time, up to `ENTRY_RETRY_MAX`.
+#[derive(Default)]
+struct EntryRetries(HashMap<collector_core::ItemId, (std::time::Instant, std::time::Duration)>);
+
+impl EntryRetries {
+    /// Keep only `saved` and return those due at `now`, in `saved` order.
+    fn due(
+        &mut self,
+        saved: &[collector_core::ItemId],
+        now: std::time::Instant,
+    ) -> Vec<collector_core::ItemId> {
+        self.0.retain(|id, _| saved.contains(id));
+        saved
+            .iter()
+            .filter(|id| self.0.get(id).is_none_or(|(next, _)| *next <= now))
+            .copied()
+            .collect()
+    }
+
+    fn settled(&mut self, id: collector_core::ItemId) {
+        self.0.remove(&id);
+    }
+
+    fn failed(&mut self, id: collector_core::ItemId, now: std::time::Instant) {
+        let wait = self.0.get(&id).map_or(CLEANUP_INTERVAL, |(_, wait)| {
+            (*wait * 2).min(ENTRY_RETRY_MAX)
+        });
+        self.0.insert(id, (now + wait, wait));
+    }
+}
+
 pub fn start_job_workers(state: AppState) -> collector_core::Result<JobRuntime> {
     state.service.job_settings()?.validate()?;
 
@@ -230,6 +266,50 @@ pub fn start_job_workers(state: AppState) -> collector_core::Result<JobRuntime> 
                     last_error = Some(message);
                 }
                 Err(error) => tracing::error!(%error, "deleted collection cleanup panicked"),
+            }
+            tokio::time::sleep(CLEANUP_INTERVAL).await;
+        }
+    }));
+    // Finishes entry deletions whose clean-up failed after the point of no
+    // return, so they don't wait for a restart. Each settles under the
+    // archive writer, as a request would, so it never races one. It stops
+    // between deletions when the runtime shuts down.
+    let entries = state.service.clone();
+    let entry_stop = stopping.clone();
+    workers.push(tokio::spawn(async move {
+        let retries = Arc::new(std::sync::Mutex::new(EntryRetries::default()));
+        loop {
+            let service = entries.clone();
+            let stop = entry_stop.clone();
+            let retries = retries.clone();
+            let outcome = tokio::task::spawn_blocking(move || -> collector_core::Result<()> {
+                let poisoned = || collector_core::Error::Storage("retry state poisoned".into());
+                let saved = service.unfinished_entry_deletions()?;
+                let due = retries
+                    .lock()
+                    .map_err(|_| poisoned())?
+                    .due(&saved, std::time::Instant::now());
+                for id in due {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    let settled = service.finish_entry_deletion(id)?;
+                    let mut retries = retries.lock().map_err(|_| poisoned())?;
+                    if settled {
+                        retries.settled(id);
+                    } else {
+                        retries.failed(id, std::time::Instant::now());
+                    }
+                }
+                Ok(())
+            })
+            .await;
+            match outcome {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "finishing entry deletions failed; will retry")
+                }
+                Err(error) => tracing::error!(%error, "finishing entry deletions panicked"),
             }
             tokio::time::sleep(CLEANUP_INTERVAL).await;
         }
@@ -3554,6 +3634,43 @@ fn bearer_authentication(
         Ok(principal) => Ok(principal),
         Err(Error::Unauthenticated | Error::CredentialRevoked) => browser(),
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod entry_retry_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_deletion_left_unfinished_is_tried_soon_then_less_often() {
+        let (one, two) = (collector_core::ItemId::new(), collector_core::ItemId::new());
+        let start = Instant::now();
+        let mut retries = EntryRetries::default();
+        // Newly seen: tried at once.
+        assert_eq!(retries.due(&[one], start), vec![one]);
+        retries.failed(one, start);
+        assert!(retries.due(&[one], start).is_empty());
+        assert_eq!(retries.due(&[one], start + CLEANUP_INTERVAL), vec![one]);
+        // Each failure doubles the wait, up to the longest.
+        let mut now = start;
+        for _ in 0..20 {
+            retries.failed(one, now);
+            now += ENTRY_RETRY_MAX;
+        }
+        retries.failed(one, now);
+        assert!(
+            retries
+                .due(&[one], now + ENTRY_RETRY_MAX - Duration::from_secs(1))
+                .is_empty()
+        );
+        // Another deletion left meanwhile doesn't wait for it.
+        assert_eq!(retries.due(&[one, two], now), vec![two]);
+        // Once settled, or gone from the saved list, it is forgotten.
+        retries.settled(two);
+        assert_eq!(retries.due(&[two], now), vec![two]);
+        assert!(retries.due(&[], now).is_empty());
+        assert_eq!(retries.due(&[one], now), vec![one]);
     }
 }
 

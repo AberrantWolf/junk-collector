@@ -421,7 +421,7 @@ async fn paired_lan_authentication_and_ranged_download_work_without_a_public_rou
         .unwrap();
     assert!(matches!(
         service.browser_playback_resource(&viewer_grant.token, &browser_origin, &target, now),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     let storage = TestCredentialStorage::default();
     let enrolled = pending.complete(&client).await.unwrap();

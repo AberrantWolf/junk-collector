@@ -995,13 +995,14 @@ mod tests {
             user_id: UserId::new(),
             administrator: false,
         };
+        // No role in the collection: answered as for one that isn't there.
         assert!(matches!(
             service.library_summary(&denied, query.clone()),
-            Err(Error::Forbidden)
+            Err(Error::NotFound)
         ));
         assert!(matches!(
             service.library_track_summary(&denied, saved.id),
-            Err(Error::Forbidden)
+            Err(Error::NotFound)
         ));
         allow_details(&store);
         let mut changed = saved;

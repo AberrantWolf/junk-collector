@@ -12268,6 +12268,13 @@
           "can_start": {
             "type": "boolean"
           },
+          "collection_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionId"
+            },
+            "description": "The collections its entries belong to. Lists show a batch only while\nthe person can still curate one of them. Older batches get it from\ntheir entries when the server starts."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -17596,13 +17603,18 @@
         "type": "object",
         "description": "What a permanent deletion did.",
         "required": [
-          "freed_bytes"
+          "freed_bytes",
+          "cleanup_pending"
         ],
         "properties": {
+          "cleanup_pending": {
+            "type": "boolean",
+            "description": "The deletion happened, but a clean-up step after it failed: removing\nthe deleted files from disk, or saving the entry that stays. The\nserver keeps retrying it in the background, and a retry or the next\nstart also finishes it, so `freed_bytes` may not count everything\nyet."
+          },
           "freed_bytes": {
             "type": "integer",
             "format": "int64",
-            "description": "Disk space given back by deleting the entry's files.",
+            "description": "Disk space given back so far by deleting the entry's files.",
             "minimum": 0
           }
         }
@@ -21780,6 +21792,13 @@
                 "can_start": {
                   "type": "boolean"
                 },
+                "collection_ids": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CollectionId"
+                  },
+                  "description": "The collections its entries belong to. Lists show a batch only while\nthe person can still curate one of them. Older batches get it from\ntheir entries when the server starts."
+                },
                 "created_at": {
                   "type": "string",
                   "format": "date-time"
@@ -24896,7 +24915,8 @@
             "$ref": "#/components/schemas/PurchaseOrder"
           },
           "reason": {
-            "type": "string"
+            "type": "string",
+            "description": "The advice saved with the receipt when it was found. Older receipts\nkeep older wording, so screens show their own sentence instead."
           },
           "revision": {
             "$ref": "#/components/schemas/Revision"

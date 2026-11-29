@@ -85,7 +85,8 @@ async function readOnce(path:string,method:string,start?:number,end?:number,etag
   const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
   const newline=bytes.indexOf(10);if(newline<0||newline>8192)throw new Error('Invalid media response');
   const reply=JSON.parse(new TextDecoder().decode(bytes.subarray(0,newline))) as {status:number;headers:Record<string,string>};
-  if(reply.status===401||reply.status===403){grants.delete(path);throw new ApiRequestError(reply.status,'media_access_denied','Access to this queued album is no longer available.');}
+  // A lost role answers 404, like a missing file: drop the grant either way.
+  if(reply.status===401||reply.status===403||reply.status===404){grants.delete(path);throw new ApiRequestError(reply.status,'media_access_denied','This album isn’t available to you any more.');}
   return {...reply,body:bytes.slice(newline+1).buffer};
  }finally{signal?.removeEventListener('abort',abort);void reader.cancel().catch(()=>{});reader.releaseLock();writer.releaseLock();}
 }

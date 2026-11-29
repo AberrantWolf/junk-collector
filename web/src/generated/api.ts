@@ -3629,6 +3629,12 @@ export interface components {
             can_cancel: boolean;
             can_retry: boolean;
             can_start: boolean;
+            /**
+             * @description The collections its entries belong to. Lists show a batch only while
+             *     the person can still curate one of them. Older batches get it from
+             *     their entries when the server starts.
+             */
+            collection_ids?: components["schemas"]["CollectionId"][];
             /** Format: date-time */
             created_at: string;
             /** Format: int32 */
@@ -5015,8 +5021,16 @@ export interface components {
         /** @description What a permanent deletion did. */
         ItemPurgeResult: {
             /**
+             * @description The deletion happened, but a clean-up step after it failed: removing
+             *     the deleted files from disk, or saving the entry that stays. The
+             *     server keeps retrying it in the background, and a retry or the next
+             *     start also finishes it, so `freed_bytes` may not count everything
+             *     yet.
+             */
+            cleanup_pending: boolean;
+            /**
              * Format: int64
-             * @description Disk space given back by deleting the entry's files.
+             * @description Disk space given back so far by deleting the entry's files.
              */
             freed_bytes: number;
         };
@@ -6083,6 +6097,12 @@ export interface components {
                 can_cancel: boolean;
                 can_retry: boolean;
                 can_start: boolean;
+                /**
+                 * @description The collections its entries belong to. Lists show a batch only while
+                 *     the person can still curate one of them. Older batches get it from
+                 *     their entries when the server starts.
+                 */
+                collection_ids?: components["schemas"]["CollectionId"][];
                 /** Format: date-time */
                 created_at: string;
                 /** Format: int32 */
@@ -6806,6 +6826,10 @@ export interface components {
             matches?: components["schemas"]["ItemId"][];
             owner: components["schemas"]["UserId"];
             purchase: components["schemas"]["PurchaseOrder"];
+            /**
+             * @description The advice saved with the receipt when it was found. Older receipts
+             *     keep older wording, so screens show their own sentence instead.
+             */
             reason: string;
             revision?: components["schemas"]["Revision"];
             source?: components["schemas"]["MailSource"] | null;

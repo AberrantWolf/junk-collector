@@ -2934,6 +2934,7 @@ mod tests {
                 failed: 0,
                 pending: 1,
                 source_bytes: ByteLength(0),
+                collection_ids: vec![],
                 plans_during_admission: false,
                 can_start: false,
                 can_cancel: true,

@@ -23,6 +23,11 @@ function DockIcon({name}:{name:keyof typeof dockIcons}){
 // player says it was removed rather than that access was lost. Undefined
 // when the entry is not removed or can't be read (then access really is
 // gone, or the file is missing).
+// A 404 can mean the album or its file is gone, or that access to its
+// collection was taken away (the server answers both alike), so one
+// sentence covers them, and 403 too.
+const unavailable='This album isn’t available to you any more.';
+
 async function removedMessage(track:QueuedTrack,status:number,signal?:AbortSignal):Promise<string|undefined>{
  if(status===401)return undefined;
  try{const item=await api<{deleted:boolean;title:string}>(`/items/${encodeURIComponent(track.itemId)}`,{signal});if(item.deleted)return `“${item.title||track.album}” was removed, so it stopped playing. Restore it to play it again.`;}
@@ -68,7 +73,7 @@ export default function MusicPlayer({onSessionExpired}:MediaSurfaceProps){
    if(controller.signal.aborted||token!==generation.current||audio.current!==element||active.current!==track.id)return;
    if(response.status===409){const body:unknown=await response.json();if(controller.signal.aborted||token!==generation.current||audio.current!==element||active.current!==track.id)return;
     if(body&&typeof body==='object'&&'error' in body){const detail=(body as {error?:{code?:string}}).error;if(detail?.code==='prepared_media_invalid'){setError('This extra format file is missing or damaged. The original files are safe; a curator can make it again.');return;}}}
-   if([401,403,404].includes(response.status)){const message=await removedMessage(track,response.status,controller.signal)??(response.status===404?'This audio file is missing or unavailable.':'You no longer have access to this album.');if(controller.signal.aborted||token!==generation.current||active.current!==track.id)return;release();setError(message);if(response.status===401)expired.current();}
+   if([401,403,404].includes(response.status)){const message=await removedMessage(track,response.status,controller.signal)??unavailable;if(controller.signal.aborted||token!==generation.current||active.current!==track.id)return;release();setError(message);if(response.status===401)expired.current();}
   }catch{ /* Keep the playback error when diagnosis is unavailable. */ }
  }
  // Revalidate independently of the album view: buffered media must stop on loss
@@ -86,7 +91,7 @@ export default function MusicPlayer({onSessionExpired}:MediaSurfaceProps){
    if(path)await checkPlaybackAccess(path,controller.signal);
   }catch(e){
    if(controller.signal.aborted||token!==generation.current||selected!==streamCheck.current)return;
-   if(isApiRequestError(e)&&[401,403,404].includes(e.status)){const message=await removedMessage(track,e.status,controller.signal)??'You no longer have access to this album.';if(controller.signal.aborted||token!==generation.current)return;stopped=true;checkStopped.current=true;release();setError(message);if(e.status===401)expired.current();}
+   if(isApiRequestError(e)&&[401,403,404].includes(e.status)){const message=await removedMessage(track,e.status,controller.signal)??unavailable;if(controller.signal.aborted||token!==generation.current)return;stopped=true;checkStopped.current=true;release();setError(message);if(e.status===401)expired.current();}
    else setError(`Could not check music availability. ${requestErrorMessage(e)} Use Play to retry.`);
   }finally{if(!controller.signal.aborted&&!stopped)timer=setTimeout(check,5000);}
  }

@@ -11,6 +11,7 @@ import {bytes} from './work-progress';
 import {filtersHideImports,groupingAllowed,maxGroupedAlbums,needsCountsPath,needsEntriesPath,niceToHaveOnly,offeredReasons,reviewTab,splitReason,tabCount,type NeedsFilters,type OfferedGroup} from './review-list';
 import {startQueue} from './review-queue';
 import {RemoveEntryDialog} from './remove-entry';
+import {afterDeleting} from './deletion-notice';
 import ReviewRowFixes from './review-row-fixes';
 import {fixSettings,openingPlace,type EntryPlace,type FixContext} from './entry-problems';
 type S=components['schemas'];
@@ -190,7 +191,7 @@ export default function Review({restore,navigationRevision,userId,collection,sea
   {tab==='added'&&<section className="review-group" aria-label="Done recently">{added.items.map(entry=><div key={entry.id} className="review-row"><button className="review-row-main" onClick={()=>onOpenEntry(entry.id,entry.collection_id)}>{entry.artwork?<img alt="" src={`/api/v1/collections/${entry.collection_id}/assets/${entry.artwork.id}/thumbnail`}/>:<span className="care-cover-empty" aria-hidden="true">♪</span>}<span className="row-text"><strong>{entry.title}</strong><small>{[entry.subtitle,`${entry.imports} ${entry.imports===1?'import':'imports'}`,new Date(entry.finished_at).toLocaleString()].filter(Boolean).join(' · ')}</small></span></button><button className="review-action" onClick={()=>onOpenEntry(entry.id,entry.collection_id)}>Open</button></div>)}{!added.items.length&&!added.loading&&<p className="review-empty">Nothing has been added yet.</p>}<AutoMore more={added.more} loading={added.loading} onMore={added.loadMore} shown={added.items.length} label="entries"/></section>}
  </div>
  {ingestId&&<section className="care-review" aria-label="Selected import" tabIndex={-1}><button className="care-return" onClick={()=>leave(()=>onQuery({ingest:''}))}>Back to the list</button><GuidedIngest key={ingestId} initialImportId={ingestId} collectionId={collection} busy={busy} setBusy={setBusy} onPublished={()=>{onChanged();setRevision(v=>v+1);}} onError={fail}/></section>}
- {removal&&<RemoveEntryDialog key={removal.id} item={removal} onClose={()=>setRemoval(undefined)} onSessionExpired={onSessionExpired} onDone={({removed,kept,freed})=>{const entry=removal;setRemoval(undefined);setRemovalNotice(kept?{text:`Deleted the files of “${entry.title}” and freed ${bytes(freed??0)}. The entry stays.`}:freed!==undefined?{text:`Deleted “${entry.title}” permanently and freed ${bytes(freed)}.`}:removed?{text:`Removed “${entry.title}”. It’s listed under Removed entries in the Library, where you can restore it or delete it permanently.`,removed}:undefined);setRevision(value=>value+1);}}/>}
+ {removal&&<RemoveEntryDialog key={removal.id} item={removal} onClose={()=>setRemoval(undefined)} onSessionExpired={onSessionExpired} onDone={({removed,kept,freed,later})=>{const entry=removal;setRemoval(undefined);setRemovalNotice(kept?{text:`Deleted the files of “${entry.title}”${afterDeleting({freed,later})} The entry stays.`}:freed!==undefined?{text:`Deleted “${entry.title}” permanently${afterDeleting({freed,later})}`}:removed?{text:`Removed “${entry.title}”. It’s listed under Removed entries in the Library, where you can restore it or delete it permanently.`,removed}:undefined);setRevision(value=>value+1);}}/>}
  </section>;
 }
 

@@ -7,6 +7,7 @@ import GuidedIngest from './guided-ingest';
 import ExtraFormats from './extra-formats';
 import AccurateRipCheck from './accuraterip-check';
 import {DeleteFilesDialog} from './remove-entry';
+import {afterDeleting} from './deletion-notice';
 import {presentationLabel} from './presentation-labels';
 import {bytes} from './work-progress';
 import {importTitles} from './import-origin';
@@ -45,7 +46,7 @@ function ImportCard({item,capture,name,busy,setBusy,saved,fail,onSessionExpired,
   {checks.map(check=><AccurateRipCheck key={check.source_id} itemId={item.id} sourceId={check.source_id} status={check.status} onComplete={()=>void reload()}/>)}
   {files.length>0?<details className="entry-import-files"><summary>{files.length===1?'Original file':`${files.length} original files`}</summary><ul>{files.map(({file,representation})=><li key={`${representation.id}/${file.index}`}>{item.deleted?<span>{file.name}</span>:<a href={`/api/v1/items/${item.id}/representations/${representation.id}/${file.index}`} download={file.name}>{file.name}</a>}<small>{bytes(file.bytes)}</small>{!item.deleted&&audioMediaType(file.name)&&<button type="button" onClick={()=>setQueueNotice(addMusicTracks([{itemId:item.id,collectionId:item.collection_id,album:item.title,title:file.name,position:file.index+1,representationId:representation.id,fileIndex:file.index,mediaType:audioMediaType(file.name)!,artwork:item.primary_artwork||undefined,original:true}])?'Added the file to your queue.':'Your queue is full. Remove tracks to add more.')}>Add file to queue</button>}</li>)}</ul>{queueNotice&&<p role="status">{queueNotice}</p>}</details>:<p className="muted">No original files are saved for this import.</p>}
   {(action==='retained'||action==='upload')&&<CleanReimport key={action} item={item} capture={capture.id} source={action} busy={busy} setBusy={setBusy} onPublished={next=>saved(next)} onUploading={onUploading} onError={fail} onClose={()=>setAction(undefined)}/>}
-  {action==='delete'&&<DeleteFilesDialog item={item} captureId={capture.id} title={`the files ${name.replace(/^Imported/,'imported')}`} onClose={()=>setAction(undefined)} onSessionExpired={onSessionExpired} onDone={(freed:number)=>{setAction(undefined);onDeleted(`Deleted the files ${name.replace(/^Imported/,'imported')} (${files.length===1?'1 file':`${files.length} files`}) and freed ${bytes(freed)}.`);void reload();}}/>}
+  {action==='delete'&&<DeleteFilesDialog item={item} captureId={capture.id} title={`the files ${name.replace(/^Imported/,'imported')}`} onClose={()=>setAction(undefined)} onSessionExpired={onSessionExpired} onDone={(result:{freed:number;later:boolean})=>{setAction(undefined);onDeleted(`Deleted the files ${name.replace(/^Imported/,'imported')} (${files.length===1?'1 file':`${files.length} files`})${afterDeleting(result)}`);void reload();}}/>}
  </article>;
 }
 

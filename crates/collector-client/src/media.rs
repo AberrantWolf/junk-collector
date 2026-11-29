@@ -98,6 +98,10 @@ impl EnrolledClient {
         if response.status() == StatusCode::FORBIDDEN {
             return Err(Error::Forbidden);
         }
+        // A lost role answers as for missing media; either way it's final.
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(Error::NotFound);
+        }
         if response.status() != StatusCode::OK {
             return Err(Error::Unavailable(format!(
                 "Media metadata request failed (HTTP {})",
