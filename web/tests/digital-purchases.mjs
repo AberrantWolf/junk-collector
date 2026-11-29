@@ -139,7 +139,8 @@ try{
  await reviewInboxPurchase();
  const destinationHint=imports.getByRole('region',{name:'Audio import destination'});
  await expect(destinationHint).toContainText('Game Purchases');
- await destinationHint.getByRole('button',{name:'Switch to Digital shelf'}).click();
+ // The music collections come from the shared collection search.
+ await destinationHint.getByRole('button',{name:/^Digital shelf/}).click();
  await page.waitForURL(url=>url.searchParams.get('collection')===collection);
  await reviewInboxPurchase();
  await openFileTree(imports);

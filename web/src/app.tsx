@@ -14,7 +14,7 @@ import {setMusicQueueUser} from './music-queue';
 import {decodeQueue,queueReturn} from './review-queue';
 import {useBrowseNavigation,signOutConfirmed,placeOf,type BrowseLocation} from './browse-navigation';
 import {moveOldLinks} from './work-navigation';
-import {idleRead,readsSelected,selectedRead,type SelectedRead,type SelectedReadEvent} from './selected-collection-model';
+import {idleRead,readsSelected,selectedRead,showsReadFailure,type SelectedRead,type SelectedReadEvent} from './selected-collection-model';
 import './type-overview-parts';
 import './type-files-parts';
 import './type-settings-parts';
@@ -268,7 +268,7 @@ function App(){
    {!recovered&&<RecoveryCodesPrompt key={`recovery-prompt:${actor.user_id}`} hidden={route.page==='settings'&&route.section==='sign-in'} onSetUp={()=>openSettings('sign-in')} onSessionExpired={expired}/>}
    {clientOnly&&<div className="notice" role="note"><strong>Browse and play only at this address.</strong> To make changes, use the private management address printed by the server. Never expose that address publicly.</div>}
    {/* Add shows this failure itself, next to the controls that wait on it. */}
-   {selectedReadState.status==='failed'&&route.page!=='imports'&&<p className="notice error" role="alert">{selectedReadState.error} <button type="button" onClick={retrySelected}>Retry</button></p>}
+   {showsReadFailure(selectedReadState,!!selectedCollection)&&route.page!=='imports'&&<p className="notice error" role="alert">{selectedReadState.error} <button type="button" onClick={retrySelected}>Retry</button></p>}
    {collectionUnavailable&&route.page!=='settings'&&<p className="notice" role="note">The collection in this address is unavailable or you no longer have access. Showing all collections.</p>}
    {selectedCollection?.content_permissions.message&&route.page!=='entry'&&<ContentNotice collection={selectedCollection}/>}
    {(route.page==='activity'||route.page==='preparation')&&settingsReturn}

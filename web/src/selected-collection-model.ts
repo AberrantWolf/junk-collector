@@ -30,6 +30,14 @@ export function readsSelected({collection,known,listSettled}:{collection:string;
  return !!collection&&!known&&listSettled;
 }
 
+// Whether the shell shows a failed read's notice. Only while the collection
+// is still unknown: once the list (or an earlier read) has it, a later read
+// that fails, such as one started when a sidebar search left it out of the
+// list, changes nothing the page needs. Add shows its own (collectionWait).
+export function showsReadFailure(read:Pick<SelectedRead,'status'>,collectionKnown:boolean):boolean{
+ return read.status==='failed'&&!collectionKnown;
+}
+
 // What a page that needs the collection's type shows while it waits:
 // nothing once the type is known, the read's failure with a way to retry,
 // or a loading line.

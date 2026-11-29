@@ -1,7 +1,7 @@
 import ImportFileTree from './import-file-tree';
 import {compareImportFiles} from './import-file-order';
 import {opusBitrates,type ImportPreparationChoice} from './audio-profiles';
-import React,{useEffect,useRef,useState} from '@collector/runtime';
+import React,{useEffect,useRef,useState,typeIdsWhere,typeName} from '@collector/runtime';
 import ActionMenu from './action-menu';
 import DestinationChooser from './destination-chooser';
 import {bytes} from './work-progress';
@@ -10,6 +10,7 @@ import type {ImportsState} from './library-imports';
 import {GroupingSuggestions,GroupRow,TickBox,TickBar,CopyLabelField,SkippedFolders,PurchaseForAll,skipAndFocus} from './add-grouping';
 import {confirmUnreadablePrices} from './purchase-fields';
 import {checkUnits,unitKey,type Unit} from './add-grouping-model';
+import {CollectionChooser,useCollectionSearch} from './collection-chooser';
 
 // Add page check step. Owned by chunk A1.
 // Order on screen, the same for any number of folders: the summary; folders
@@ -22,6 +23,22 @@ import {checkUnits,unitKey,type Unit} from './add-grouping-model';
 
 const plural=(count:number,one:string,many:string)=>`${count} ${count===1?one:many}`;
 // "A, B and 3 more": a few names, then a count.
+// Types whose folders Add imports as playable albums: the ones that ask how
+// a folder is laid out.
+const albumTypes=typeIdsWhere(type=>type.add.asksFolderLayout);
+
+// Offers every collection of one album type the person can add to, through
+// the shared collection search (with More past the first page), not the
+// shell's first page of collections. The label names the type. With none
+// to offer, it says so and how to get one instead of an empty search.
+function SwitchCollection({module,disabled,onChoose,onSessionExpired}:{module:string;disabled:boolean;onChoose:(id:string)=>void;onSessionExpired:()=>void}){
+ const choices=useCollectionSearch('',{minRole:1,module},undefined,onSessionExpired);
+ const name=typeName(module)?.toLowerCase();
+ const kind=name?`${name} collection`:'collection of this type';
+ if(!choices.search&&!choices.loading&&!choices.error&&!choices.items.length)return <p>There’s no {kind} you can add to. An administrator can create one in Settings → Collections, or give you access to one.</p>;
+ return <CollectionChooser label={`Switch to a ${kind}`} value="" onChange={onChoose} choices={choices} disabled={disabled} selectable={item=>item.content_permissions.can_edit}/>;
+}
+
 const names=(list:string[])=>list.length>3?`${list.slice(0,2).join(', ')} and ${list.length-2} more`:list.length>1?`${list.slice(0,-1).join(', ')} and ${list[list.length-1]}`:list[0]??'';
 
 // Wide windows show the options in the pinned bar; narrow ones fold them so
@@ -34,7 +51,7 @@ function useWide(){
 }
 
 export function CheckStep({state}:{state:ImportsState}){
- const {packages,checked,raised,setRaised,readyLimit,setReadyLimit,unassigned,unassignedPage,setUnassignedPage,reviewingAudioOutsideMusic,currentCollection,musicChoices,reviewLocked,onQuery}=state;
+ const {packages,checked,raised,setRaised,readyLimit,setReadyLimit,unassigned,unassignedPage,setUnassignedPage,reviewingAudioOutsideMusic,currentCollection,reviewLocked,onQuery,onSessionExpired}=state;
  const deciding=checked.decide.map(pos=>folderKey(packages[pos]));
  useEffect(()=>{if(deciding.some(key=>!raised.has(key)))setRaised(current=>new Set([...current,...deciding]));},[deciding.join('\n'),raised]);
  if(!packages.length)return null;
@@ -48,10 +65,7 @@ export function CheckStep({state}:{state:ImportsState}){
   <p className="check-summary">{plural(packages.length,'folder','folders')} found{checked.skipped.length?`, ${checked.skipped.length} skipped`:''} · {plural(checked.files,'file','files')} · {bytes(checked.bytes)}{checked.skipped.length&&included?' to import':''}</p>
   {reviewingAudioOutsideMusic&&<div className="notice" role="region" aria-label="Audio import destination">
    <p><strong>{currentCollection?.name??'This collection'}</strong> is not a music collection. To import these files as playable albums, switch to a music collection.</p>
-   {musicChoices.length===1?<button disabled={reviewLocked} onClick={()=>onQuery({collection:musicChoices[0].id,item:''})}>Switch to {musicChoices[0].name}</button>:
-    musicChoices.length>1?<label>Switch to a music collection<select aria-label="Switch to a music collection" value="" disabled={reviewLocked} onChange={e=>onQuery({collection:e.currentTarget.value,item:''})}>
-     <option value="" disabled>Choose a music collection</option>{musicChoices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
-    </select></label>:<p>Open a music collection you can edit from the Collection picker.</p>}
+   {albumTypes.map(module=><SwitchCollection key={module} module={module} disabled={reviewLocked} onChoose={id=>onQuery({collection:id,item:''})} onSessionExpired={onSessionExpired}/>)}
   </div>}
   <GroupingSuggestions state={state}/>
   {decisionRows.length>0&&<section className="check-group" aria-label="Folders that need you">

@@ -105,6 +105,9 @@ const registry=new Map<string,CollectionTypeParts>([
 export function collectionType(id:string|undefined|null):CollectionTypeParts{return (id&&registry.get(id))||fallback;}
 export function collectionTypeOf(collection:Pick<Collection,'binding'>|undefined):CollectionTypeParts{return collectionType(collection?.binding.state==='assigned'?collection.binding.module:undefined);}
 export function knownCollectionTypes():CollectionTypeParts[]{return [...registry.values()];}
+// The ids of the registered types that pass `test`, for asking the server
+// for collections of those types only.
+export function typeIdsWhere(test:(type:CollectionTypeParts)=>boolean):string[]{return [...registry].filter(([,type])=>test(type)).map(([id])=>id);}
 // Parts for types the registry does not know, chosen by what the entry can
 // do (for example play audio) rather than by its type.
 export function registerFallbackComponents(components:CollectionTypeParts['components']){fallback.components={...fallback.components,...components};}
@@ -115,6 +118,9 @@ export function registerTypeComponents(id:string,components:CollectionTypeParts[
 // Names come from the server's module descriptors, loaded once by the app.
 const labels=new Map<string,string>();
 export function setTypeDescriptors(descriptors:S['ModuleDescriptor'][]){labels.clear();for(const descriptor of descriptors)labels.set(descriptor.id,descriptor.collection_type_label);}
+// A type's display name from the server ("Music"), or undefined before the
+// descriptors load or for a type the server doesn't offer.
+export function typeName(id:string):string|undefined{return labels.get(id);}
 export function typeLabel(collection:Pick<Collection,'binding'>):string{
  if(collection.binding.state!=='assigned')return 'No type';
  return labels.get(collection.binding.module)||'Unavailable type';

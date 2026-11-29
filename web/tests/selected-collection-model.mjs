@@ -41,4 +41,10 @@ assert.deepEqual(model.collectionWait(false,failed),{kind:'failed',error:'Server
 assert.deepEqual(model.collectionWait(false,loading),{kind:'loading'});
 assert.deepEqual(model.collectionWait(false,model.idleRead),{kind:'loading'},'before the read starts the page says it is loading');
 assert.deepEqual(model.collectionWait(false,retried),{kind:'loading'},'a retry shows loading again');
-console.log('Selected collection model passed: when it is read, loading, found, failed, retry as a new attempt, reset, and what Add shows while it waits.');
+// The shell's failure notice shows only while the collection is unknown:
+// a failed read of a collection the page already has (the list held it, and
+// a sidebar search then left it out) changes nothing the page needs.
+assert.equal(model.showsReadFailure(failed,false),true,'unknown collection: say the read failed');
+assert.equal(model.showsReadFailure(failed,true),false,'already known: no notice');
+assert.equal(model.showsReadFailure(loading,false),false,'nothing failed yet');
+console.log('Selected collection model passed: when it is read, loading, found, failed, retry as a new attempt, reset, the shell notice only while unknown, and what Add shows while it waits.');

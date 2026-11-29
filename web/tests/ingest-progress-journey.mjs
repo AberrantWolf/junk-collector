@@ -77,8 +77,13 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
   await confirmDiscard(()=>back.click(),true);
   await expect(review).toHaveCount(0);
   await page.setViewportSize({width:390,height:844});
-  await page.getByRole('region',{name:'Working',exact:true}).locator('.review-row-main').filter({hasText:names[1]}).click();
-  await expect(reviewedPackage).toContainText(names[1]);
+  // Open another import that is still working. Which ones are left varies:
+  // a lookup can time out while the provider is held, which moves that
+  // import from Working to Needs you.
+  const workingRows=page.getByRole('region',{name:'Working',exact:true}).locator('.review-row-main');
+  const opened=(await workingRows.filter({hasNotText:names[0]}).first().textContent()).match(/Activity album \d\d/)[0];
+  await workingRows.filter({hasText:opened}).click();
+  await expect(reviewedPackage).toContainText(opened);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Import review overflows on mobile');
   await page.screenshot({path:path.join(scratch,'active-import-review-mobile.png')});
   await page.setViewportSize({width:1440,height:1000});
