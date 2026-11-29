@@ -1,8 +1,8 @@
 import type {components} from './generated/api';
 
 // What the Overview tab's "Edit tracks" saves, worked out without React or
-// the network so model tests can check it (tests/track-edits.mjs). Owned by
-// chunk E1.
+// the network so model tests can check it (tests/track-edits-model.mjs). The
+// Edit tracks dialog only renders and sends what this file decides.
 //
 // Track choices are saved in the entry's own record of track changes
 // (`track_overrides`): one row per source track, each field either a value

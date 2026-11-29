@@ -334,7 +334,7 @@ A lazy file imports shared code from `@collector/runtime`, which resolves to
 `app.js`, so there is one React, one play queue, one upload list and one
 collection type registry. `build-guard.mjs` fails a lazy build that imports
 React, React DOM or one of the shared files directly, comparing resolved
-paths so no spelling of the path slips through (`tests/build-guard.mjs`).
+paths so no spelling of the path slips through (`tests/build-guard-model.mjs`).
 
 ### Pages and addresses
 

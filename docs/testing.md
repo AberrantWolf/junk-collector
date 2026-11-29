@@ -17,6 +17,16 @@ npm --prefix web run test:models                            # screen logic in pl
 npm --prefix web run build && git diff --exit-code -- web/dist
 ```
 
+Model tests are plain Node tests of web logic, with no browser and no server.
+`test:models` finds them by file name: every file directly in `web/tests/` whose
+name ends in `-model.mjs` (the rule lives in `web/tests/support/model-tests.mjs`).
+To add one, create a file with that ending; no list needs editing. Each runs in
+its own process, and the run fails if any test fails or none are found. To run
+only some, pass part of their file names; for example
+`npm --prefix web run test:models -- queue` runs `music-queue-model.mjs`. Don't
+use that ending for anything else in `web/tests/`, and don't list model tests in
+`journeys.json` (the journey runner refuses them).
+
 The server embeds `web/dist`, so commit the rebuilt assets with any web change and
 rebuild the server binary afterwards.
 
@@ -51,7 +61,8 @@ npm --prefix web run test:scale          # optional 3,000-entry workload
 node web/tests/harness-check.mjs         # harness process/teardown checks, no browser
 ```
 
-Journey names are listed in `web/tests/journeys.json`. When you change a screen, run its
+Journey names are listed in `web/tests/journeys.json`; `node web/tests/run-suite.mjs
+--list` prints the ones `npm test` would run. When you change a screen, run its
 journey and look at the result on desktop and mobile widths; set
 `COLLECTOR_SCREENSHOTS=/absolute/dir` to save smoke-test screenshots. Do not add tests
 that only assert copy text.
