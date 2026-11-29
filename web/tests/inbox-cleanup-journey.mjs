@@ -10,13 +10,13 @@ export async function inboxCleanupJourney(page,{importId,itemId,source,scratch,r
  // Removing the files is offered in Settings → Storage (and at the end of
  // the import on Add); the import's own page says how it went.
  const importPage=new URL(page.url());importPage.searchParams.set('work',`import:${importId}`);
- const baseline=await page.evaluate(async id=>({detail:await(await fetch(`/api/v1/ingests/${id}`)).json(),work:await(await fetch('/api/v1/work/entry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'import',id})})).json()}),importId);
+ const baseline=await page.evaluate(async id=>({detail:await readCatalog(`/api/v1/ingests/${id}`),work:await(await fetch('/api/v1/work/entry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'import',id})})).json()}),importId);
  const storage=new URL(`/settings/storage?collection=${encodeURIComponent(baseline.detail.summary.collection_id)}`,page.url());
  const offer=page.getByRole('region',{name:'Server folder files'});
  const removeFrom=async()=>{
   await page.goto(storage.href);
   // Rows can share a folder name; the list shows them in the server's order.
-  const listed=await page.evaluate(async collection=>(await(await fetch(`/api/v1/ingests?collection_id=${collection}&status=inbox_files&limit=50`)).json()).items.map(row=>row.import_id),baseline.detail.summary.collection_id);
+  const listed=await page.evaluate(async collection=>(await readCatalog(`/api/v1/ingests?collection_id=${collection}&status=inbox_files&limit=50`)).items.map(row=>row.import_id),baseline.detail.summary.collection_id);
   assert.ok(listed.includes(importId),'the import is offered in Storage');
   const row=offer.getByRole('listitem').nth(listed.indexOf(importId));
   await expect(row).toContainText(baseline.detail.summary.package_name);
@@ -33,7 +33,7 @@ export async function inboxCleanupJourney(page,{importId,itemId,source,scratch,r
  await page.goto(importPage.href);
  await expect(cleanup.getByRole('alert')).toBeVisible({timeout:30000});
  assert.equal((await readFile(path.join(source,'.unknown')))[0],0x42);
- const detail=await page.evaluate(async id=>(await(await fetch(`/api/v1/ingests/${id}`)).json()),importId);
+ const detail=await page.evaluate(async id=>(await readCatalog(`/api/v1/ingests/${id}`)),importId);
  assert.equal(detail.inbox_cleanup.removed_bytes,0);
  assert.equal(detail.summary.outcome,baseline.detail.summary.outcome,'Optional cleanup failure changed the preserved import outcome');
  // The import's page offers no removal of its own; it points to where it is.
@@ -46,7 +46,7 @@ export async function inboxCleanupJourney(page,{importId,itemId,source,scratch,r
  const accepted=await response;assert.equal(accepted.status(),202);
  const receipt=accepted.request().headers()['idempotency-key'];
  await page.goto(importPage.href);
- const cleanupState=()=>page.evaluate(async id=>(await(await fetch(`/api/v1/ingests/${id}`)).json()).inbox_cleanup,importId);
+ const cleanupState=()=>page.evaluate(async id=>(await readCatalog(`/api/v1/ingests/${id}`)).inbox_cleanup,importId);
  // Completed cleanup leaves a status and no further cleanup controls or errors.
  const expectCompleted=async()=>{await expect(cleanup.getByRole('status')).toBeVisible({timeout:30000});await expect(cleanup.getByRole('button')).toHaveCount(0,{timeout:30000});await expect(cleanup.getByRole('alert')).toHaveCount(0);assert.equal((await cleanupState()).completed,true);};
  await expect.poll(async()=>(await cleanupState())?.completed,{timeout:30000}).toBe(true);
@@ -55,7 +55,7 @@ export async function inboxCleanupJourney(page,{importId,itemId,source,scratch,r
  assert.equal(await readFile(path.join(recovery,'.DS_Store'),'utf8'),'housekeeping');
  await assert.rejects(readFile(path.join(recovery,'.unknown')),{code:'ENOENT'});
  await assert.rejects(readFile(path.join(source,'.unknown')),{code:'ENOENT'});
- const item=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),itemId);
+ const item=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)),itemId);
  const capture=item.captures.find(c=>c.id===detail.import.capture_id);
  const master=capture.representations.find(r=>r.id===detail.import.representation_id);
  const file=master.files.find(f=>f.name==='.unknown');

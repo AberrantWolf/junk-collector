@@ -2,7 +2,9 @@ import {chromium as playwrightChromium,expect} from '@playwright/test';
 import {accessSync,constants} from 'node:fs';
 import {createHash,X509Certificate} from 'node:crypto';
 import {deadline,onCleanup,cleanup} from './runtime.mjs';
+import {catalogReadsScript} from './catalog-reads.mjs';
 export {expect};
+export {readCatalog,readEntry} from './catalog-reads.mjs';
 // Exact disposable-fixture trust also covers service-worker script fetches.
 export function fixtureCertificateArgs(pem){
  const key=new X509Certificate(pem).publicKey.export({type:'spki',format:'der'});
@@ -41,7 +43,7 @@ export async function launchBrowser(options={}){
  browser.close=close;
  browser.fixtureProcess=child;
  const context=browser.newContext.bind(browser);
- browser.newContext=async options=>{const result=await context(options);result.setDefaultTimeout(15000);result.setDefaultNavigationTimeout(30000);return result;};
+ browser.newContext=async options=>{const result=await context(options);result.setDefaultTimeout(15000);result.setDefaultNavigationTimeout(30000);await result.addInitScript(catalogReadsScript);return result;};
  return browser;
 }
 export const chromium={launch:launchBrowser};

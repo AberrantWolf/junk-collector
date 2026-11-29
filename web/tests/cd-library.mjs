@@ -25,7 +25,7 @@ try{
  // Save an older uninspected original through the real ingest API.
  const imported=await page.evaluate(async({bytes})=>{
   const call=async(url,body,method='POST')=>{const r=await fetch('/api/v1'+url,{method,headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify(body)});if(!r.ok)throw Error(await r.text());return r.json();};
-  const collection=(await(await fetch('/api/v1/collection-search?limit=100')).json()).items.find(c=>c.name==='CD workflow fixture');
+  const collection=(await readCatalog('/api/v1/collection-search?limit=100')).items.find(c=>c.name==='CD workflow fixture');
   const cue='FILE "disc.bin" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n';
   const plan=await call('/ingests/plan',{collection_id:collection.id,packages:[{source:{kind:'browser',label:null,package_name:'Older CD'},files:[{name:'disc.cue',bytes:cue.length,sha256:null},{name:'disc.bin',bytes,sha256:null}],anchor_file_index:null,purchase:null}]});
   const accepted=await call('/ingests',{plan,analysis:'preserve_only',enrichment:'none',prepare_music:false,purchase:null,clean_reimport:null,destination:null});const id=accepted.imports[0].import_id;
@@ -39,9 +39,9 @@ try{
    const response=await fetch('/api/v1/items/'+crypto.randomUUID(),{method:'PUT',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify({expected_revision:0,edit:{collection_id:collection,title:`Excluded entry ${String(index).padStart(3,'0')}`,subtitle:'',identity_link:{kind:'none'},domain_edit:{module:'org.junk.music',fields:{}},identity:'unidentified',translations:[],identifiers:[],wishlist:false}})});
    if(!response.ok)throw Error(await response.text());
   }
- },imported.collection_id??await page.evaluate(async()=>((await(await fetch('/api/v1/collection-search?limit=100')).json()).items.find(c=>c.name==='CD workflow fixture').id)));
+ },imported.collection_id??await page.evaluate(async()=>((await readCatalog('/api/v1/collection-search?limit=100')).items.find(c=>c.name==='CD workflow fixture').id)));
  const previewBatch=()=>page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/bulk-library/preview'&&r.request().method()==='POST').then(r=>r.json()).then(summary=>summary.id);
- const batchCounts=id=>page.evaluate(async id=>{const s=await(await fetch('/api/v1/bulk-library/'+id)).json();return {selected:s.selected,excluded:s.excluded,succeeded:s.succeeded,failed:s.failed};},id);
+ const batchCounts=id=>page.evaluate(async id=>{const s=await readCatalog('/api/v1/bulk-library/'+id);return {selected:s.selected,excluded:s.excluded,succeeded:s.succeeded,failed:s.failed};},id);
  let batchId=previewBatch();await defaults.getByRole('button',{name:'Check unconfirmed rips',exact:true}).click();batchId=await batchId;const batch=defaults.getByRole('region',{name:'Work on several albums',exact:true});await expect(batch).toBeVisible();
  await expect.poll(()=>batchCounts(batchId),{timeout:30000}).toEqual({selected:105,excluded:104,succeeded:1,failed:0});assert.equal(providerRequests,1);
  await expect(batch.locator('.care-rows .care-row')).toHaveCount(1);
@@ -54,7 +54,7 @@ try{
  await expect(batch.locator('.care-rows .care-row')).toHaveCount(0);
  await expect(batch.getByRole('button',{name:'More album results',exact:true})).toHaveCount(0);
  assert.equal(providerRequests,1,'excluded confirmed audio was checked again');
- await page.getByRole('button',{name:'Library',exact:true}).click();await page.reload();await page.getByRole('searchbox',{name:'Search collection'}).fill('Older CD');await expect(page.locator(`[data-item-id="${imported.target_item_id}"]`)).toBeVisible();assert.deepEqual(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).accuraterip?.map(check=>check.status),imported.target_item_id),['verified']);
+ await page.getByRole('button',{name:'Library',exact:true}).click();await page.reload();await page.getByRole('searchbox',{name:'Search collection'}).fill('Older CD');await expect(page.locator(`[data-item-id="${imported.target_item_id}"]`)).toBeVisible();assert.deepEqual(await page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id)).accuraterip?.map(check=>check.status),imported.target_item_id),['verified']);
  // The account setting is reachable at phone width, and the desktop dock
  // reflects it. This track has no saved derivative.
  await page.setViewportSize({width:390,height:844});

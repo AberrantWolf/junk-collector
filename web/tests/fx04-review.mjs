@@ -49,7 +49,7 @@ try{
  assert.equal(await editor.getByLabel('Artist').inputValue(),'Existing artist');
  assert.equal(await editor.getByLabel('Wishlist').isChecked(),true);
  await nameSection.getByLabel('Title',{exact:true}).fill('Draft after import');
- await page.evaluate(async id=>{for(let attempt=0;;attempt++){const current=await(await fetch('/api/v1/items/'+id+'/metadata')).json();const response=await fetch('/api/v1/items/'+id+'/metadata',{method:'PUT',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify({expected_revision:current.revision,change:{change:'set_field_override',field:'title',value:'Background metadata update',language:null}})});if(response.ok)return;
+ await page.evaluate(async id=>{for(let attempt=0;;attempt++){const current=await readCatalog('/api/v1/items/'+id+'/metadata');const response=await fetch('/api/v1/items/'+id+'/metadata',{method:'PUT',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify({expected_revision:current.revision,change:{change:'set_field_override',field:'title',value:'Background metadata update',language:null}})});if(response.ok)return;
   // Import work finishing in the background can save metadata in between; read again.
   if(response.status!==409||attempt>=5)throw new Error(await response.text());await new Promise(resolve=>setTimeout(resolve,300));}},seeded.id);
  await page.waitForTimeout(3500);
@@ -58,7 +58,7 @@ try{
  await expect(nameSection).toHaveAttribute('data-unsaved','true');
  await nameSection.getByRole('button',{name:'Save name',exact:true}).click();await expect.poll(()=>page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).title,seeded.id)).toBe('Draft after import');
  await expect(nameSection).toHaveAttribute('data-unsaved','false');await expect(nameSection).toContainText('Typed by you');
- const saved=await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()),seeded.id);
+ const saved=await page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id)),seeded.id);
  assert.equal(saved.inventory_title,'Existing album','the name typed when the entry was added changed');assert.equal(saved.inventory_subtitle,'First edition');assert.equal(saved.wishlist,true);assert.equal(saved.domain.payload.artist,'Existing artist');assert.equal(saved.captures.length,1);
  // Synthetic provider responses exercise presentation without external provider requests.
  let automaticTitle='Accepted release';let using='selected';
@@ -123,7 +123,7 @@ try{
  await coverForm.getByLabel('Cover image',{exact:true}).setInputFiles({name:'invalid.png',mimeType:'image/png',buffer:Buffer.from('invalid image bytes')});
  await coverForm.getByRole('button',{name:'Upload cover',exact:true}).click();
  await expect(coverForm.getByRole('alert')).toBeVisible();
- assert.equal((await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).assets,seeded.id)).length,0,'invalid image was saved');
+ assert.equal((await page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id)).assets,seeded.id)).length,0,'invalid image was saved');
  const png=Buffer.from(await page.evaluate(()=>{const canvas=document.createElement('canvas');canvas.width=180;canvas.height=180;const ctx=canvas.getContext('2d');ctx.fillStyle='#375e53';ctx.fillRect(0,0,180,180);ctx.fillStyle='#e5d69a';ctx.beginPath();ctx.arc(90,90,60,0,Math.PI*2);ctx.fill();return canvas.toDataURL('image/png').split(',')[1];}),'base64');
  await coverForm.getByLabel('Cover image',{exact:true}).setInputFiles({name:'manual-cover-with-a-long-filename-for-mobile-wrapping.png',mimeType:'image/png',buffer:png});
  await expect(coverForm.getByRole('img',{name:'Selected image preview'})).toBeVisible();
@@ -145,9 +145,9 @@ try{
  await expect.poll(async()=>{if(await usedAtOnce.count())return true;if(await tryAgain.count()&&await tryAgain.isEnabled())await tryAgain.click().catch(()=>{});return false;},{timeout:30000}).toBe(true);
  const firstCover=covers.getByRole('listitem').filter({hasText:'In use · chosen by you'});await expect(firstCover).toHaveCount(1);
  assert.ok(uploadKeys.length>=2);assert.equal(new Set(uploadKeys).size,1,'retry changed upload receipt inputs');
- const uploaded=await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()),seeded.id);
+ const uploaded=await page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id)),seeded.id);
  assert.equal(uploaded.assets.length,1,'retry duplicated the uploaded cover');const asset=uploaded.assets[0];assert.equal(asset.kind,'cover');assert.equal(asset.subject.kind,'item');assert.equal(asset.subject.item_id,seeded.id);
- assert.equal(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id+'/metadata')).json()).authority.artwork_choice,seeded.id),asset.id,'the uploaded cover was not used at once');
+ assert.equal(await page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id+'/metadata')).authority.artwork_choice,seeded.id),asset.id,'the uploaded cover was not used at once');
  const original=await page.request.get(`${origin}/api/v1/collections/${seeded.collectionId}/assets/${asset.id}/original`);assert.equal(original.status(),200);assert.deepEqual(await original.body(),png,'manual original changed');
  // Nothing is left unsaved by the upload; the title draft typed earlier stays.
  await expect(coverForm).toHaveAttribute('data-unsaved','false');
@@ -169,7 +169,7 @@ try{
  await page.waitForFunction(async id=>{const response=await fetch('/api/v1/items/'+id+'/metadata');return response.ok&&(await response.json()).authority.artwork_choice==null;},seeded.id);
  await page.reload();await expect(page.getByRole('form',{name:'Upload a cover'})).toBeVisible();
  await expect(covers.getByRole('listitem').filter({hasText:'In use'})).toHaveCount(1);
- const retained=await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()),seeded.id);assert.equal(retained.primary_artwork,asset.id);
+ const retained=await page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id)),seeded.id);assert.equal(retained.primary_artwork,asset.id);
  // A confirmed upload followed by a failed reload retries only the read.
  const postsBefore=uploadKeys.length;
  await coverForm.getByLabel('Cover image',{exact:true}).setInputFiles({name:'second-cover.png',mimeType:'image/png',buffer:png});
@@ -191,11 +191,11 @@ try{
  await older.getByRole('button',{name:/^Delete /}).click();
  const dialog=page.getByRole('dialog');await expect(dialog).toContainText('You can\'t undo this.');
  await dialog.getByRole('button',{name:'Cancel',exact:true}).click();await expect(dialog).toHaveCount(0);
- assert.equal((await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).assets,seeded.id)).length,2,'Cancel deleted a cover');
+ assert.equal((await page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id)).assets,seeded.id)).length,2,'Cancel deleted a cover');
  await older.getByRole('button',{name:/^Delete /}).click();await page.getByRole('dialog').getByRole('button',{name:'Delete',exact:true}).click();
  await page.getByRole('status').filter({hasText:/^Deleted /}).waitFor();
- const remaining=await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).assets,seeded.id);
- assert.deepEqual(remaining.map(value=>value.id),[(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id+'/metadata')).json()).authority.artwork_choice,seeded.id))],'the wrong cover was deleted');
+ const remaining=await page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id)).assets,seeded.id);
+ assert.deepEqual(remaining.map(value=>value.id),[(await page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id+'/metadata')).authority.artwork_choice,seeded.id))],'the wrong cover was deleted');
  await expect(covers.getByRole('listitem')).toHaveCount(1);
  await page.route(`**/api/v1/items/${seeded.id}/metadata`,async route=>{const response=await route.fetch();const review=await response.json();
   review.read_revision=fixtureRevision();review.permissions.can_update=false;await route.fulfill({response,json:review});});

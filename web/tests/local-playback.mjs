@@ -62,17 +62,13 @@ try{
   return route.continue();
  });
  const fixture=await page.evaluate(async()=>{
+  // Publication can briefly hold the catalog: reads go through the shared
+  // read, which retries catalog_busy; mutations and other failures stay fatal.
   const call=async(method,path,value)=>{
-   const until=Date.now()+5000;
-   for(;;){
-    const response=await fetch('/api/v1'+path,{method,headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},...(value===undefined?{}:{body:JSON.stringify(value)})});
-    if(response.ok)return response.status===204?null:response.json();
-    const text=await response.text();let error;try{error=JSON.parse(text).error;}catch{}
-    // Publication can briefly hold the catalog. Retry only safe reads with
-    // the typed contention response; mutation and other failures stay fatal.
-    if(method==='GET'&&response.status===503&&error?.code==='catalog_busy'&&Date.now()<until){await new Promise(r=>setTimeout(r,100));continue;}
-    throw new Error(`${path}: ${response.status} ${text}`);
-   }
+   if(method==='GET')return readCatalog('/api/v1'+path);
+   const response=await fetch('/api/v1'+path,{method,headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},...(value===undefined?{}:{body:JSON.stringify(value)})});
+   if(response.ok)return response.status===204?null:response.json();
+   throw new Error(`${path}: ${response.status} ${await response.text()}`);
   };
   const me=await call('GET','/me');const collection=await call('POST','/admin/collections',{name:'Local playback fixture',module:'org.junk.music'});const id=crypto.randomUUID();
   const item=await call('PUT','/items/'+id,{expected_revision:0,command:{collection_id:collection.id,title:'Private route audio',subtitle:'',identity_link:{kind:'none'},domain:{module:'org.junk.music',schema_version:1,payload:{}},identity:'unidentified',translations:[],identifiers:[],wishlist:false}});
@@ -103,7 +99,7 @@ try{
  const slider=player.getByRole('slider',{name:'Seek in Private route audio'});await slider.fill('30');await page.waitForFunction(()=>document.querySelector('audio').currentTime>=29);await slider.fill('8');await page.waitForFunction(()=>{const n=document.querySelector('audio').currentTime;return n>=7&&n<12;});
  assert.equal(direct,200,'worker failed to own media requests');
  // Wrong pin must fail under the browser's ordinary security policy.
- assert.equal(await page.evaluate(async()=>{const descriptor=await(await fetch('/api/v1/playback/routes')).json();const connection=new WebTransport(descriptor.endpoints[0].webtransport_url,{serverCertificateHashes:[{algorithm:'sha-256',value:new Uint8Array(32)}]});try{await Promise.race([connection.ready,new Promise((_,reject)=>setTimeout(()=>reject(new Error('timeout')),3000))]);return false;}catch{return true;}finally{connection.close();void connection.closed.catch(()=>{});}}),true);
+ assert.equal(await page.evaluate(async()=>{const descriptor=await readCatalog('/api/v1/playback/routes');const connection=new WebTransport(descriptor.endpoints[0].webtransport_url,{serverCertificateHashes:[{algorithm:'sha-256',value:new Uint8Array(32)}]});try{await Promise.race([connection.ready,new Promise((_,reject)=>setTimeout(()=>reject(new Error('timeout')),3000))]);return false;}catch{return true;}finally{connection.close();void connection.closed.catch(()=>{});}}),true);
  // Server-side logout must stop even already buffered WebTransport playback.
  const revokedAudio=await page.locator('audio').elementHandle();
  assert.equal(await page.evaluate(async()=>(await fetch('/api/v1/auth/logout',{method:'POST'})).status),204);

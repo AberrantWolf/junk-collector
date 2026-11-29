@@ -60,7 +60,7 @@ try{
  await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('button',{name:'Create collection',exact:true}).click();const admin=page.locator('.settings-content');
  await admin.getByLabel('Collection name').fill('Review shelf');await admin.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();await page.getByRole('button',{name:'Library',exact:true}).click();
- const collection=await page.evaluate(async()=>(await(await fetch('/api/v1/collection-search?limit=50')).json()).items.find(c=>c.name==='Review shelf').id);
+ const collection=await page.evaluate(async()=>(await readCatalog('/api/v1/collection-search?limit=50')).items.find(c=>c.name==='Review shelf').id);
  await page.goto(`${origin}/imports?collection=${collection}`);
  if(process.env.AUTO_GROUPING_ONLY){
  await automaticAlbumGroupingJourney(page,{scratch,collectionId:collection,restartServer:async()=>{await stopServer();await startServer();}});

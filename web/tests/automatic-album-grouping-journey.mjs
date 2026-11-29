@@ -25,10 +25,10 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).package_count,intake)).toBe(4);
  await expect(imports.getByRole('button',{name:'Open in Review',exact:true})).toHaveCount(4);
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,intake),{timeout:90000}).toBe('completed');
- const members=()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,intake);
+ const members=()=>page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items,intake);
  await expect.poll(async()=>new Set((await members()).map(member=>member.import.target_item_id)).size,{timeout:60000}).toBe(1);
  const rows=await members();const destination=rows[0].import.target_item_id;
- const album=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),destination);
+ const album=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)),destination);
  assert.equal(album.captures.length,4);assert.equal(album.specimens.length,4);
  const originals=await page.evaluate(async album=>Promise.all(album.captures.flatMap(capture=>capture.representations).filter(source=>source.role==='preservation_master').flatMap(source=>source.files.filter(file=>file.name.endsWith('.bin')).map(async file=>{
   const response=await fetch(`/api/v1/items/${album.id}/representations/${source.id}/${file.index}`);
@@ -38,12 +38,12 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  assert.deepEqual(originals.map(file=>file.length).sort((a,b)=>a-b),[225,226,227,228].map(sectors=>sectors*2352));
  assert.ok(originals.every(file=>file.unchanged),'Automatic grouping changed original bytes');
  if(process.env.GROUPING_AMBIGUITY){
-  const metadata=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/metadata`)).json()),destination);
+  const metadata=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/metadata`)),destination);
   assert.equal(metadata.display.resolution,'tentative');
   assert.equal(metadata.authority.selected_candidate??null,null);assert.equal(metadata.authority.automatic_candidate??null,null);
   assert.equal(new Set(metadata.candidates.filter(candidate=>candidate.current).map(candidate=>candidate.music_layout.album_id)).size,2);
  }
- const undo=await page.evaluate(async id=>(await(await fetch(`/api/v1/album-groups/${id}/undo`)).json()),album.merge_group);
+ const undo=await page.evaluate(async id=>(await readCatalog(`/api/v1/album-groups/${id}/undo`)),album.merge_group);
  assert.equal(undo.group.automatic,true,JSON.stringify(undo));assert.equal(undo.can_undo,true,JSON.stringify(undo));
  const separated=undo.group.sources.length+1;
  await page.goto(`${origin}/?collection=${collectionId}`);
@@ -67,7 +67,7 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  await page.screenshot({path:path.join(scratch,'automatic-grouping-mobile.png'),fullPage:true});
  if(process.env.GROUPING_AMBIGUITY){
-  const readMetadata=()=>page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/metadata`)).json()),destination);
+  const readMetadata=()=>page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/metadata`)),destination);
   const review=identity;
   await review.getByRole('article').filter({has:page.getByText('Bulk resolved album',{exact:true})}).first().getByRole('button',{name:'Use this album release',exact:true}).click();
   await expect.poll(async()=>(await readMetadata()).authority?.selected_candidate?.provider_record_id).toBe('11111111-1111-4111-8111-111111111111');
@@ -152,7 +152,7 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  await expect(proposals).toBeVisible();
  // "These are separate" records the others as different albums, after
  // asking, so Review stops proposing them; nothing is combined or removed.
- const proposes=async()=>(await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/metadata`)).json()).review_reasons,first)).some(reason=>reason.ways_out.some(way=>way.action==='group_album'));
+ const proposes=async()=>(await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/metadata`)).review_reasons,first)).some(reason=>reason.ways_out.some(way=>way.action==='group_album'));
  assert.equal(await proposes(),true);
  const left=await proposals.locator('.grouping-proposal').count();
  const separate=proposals.getByRole('button',{name:/are separate$/});
@@ -163,7 +163,7 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  page.once('dialog',dialog=>dialog.accept());await separate.click();
  await expect(proposals).toHaveCount(0);
  await expect.poll(proposes).toBe(false);
- assert.equal(await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).merged_into??null,first),null,'keeping separate combines nothing');
+ assert.equal(await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)).merged_into??null,first),null,'keeping separate combines nothing');
  await page.screenshot({path:path.join(scratch,'these-are-separate-after-desktop.png'),fullPage:true});
  await page.setViewportSize({width:390,height:844});
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Album grouping overflows on mobile');

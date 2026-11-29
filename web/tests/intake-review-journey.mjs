@@ -129,11 +129,11 @@ export async function intakeReviewJourney(page,{scratch,startProviderFixture,res
   const finished=imports.getByRole('region',{name:'Import finished'});
   await finished.waitFor({timeout:60000});
   await expect(finished.getByRole('region',{name:'Remove imported folders'})).toBeVisible();
-  const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,intakeId);
+  const members=await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items,intakeId);
   assert.equal(members.length,2);
   assert.equal(new Set(members.map(m=>m.import.target_item_id)).size,1);
   const itemId=members[0].import.target_item_id;cleanupFixture={collectionId:members[0].import.collection_id,importId:members[0].import.import_id,itemId,source:path.join(inbox,packageNames[0])};
-  const album=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),itemId);
+  const album=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)),itemId);
   assert.equal(album.title,manual?'My explicit review title':'Bulk resolved album');
   assert.ok(album.primary_artwork,'Automatic artwork did not reach the grouped album');
   assert.equal(album.specimens.length,manual?2:1);
@@ -166,15 +166,15 @@ export async function intakeReviewJourney(page,{scratch,startProviderFixture,res
    await page.goto(`${reviewBase}&tab=added&intake=${intakeId}`);
    const addedList=page.getByRole('region',{name:'Done recently',exact:true});
    await addedList.getByText(/entries shown|Nothing has been added yet/).first().waitFor();
-   const batch=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/review-summary`)).json()),intakeId);
+   const batch=await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/review-summary`)),intakeId);
    await expect(addedList.locator('.review-row')).toHaveCount(batch.added_count);
    await page.screenshot({path:path.resolve(import.meta.dirname,'../test-results/review-added-desktop.png'),fullPage:true});
   }
   await restartServer();
   await page.goto(new URL(`/imports?collection=${members[0].import.collection_id}&item=${intakeId}`,page.url()).href,{waitUntil:'domcontentloaded'});
   await expect(imports.getByRole('button',{name:'Open in Review',exact:true})).toHaveCount(2);
-  assert.equal((await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()),intakeId)).package_count,2);
-  const recovered=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),itemId);
+  assert.equal((await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}`)),intakeId)).package_count,2);
+  const recovered=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)),itemId);
   assert.equal(recovered.title,album.title);assert.equal(recovered.specimens.length,album.specimens.length);assert.equal(recovered.captures.length,2);
   await imports.getByRole('button',{name:'Back to Add',exact:true}).click();
  }

@@ -31,7 +31,7 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
   },intakeId),{timeout:60000}).toBe(true);
   // Inbox imports never ask for a browser upload to be resumed.
   assert.equal(await imports.getByLabel('Reselect folder to resume upload',{exact:true}).count(),0);
-  const members=()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,intakeId);
+  const members=()=>page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items,intakeId);
   assert.ok((await members()).every(m=>!m.import?.permissions.can_resume_upload));
   // While the provider is held, metadata work is running for one package, queued for others, and shared between identical discs.
   const metadataWork=async state=>(await members()).some(m=>m.import?.work.some(w=>w.kind==='metadata_resolution'&&w.state===state));
@@ -53,7 +53,7 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
   await expect(reviewedPackage).toContainText(names[0]);
   await expect(page.getByRole('region',{name:'Working',exact:true}).locator('.review-row').first()).toBeVisible();
   // Every workflow step reported by the server is listed, including the inbox copy.
-  const steps=(await page.evaluate(async id=>(await(await fetch(`/api/v1/ingests/${id}`)).json()).steps,rows[0].import_id));
+  const steps=(await page.evaluate(async id=>(await readCatalog(`/api/v1/ingests/${id}`)).steps,rows[0].import_id));
   assert.ok(steps.some(step=>step.step==='staging'));
   await expect(review.locator('.ingest-steps > div')).toHaveCount(steps.length);
   await page.screenshot({path:path.join(scratch,'active-import-review-desktop.png')});
@@ -101,7 +101,7 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,intake),{timeout:240000}).toBe('completed');
  await expect(imports.getByLabel('Current import work').locator('.ingest-work-running')).toHaveCount(0);
  const entries=await page.evaluate(async id=>
-  (await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items.map(member=>member.import.target_item_id),intake);
+  (await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items.map(member=>member.import.target_item_id),intake);
  assert.equal(new Set(entries).size,31,'Conflicting release disc placements retain reviewed grouping');
  console.log('31-album real inbox activity: active/queued/shared provider stages, reload, mobile, terminal polling and preserved reviewed grouping passed.');
 }

@@ -1,7 +1,7 @@
 import {waitForServer} from './support/runtime.mjs';
 import {stopProcess} from './support/runtime.mjs';
 // Offline real-server journey for the October 9 game import/catalog TODOs.
-import {chromium,expect} from './support/browser.mjs';
+import {chromium,expect,readCatalog} from './support/browser.mjs';
 import {spawn,spawnSync} from './support/runtime.mjs';
 import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -30,15 +30,7 @@ try{
  await page.route('**/*',route=>{const url=new URL(route.request().url());if(!['localhost','127.0.0.1'].includes(url.hostname)){external.push(url.toString());return route.abort();}return route.continue();});
  await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await page.getByRole('heading',{name:'Library',exact:true}).waitFor();
  const collection=await page.evaluate(async()=>{const r=await fetch('/api/v1/admin/collections',{method:'POST',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify({name:'Game fixtures',module:'org.junk.games'})});if(!r.ok)throw Error(await r.text());return r.json();});
- async function read(url){return page.evaluate(async url=>{
-  const until=Date.now()+5000;
-  for(;;){
-   const response=await fetch('/api/v1'+url);if(response.ok)return response.json();
-   const text=await response.text();let error;try{error=JSON.parse(text).error;}catch{}
-   if(response.status===503&&error?.code==='catalog_busy'&&Date.now()<until){await new Promise(resolve=>setTimeout(resolve,100));continue;}
-   throw Error(text);
-  }
- },url);}
+ const read=url=>readCatalog(page,'/api/v1'+url);
  async function importGame(){
   const previous=(await read(`/items?collection_id=${collection.id}&limit=50`)).items.filter(i=>i.captures?.length).length;
   // The Library's Add button opens the Add page.

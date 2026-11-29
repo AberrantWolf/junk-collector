@@ -2,7 +2,7 @@ import {waitForServer} from './support/runtime.mjs';
 import {stopProcess} from './support/runtime.mjs';
 import {clickAction} from './actions.mjs';
 // FX-01 real-server navigation regression. All archive/state roots are temporary.
-import {chromium,expect} from './support/browser.mjs';
+import {chromium,expect,readEntry} from './support/browser.mjs';
 import {spawn,spawnSync} from './support/runtime.mjs';
 import {mkdtemp,writeFile,readFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -24,7 +24,7 @@ async function libraryFirstPage(filter){
  return page.evaluate(async filter=>{
   const here=new URL(location.href).searchParams;const query=new URLSearchParams({sort:here.get('sort')||'title',filter,limit:'50'});
   if(here.get('collection'))query.set('collection_id',here.get('collection'));
-  const body=await(await fetch('/api/v1/library?'+query)).json();if(!body.next_cursor)throw Error('Library fixture fits on one page');return body.items.length;
+  const body=await readCatalog('/api/v1/library?'+query);if(!body.next_cursor)throw Error('Library fixture fits on one page');return body.items.length;
  },filter);
 }
 try{
@@ -43,7 +43,7 @@ try{
  await page.locator('.collection-scope summary').click();await page.getByRole('button',{name:'All collections',exact:true}).click();
  await page.getByRole('button',{name:'Library',exact:true}).click();await page.locator('.collection-scope summary').click();await page.getByRole('button',{name:'Browse music',exact:true}).waitFor();
  const seed=await page.evaluate(async()=>{
-  const collections=(await(await fetch('/api/v1/collection-search?limit=100')).json()).items;const music=collections.find(c=>c.name==='Browse music');const ids=[];
+  const collections=(await readCatalog('/api/v1/collection-search?limit=100')).items;const music=collections.find(c=>c.name==='Browse music');const ids=[];
   for(let n=0;n<62;n++){
    const id=crypto.randomUUID();const response=await fetch('/api/v1/items/'+id,{method:'PUT',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({expected_revision:0,edit:{collection_id:music.id,title:'Album '+String(n).padStart(3,'0'),subtitle:'Browser fixture',identity_link:{kind:'none'},domain_edit:{module:'org.junk.music',fields:{artist:n%2?'Zebra':'Alpha'}},identity:'unidentified',translations:[],identifiers:[],wishlist:n%2===0}})});if(!response.ok)throw new Error(await response.text());ids.push(id);
   }
@@ -59,12 +59,12 @@ try{
   const call=async(url,body)=>{const response=await fetch('/api/v1'+url,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(body)});if(!response.ok)throw new Error(await response.text());return response.json();};
   const bytes=Uint8Array.from(atob(flac),c=>c.charCodeAt(0));
   for(const [item,names] of albums){
-   const current=await(await fetch('/api/v1/items/'+item)).json();
+   const current=await readEntry(item);
    const plan=await call('/ingests/plan',{collection_id:collection,packages:[{source:{kind:'browser',label:null,package_name:'Fixture audio'},files:names.map(name=>({name,bytes:bytes.length,sha256:null})),anchor_file_index:null,purchase:null}]});
    const accepted=await call('/ingests',{plan,analysis:'automatic',enrichment:'none',prepare_music:false,purchase:null,clean_reimport:null,destination:{item_id:item,expected_revision:current.revision}});
    const id=accepted.imports[0].import_id;
    for(const index of names.keys()){const response=await fetch(`/api/v1/imports/${id}/files/${index}?offset=0`,{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:bytes});if(!response.ok)throw new Error(await response.text());}
-   for(let wait=0;;wait++){const phase=(await(await fetch('/api/v1/ingests/'+id)).json()).import.phase;if(phase==='published')break;if(wait>300)throw new Error('fixture audio import stayed '+phase);await new Promise(resolve=>setTimeout(resolve,100));}
+   for(let wait=0;;wait++){const phase=(await readCatalog('/api/v1/ingests/'+id)).import.phase;if(phase==='published')break;if(wait>300)throw new Error('fixture audio import stayed '+phase);await new Promise(resolve=>setTimeout(resolve,100));}
   }
  },{collection:seed.music,albums:[[seed.ids[0],['01.flac']],[seed.ids[1],['01.flac','alternate.flac']],[seed.ids[55],['01.flac']]],flac});
  // Changes prepare summaries before any Library read for these new entries.
@@ -184,7 +184,7 @@ while True:
  // An old address naming a filter that moved to Review falls back to all entries.
  await page.goto(origin+'/?collection='+seed.music+'&filter=needs_attention');await expect(page.getByLabel('Show',{exact:true})).toHaveValue('all');await page.locator('.collection-row').first().waitFor();
  // Only a row Review lists under Needs you carries a mark, naming the reason; it opens the entry, whose problem strip has the fix.
- const reviewed=await page.evaluate(async collection=>(await(await fetch(`/api/v1/library-care/metadata?collection_id=${collection}&needs_attention=true&limit=200`)).json()).items,seed.music);
+ const reviewed=await page.evaluate(async collection=>(await readCatalog(`/api/v1/library-care/metadata?collection_id=${collection}&needs_attention=true&limit=200`)).items,seed.music);
  const listedIds=new Set(reviewed.map(entry=>entry.id));
  const shownRows=await page.locator('.collection-entry').evaluateAll(rows=>rows.map(row=>({id:row.querySelector('[data-item-id]').dataset.itemId,mark:row.querySelector('.row-mark')?.getAttribute('aria-label')||null})));
  for(const row of shownRows)assert.equal(!!row.mark,listedIds.has(row.id),`mark on ${row.id} disagrees with Review`);
@@ -248,11 +248,11 @@ while True:
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
  if(process.env.BROWSE_SCREENSHOTS)await page.screenshot({path:path.join(process.env.BROWSE_SCREENSHOTS,'mobile-import-progress.png')});
  const cancelImport=id=>page.evaluate(async id=>{
-  const detail=await(await fetch('/api/v1/ingests/'+id)).json();
+  const detail=await readCatalog('/api/v1/ingests/'+id);
   const response=await fetch(`/api/v1/ingests/${id}/cancel`,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({expected_revision:detail.import.revision})});if(!response.ok)throw Error(await response.text());
  },id);
  await cancelImport(progressImport);
- assert.equal(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).import_in_progress,seed.ids[2]),true,'Another unfinished import must retain progress');
+ assert.equal((await readEntry(page,seed.ids[2])).import_in_progress,true,'Another unfinished import must retain progress');
  await expect(progressRow.locator('.album-import-status')).toBeVisible();
  await cancelImport(concurrentImport);
  await expect(progressRow.locator('.album-import-status')).toHaveCount(0);
@@ -264,7 +264,7 @@ while True:
  // What Review now lists for it (an unreadable disc image) shows as the
  // row's one mark.
  await expect(progressRow.locator('.album-import-status')).toHaveCount(0,{timeout:30000});
- const finished=await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()),seed.ids[2]);
+ const finished=await readEntry(page,seed.ids[2]);
  assert.equal(finished.import_in_progress,false);assert.equal(finished.album_playback,null);
  await expect(progressEntry.getByRole('button',{name:/^Needs you: /})).toHaveCount(1);
  assert.deepEqual(errors,[]);console.log(`FX-01 browser journey passed (${await browser.version()}): pagination/history/edit, nested work return and intentional browser Back/Forward, sorting/filtering, responsive keyboard navigation, delayed evidence, read recovery and live import progress.`);

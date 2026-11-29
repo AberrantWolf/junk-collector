@@ -16,7 +16,7 @@ const binary=(process.env.COLLECTOR_SERVER_BINARY||path.join(root,'target/debug/
 const password=randomBytes(24).toString('hex');
 const origin='http://localhost:19952';
 // Recorded check summaries for one capture representation.
-async function checks(f){return page.evaluate(async f=>(await(await fetch(`/api/v1/captures/${f.capture}/operations?representation_id=${f.representation}&limit=100`)).json()).items,f);}
+async function checks(f){return page.evaluate(async f=>(await readCatalog(`/api/v1/captures/${f.capture}/operations?representation_id=${f.representation}&limit=100`)).items,f);}
 // A running check shows progress and offers no new submission.
 async function running(docket){await expect(docket.getByRole('progressbar')).toBeVisible();await expect(docket.getByRole('button',{name:'Run check',exact:true})).toHaveCount(0);}
 // Expert checks sit, closed, at the bottom of the entry page's Files tab.
@@ -64,7 +64,7 @@ try{
  await expect.poll(async()=>(await hashChecks()).map(summary=>summary.occurrences),{timeout:120000}).toEqual([2]);await docket.getByRole('button',{name:'View result',exact:true}).waitFor({timeout:120000});assert.equal(await docket.locator('.stored-file').count(),1);
  await page.route('**/operations/plan',route=>route.fulfill({status:503,json:{error:{code:'temporarily_unavailable',message:'Status temporarily unavailable'}}}),{times:1});
  await docket.locator('select').first().selectOption('org.junk.games.hash-tracks');await docket.getByRole('button',{name:'Retry check status'}).click();await expect(docket.getByRole('button',{name:'Run check',exact:true})).toBeDisabled();
- const invalid=await page.evaluate(async f=>{const before=await(await fetch('/api/v1/jobs?limit=100')).json();const response=await fetch(`/api/v1/captures/${f.capture}/operations`,{method:'POST',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify({operation:'org.junk.games.hash-tracks',operation_version:1,representation_id:f.representation,snapshot_id:null,selection:{cue_file_index:0}})});const after=await(await fetch('/api/v1/jobs?limit=100')).json();return {status:response.status,before:before.items.length,after:after.items.length};},fixture);assert.equal(invalid.status,400);assert.equal(invalid.before,invalid.after);
+ const invalid=await page.evaluate(async f=>{const before=await readCatalog('/api/v1/jobs?limit=100');const response=await fetch(`/api/v1/captures/${f.capture}/operations`,{method:'POST',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify({operation:'org.junk.games.hash-tracks',operation_version:1,representation_id:f.representation,snapshot_id:null,selection:{cue_file_index:0}})});const after=await readCatalog('/api/v1/jobs?limit=100');return {status:response.status,before:before.items.length,after:after.items.length};},fixture);assert.equal(invalid.status,400);assert.equal(invalid.before,invalid.after);
  await docket.locator('select').first().selectOption('org.junk.games.catalog-verification');await docket.getByRole('button',{name:'Run check',exact:true}).click();
  const catalogResult=async f=>(await checks(f)).find(summary=>summary.operation==='org.junk.games.catalog-verification')?.result?.catalog;
  await expect.poll(async()=>(await catalogResult(fixture))?.match,{timeout:120000}).toBe('ambiguous_complete_matches');

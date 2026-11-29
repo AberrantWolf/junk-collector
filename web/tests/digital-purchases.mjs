@@ -72,7 +72,7 @@ try{
 
  let item;
  await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,intake);item=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:45000}).toBe('succeeded');
- const stored=await page.evaluate(async id=>await(await fetch(`/api/v1/items/${id}`)).json(),item);assert.equal(stored.title,'Purchased album');assert.equal(stored.specimens.length,0);assert.equal(stored.captures[0].purchase.store,'Private store');assert.equal(stored.captures[0].purchase.cost.minor_units,1500);assert.ok(stored.primary_artwork);
+ const stored=await page.evaluate(async id=>await readCatalog(`/api/v1/items/${id}`),item);assert.equal(stored.title,'Purchased album');assert.equal(stored.specimens.length,0);assert.equal(stored.captures[0].purchase.store,'Private store');assert.equal(stored.captures[0].purchase.cost.minor_units,1500);assert.ok(stored.primary_artwork);
  await page.goto(`${origin}/entry/${item}`);
  const tracks=page.getByRole('region',{name:'Album tracks'});await expect(tracks.locator('.music-track[data-track-position="1"] .track-title strong')).toHaveAttribute('title','FLAC original');await expect(tracks.locator('.music-track[data-track-position="2"] .track-title strong')).toHaveAttribute('title','MP3 original');assert.equal(await tracks.getByRole('button',{name:'Inspect CD structure'}).count(),0);
  const player=page.getByRole('region',{name:'Music player'});
@@ -206,15 +206,15 @@ try{
  await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
  const inboxId=new URL(page.url()).searchParams.get('item');
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,inboxId),{timeout:60000}).toBe('completed');
- const inboxItem=await page.evaluate(async id=>{const data=await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json();return data.items[0].import.target_item_id;},inboxId);
+ const inboxItem=await page.evaluate(async id=>{const data=await readCatalog(`/api/v1/intakes/${id}/members?limit=32`);return data.items[0].import.target_item_id;},inboxId);
  assert.notEqual(inboxItem,item);
- const inboxCapture=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),inboxItem);
+ const inboxCapture=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)),inboxItem);
  assert.equal(inboxCapture.specimens.length,0);assert.equal(inboxCapture.captures[0].association.specimen_id,null);assert.equal(inboxCapture.captures[0].purchase.store,'Separate inbox purchase');
  assert.deepEqual(inboxCapture.captures[0].representations[0].files.map(file=>file.name).sort(),
   ['01.flac','01.mp3','02.FLAC','02.mp3','booklet.txt','cover.png','receipt.txt']);
  assert.deepEqual(inboxCapture.captures[0].representations[0].files.filter(file=>/\.flac$/i.test(file.name)).map(file=>file.name),
   ['02.FLAC','01.flac'],'Preservation must use the reviewed file order');
- const inboxTracks=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/client-playback`)).json()).tracks,inboxItem);
+ const inboxTracks=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/client-playback`)).tracks,inboxItem);
  assert.deepEqual(inboxTracks.map(track=>[track.disc_position,track.display_position,track.audio_format.codec]),[[1,1,'flac'],[2,7,'flac']]);
  await writeFile(path.join(fixture,'broken.mp3'),Buffer.from('not a valid audio stream'));
  await page.goto(`${origin}/imports?collection=${collection}`);
@@ -237,12 +237,12 @@ try{
  await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,alternateIntake);alternate=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:60000}).toBe('succeeded');
  await page.goto(`${origin}/entry/${alternate}`);
  // The problem says so once, in the problem strip, in the server's words.
- const playbackSentence=(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).album_playback?.sentence,alternate));
+ const playbackSentence=(await page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id)).album_playback?.sentence,alternate));
  const strip=page.getByRole('region',{name:'Needs you'});
  await expect(strip.getByText(playbackSentence,{exact:true})).toHaveCount(1);
  await expect(page.getByText(playbackSentence)).toHaveCount(1);
  await expect(tracks.locator('.music-track')).not.toHaveCount(0);
- assert.equal(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).album_playback?.status,alternate),'needs_attention','ambiguous purchase does not report album playback');
+ assert.equal(await page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id)).album_playback?.status,alternate),'needs_attention','ambiguous purchase does not report album playback');
 
  const beforeAmbiguous=await page.evaluate(()=>Object.entries(localStorage).filter(([key])=>key.startsWith('collector.music-queue.v1.')));
  // The server refuses album playback until a version of each track is chosen,
@@ -263,7 +263,7 @@ try{
  await expect(trackForm).toHaveCount(0);
  // The entry page's problem strip no longer reports album playback.
  await expect(strip.getByText(playbackSentence,{exact:true})).toHaveCount(0);
- assert.equal(await page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).album_playback?.status,alternate),'ready','repaired purchase still reports album playback');
+ assert.equal(await page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id)).album_playback?.status,alternate),'ready','repaired purchase still reports album playback');
  await page.reload();
  await page.locator('.entry-actions').getByRole('button',{name:'Play',exact:true}).click();
  await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');if(audio){audio.loop=true;return !audio.paused&&audio.currentTime>.02&&audio.currentSrc.endsWith('/0');}return false;});
@@ -288,8 +288,8 @@ try{
  await imports.getByRole('button',{name:'Open in Review',exact:true}).click();
  const wavReview=page.getByRole('region',{name:'Selected import',exact:true});
  // Trailing bytes outside the WAV RIFF segment are reported as an import limitation.
- const wavImport=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items[0].import.import_id,wavIntake);
- const wavLimitations=(await page.evaluate(async id=>(await(await fetch(`/api/v1/ingests/${id}`)).json()),wavImport)).import.limitations;
+ const wavImport=await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items[0].import.import_id,wavIntake);
+ const wavLimitations=(await page.evaluate(async id=>(await readCatalog(`/api/v1/ingests/${id}`)),wavImport)).import.limitations;
  assert.equal(wavLimitations.length,1);
  const wavSteps=wavReview.locator('.ingest-steps p');
  await expect(wavSteps).toHaveCount(1);
@@ -300,8 +300,8 @@ try{
  
  await page.goto(wavBatch);
  await page.setViewportSize({width:1440,height:1000});
- const wavItem=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items[0].import.target_item_id,wavIntake);
- const wavStored=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),wavItem);
+ const wavItem=await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items[0].import.target_item_id,wavIntake);
+ const wavStored=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)),wavItem);
  assert.equal(wavStored.specimens.length,0);assert.equal(wavStored.captures[0].purchase.store,'WAV store');
  assert.equal(wavStored.captures[0].representations.length,2);
  const wavSource=wavStored.captures[0].representations.find(rep=>rep.files.some(file=>file.name==='03.wav'));
@@ -310,7 +310,7 @@ try{
   const bytes=await response.arrayBuffer();return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
  },{item:wavItem,source:wavSource.id});
  assert.equal(originalDigest,createHash('sha256').update(suffixedWav).digest('hex'));
- const wavRows=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/music-tracks`)).json()).filter(row=>row.profile?.codec==='flac'),wavItem);
+ const wavRows=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/music-tracks`)).filter(row=>row.profile?.codec==='flac'),wavItem);
  assert.equal(wavRows.length,1);assert.equal(wavRows[0].audio_format.sample_rate,96000);
  assert.equal(wavRows[0].audio_format.bits_per_sample,24);assert.equal(wavRows[0].audio_format.channels,1);
  await page.goto(`${origin}/entry/${wavItem}`);
@@ -330,7 +330,7 @@ try{
  await page.waitForURL(url=>url.searchParams.has('item'));
  const laterIntake=new URL(page.url()).searchParams.get('item');
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,laterIntake),{timeout:60000}).toBe('completed');
- const laterItem=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items[0].import.target_item_id,laterIntake);
+ const laterItem=await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items[0].import.target_item_id,laterIntake);
  await page.goto(`${origin}/entry/${laterItem}`);
  // The strict WAV reader plays the declared 24-bit segment before any FLAC is prepared.
  // Nothing is playing after navigation, so the format is chosen in Account.
@@ -379,10 +379,10 @@ try{
  await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
  const taggedIntake=new URL(page.url()).searchParams.get('item');
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,taggedIntake),{timeout:60000}).toBe('completed');
- const taggedItem=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items[0].import.target_item_id,taggedIntake);
+ const taggedItem=await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items[0].import.target_item_id,taggedIntake);
  await page.goto(`${origin}/entry/${taggedItem}`);
  await expect(tracks.locator('.music-track .track-title strong[title="WAV title"]')).toBeVisible();
- assert.deepEqual((await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/client-playback`)).json()).tracks,taggedItem)).map(track=>[track.display_position,track.disc_position]),[[7,2]]);
+ assert.deepEqual((await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/client-playback`)).tracks,taggedItem)).map(track=>[track.display_position,track.disc_position]),[[7,2]]);
  await expect(page.locator('.entry-page').getByRole('img').first()).toBeVisible();
  const downloadEvent=page.waitForEvent('download');await tracks.locator('a.track-format.ready[href*="/music-exports/"]').first().click();
  const download=await downloadEvent;assert.ok(download.suggestedFilename().includes('Tagged WAV album'));assert.ok(download.suggestedFilename().endsWith('.flac'));
@@ -393,7 +393,7 @@ try{
  const picturePath=path.join(scratch,'export-cover.png');assert.equal(spawnSync(metadataTool,[`--export-picture-to=${picturePath}`,exportPath]).status,0);
  assert.ok((await readFile(picturePath)).length>0);
  // Refresh the existing retained source without another upload or replacing the capture.
- const beforeAnalysis=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),taggedItem);
+ const beforeAnalysis=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)),taggedItem);
  // Expert checks, closed at the bottom of the Files tab, run the analysis.
  await openEntry(page,null);
  const analysis=await openExpert(page);
@@ -410,7 +410,7 @@ try{
  await entryTab(page,'overview');
  await expect(editor.locator('.music-track .track-title strong[title="WAV title"]')).toBeVisible();
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
- const afterAnalysis=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),taggedItem);
+ const afterAnalysis=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)),taggedItem);
  assert.deepEqual(afterAnalysis.captures,beforeAnalysis.captures);assert.equal(afterAnalysis.primary_artwork,beforeAnalysis.primary_artwork);
  await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  
@@ -525,7 +525,7 @@ try{
  assert.equal(steamAlbum.captures.length,1);assert.equal(steamAlbum.specimens.length,0);
  const steamFiles=steamAlbum.captures[0].representations[0].files;
  assert.equal(steamFiles.length,5);
- const selectedSteam=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/client-playback`)).json()).tracks,flacMember.import.target_item_id);
+ const selectedSteam=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/client-playback`)).tracks,flacMember.import.target_item_id);
  assert.equal(selectedSteam.length,1);assert.equal(selectedSteam[0].audio_format.codec,'flac');
  // The album lists only the copy it plays; the MP3 and WAV copies of the same
  // track are kept, collapsed, rather than shown as extra album tracks.
@@ -542,7 +542,7 @@ try{
  await expect(otherCopies.getByRole('button',{name:'Play original',exact:true})).toHaveCount(0);
  // One choice switches every track to another copy, and Automatic restores the
  // best-quality pick. Playback follows the saved choice.
- const playedCodecs=()=>page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/client-playback`)).json()).tracks.map(track=>track.audio_format.codec).join(),flacMember.import.target_item_id);
+ const playedCodecs=()=>page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/client-playback`)).tracks.map(track=>track.audio_format.codec).join(),flacMember.import.target_item_id);
  // The choice is part of Edit tracks: Cancel drops it, Save writes it with
  // the rest, and the listening list comes back after saving.
  const albumEdit=albumTracks.getByRole('switch',{name:'Edit tracks'});await albumEdit.click();
@@ -564,12 +564,12 @@ try{
  await albumEdit.click();
  await page.goto(importsUrl);
  const wildMember=steamMembers.find(m=>m.plan.default_title==='Wild Album');
- const selectedWild=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/client-playback`)).json()).tracks,wildMember.import.target_item_id);
+ const selectedWild=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/client-playback`)).tracks,wildMember.import.target_item_id);
  assert.equal(selectedWild.length,1);assert.equal(selectedWild[0].disc_position,2);
  assert.equal(selectedWild[0].display_position,1);
  const otherMember=steamMembers.find(m=>m.plan.default_title==='Other Album');
- const selectedOther=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/client-playback`)).json()).tracks,otherMember.import.target_item_id);
- const otherAlbum=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),otherMember.import.target_item_id);
+ const selectedOther=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/client-playback`)).tracks,otherMember.import.target_item_id);
+ const otherAlbum=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)),otherMember.import.target_item_id);
  const otherFiles=otherAlbum.captures[0].representations[0].files;
  const otherDiscOne=selectedOther.filter(track=>(track.disc_position??1)===1);
  const otherDiscTwo=selectedOther.filter(track=>track.disc_position===2);
@@ -672,7 +672,7 @@ try{
  // Done recently lists entries under their own names, newest first, and an
  // entry that needs you is under Needs you instead. The FLAC album is the
  // newest entry that needs nothing; its name comes from its file tags.
- const steamTitle=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).title,flacMember.import.target_item_id);
+ const steamTitle=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)).title,flacMember.import.target_item_id);
  const newest=added.locator('.review-row').first();
  await expect(newest.locator('strong')).toHaveText(steamTitle);
  // Other entries made from the same tagged file share that name, and one of
@@ -740,7 +740,7 @@ try{
  // Choosing one makes album playback use only it; the other stays listed apart.
  const combined=await page.evaluate(async ids=>{
   const post=async(path,body)=>{const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(body)});if(!response.ok)throw Error(await response.text());return response.json();};
-  const entries=await Promise.all(ids.map(async id=>{const item=await(await fetch(`/api/v1/items/${id}`)).json();return {item_id:id,expected_revision:item.revision};}));
+  const entries=await Promise.all(ids.map(async id=>{const item=await readCatalog(`/api/v1/items/${id}`);return {item_id:id,expected_revision:item.revision};}));
   const preview={destination:ids[0],entries,choices:{title_from:ids[0],subtitle_from:ids[0],assemblies:[],disc_positions:[]}};
   const reviewed=await post('/api/v1/album-groups/preview',preview);
   if(!reviewed.can_confirm)throw Error(JSON.stringify(reviewed.conflicts));
@@ -788,7 +788,7 @@ try{
  await removeDialog.getByRole('button',{name:'Cancel',exact:true}).click();
  await expect(removeDialog).toHaveCount(0);
  // One copy of the combined album is deleted from its import's menu on the Files tab; the album keeps the other.
- const beforeCaptures=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).captures.map(capture=>capture.id),combined);
+ const beforeCaptures=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)).captures.map(capture=>capture.id),combined);
  assert.equal(beforeCaptures.length,2);
  const combinedFiles=await openEntry(page,null,'files');
  await combinedFiles.getByRole('button',{name:/^Imported .* actions$/}).first().click();

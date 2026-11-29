@@ -47,17 +47,13 @@ const config=path.join(scratch,'collector.toml');await writeFile(config,`archive
 const binary=process.env.COLLECTOR_SERVER_BINARY||path.join(root,'target/debug/collector-server');const setup=spawnSync(binary,['--config',config,'setup','--username','owner'],{input:password,encoding:'utf8'});assert.equal(setup.status,0,setup.stderr);
 let logs='';const server=spawn(binary,['--config',config,'serve'],{env:{...process.env,JUNK_COLLECTOR_TEST_MUSICBRAINZ_ORIGIN:providerOrigin,JUNK_COLLECTOR_TEST_ACOUSTID_ORIGIN:providerOrigin,JUNK_COLLECTOR_TEST_COVER_ART_ORIGIN:providerOrigin},stdio:['ignore','pipe','pipe']});server.stdout.on('data',b=>logs+=b);server.stderr.on('data',b=>logs+=b);
 let browser,page,releaseDiscoveryResponse;
-async function matchingJobs(item){return page.evaluate(async id=>{const response=await fetch(`/api/v1/items/${id}/digital-album-matches`);const value=await response.json();if(!response.ok){if(value.error?.code==='catalog_busy')return null;throw Error(JSON.stringify(value));}return value.jobs;},item);}
+async function matchingJobs(item){return page.evaluate(async id=>readCatalog(`/api/v1/items/${id}/digital-album-matches`,{busyAsNull:true}).then(value=>value===null?null:value.jobs),item);}
 
 
 async function metadataReview(item){
  let review;
  await expect.poll(async()=>{
-  review=await page.evaluate(async id=>{
-   const response=await fetch(`/api/v1/items/${id}/metadata`);const value=await response.json();
-   if(!response.ok){if(value.error?.code==='catalog_busy')return null;throw Error(JSON.stringify(value));}
-   return value;
-  },item);
+  review=await page.evaluate(async id=>readCatalog(`/api/v1/items/${id}/metadata`,{busyAsNull:true}),item);
   return review!==null;
  },{timeout:15000}).toBe(true);
  return review;
@@ -69,7 +65,7 @@ try{
  browser=await chromium.launch({mode:process.env.COLLECTOR_TEST_BROWSER||'chrome',headless:true,args:[`--ignore-certificate-errors-spki-list=${spki}`]});const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:1000}});context.setDefaultTimeout(30000);page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('button',{name:'Create collection',exact:true}).click();const admin=page.locator('.settings-content');await admin.getByLabel('Collection name').fill('Matching shelf');await admin.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect.poll(()=>page.evaluate(async()=>(await(await fetch('/api/v1/collection-search?limit=50')).json()).items.some(c=>c.name==='Matching shelf'))).toBe(true);await expect(admin.getByRole('alert')).toHaveCount(0);await page.getByRole('button',{name:'Library',exact:true}).click();
- const collection=await page.evaluate(async()=>{const result=await(await fetch('/api/v1/collection-search?limit=50')).json();return result.items.find(c=>c.name==='Matching shelf').id;});
+ const collection=await page.evaluate(async()=>{const result=await readCatalog('/api/v1/collection-search?limit=50');return result.items.find(c=>c.name==='Matching shelf').id;});
  await page.goto(`${origin}/imports?collection=${collection}`);const imports=page.getByRole('region',{name:'Add',exact:true});await imports.getByLabel('Choose files',{exact:true}).setInputFiles([wav,path.join(root,'crates/collector-store/tests/fixtures/digital-matching/02.mp3')]);await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();await includeAllAlbumFiles(imports);await imports.getByRole('button',{name:'Add purchase details to all',exact:true}).click();await imports.getByLabel('Store',{exact:true}).fill('Private matching store');await imports.getByLabel('Order reference').fill('PRIVATE-MATCHING-ORDER');await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));const intake=new URL(page.url()).searchParams.get('item');let item;
  await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,intake);item=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:45000}).toBe('succeeded');
  await page.route('**/api/v1/items/'+item,route=>route.fulfill({status:503,json:{error:{code:'catalog_busy',message:'Metadata changed during read'}}}),{times:1});
@@ -95,7 +91,7 @@ try{
  releasePost();await page.unroute(matchUrl);await page.unroute(itemUrl);
 
  // Reopening recovers the server-owned workflow without a second submission.
- const lostReceipt=`collector.digital-match.${await page.evaluate(async()=>(await(await fetch('/api/v1/me')).json()).user_id)}.${item}`;await expect.poll(()=>page.evaluate(key=>localStorage.getItem(key),lostReceipt)).toBeNull();
+ const lostReceipt=`collector.digital-match.${await page.evaluate(async()=>(await readCatalog('/api/v1/me')).user_id)}.${item}`;await expect.poll(()=>page.evaluate(key=>localStorage.getItem(key),lostReceipt)).toBeNull();
  await page.goto(`${origin}/`);await page.goto(`${origin}/entry/${item}/identity?collection=${collection}`);
  await expect(matching.getByRole('button',{name:'Edit track mapping'})).toBeEnabled({timeout:90000});await expect(matching.getByRole('button',{name:'Use this album and track mapping'})).toBeDisabled();await expect.poll(async()=>{const jobs=(await matchingJobs(item))?.filter(job=>job.result)||[];return jobs.length>0&&jobs.every(job=>job.result.matches[0]?.mappings.length===1&&job.result.matches[0]?.local_tracks===2);},{timeout:15000}).toBe(true);await expect(matching.getByRole('img',{name:'Cover of Matched album'})).toBeVisible();
  await expect(matching.locator('.digital-match-edition-badge')).toHaveText('Steam');
@@ -137,7 +133,7 @@ try{
  const afterListing=await metadataReview(item);
  assert.deepEqual(afterListing.authority,beforeListing.authority);
  matching.locator('details:has(table) > summary').click();await expect(matching.getByRole('row').filter({hasText:'01.wav'})).toContainText('Matched first');
- const before=await page.evaluate(async id=>await(await fetch(`/api/v1/items/${id}`)).json(),item);assert.notEqual(before.title,'Matched album');assert.equal(fingerprints.size,2);assert.ok(requests.every(r=>!r.includes('PRIVATE-MATCHING-ORDER')&&!r.includes('Private matching store')));
+ const before=await page.evaluate(async id=>await readCatalog(`/api/v1/items/${id}`),item);assert.notEqual(before.title,'Matched album');assert.equal(fingerprints.size,2);assert.ok(requests.every(r=>!r.includes('PRIVATE-MATCHING-ORDER')&&!r.includes('Private matching store')));
  await page.setViewportSize({width:390,height:844});await matching.scrollIntoViewIfNeeded();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'matching results overflow mobile');
  await matching.getByRole('button',{name:'Edit track mapping'}).click();
  const editor=matching.getByRole('group',{name:'Map every file to a release track'});
@@ -197,10 +193,8 @@ try{
  const coverResponse=await page.request.get(`${origin}/api/v1/collections/${collection}/assets/${adopted.display.artwork}/thumbnail`);assert.equal(coverResponse.status(),200);
  // The artwork publication can be visible before the durable outcome commits.
  await expect.poll(()=>page.evaluate(async ({item,job})=>{
-  const response=await fetch(`/api/v1/items/${item}/metadata/resolutions`);
-  const body=await response.json();
-  if(response.status===503&&body.error?.code==='catalog_busy')return null;
-  if(!response.ok)throw new Error(JSON.stringify(body));
+  const body=await readCatalog(`/api/v1/items/${item}/metadata/resolutions`,{busyAsNull:true});
+  if(body===null)return null;
   const result=body.find(value=>value.job.id===job)?.result;
   return result?[result.outcome,result.artwork_error]:null;
  },{item,job:adoptionJob}),{timeout:15000}).toEqual(['candidates',null]);
@@ -227,14 +221,14 @@ try{
  await (await otherReleaseCover()).fill(id(92));
  await page.getByRole('button',{name:'Find covers for that release',exact:true}).click();
  await expect.poll(()=>artworkStarted,{timeout:60000}).toBe(true);
- const pendingArt=await page.evaluate(async item=>(await(await fetch(`/api/v1/items/${item}/metadata/resolutions`)).json()).find(value=>value.stage==='artwork_listing'),item);
+ const pendingArt=await page.evaluate(async item=>(await readCatalog(`/api/v1/items/${item}/metadata/resolutions`)).find(value=>value.stage==='artwork_listing'),item);
  assert.ok(['queued','running'].includes(pendingArt.job.state));
  await page.reload();
  await expect(page.getByRole('region',{name:'Name, match and cover'})).toBeVisible();
  await expect(page.locator('.artwork-options')).toHaveCount(0);
  releaseArtwork();
  await expect(page.locator('.artwork-options').getByRole('button',{name:'Front cover',exact:false})).toBeEnabled({timeout:60000});
- const completedArt=await page.evaluate(async({item,job})=>(await(await fetch(`/api/v1/items/${item}/metadata/resolutions`)).json()).find(value=>value.job.id===job),{item,job:pendingArt.job.id});
+ const completedArt=await page.evaluate(async({item,job})=>(await readCatalog(`/api/v1/items/${item}/metadata/resolutions`)).find(value=>value.job.id===job),{item,job:pendingArt.job.id});
  await expect(page.locator('.artwork-options img')).toHaveAttribute('src',new RegExp(completedArt.result.artwork_options[0].snapshot_id));
  await page.locator('.artwork-options').getByRole('button',{name:'Front cover',exact:false}).click();
  await expect.poll(async()=>(await metadataReview(item)).authority.artwork_choice,{timeout:60000}).not.toBeNull();
@@ -242,7 +236,7 @@ try{
  assert.deepEqual(artOnly.authority.selected_candidate,sourceAfter.authority.selected_candidate);
  assert.deepEqual(artOnly.authority.domain_overrides,sourceAfter.authority.domain_overrides);
  assert.equal(artOnly.display.title.value,sourceAfter.display.title.value);
- const artItem=await page.evaluate(async item=>await(await fetch(`/api/v1/items/${item}`)).json(),item);
+ const artItem=await page.evaluate(async item=>await readCatalog(`/api/v1/items/${item}`),item);
  assert.ok(artItem.assets.find(asset=>asset.id===artOnly.authority.artwork_choice).alt_text.includes(id(92)));
  await (await otherReleaseCover()).fill(id(93));
  await page.getByRole('button',{name:'Find covers for that release',exact:true}).click();
@@ -320,7 +314,7 @@ try{
   await expect.poll(async()=>{const work=(await matchingJobs(nextItem))?.find(value=>value.job.id===queuedMatches.get(nextItem));if(work?.job.state==='failed')throw Error(JSON.stringify({item:nextItem,job:work.job,stale:work.stale}));return work?.job.state;},{timeout:60000}).toBe('completed');
   await expect.poll(async()=>matchingJobs(nextItem).then(jobs=>jobs?.length),{message:'each click admits exactly one durable album request'}).toBe(index===0?3:1);
  }
- const compact=await page.evaluate(async id=>await(await fetch(`/api/v1/library-care/metadata?collection_id=${id}&needs_attention=false`)).json(),collection);
+ const compact=await page.evaluate(async id=>await readCatalog(`/api/v1/library-care/metadata?collection_id=${id}&needs_attention=false`),collection);
  assert.ok(compact.items.length>=3);assert.ok(compact.items.every(row=>!('captures' in row)&&!('assets' in row)),'Metadata rows must not hydrate item graphs');
  assert.ok(queueTimes.length);console.log(`Metadata page requests during multi-album admission: ${queueTimes.map(n=>Math.round(n)).join(', ')} ms`);
  await expect(matching.getByRole('button',{name:'Edit track mapping'})).toBeEnabled({timeout:15000});await expect(matching.getByRole('button',{name:'Cancel album matching'})).toHaveCount(0);
@@ -328,7 +322,7 @@ try{
  // Corrupt durable receipts stay visible and cannot create a fresh queue command.
  let unexpectedAdmissions=0;const observeAdmission=request=>{if(request.method()==='POST'&&request.url().endsWith('/digital-album-matches'))unexpectedAdmissions++;};page.on('request',observeAdmission);
  for(const damaged of ['{invalid',JSON.stringify({key:12,expected_revision:0,extended:'false'})]){
-  await page.evaluate(async ({item,damaged})=>{const actor=await(await fetch('/api/v1/me')).json();localStorage.setItem(`collector.digital-match.${actor.user_id}.${item}`,damaged);},{item:newItems[0],damaged});
+  await page.evaluate(async ({item,damaged})=>{const actor=await readCatalog('/api/v1/me');localStorage.setItem(`collector.digital-match.${actor.user_id}.${item}`,damaged);},{item:newItems[0],damaged});
   await page.reload();
   const unreadable=page.getByRole('alert').filter({has:page.getByRole('button',{name:'Discard unreadable receipt'})});
   await expect(unreadable).toBeVisible();await expect(unreadable.getByRole('button',{name:'Retry match search'})).toBeDisabled();

@@ -38,7 +38,7 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
  await expect.poll(async()=>{const count=await page.getByRole('region',{name:'Add',exact:true}).count();if(!count){const status=await page.evaluate(async()=>{const c=new AbortController();setTimeout(()=>c.abort(),2000);try{return (await fetch('/api/v1/me',{signal:c.signal})).status;}catch(e){return String(e);}});console.log('Bulk reload account status:',status);}return count;},{timeout:60000}).toBe(1);
  await chooseFolder(page,imports.getByLabel('Reselect folder to resume upload'),folder);
  await expect.poll(()=>page.evaluate(async id=>{const r=await fetch(`/api/v1/intakes/${id}`);if(!r.ok)return 0;return (await r.json()).preserved;},intakeId),{timeout:60000}).toBe(2);
- const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,intakeId);
+ const members=await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items,intakeId);
  const ids=members.map(m=>m.import.target_item_id);assert.equal(new Set(ids).size,2,'Conflicting release disc placements must remain available for reviewed grouping');
  await expect.poll(()=>page.evaluate(async ids=>Promise.all(ids.map(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).title)),ids),{timeout:60000}).toEqual(['Bulk resolved album','Bulk resolved album']);
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,intakeId),{timeout:60000}).toBe('completed');
@@ -75,7 +75,7 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
  await page.getByRole('navigation',{name:'Bulk resolved album sections'}).getByRole('button',{name:'Identity',exact:true}).click();
  await page.getByRole('region',{name:'Album grouping history'}).getByRole('button',{name:'Undo album grouping'}).waitFor();
  const destinationId=ids[1];
- const merged=await page.evaluate(async ids=>Promise.all(ids.map(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()))),ids);
+ const merged=await page.evaluate(async ids=>Promise.all(ids.map(async id=>(await readCatalog(`/api/v1/items/${id}`)))),ids);
  assert.equal(merged[0].merged_into,destinationId);assert.equal(merged[1].specimens.length,2);assert.equal(merged[1].captures.length,2);
  await page.setViewportSize({width:1440,height:1000});
  // The default mode plays the CD originals before preparation.
@@ -101,7 +101,7 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
   await batch.waitFor();
   await expect.poll(()=>new URL(page.url()).searchParams.get('batch')).toBeTruthy();
   const batchId=new URL(page.url()).searchParams.get('batch');
-  const batchSummary=()=>page.evaluate(async id=>{const s=await(await fetch('/api/v1/bulk-library/'+id)).json();return {selected:s.selected,tracks:s.tracks,succeeded:s.succeeded,failed:s.failed,pending:s.pending};},batchId);
+  const batchSummary=()=>page.evaluate(async id=>{const s=await readCatalog('/api/v1/bulk-library/'+id);return {selected:s.selected,tracks:s.tracks,succeeded:s.succeeded,failed:s.failed,pending:s.pending};},batchId);
   await expect.poll(async()=>(await batchSummary()).tracks).toBe(2);assert.equal((await batchSummary()).selected,1);
   const listedBatches=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/bulk-library'&&r.request().method()==='GET');
   await openActivity(page);
@@ -121,7 +121,7 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
   const savedQueue=()=>page.evaluate(()=>{const key=Object.keys(localStorage).find(k=>k.startsWith('collector.music-queue.v1.'));return JSON.parse(localStorage.getItem(key));});
   const directQueue=await savedQueue();
   assert.equal(directQueue.tracks.length,2,'Album Play did not replace the earlier queue');
-  const availability=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/client-playback`)).json()).tracks,destinationId);
+  const availability=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/client-playback`)).tracks,destinationId);
   assert.deepEqual(directQueue.tracks.map(track=>track.representationId),availability.map(track=>track.state.representation_id),'Album Play did not follow server disc order');
   const directPlayer=page.getByRole('region',{name:'Music player'});
   await directPlayer.getByRole('slider').fill('1');

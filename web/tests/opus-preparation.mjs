@@ -1,5 +1,5 @@
 // Isolated UI journey through the actual server, shared browser harness and opusenc.
-import {chromium,expect} from './support/browser.mjs';
+import {chromium,expect,readCatalog} from './support/browser.mjs';
 import {root,serverBinary,spawn,spawnSync,stopProcess,waitForServer,fixturePort} from './support/runtime.mjs';
 import {mkdtemp,writeFile,readFile,rm,unlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -19,17 +19,12 @@ const scratch=await mkdtemp(path.join(tmpdir(),'collector-opus-'));
 const password=randomBytes(24).toString('hex');
 let server,browser,page,logs='';
 async function request(page,route,body,method='POST'){
+ // Preparing extra formats keeps the catalog busy for longer than most journeys.
+ if(body===undefined)return readCatalog(page,'/api/v1'+route,{busyMs:10000});
  return page.evaluate(async ({route,body,method})=>{
-  // Reads retry while background work briefly holds the catalog.
-  const until=Date.now()+10000;
-  for(;;){
-   const response=await fetch('/api/v1'+route,body===undefined?{}:{method,headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(body)});
-   if(response.ok)return response.json();
-   const text=await response.text();
-   let code;try{code=JSON.parse(text).error?.code;}catch{}
-   if(body===undefined&&response.status===503&&code==='catalog_busy'&&Date.now()<until){await new Promise(r=>setTimeout(r,100));continue;}
-   throw Error(text);
-  }
+  const response=await fetch('/api/v1'+route,{method,headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(body)});
+  if(response.ok)return response.json();
+  throw Error(await response.text());
  },{route,body,method});
 }
 async function setDefaultBitrate(page,collection,bitrate_kbps,scope='cd_and_digital'){

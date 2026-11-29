@@ -50,7 +50,7 @@ try{
  assert.equal(page.url(),libraryAddress);assert.equal(await page.evaluate(()=>history.state.index),libraryIndex,'went back rather than adding an entry');
  // Opening another entry from an entry starts fresh: its own tab, not the last one's.
  await page.getByRole('button',{name:'Open Blue Train',exact:true}).click();await page.getByRole('navigation',{name:'Blue Train sections'}).getByRole('button',{name:'Copies',exact:true}).click();
- const otherEntry=await page.evaluate(async()=>(await(await fetch('/api/v1/library?limit=50')).json()).items.find(row=>row.title!=='Blue Train'));
+ const otherEntry=await page.evaluate(async()=>(await readCatalog('/api/v1/library?limit=50')).items.find(row=>row.title!=='Blue Train'));
  await page.evaluate(detail=>window.dispatchEvent(new CustomEvent('collector-open-entry',{detail})),{item:otherEntry.id,collection:otherEntry.collection_id});
  await page.getByRole('heading',{level:1,name:otherEntry.title}).waitFor();assert.equal(new URL(page.url()).pathname,`/entry/${otherEntry.id}`);
  await expect(page.getByRole('navigation',{name:`${otherEntry.title} sections`}).getByRole('button',{name:'Overview',exact:true})).toHaveAttribute('aria-current','page');
@@ -62,7 +62,7 @@ try{
  // A malformed entry address says so plainly.
  await page.goto(origin+'/entry/not-an-entry');await expect(page.getByRole('alert')).toContainText('This address does not point to an entry.');
  // An entry opened by address selects its own collection; choosing another collection from the entry shows that collection's Library.
- const blueTrain=await page.evaluate(async()=>(await(await fetch('/api/v1/items?search=Blue%20Train&limit=5')).json()).items[0].id);
+ const blueTrain=await page.evaluate(async()=>(await readCatalog('/api/v1/items?search=Blue%20Train&limit=5')).items[0].id);
  await page.goto(`${origin}/entry/${blueTrain}?collection=${seed[1].id}`);await page.getByRole('heading',{level:1,name:'Blue Train'}).waitFor();await expect(summary).toContainText('CD collection');
  await expect(nav.getByRole('button',{name:'Library',exact:true})).toHaveAttribute('aria-current','page');
  await summary.click();await page.getByRole('button',{name:'Cartridge shelf',exact:true}).click();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();assert.equal(new URL(page.url()).pathname,'/');
