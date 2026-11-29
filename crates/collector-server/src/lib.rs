@@ -3827,6 +3827,7 @@ async fn preparation_care(
         intake_id: None,
         include_polish: false,
         module: None,
+        item_id: None,
         cursor: query.cursor,
         limit: query.limit,
     };

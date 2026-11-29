@@ -219,6 +219,11 @@ pub struct MetadataCareQuery {
     /// several types can be filtered for one of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module: Option<ModuleId>,
+    /// Only this entry, so a caller can ask whether one entry is in the
+    /// list under these filters (Review's queue does, when an entry is no
+    /// longer at its place).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<ItemId>,
     pub cursor: Option<String>,
     pub limit: Option<u16>,
 }

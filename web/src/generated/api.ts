@@ -5499,6 +5499,7 @@ export interface components {
              */
             include_polish?: boolean;
             intake_id?: components["schemas"]["JobId"] | null;
+            item_id?: components["schemas"]["ItemId"] | null;
             level?: components["schemas"]["ReviewLevel"] | null;
             /** Format: int32 */
             limit?: number | null;

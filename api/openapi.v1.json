@@ -19413,6 +19413,17 @@
               }
             ]
           },
+          "item_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ItemId",
+                "description": "Only this entry, so a caller can ask whether one entry is in the\nlist under these filters (Review's queue does, when an entry is no\nlonger at its place)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "level": {
             "oneOf": [
               {

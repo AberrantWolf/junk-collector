@@ -5,7 +5,7 @@ Status: mostly implemented; not yet reviewed by the owner.
 Built: one reason policy for list rows and the fix panel, with levels and
 accept-as-is; game reasons, with catalog waits grouped per system; Review
 (tabs, counts, reasons on rows, blocked entries first, lists that load as they
-scroll, the fix panel with import details and Next entry); Add to library as
+scroll, the fix panel with import details, and queue mode on the entry page); Add to library as
 the one importer (the Library dialog and an entry's Files tab hand off to it),
 with decision-first package review, album suggestions before import, Save
 originals only and a Needs you group per batch; Activity without import

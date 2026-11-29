@@ -83,6 +83,14 @@ a missing or damaged one from the archive.
    remove or delete choice). A row with no such fix has no button; open the row
    to fix its name, match, cover or import. For a possible album with another
    entry, **These are separate** stops the suggestion.
+   **Work through these one at a time** opens the first entry of the list, with
+   the same filters, on its entry page. A bar there says where you are ("3 of
+   12 in Needs you") and has **Previous**, **Done, next** and **Leave queue**.
+   **Done, next** only moves on; an entry you fixed leaves the list by itself,
+   and the next one takes its place. An entry that only moved in the list (a
+   new name, or a reason fixed while others remain) is not shown again. The
+   queue is kept in the address, so a reload or Back keeps it; opening another
+   page leaves it.
 
 | Option | Use |
 | --- | --- |

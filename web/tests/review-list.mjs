@@ -59,4 +59,83 @@ assert.deepEqual(splitReason(''),{module:'',code:''});
 assert.equal(niceToHaveOnly([option('missing_artwork','polish')]),true);
 assert.equal(niceToHaveOnly([option('missing_artwork','polish'),option('no_match')]),false);
 assert.equal(niceToHaveOnly([]),false,'a row still updating is not marked');
-console.log('Review list decisions match what grouping accepts and what the lists show.');
+// Queue mode. A stand-in for the server's Needs you list: rows sorted by id,
+// a cursor naming the last row a page held (so, as on the server, a row that
+// leaves the list does not shift a cursor), and a request log.
+const queue=await build({entryPoints:[fileURLToPath(new URL('../src/review-queue.ts',import.meta.url))],bundle:true,write:false,format:'esm'});
+const {encodeQueue,decodeQueue,startQueue,look,previous,queueReturn}=await import('data:text/javascript;base64,'+Buffer.from(queue.outputFiles[0].text).toString('base64'));
+const {needsEntriesPath,needsCountsPath,needsEntryCount}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
+function server(ids){
+ // Rows sort by key; an entry that is renamed or changes level gets a new
+ // key and moves. `item_id` narrows the list to one entry.
+ const list={rows:ids.map(id=>({id,key:id})),requests:[],refuseOnce:new Set()};
+ Object.defineProperty(list,'ids',{get:()=>list.rows.map(row=>row.id),set:value=>{list.rows=list.rows.filter(row=>value.includes(row.id));}});
+ list.move=(id,key)=>{list.rows.find(row=>row.id===id).key=key;};
+ list.read=async path=>{const url=new URL(path,'http://host.example');list.requests.push(url);assert.equal(url.pathname,'/library-care/metadata');
+  const item=url.searchParams.get('item_id');if(item)return {items:list.rows.filter(row=>row.id===item).map(({id})=>({id})),next_cursor:null};
+  const cursor=url.searchParams.get('cursor');if(cursor&&list.refuseOnce.delete(cursor))throw Object.assign(new Error('changed'),{status:409});
+  const limit=Number(url.searchParams.get('limit'));assert.ok(limit>=1&&limit<=200,'pages stay within the server limit');
+  const after=cursor?cursor.slice(1):'';const rest=[...list.rows].sort((x,y)=>x.key<y.key?-1:1).filter(row=>row.key>after);const items=rest.slice(0,limit);
+  return {items:items.map(({id})=>({id})),next_cursor:rest.length>limit?'@'+items.at(-1).key:null};};
+ return list;
+}
+const filters={collection:'c1',search:'blue',reason:'org.junk.games:no_match',system:'',intake:'i1'};
+const first=decodeQueue(startQueue(filters,'needs'));
+assert.deepEqual(decodeQueue(encodeQueue(first)),first,'a queue survives the address');
+assert.equal(first.at,1);assert.equal(first.after,'');
+assert.deepEqual(decodeQueue(encodeQueue({...first,passed:['x','y']})).passed,['x','y'],'passed entries survive the address');
+for(const bad of ['','l=all&n=1','l=needs&n=0','l=needs&n=x','l=polish'])assert.equal(decodeQueue(bad),undefined,`${bad||'nothing'} names no queue`);
+// The queue asks for Review's own list, with the same filters.
+const asked=new URL(needsEntriesPath({...filters,polish:true},'@x',1),'http://host.example').searchParams;
+assert.deepEqual(Object.fromEntries(asked),{collection_id:'c1',intake_id:'i1',search:'blue',reason:'no_match',module:'org.junk.games',limit:'1',needs_attention:'true',include_polish:'true',cursor:'@x'});
+assert.equal(needsCountsPath({collection:'',search:'',reason:'',system:'',intake:''}),'/review/counts');
+assert.equal(needsEntryCount({needs_you_entries:4,nice_to_haves:2},false),4,'imports without an entry are not steps');
+assert.equal(needsEntryCount({needs_you_entries:4,nice_to_haves:2},true),6);
+// Back to Review as it was.
+assert.deepEqual(queueReturn({...first,list:'polish'}),{page:'metadata',collection:'c1',search:'blue',tab:'polish',reason:'org.junk.games:no_match',system:'',intake:'i1',item:'',ingest:'',group:'',batch:''});
+
+// Done, next walks the list in order and stops at its end.
+{const list=server(['a','b','c']);let state=first,current='a';const seen=['a'];
+ for(;;){const where=await look(state,current,list.read);assert.equal(where.place,'here');if(!where.next)break;state=where.next.queue;current=where.next.id;seen.push(current);assert.equal(state.at,seen.length);}
+ assert.deepEqual(seen,['a','b','c']);}
+// An entry fixed on its step leaves the list: the next entry takes its
+// place at the same step, and the one after is still reachable.
+{const list=server(['a','b','c','d']);const at2=(await look(first,'a',list.read)).next;assert.equal(at2.id,'b');
+ list.ids=list.ids.filter(id=>id!=='b');
+ const gone=await look(at2.queue,'b',list.read);assert.equal(gone.place,'gone');assert.equal(gone.next.id,'c');assert.equal(gone.next.queue.at,2,'the step stays where it was');
+ const then=await look(gone.next.queue,'c',list.read);assert.equal(then.place,'here');assert.equal(then.next.id,'d');assert.equal(then.next.queue.at,3);
+ // The last one fixed too: nothing after it.
+ list.ids=['a','c'];const end=await look(then.next.queue,'d',list.read);assert.equal(end.place,'gone');assert.equal(end.next,undefined);
+ // An emptied list has nothing to move to.
+ list.ids=[];const empty=await look(first,'a',list.read);assert.deepEqual([empty.place,empty.next],['gone',undefined]);}
+// A step reads at most two one-row pages, however long the list.
+{const list=server(Array.from({length:5000},(_,n)=>String(n).padStart(5,'0')));const where=await look(first,'00000',list.read);
+ assert.ok(list.requests.length<=2);
+ list.requests.length=0;const later=await look(where.next.queue,'00001',list.read);assert.equal(later.next.id,'00002');
+ assert.ok(list.requests.length<=2&&list.requests.every(url=>url.searchParams.get('limit')==='1'),'no step loads the list');}
+// Previous goes one step back, and from the first step nowhere.
+{const list=server(['a','b','c','d']);const two=(await look(first,'a',list.read)).next;const three=(await look(two.queue,'b',list.read)).next;
+ const back=await previous(three.queue,list.read);assert.equal(back.id,'b');assert.deepEqual(back.queue,two.queue);
+ assert.equal(await previous(first,list.read),undefined);
+ // After earlier rows left, Previous goes to what is one step back now, or nowhere.
+ list.ids=['c','d'];assert.equal((await previous(three.queue,list.read)).id,'d');list.ids=['d'];assert.equal(await previous(three.queue,list.read),undefined);}
+// A cursor the server refuses is found again from the step number; a
+// second refusal is reported, not retried for ever.
+{const list=server(['a','b','c','d']);const three=(await look((await look(first,'a',list.read)).next.queue,'b',list.read)).next;
+ list.refuseOnce.add(three.queue.after);
+ const where=await look(three.queue,'c',list.read);assert.equal(where.place,'here');assert.equal(where.next.id,'d');
+ // The place found again is kept: reading from it again does not count from the start.
+ list.requests.length=0;await look(where.state,'c',list.read);assert.ok(list.requests.length<=2&&list.requests.every(url=>url.searchParams.get('limit')==='1'));
+ const always=server(['a','b','c','d']);always.read=async()=>{throw Object.assign(new Error('changed'),{status:409});};
+ await assert.rejects(look(three.queue,'c',always.read));}
+// An entry that moves within the list (a fixed reason, a new name or
+// match) is said to be still in it, not gone, and does not come round again.
+{const list=server(['a','b','c','d']);const two=(await look(first,'a',list.read)).next;assert.equal(two.id,'b');
+ list.move('b','z');
+ const moved=await look(two.queue,'b',list.read);assert.equal(moved.place,'moved');assert.equal(moved.next.id,'c');assert.equal(moved.next.queue.at,2);
+ let state=moved.next.queue,current='c';const seen=[];
+ for(;;){const where=await look(state,current,list.read);seen.push(current);if(!where.next)break;state=where.next.queue;current=where.next.id;}
+ assert.deepEqual(seen,['c','d'],'a passed entry is not shown again');
+ // It still counts as passed after the address is read back.
+ assert.deepEqual(decodeQueue(encodeQueue(state)).passed,['b']);}
+console.log('Review list decisions match what grouping accepts and what the lists show; the queue walks the list without loading it.');

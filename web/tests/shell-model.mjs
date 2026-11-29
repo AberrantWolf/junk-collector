@@ -46,10 +46,11 @@ assert.equal(shell.canonicalPath(at('/entry/%E0%A4%A')),'/entry/%E0%A4%A','a mal
 for(const href of ['/entry','/entry/']){assert.equal(at(href).page,'library',`${href} opens the Library`);assert.equal(shell.canonicalPath(at(href)),'/');}
 
 // Addresses round-trip.
-for(const href of ['/entry/abc/files?from=review','/settings/people?collection=c1','/review?collection=c1','/?collection=c1&search=blue&sort=artist']){
+for(const href of ['/entry/abc/files?from=review','/entry/abc?from=review&queue=l%3Dneeds%26n%3D3%26k%3D00ff','/settings/people?collection=c1','/review?collection=c1','/?collection=c1&search=blue&sort=artist']){
  const route=at(href);assert.equal(shell.browseUrl(route),href,`${href} round-trips`);
 }
 assert.equal(at('/?sort=nonsense&filter=nonsense').sort,'title','an unknown sort falls back');
+assert.equal(at('/review?queue=l%3Dneeds%26n%3D1').queue,'','only an entry page is a step of a Review queue');
 assert.equal(at('/?filter=nonsense').filter,'all','an unknown filter falls back');
 
 // Sidebar place.

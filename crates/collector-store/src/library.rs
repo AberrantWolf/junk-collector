@@ -664,6 +664,7 @@ mod tests {
             intake_id: None,
             include_polish: false,
             module: None,
+            item_id: None,
             cursor: None,
             limit: Some(1),
         };
@@ -749,6 +750,7 @@ mod tests {
                     intake_id: None,
                     include_polish: false,
                     module: None,
+                    item_id: None,
                     cursor: None,
                     limit: Some(50),
                 },
@@ -1252,6 +1254,7 @@ mod tests {
                 intake_id: None,
                 include_polish: false,
                 module: None,
+                item_id: None,
                 cursor: None,
                 limit: Some(50),
             },

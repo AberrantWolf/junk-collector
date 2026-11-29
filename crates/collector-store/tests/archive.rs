@@ -14835,6 +14835,7 @@ fn preparation_readiness_requires_recorded_coverage_for_a_partially_prepared_cd(
                     intake_id: None,
                     include_polish: false,
                     module: None,
+                    item_id: None,
                     cursor: None,
                     limit: Some(1),
                 },
@@ -19181,6 +19182,7 @@ fn durable_metadata_resolution_preserves_language_receipts_manual_fields_and_reo
         intake_id: None,
         include_polish: false,
         module: None,
+        item_id: None,
         cursor: None,
         limit: Some(1),
     };
@@ -20155,6 +20157,7 @@ fn bulk_preparation_freezes_filter_membership_reuses_outputs_and_retries_only_fa
         intake_id: None,
         include_polish: false,
         module: None,
+        item_id: None,
         cursor: None,
         limit: Some(1),
     };
@@ -20301,6 +20304,7 @@ fn bulk_preparation_freezes_filter_membership_reuses_outputs_and_retries_only_fa
                     intake_id: None,
                     include_polish: false,
                     module: None,
+                    item_id: None,
                     cursor: None,
                     limit: None
                 },
@@ -30188,6 +30192,7 @@ fn automatic_and_one_click_cd_checks_confirm_only_matching_audio_and_recover() {
                         intake_id: None,
                         include_polish: false,
                         module: None,
+                        item_id: None,
                         cursor: None,
                         limit: Some(200),
                     },
@@ -34346,6 +34351,7 @@ fn review_lists_blocked_entries_first_across_pages() {
         intake_id: None,
         include_polish: false,
         module: None,
+        item_id: None,
         cursor,
         limit: Some(1),
     };
@@ -34362,6 +34368,7 @@ fn review_lists_blocked_entries_first_across_pages() {
         .unwrap();
     assert_eq!(second.items[0].id, decision);
     assert!(second.next_cursor.is_none());
+    let revision = service.preparation_revision().unwrap();
     // A CD that is recognized but has no catalog waits on setup, grouped by
     // the catalogs that could settle it.
     let waiting = import_identified_game(
@@ -34379,6 +34386,37 @@ fn review_lists_blocked_entries_first_across_pages() {
     assert_eq!(counts.setup_systems[0].key, "ps1,saturn,segacd");
     assert_eq!(counts.setup_systems[0].systems.len(), 3);
     assert_eq!(counts.setup_systems[0].entries, 1);
+    // A cursor resumes after its sort key, so a change to the library
+    // between pages (here, the import above) does not end it.
+    assert_ne!(revision, service.preparation_revision().unwrap());
+    let resumed = service
+        .metadata_care(&actor, query(first.next_cursor.clone()))
+        .unwrap();
+    assert_eq!(resumed.items[0].id, decision);
+    // Narrowed to one entry, the list says whether that entry is in it
+    // under the same filters.
+    let only = |item, search: &str| {
+        service
+            .metadata_care(
+                &actor,
+                collector_app::MetadataCareQuery {
+                    item_id: Some(item),
+                    search: search.into(),
+                    ..query(None)
+                },
+            )
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(only(decision, ""), vec![decision]);
+    assert_eq!(only(blocked, ""), vec![blocked]);
+    assert!(
+        only(decision, "Zeta").is_empty(),
+        "the other filters still apply"
+    );
     let listed = service
         .metadata_care(
             &actor,
@@ -34708,6 +34746,7 @@ fn review_query(collection: CollectionId) -> collector_app::MetadataCareQuery {
         intake_id: None,
         include_polish: false,
         module: None,
+        item_id: None,
         cursor: None,
         limit: None,
     }
@@ -37663,6 +37702,7 @@ fn library_rows_mark_exactly_what_review_lists_under_needs_you() {
                 intake_id: None,
                 include_polish: false,
                 module: None,
+                item_id: None,
                 cursor: None,
                 limit: Some(200),
             },

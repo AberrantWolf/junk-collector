@@ -34,8 +34,13 @@ export type Props=EntryMenuHandlers&{
  onCollection:(collection:string)=>void;
  onLoaded:(item:Item)=>void;onChanged:()=>void;onSessionExpired:()=>void;
  onAddPartToList:(item:Item,source?:string,track?:number)=>void;
- // Opens another entry inside the Review queue, keeping `from=review`.
- onOpenReviewEntry:(item:string)=>void;
+ // Queue mode (see review-queue.ts): the queue this page is a step of, or
+ // empty. The shell passes it only to people who curate, since Review is
+ // theirs. `onQueueStep` opens another step; `onQueueLeave` stays here
+ // without the queue. In queue mode `onBack` returns to Review as it was.
+ queue:string;
+ onQueueStep:(item:string,queue:string)=>void;
+ onQueueLeave:()=>void;
  // For the problem strip: a Settings section of a collection, and one
  // import's page in Activity (`work` is its work link, such as import:<id>).
  canAdminister:boolean;
@@ -79,7 +84,7 @@ export default function EntryPage(props:Props){
  useEffect(()=>{if(!pending||current!==pending.tab)return;let frame=0;const {until}=pending;
   const step=()=>{if(pending.reach()||Date.now()>until){setPending(undefined);return;}frame=requestAnimationFrame(step);};
   step();return()=>cancelAnimationFrame(frame);},[pending,current]);
- const back=<nav className="entry-return" aria-label="Entry navigation"><button type="button" onClick={onBack}>‹ {from==='review'?'Review':'Library'}</button>{from==='review'&&<ReviewQueueBar itemId={itemId} collection={loaded?item!.collection_id:''} onOpenEntry={props.onOpenReviewEntry} onSessionExpired={onSessionExpired}/>}</nav>;
+ const back=<nav className="entry-return" aria-label="Entry navigation"><button type="button" onClick={onBack}>‹ {from==='review'?'Review':'Library'}</button>{from==='review'&&props.queue&&<ReviewQueueBar itemId={itemId} queue={props.queue} revision={`${refresh}/${loaded?`${item!.revision}/${item!.updated_at}`:''}`} onStep={props.onQueueStep} onReturn={onBack} onLeave={props.onQueueLeave} onSessionExpired={onSessionExpired}/>}</nav>;
  // An address that names no entry cannot succeed on retry.
  const notice=error&&<div role="alert" className="notice error">{error}{retryable&&<> <button type="button" onClick={()=>setRetry(v=>v+1)}>Retry</button></>}</div>;
  if(!loaded)return <>{back}{notice||<p role="status">Loading entry…</p>}</>;

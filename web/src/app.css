@@ -557,3 +557,22 @@ body:has(.resume-queue) .library-selection-dock{bottom:68px}
  .options-dot{position:absolute;top:5px;right:5px;width:8px;height:8px;border-radius:50%;background:var(--warning)}
  .library-toolbar:not(.options-open) .browse-options{display:none}
 }
+/* Review queue bar on the entry page (queue mode). It sits in the page's top
+   row, in the flow, so it never covers the problem strip or the player. */
+.entry-return{flex-wrap:wrap}
+.review-queue{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-left:auto;min-width:0}
+.review-queue-position{margin:0;font-size:13px;color:var(--muted)}
+.review-queue-actions{display:flex;flex-wrap:wrap;gap:8px}
+.entry-return .review-queue button{border:1px solid var(--line);padding:6px 12px;color:inherit;text-align:center}
+.entry-return .review-queue button.primary{color:var(--on-action);border-color:var(--action)}
+.review-queue-end,.review-queue .notice{flex-basis:100%;margin:0;font-size:13px}
+.review-work-through{margin:0 8px 8px 0}
+/* On wider screens the bar stays in reach while the entry scrolls; on a phone it stays in the flow, so it never covers the strip. */
+@media(min-width:701px){.entry-return:has(.review-queue){position:sticky;top:0;z-index:2;background:var(--paper);padding:8px 0;border-bottom:1px solid var(--line)}}
+.entry-return:has(.review-queue){align-items:flex-start}
+.entry-return:has(.review-queue)>button{padding:7px 0}
+@media(max-width:700px){
+ .review-queue{margin-left:0;flex-basis:100%}
+ .review-queue-actions{width:100%}
+ .review-queue-actions button{flex:1 1 auto}
+}

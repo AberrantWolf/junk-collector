@@ -459,6 +459,7 @@ impl LibraryCarePort for Store {
                 query.intake_id,
                 query.include_polish,
                 &query.module,
+                query.item_id,
             ))
             .map_err(storage)?,
         )
@@ -558,6 +559,7 @@ impl LibraryCarePort for Store {
             intake_id: intake,
             include_polish: false,
             module: filter.module.clone(),
+            item_id: None,
             cursor: None,
             limit: None,
         };
@@ -1133,7 +1135,6 @@ impl LibraryCarePort for Store {
                 user,
                 &language,
                 namespace,
-                self.library_revision()?,
                 query.collection_id,
                 &query.search,
                 query.reason,
@@ -1143,6 +1144,7 @@ impl LibraryCarePort for Store {
                 query.intake_id,
                 query.include_polish,
                 &query.module,
+                query.item_id,
             ))
             .map_err(storage)?,
         )
@@ -1636,8 +1638,13 @@ fn review_scope(query: &MetadataCareQuery, system: usize, intake: usize, module:
 /// The WHERE conditions a Review list query shares: `review_scope`, and the
 /// level (parameter 3 says whether to apply it).
 fn review_filter(query: &MetadataCareQuery, system: usize, intake: usize, module: usize) -> String {
+    // An ItemId is a parsed UUID, so writing it into the SQL is safe.
+    let item = query
+        .item_id
+        .map(|id| format!(" AND i.id='{id}'"))
+        .unwrap_or_default();
     format!(
-        "{} AND (?3=0 OR {})",
+        "{} AND (?3=0 OR {}){item}",
         review_scope(query, system, intake, module),
         review_attention(query)
     )

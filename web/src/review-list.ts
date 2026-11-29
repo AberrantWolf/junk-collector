@@ -69,3 +69,33 @@ export function splitReason(value:string):{module:string;code:string}{
 // Rows with nice-to-haves only: shown after every row that needs you, under
 // their own heading.
 export function niceToHaveOnly(reasons:readonly ReviewReasonView[]):boolean{return reasons.length>0&&reasons.every(reason=>reason.level==='polish');}
+
+// What narrows Needs you: the collection ('' for all), the search words, the
+// reason filter's value (see splitReason), the game catalog a wait is for,
+// one batch import, and whether nice-to-haves are shown. Review's list and
+// counts and the queue on the entry page all build their requests here, so
+// they always ask the server the same question.
+export type NeedsFilters={collection:string;search:string;reason:string;system:string;intake:string;polish:boolean};
+
+// The filters as request fields, shared by the list, the counts and the
+// import rows.
+export function needsFilterParams(filters:Omit<NeedsFilters,'polish'>):URLSearchParams{
+ const q=new URLSearchParams();if(filters.collection)q.set('collection_id',filters.collection);if(filters.intake)q.set('intake_id',filters.intake);if(filters.search)q.set('search',filters.search);
+ const reason=splitReason(filters.reason);if(reason.code)q.set('reason',reason.code);if(reason.module)q.set('module',reason.module);
+ if(filters.system)q.set('setup_system',filters.system);
+ return q;
+}
+
+// One page of the Needs you entry list: `limit` rows after `cursor`, or,
+// with `item`, only that entry if the list holds it.
+export function needsEntriesPath(filters:NeedsFilters,cursor:string|null,limit:number,item?:string):string{
+ const q=needsFilterParams(filters);if(item)q.set('item_id',item);q.set('limit',String(limit));q.set('needs_attention','true');if(filters.polish)q.set('include_polish','true');if(cursor)q.set('cursor',cursor);
+ return `/library-care/metadata?${q}`;
+}
+
+// Review's counts under the same filters. Both totals (with and without
+// nice-to-haves) come back, so the switch is not sent.
+export function needsCountsPath(filters:Omit<NeedsFilters,'polish'>):string{const q=needsFilterParams(filters);return `/review/counts${q.size?'?'+q:''}`;}
+
+// How many entries (not imports that never became one) Needs you lists.
+export function needsEntryCount(counts:components['schemas']['ReviewCounts'],polish:boolean):number{return counts.needs_you_entries+(polish?counts.nice_to_haves:0);}
