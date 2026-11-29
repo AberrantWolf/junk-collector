@@ -39337,3 +39337,264 @@ fn library_rows_mark_exactly_what_review_lists_under_needs_you() {
             .all(|row| row.needs_you.is_none())
     );
 }
+
+/// A metadata save stopped at any step, then saved again in the same process,
+/// then reopened. The revision folder a failed save moved into place is kept,
+/// a later save that still expects the older revision gets an ordinary
+/// Conflict, and the next start neither refuses nor loses either save.
+#[test]
+fn metadata_save_stopped_at_each_step_then_saved_again_reopens() {
+    use collector_store::PublicationFaultPoint as Point;
+    for point in [
+        Point::Prepared,
+        Point::BytesStaged,
+        Point::PayloadPublished,
+        Point::RevisionCommitted,
+        Point::ProjectionApplied,
+        Point::Completed,
+    ] {
+        for save_again in [false, true] {
+            let (root, store, actor, service, collection) = setup();
+            let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
+            drop(service);
+            drop(store);
+            let faulted = Arc::new(
+                Store::open_with_publication_fault(
+                    root.path().join("archive"),
+                    root.path().join("state"),
+                    Arc::new(FailPublicationOnce {
+                        point,
+                        failed: AtomicBool::new(false),
+                    }),
+                )
+                .unwrap(),
+            );
+            let service = CollectionService::new(faulted.clone(), Arc::new(Registry::builtins()));
+            let change = |value: &str| UpdateMetadataAuthorityCommand {
+                expected_revision: Revision(0),
+                change: MetadataAuthorityChange::SetFieldOverride {
+                    field: MetadataField::Title,
+                    value: value.into(),
+                    language: None,
+                },
+            };
+            assert!(
+                service
+                    .update_metadata_authority(&actor, saved.id, change("First save"), &command())
+                    .is_err(),
+                "{point:?}"
+            );
+            // Faults from the revision move on leave that revision in place.
+            let first_in_place = !matches!(
+                point,
+                Point::Prepared | Point::BytesStaged | Point::PayloadPublished
+            );
+            let expected = first_in_place.then_some("First save");
+            if save_again {
+                let again = service.update_metadata_authority(
+                    &actor,
+                    saved.id,
+                    change("Second save"),
+                    &command(),
+                );
+                if first_in_place {
+                    assert!(
+                        matches!(again, Err(Error::Conflict)),
+                        "{point:?}: {again:?}"
+                    );
+                    // The failed save's revision is what the catalog shows now.
+                    let current =
+                        ProcessingPort::metadata_authority(&*faulted, collection.id, saved.id)
+                            .unwrap()
+                            .unwrap();
+                    assert_eq!(current.revision, Revision(1), "{point:?}");
+                    assert_eq!(current.authority.field_overrides[0].value, "First save");
+                } else {
+                    // A save whose revision never moved into place keeps an
+                    // unfinished journal, so metadata saves wait for the
+                    // restart that settles it.
+                    assert!(
+                        matches!(again, Err(Error::Unavailable(_))),
+                        "{point:?}: {again:?}"
+                    );
+                }
+            }
+            drop(service);
+            drop(faulted);
+            let reopened =
+                Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
+            let authority =
+                ProcessingPort::metadata_authority(&reopened, collection.id, saved.id).unwrap();
+            assert_eq!(
+                authority
+                    .as_ref()
+                    .map(|record| record.authority.field_overrides[0].value.as_str()),
+                expected,
+                "{point:?}, saved again: {save_again}"
+            );
+            assert!(
+                std::fs::read_dir(root.path().join("archive/.transactions"))
+                    .unwrap()
+                    .next()
+                    .is_none(),
+                "{point:?}: a publication journal was left after startup"
+            );
+            AdministrationPort::reindex(&reopened).unwrap();
+            // A save after the restart still works.
+            let service =
+                CollectionService::new(Arc::new(reopened), Arc::new(Registry::builtins()));
+            service
+                .update_metadata_authority(
+                    &actor,
+                    saved.id,
+                    UpdateMetadataAuthorityCommand {
+                        expected_revision: authority.map_or(Revision(0), |record| record.revision),
+                        change: MetadataAuthorityChange::SetFieldOverride {
+                            field: MetadataField::Title,
+                            value: "After restart".into(),
+                            language: None,
+                        },
+                    },
+                    &command(),
+                )
+                .unwrap();
+        }
+    }
+}
+
+/// A metadata save that failed after moving its revision into place must not
+/// block grouping that entry until a restart: grouping catches the catalog up
+/// first, so a proposal made before the catch-up gets an ordinary Conflict
+/// and a fresh one goes through.
+#[test]
+fn album_group_after_a_failed_metadata_save_needs_no_restart() {
+    use collector_app::{AlbumGroupChoices, ConfirmAlbumGroup, GroupEntry, PreviewAlbumGroup};
+    let (root, store, actor, service, collection) = setup();
+    let mut saved = Vec::new();
+    for position in [1, 2] {
+        let mut inventory = item(collection.id);
+        inventory.wishlist = false;
+        inventory.specimens.push(Specimen {
+            id: SpecimenId::new(),
+            label: format!("Copy {position}"),
+            condition: Condition::Good,
+            ownership: Ownership::Owned,
+            possession: Possession::Present,
+            components: vec![Component {
+                id: ComponentId::new(),
+                label: format!("Disc {position}"),
+                kind: ComponentKind::OpticalDisc,
+                position,
+                carrier: Some(Carrier {
+                    id: CarrierId::new(),
+                    kind: CarrierKind::OpticalDisc,
+                    label: String::new(),
+                }),
+                migration_provenance: None,
+            }],
+            acquisition: None,
+            private_notes: None,
+            loans: vec![],
+        });
+        saved.push(Catalog::save(&*store, inventory, Revision(0)).unwrap());
+    }
+    drop(service);
+    drop(store);
+    let faulted = Arc::new(
+        Store::open_with_publication_fault(
+            root.path().join("archive"),
+            root.path().join("state"),
+            Arc::new(FailPublicationOnce {
+                point: collector_store::PublicationFaultPoint::RevisionCommitted,
+                failed: AtomicBool::new(false),
+            }),
+        )
+        .unwrap(),
+    );
+    let service = CollectionService::new(faulted.clone(), Arc::new(Registry::builtins()));
+    let request = PreviewAlbumGroup {
+        destination: saved[0].id,
+        entries: saved
+            .iter()
+            .map(|entry| GroupEntry {
+                item_id: entry.id,
+                expected_revision: entry.revision,
+            })
+            .collect(),
+        choices: AlbumGroupChoices::default(),
+    };
+    let stale = service
+        .preview_album_group(&actor, request.clone())
+        .unwrap();
+    assert!(stale.can_confirm, "{:?}", stale.conflicts);
+    assert!(
+        service
+            .update_metadata_authority(
+                &actor,
+                saved[0].id,
+                UpdateMetadataAuthorityCommand {
+                    expected_revision: Revision(0),
+                    change: MetadataAuthorityChange::SetFieldOverride {
+                        field: MetadataField::Title,
+                        value: "Saved before the failure".into(),
+                        language: None,
+                    },
+                },
+                &command(),
+            )
+            .is_err()
+    );
+    assert!(matches!(
+        service.confirm_album_group(
+            &actor,
+            ConfirmAlbumGroup {
+                preview: request.clone(),
+                token: stale.token,
+            },
+            &command(),
+        ),
+        Err(Error::Conflict)
+    ));
+    let fresh = service
+        .preview_album_group(&actor, request.clone())
+        .unwrap();
+    // The fresh proposal sees the caught-up title, which now differs from
+    // the other entry's, so it asks which to keep.
+    assert!(!fresh.can_confirm);
+    let request = PreviewAlbumGroup {
+        choices: AlbumGroupChoices {
+            title_from: Some(saved[0].id),
+            subtitle_from: Some(saved[0].id),
+            ..Default::default()
+        },
+        ..request
+    };
+    let fresh = service
+        .preview_album_group(&actor, request.clone())
+        .unwrap();
+    assert!(fresh.can_confirm, "{:?}", fresh.conflicts);
+    service
+        .confirm_album_group(
+            &actor,
+            ConfirmAlbumGroup {
+                preview: request,
+                token: fresh.token,
+            },
+            &command(),
+        )
+        .unwrap();
+    drop(service);
+    drop(faulted);
+    let reopened = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
+    let authority = ProcessingPort::metadata_authority(&reopened, collection.id, saved[0].id)
+        .unwrap()
+        .unwrap();
+    assert!(authority.revision.0 >= 2);
+    assert!(
+        authority
+            .authority
+            .field_overrides
+            .iter()
+            .any(|value| value.value == "Saved before the failure")
+    );
+}

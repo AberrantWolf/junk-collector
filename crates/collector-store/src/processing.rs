@@ -1875,6 +1875,7 @@ impl Store {
             return Err(Error::NotFound);
         }
         let _writer = lock(&self.writer)?;
+        self.catch_up_metadata_authority_under_writer(record.collection_id, record.item_id)?;
         if let Some(user) = maintenance_user {
             self.validate_metadata_maintenance(user, &record)?;
         }
@@ -2022,6 +2023,72 @@ impl Store {
         tx.commit().map_err(storage)?;
         drop(db);
         finish_v3_publication(self, transaction)
+    }
+
+    /// The same as `catch_up_item_projection_under_writer`, for an entry's
+    /// metadata choices: a save that failed after moving its revision folder
+    /// into place leaves the catalog row one revision behind, and the next
+    /// save would otherwise stage that same revision number again with
+    /// different bytes and have its move refused. Every metadata save and
+    /// album grouping runs this first, so a caller holding the older revision
+    /// gets an ordinary Conflict instead. Only folder names are read unless the catalog is
+    /// behind. The caller holds the archive writer.
+    pub(crate) fn catch_up_metadata_authority_under_writer(
+        &self,
+        collection_id: CollectionId,
+        item: collector_core::ItemId,
+    ) -> Result<()> {
+        let (projected, collection) = {
+            let db = lock(&self.db)?;
+            let projected = db
+                .query_row(
+                    "SELECT revision FROM metadata_authorities WHERE id=?",
+                    [item.to_string()],
+                    |row| row.get::<_, u64>(0),
+                )
+                .optional()
+                .map_err(storage)?
+                .unwrap_or(0);
+            (
+                projected,
+                collection_path(&db, &self.archive, collection_id)?,
+            )
+        };
+        let revisions = collection
+            .join("metadata_authorities")
+            .join(item.to_string())
+            .join("revisions");
+        let Some(latest) = newer_revision(&revisions, projected)? else {
+            return Ok(());
+        };
+        let record: MetadataAuthorityRecord =
+            read_v4(&latest, collection_id, "metadata_authority")?;
+        record.validate()?;
+        if record.item_id != item || record.collection_id != collection_id {
+            return Err(Error::Storage(
+                "metadata authority revision identity mismatch".into(),
+            ));
+        }
+        let mut candidates = self.metadata_candidates(collection_id, item)?;
+        collector_app::merge_metadata_candidates(
+            &mut candidates,
+            record
+                .observations
+                .iter()
+                .flat_map(|observation| &observation.candidates),
+        )?;
+        let published = ["record.v4.json", "manifest.v4.toml"]
+            .into_iter()
+            .map(|file| relative(&self.archive, &latest.join(file)))
+            .collect::<Result<Vec<_>>>()?;
+        let checkpoint = index_checkpoint::PublishedCheckpoint::observe(&self.archive, &published)?;
+        let mut db = lock(&self.db)?;
+        let tx = db.transaction().map_err(storage)?;
+        project_authority_revision(&tx, &record, &candidates)?;
+        checkpoint.apply(&tx)?;
+        tx.commit().map_err(storage)?;
+        tracing::info!(item = %item, revision = record.revision.0, "caught up a metadata revision published before a failure");
+        Ok(())
     }
 }
 

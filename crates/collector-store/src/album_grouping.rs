@@ -137,13 +137,19 @@ impl AlbumGroupingPort for Store {
         if publication.entries.len() > 32 {
             return Err(Error::Invalid("album group exceeds its entry limit".into()));
         }
-        let prefix = {
-            let db = lock(&self.db)?;
-            relative(
-                &self.archive,
-                &collection_path(&db, &self.archive, collection)?,
-            )?
-        };
+        let collection_dir = collection_path(&*lock(&self.db)?, &self.archive, collection)?;
+        // A save that failed after moving a revision into place leaves the
+        // catalog behind; catch up every row this grouping rewrites, so a
+        // stale proposal gets an ordinary Conflict below instead of
+        // colliding with that revision.
+        for entry in &publication.entries {
+            self.catch_up_item_projection_under_writer(entry.before.id)?;
+            self.catch_up_metadata_authority_under_writer(collection, entry.before.id)?;
+            for asset in &entry.after.assets {
+                self.catch_up_asset_projection_under_writer(&collection_dir, collection, asset.id)?;
+            }
+        }
+        let prefix = relative(&self.archive, &collection_dir)?;
         let mut revisions = Vec::new();
         let mut captures = Vec::new();
         let mut assets = Vec::new();

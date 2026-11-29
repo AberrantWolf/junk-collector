@@ -271,7 +271,9 @@ impl<'a> PublicationJournalStore<'a> {
                 {
                     verify_file(&staged, &artifact.sha256)?;
                 }
-                if published.try_exists().map_err(storage)? {
+                if published.try_exists().map_err(storage)?
+                    && self.moved_into_place(&journal, artifact)?
+                {
                     verify_file(&published, &artifact.sha256)?;
                     if matches!(
                         artifact.kind,
@@ -333,6 +335,7 @@ impl<'a> PublicationJournalStore<'a> {
                 .resolve(&artifact.published_path)?
                 .try_exists()
                 .map_err(storage)?
+                && self.moved_into_place(&journal, artifact)?
             {
                 return Err(Error::Storage(
                     "cannot abort committed revision bytes".into(),
@@ -341,7 +344,10 @@ impl<'a> PublicationJournalStore<'a> {
         }
         for artifact in &journal.artifacts {
             let published = self.resolve(&artifact.published_path)?;
-            if published.try_exists().map_err(storage)? {
+            // A file another publication put at this path is not ours to remove.
+            if published.try_exists().map_err(storage)?
+                && self.moved_into_place(&journal, artifact)?
+            {
                 if matches!(
                     artifact.kind,
                     ArtifactKind::Revision | ArtifactKind::GroupCommit
@@ -368,6 +374,36 @@ impl<'a> PublicationJournalStore<'a> {
         }
         fs::remove_file(self.journal_path(transaction_id)).map_err(storage)?;
         sync_directory(&self.archive.join(".transactions"))
+    }
+
+    /// Whether the file at an artifact's published path (the caller has seen
+    /// that one exists) is this transaction's. Every publisher records
+    /// BytesStaged before it moves any staged file into place, and the move
+    /// takes the staged copy away. So while the journal is still Prepared, or
+    /// the staged copy is still there, the file was put there by another
+    /// publication, whatever bytes it holds. Two ways this happens:
+    /// - A save failed after its revision was moved into place but before
+    ///   the catalog was written; the next attempt stages the same revision
+    ///   number with different bytes, and its move is refused because the
+    ///   revision already exists.
+    /// - Every revision of one artwork shares its picture's path, so a new
+    ///   revision lists a payload an earlier revision already put there.
+    ///
+    /// Such a file must be neither checked against this journal's digest nor
+    /// removed by this journal's undo; the publication that owns it, and the
+    /// catalog rebuild, answer for it. Once bytes are staged and the staged
+    /// copy is gone, the file is ours, and different bytes there are damage
+    /// that startup refuses.
+    fn moved_into_place(
+        &self,
+        journal: &PublicationJournal,
+        artifact: &JournalArtifact,
+    ) -> Result<bool> {
+        Ok(journal.phase >= PublicationPhase::BytesStaged
+            && !self
+                .resolve(&artifact.staged_path)?
+                .try_exists()
+                .map_err(storage)?)
     }
 
     fn remove_empty_parents(&self, start: &Path) -> Result<()> {
@@ -580,6 +616,10 @@ mod tests {
         )
         .unwrap();
         store.write_new(&journal).unwrap();
+        store
+            .advance(transaction, PublicationPhase::BytesStaged)
+            .unwrap();
+        // The move happened; recording RevisionCommitted did not.
         let published = root.path().join(&artifact.published_path);
         fs::create_dir_all(published.parent().unwrap()).unwrap();
         fs::write(&published, bytes).unwrap();
@@ -612,8 +652,65 @@ mod tests {
             .unwrap();
         let staged = root.path().join(&artifact.staged_path);
         fs::create_dir_all(staged.parent().unwrap()).unwrap();
-        fs::write(staged, b"wrong").unwrap();
+        fs::write(&staged, b"wrong").unwrap();
         assert!(store.inspect_and_reconcile().is_err());
+
+        // Once the staged copy has moved, different bytes at the published
+        // path are damage too.
+        let published = root.path().join(&artifact.published_path);
+        fs::create_dir_all(published.parent().unwrap()).unwrap();
+        fs::rename(&staged, &published).unwrap();
+        assert!(store.inspect_and_reconcile().is_err());
+        assert!(store.abort(transaction).is_err());
+        assert_eq!(fs::read(&published).unwrap(), b"wrong");
+    }
+
+    /// A save whose move never happened is undone without touching the file
+    /// another save already put at its path, at every phase before its own
+    /// move. The other file may hold different bytes (a revision number
+    /// written again after a failure) or the same bytes (an artwork picture
+    /// every revision of that artwork shares).
+    #[test]
+    fn a_refused_move_is_undone_without_touching_the_revision_in_place() {
+        for (phase, staged_bytes) in [
+            (PublicationPhase::Prepared, b"second attempt".as_slice()),
+            (PublicationPhase::BytesStaged, b"second attempt"),
+            (PublicationPhase::PayloadPublished, b"second attempt"),
+            (PublicationPhase::Prepared, b"first attempt"),
+            (PublicationPhase::BytesStaged, b"first attempt"),
+            (PublicationPhase::PayloadPublished, b"first attempt"),
+        ] {
+            let (root, store) = setup();
+            let transaction = TransactionId::new();
+            let artifact = artifact(transaction, staged_bytes);
+            let journal = PublicationJournal::new(
+                transaction,
+                "metadata_authority",
+                "one",
+                None,
+                Revision(0),
+                Revision(1),
+                vec![artifact.clone()],
+            )
+            .unwrap();
+            store.write_new(&journal).unwrap();
+            let published = root.path().join(&artifact.published_path);
+            fs::create_dir_all(published.parent().unwrap()).unwrap();
+            fs::write(&published, b"first attempt").unwrap();
+            let staged = root.path().join(&artifact.staged_path);
+            if phase > PublicationPhase::Prepared {
+                fs::create_dir_all(staged.parent().unwrap()).unwrap();
+                fs::write(&staged, staged_bytes).unwrap();
+                store.advance(transaction, phase).unwrap();
+            }
+
+            let report = store.inspect_and_reconcile().unwrap();
+            assert_eq!(report.pending, vec![transaction], "{phase:?}");
+            store.abort(transaction).unwrap();
+            assert_eq!(fs::read(&published).unwrap(), b"first attempt", "{phase:?}");
+            assert!(!staged.exists(), "{phase:?}");
+            assert_eq!(store.phase(transaction).unwrap(), None, "{phase:?}");
+        }
     }
 
     #[test]

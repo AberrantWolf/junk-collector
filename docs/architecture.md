@@ -188,16 +188,25 @@ Schema version constants live in `collector-store`.
   the catalog but keeps it in the archive. A retry reuses a Capture, Evidence
   or entry revision already in the archive instead of writing that revision
   number again with new bytes.
-- Every entry save and artwork save first brings its catalog row up to a
-  revision already in the archive. A save that failed after its revision
-  folder was moved into place therefore doesn't block later saves until a
-  restart: a caller holding the older revision gets an ordinary Conflict.
+- Every entry save, artwork save and metadata save, and every album grouping
+  for the entries and metadata it rewrites, first brings its catalog rows up
+  to a revision already in the archive. A save that failed after its
+  revision folder was moved into place therefore doesn't block later saves
+  until a restart: a caller holding the older revision gets an ordinary
+  Conflict.
   When the entry's row moves forward this way, the rows of Capture revisions
   that the same save wrote for the entry (it writes one for a Capture that
   has no catalog row yet, as in entries from before Captures had their own
   rows) move forward too, read with the same reader a full rebuild uses. The
   normal save only compares the newest revision folder's name with the
   catalog.
+- A file at a journal's published path is that publication's only once the
+  journal records its bytes as staged and its staged copy has moved away.
+  Before that, the file belongs to another publication, whatever bytes it
+  holds: a revision number an earlier failed save already put in place, or
+  an artwork picture that every revision of that artwork shares. Startup
+  undoes a publication whose move never happened without checking or
+  removing such a file.
 - Catalog reads use separate read-only WAL connections, so browsing stays
   responsive during imports.
 
