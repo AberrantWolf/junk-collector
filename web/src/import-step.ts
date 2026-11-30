@@ -20,13 +20,17 @@ export function importPhaseStep(phase:string,source?:Source):string{
  return stepLabel(key)?.doing??presentationLabel(key);
 }
 
-// A step card in an import's detail: its name for where the step stands,
-// so a finished copy reads "Files copied from the server folder", not the
-// words for copying. A step with no entry in the table keeps its title.
-export function importStepCard(step:string,state:string,source?:Source):string{
- const words=stepLabel(stepKey(step,source));
- if(!words)return presentationLabel(step);
- return state==='succeeded'?words.done:words.doing;
+// A step card in an import's detail, by one rule for every card: what is
+// happening while the step runs or waits, that it finished once it
+// succeeded, and the step's name (with its state beside it) when it failed,
+// was skipped, was cancelled or left something to look at. Card keys that
+// name a phase or task use that row of the step table.
+const cardKey:Record<string,string>={preservation:'publishing',accuraterip:'accuraterip_check'};
+export function importStepCard(step:string,state:S['IngestStepState'],source?:Source):string{
+ const words=stepLabel(stepKey(cardKey[step]??step,source));
+ if(words&&(state==='pending'||state==='active'))return words.doing;
+ if(words&&state==='succeeded')return words.done;
+ return step==='staging'?presentationLabel(source==='inbox'?'import_staging':'upload_files'):presentationLabel(step);
 }
 
 // An import made by hand whose files are in but whose analysis is not
@@ -64,9 +68,10 @@ export function workingImportStep(phase:string,source:Source,task:Task|null|unde
 // needs the person (only when the server lists its reasons), or the step
 // it is on.
 export function importStep(summary:Pick<S['IngestSummary'],'phase'|'source'|'outcome'|'work'|'capture_revision'|'upload_stopped'|'reasons'>):string{
- // The server says whether a browser upload stopped or is still arriving.
- if(summary.upload_stopped)return presentationLabel('upload_stopped');
+ // A failure comes first, as in Activity's status; then the server says
+ // whether a browser upload stopped or is still arriving.
  if(summary.outcome==='failed')return summary.capture_revision!=null?'Couldn’t finish':'Couldn’t import';
+ if(summary.upload_stopped)return presentationLabel('upload_stopped');
  if(summary.outcome==='cancelled'||summary.phase==='cancelled')return presentationLabel('cancelled');
  if(summary.reasons?.length)return presentationLabel('needs_input');
  if(summary.outcome==='active')return workingImportStep(summary.phase,summary.source,summary.work[0]);
@@ -74,11 +79,12 @@ export function importStep(summary:Pick<S['IngestSummary'],'phase'|'source'|'out
 }
 
 // The step on an Activity line for an import, by the same rules as Review's
-// row: a guided upload the server says stopped waits for its files, a
+// row: an upload the server says stopped waits for its files, a
 // working import names its step and task, and an import made by hand whose
 // files are in waits for Check import.
 export function activityImportStep(entry:Pick<S['WorkEntry'],'phase'|'source'|'task'|'active'|'guided'|'status'>):string{
- if(entry.guided&&entry.status==='needs_input'&&entry.phase==='staging')return presentationLabel('upload_stopped');
+ // An upload the server says needs the person (guided or by hand) stopped.
+ if(entry.status==='needs_input'&&entry.phase==='staging')return presentationLabel('upload_stopped');
  if(entry.active)return workingImportStep(entry.phase,entry.source,entry.task);
  return entry.guided?importPhaseStep(entry.phase,entry.source):manualImportStep(entry.phase,entry.source,false);
 }

@@ -1,7 +1,8 @@
 import {profileLabel} from './audio-profiles';
 import React from '@collector/runtime';
 import type {components} from './generated/api';
-import {presentationLabel,stepLabel} from './presentation-labels';
+import {presentationLabel} from './presentation-labels';
+import {importStep} from './import-step';
 type Summary=components['schemas']['IngestSummary'];
 const states={running:presentationLabel('running'),queued:presentationLabel('queued'),waiting:'Waiting',cancelling:presentationLabel('cancelling')};
 // The extra format asked for, and why none was made when that is not a
@@ -23,6 +24,6 @@ export default function IngestStatus({summary}:{summary:Summary}){
    {work.shared&&<> · Shared download</>}
    {work.jobs>1&&<> · {work.jobs} tasks</>}
   </small>)}
-  {summary.outcome==='active'&&!summary.work.length&&<small>{summary.upload_stopped?presentationLabel('upload_stopped'):summary.phase==='staging'?stepLabel('staging')!.doing:summary.phase==='awaiting_review'?stepLabel('publishing')!.waiting:'Waiting'}</small>}
+  {summary.outcome==='active'&&!summary.work.length&&<small>{importStep(summary)}</small>}
  </div>;
 }

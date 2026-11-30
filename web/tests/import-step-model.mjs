@@ -99,10 +99,33 @@ assert.notEqual(activityImportStep({phase:'staging',source:'browser',guided:true
 for(const step of [copying,copyQueued,queuedSave,beforeSave,lookup])assert.equal(activityImportStep({phase:step.phase,source:step.source,task:step.work[0],guided:true,status:'active',active:true}),importStep(step));
 assert.equal(activityImportStep({phase:'analyzing',source:'browser',guided:false,status:'needs_input',active:false}),manualImportStep('analyzing','browser',false));
 
-// A step card in the import's detail says a finished step finished, and
-// says the step is happening otherwise; each from the same words.
-assert.notEqual(importStepCard('staging','succeeded','inbox'),importStepCard('staging','active','inbox'),'a finished copy is not called copying');
-assert.equal(importStepCard('staging','active','inbox'),importPhaseStep('staging','inbox'));
-assert.notEqual(importStepCard('staging','succeeded','inbox'),importStepCard('staging','succeeded','browser'),'a finished copy is not called an upload');
-assert.equal(importStepCard('identification','succeeded','inbox'),presentationLabel('identification'),'a step with no words of its own keeps its title');
+// Every step card follows one rule: what is happening while the step runs
+// or waits, that it finished once it succeeded, and its name when it failed,
+// was skipped or was cancelled.
+const cards=['staging','identification','preservation','metadata','artwork','preparation','accuraterip','workflow'];
+for(const card of cards){
+ const running=importStepCard(card,'active','inbox'),done=importStepCard(card,'succeeded','inbox'),failed=importStepCard(card,'failed','inbox');
+ assert.equal(importStepCard(card,'pending','inbox'),running,`${card}: waiting reads as happening`);
+ assert.equal(new Set([running,done,failed]).size,3,`${card}: running, finished and failed read differently (${running} / ${done} / ${failed})`);
+ assert.equal(importStepCard(card,'skipped','inbox'),failed,`${card}: skipped and failed both show the name`);
+}
+assert.equal(importStepCard('staging','active','inbox'),importPhaseStep('staging','inbox'),'the copy card says what Review says');
+assert.equal(importStepCard('preservation','active','inbox'),importPhaseStep('publishing'),'the save card says what Review says');
+for(const state of ['active','succeeded','failed'])assert.notEqual(importStepCard('staging',state,'inbox'),importStepCard('staging',state,'browser'),'a copy card is never called an upload');
+
+// Add's line for a working import with no task is Review's status, so a copy
+// from a server folder waiting for its task is never called an upload.
+assert.equal(importStep(summary({phase:'staging',source:'inbox'})),importPhaseStep('staging','inbox'));
+assert.notEqual(importStep(summary({phase:'staging',source:'inbox'})),importStep(summary({phase:'staging',source:'browser'})));
+
+// An upload that stopped and also failed reads as failed on both screens,
+// failure first, as Activity's status orders them.
+const stoppedAndFailed=summary({outcome:'failed',upload_stopped:true,permissions:{can_resume_upload:true}});
+assert.equal(importStep(stoppedAndFailed),importStep(failedCopy));
+assert.notEqual(importStep(stoppedAndFailed),importStep(paused));
+
+// Any upload Activity says needs the person in staging stopped, made by hand
+// or guided.
+for(const guided of [true,false])assert.equal(activityImportStep({phase:'staging',source:'browser',guided,status:'needs_input',active:false}),importStep(paused),`guided=${guided}`);
+
 console.log('import step model ok');
