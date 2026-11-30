@@ -332,8 +332,9 @@ try{
  assert.deepEqual(clientCompletionCalls,[],'the browser composed metadata publication');
  await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Review',exact:true}).click();
  await page.getByRole('region',{name:'Review',exact:true}).getByRole('switch',{name:/Also show nice-to-haves/}).check();
- await page.getByRole('button',{name:/A test pressing/}).first().click();
- // A Review row opens the entry page where its first reason is fixed.
+ // A Review row's "Open the entry page" opens the entry page where its
+ // first reason is fixed.
+ await page.getByRole('button',{name:/^Open the entry page for A test pressing/}).first().click();
  await page.waitForURL(url=>url.pathname.startsWith('/entry/'));await showIdentity();
  // Fresh text suggestions require disclosure after reopening; they are not disc matches.
  assert.equal(await metadataReview.locator('.candidate').count(),0,'text suggestions cluttered default album matches');
