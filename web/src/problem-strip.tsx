@@ -10,16 +10,17 @@ import {performFix} from './problem-actions';
 // the strip accepts, retries or discards itself, and hands every other fix to
 // `onGo`, which opens its place. `leaving` names where a button leads away to
 // (such as "opens the entry page"), said after its label. With nothing to say
-// the strip shows `empty`, or nothing, and CSS hides it.
+// the strip shows `empty`, or nothing, and CSS hides it. `onReasons` hears
+// the reasons each time they are read.
 
 type Item=components['schemas']['PresentedItem'];
 type Review=components['schemas']['MetadataReviewView'];
-export type Props={item:Item;curation:boolean;context:FixContext;onGo:(fix:ProblemFix)=>void;onChanged:(item:Item)=>void;onSessionExpired:()=>void;leaving?:(fix:ProblemFix)=>string|undefined;empty?:React.ReactNode};
+export type Props={item:Item;curation:boolean;context:FixContext;onGo:(fix:ProblemFix)=>void;onChanged:(item:Item)=>void;onSessionExpired:()=>void;leaving?:(fix:ProblemFix)=>string|undefined;empty?:React.ReactNode;onReasons?:(reasons:Review['review_reasons'])=>void};
 
 // A request stopped because the strip stopped following it.
 const signalled=(e:unknown)=>e instanceof DOMException&&e.name==='AbortError';
 
-export default function ProblemStrip({item,curation,context,onGo,onChanged,onSessionExpired,leaving,empty}:Props){
+export default function ProblemStrip({item,curation,context,onGo,onChanged,onSessionExpired,leaving,empty,onReasons}:Props){
  const [review,setReview]=useState<Review>();const [failed,setFailed]=useState(false);const [retry,setRetry]=useState(0);
  const [busy,setBusy]=useState(false);const [error,setError]=useState('');
  // A failed read says so, with Retry, rather than look like nothing is wrong.
@@ -33,6 +34,8 @@ export default function ProblemStrip({item,curation,context,onGo,onChanged,onSes
  // note, shown once without a way out), and while an import still works
  // the strip reads again until the server says the reasons are known.
  const {reasons,note,rereadAfter}=stripContent(curation?review:undefined);
+ const heard=useRef(onReasons);heard.current=onReasons;
+ useEffect(()=>{if(review)heard.current?.(review.review_reasons);},[review]);
  useEffect(()=>{if(rereadAfter===undefined)return;const timer=setTimeout(()=>setRetry(v=>v+1),rereadAfter);return()=>clearTimeout(timer);},[review,rereadAfter]);
  // Fixes done here change the entry on the server; the strip then reads
  // the entry and its reasons again. A failure says so and the strip reads

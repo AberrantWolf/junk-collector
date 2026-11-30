@@ -79,8 +79,12 @@ if(raw[0]==='entry'&&route.page!=='entry')return '/';
 // running while the person moves around (the upload bar shows them), so only
 // leaving the site or signing out asks about them.
 const pending='#workspace [data-unsaved="true"], #workspace [data-uploading="true"]';
+// An upload that would stop is named as such, with how to resume it, and
+// asked about once.
+const uploadingHere='#workspace [data-uploading="true"]',unsavedHere='#workspace [data-unsaved="true"]';
 export function unsavedWorkConfirmed():boolean{
  if(!document.querySelector(pending))return true;
+ if(document.querySelector(uploadingHere))return window.confirm(`Pause this upload and leave? To resume, select the same files again.${document.querySelector(unsavedHere)?' Your unsaved changes here will be lost too.':''}`);
  return window.confirm('Leave this page? Your unsaved changes here will be lost.');
 }
 // Before signing out: page drafts and every running upload.

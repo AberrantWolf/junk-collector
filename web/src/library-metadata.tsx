@@ -14,9 +14,8 @@ import {startQueue} from './review-queue';
 import {RemoveEntryDialog} from './remove-entry';
 import {afterDeleting} from './deletion-notice';
 import ReviewRowFixes from './review-row-fixes';
-import {entryFixContext,fixSettings,leadsTo,openingPlace,panelFix,type EntryPlace,type FixContext,type ProblemFix} from './entry-problems';
-import ProblemStrip,{reachSection} from './problem-strip';
-import LazyManagement from './lazy-management';
+import {fixSettings,openingPlace,type EntryPlace,type FixContext} from './entry-problems';
+import ReviewEntryPanel from './review-entry-panel';
 type S=components['schemas'];
 type Item=S['PresentedItem'];
 type Row=S['MetadataCareEntry'];
@@ -122,7 +121,7 @@ export default function Review({restore,navigationRevision,userId,collection,sea
  // asked about by the app; any other change asks here.
  const move=(change:Query)=>{if(change.item!==undefined&&change.item!==itemId)onQuery(change);else leave(()=>onQuery(change));};
  const [error,setError]=useState('');const [acceptNote,setAcceptNote]=useState('');const [busy,setBusy]=useState(false);const [removal,setRemoval]=useState<Item>();const [removalNotice,setRemovalNotice]=useState<{text:string;removed?:Item}>();const [grouped,setGrouped]=useState<{text:string;destination:string;collection:string}>();
- const [selected,setSelected]=useState<Item>();const [detailError,setDetailError]=useState('');
+ const [selected,setSelected]=useState<Item>();const [detailError,setDetailError]=useState('');const [panelReads,setPanelReads]=useState(0);
  const [counts,setCounts]=useState<Counts>();const [selection,setSelection]=useState<Row[]>([]);const [all,setAll]=useState<S['MetadataCareQuery']>();const [exclusions,setExclusions]=useState<string[]>([]);const [groupItems,setGroupItems]=useState<Item[]>([]);const [revision,setRevision]=useState(0);const [countReads,setCountReads]=useState(0);
  // `error` is about what the person did; `reads` holds the alerts of the
  // lists and counts that read themselves again, each cleared by its own
@@ -180,7 +179,7 @@ export default function Review({restore,navigationRevision,userId,collection,sea
  // opens as that one; one outside the chosen collection is not shown.
  useEffect(()=>{setDetailError('');if(!itemId){setSelected(undefined);return;}const controller=new AbortController();
   api<Item>(`/items/${encodeURIComponent(itemId)}`,{signal:controller.signal}).then(item=>{if(controller.signal.aborted)return;if(collection&&item.collection_id!==collection){setSelected(undefined);setDetailError('This entry is outside the selected collection.');return;}if(item.merged_into){onQuery({item:item.merged_into},true);return;}setSelected(item);}).catch(e=>{if(controller.signal.aborted)return;if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setDetailError(requestErrorMessage(e));});
-  return()=>controller.abort();},[itemId,collection,revision]);
+  return()=>controller.abort();},[itemId,collection,revision,panelReads]);
  // Coming back from an entry page (Back, or ‹ Review) restores the list's
  // scroll position and focuses the row that was opened, through the app's
  // shared navigation restore.
@@ -206,14 +205,16 @@ export default function Review({restore,navigationRevision,userId,collection,sea
  // one goes through, the rows and counts read again at once, keeping the
  // reader's place.
  const fixContext=(module:string):FixContext=>({tracks:false,settings:onOpenSettings?fixSettings(collectionType(module),requires=>requires==='administer'?!!canAdminister:requires==='curate'):[]});
- const rowDone=()=>{entries.reload();problems.reload();setCountReads(value=>value+1);};
+ // A fix on the open entry's row also reads the panel's entry again, so the
+ // panel never shows what the fix changed (`entry` is the row's entry).
+ const rowDone=(entry?:string)=>{entries.reload();problems.reload();setCountReads(value=>value+1);if(entry&&entry===itemId)setPanelReads(value=>value+1);};
  // An entry row opens its fix panel; its link opens the entry page where
  // its first reason is fixed.
  const openPanel=(row:Row)=>onQuery({item:row.id,ingest:''});
  const openEntryPage=(row:Row)=>onOpenEntry(row.id,row.collection_id,undefined,openingPlace(row.reasons,fixContext(row.module)));
  const openImport=(summary:Ingest)=>move({ingest:summary.import_id,item:''});
  async function removeFromRow(id:string){try{setRemoval(await api<Item>(`/items/${encodeURIComponent(id)}`));}catch(e){fail(e);}}
- const rowFixes=(reasons:readonly ReviewReasonView[],module:string,collectionId:string,entry?:{id:string;collection_id:string;title:string})=><ReviewRowFixes reasons={reasons} entry={entry} context={fixContext(module)} onRemove={id=>void removeFromRow(id)} onOpenSettings={section=>onOpenSettings?.(section,collectionId)} onOpenWork={onOpenWork} onDone={rowDone} onSessionExpired={onSessionExpired}/>;
+ const rowFixes=(reasons:readonly ReviewReasonView[],module:string,collectionId:string,entry?:{id:string;collection_id:string;title:string})=><ReviewRowFixes reasons={reasons} entry={entry} context={fixContext(module)} onRemove={id=>void removeFromRow(id)} onOpenSettings={section=>onOpenSettings?.(section,collectionId)} onOpenWork={onOpenWork} onDone={()=>rowDone(entry?.id)} onSessionExpired={onSessionExpired}/>;
  const notices=<>{grouped&&<div role="status" className="notice">{grouped.text} <button onClick={()=>onOpenEntry(grouped.destination,grouped.collection)}>Open it</button><button onClick={()=>setGrouped(undefined)} aria-label="Dismiss notice">×</button></div>}{acceptNote&&<div role="status" className="notice">{acceptNote}<button onClick={()=>setAcceptNote('')} aria-label="Dismiss notice">×</button></div>}{removalNotice&&<div role="status" className="notice">{removalNotice.text}{removalNotice.removed&&<button onClick={()=>onLibrary(removalNotice.removed!)}>Open in Library</button>}<button onClick={()=>setRemovalNotice(undefined)} aria-label="Dismiss notice">×</button></div>}</>;
  // A bulk lookup, or the grouping of the ticked entries, shows in place of
  // the list; leaving it returns to the list as it was.
@@ -232,64 +233,15 @@ export default function Review({restore,navigationRevision,userId,collection,sea
    {entries.items.length>0&&!all&&<button className="review-select-all" onClick={()=>{setAll({collection_id:collection||null,search,reason:(reasonFilter.code||null) as S['MetadataCareQuery']['reason'],module:reasonFilter.module||null,level:null,needs_attention:true,setup_system:system||null,intake_id:intake||null,include_polish:polish,cursor:null,limit:null});setExclusions([]);setSelection([]);}}>Select all matching entries</button>}
    {/* One list: an import that never became an entry is its own row, first;
        every other import's trouble is a reason on its entry's row. */}
-   <div className="care-rows" aria-busy={entries.loading||problems.loading}>{problems.items.map(summary=><IngestRow key={summary.import_id} summary={summary} selected={ingestId===summary.import_id} onOpen={()=>openImport(summary)} action={rowFixes(summary.reasons??[],'',summary.collection_id)}/>)}{!problems.more&&entries.items.map((row,index)=>{const nice=polish&&niceToHaveOnly(row.reasons);return <React.Fragment key={row.id}>{nice&&(index===0||!niceToHaveOnly(entries.items[index-1].reasons))&&<h3 className="review-divider">Nice-to-haves</h3>}<div className={`review-row ${itemId===row.id?'selected':''} ${nice?'nice-to-have':''}`}><label className="review-select"><input type="checkbox" aria-label={`Select ${row.title}`} checked={all?!exclusions.includes(row.id):selection.some(value=>value.id===row.id)} onChange={event=>{ticked.current=row.id;if(all)setExclusions(current=>event.target.checked?current.filter(id=>id!==row.id):[...current,row.id]);else setSelection(current=>event.target.checked?[...current,row]:current.filter(value=>value.id!==row.id));}}/></label><button className="review-row-main care-row" data-item-id={row.id} aria-current={itemId===row.id?'true':undefined} onClick={()=>openPanel(row)}><Cover item={row}/><span className="row-text"><strong>{row.title}</strong><small>{row.subtitle||noDetails(row)}</small>{settling(row)?<small>{!identifying(row)?'Updating':row.matching!.phase==='queued'?'Queued':'Identifying'}</small>:<ReasonChips reasons={row.reasons}/>}</span></button>{!settling(row)&&rowFixes(row.reasons,row.module,row.collection_id,row)}<div className="review-action review-row-open"><button type="button" className="link-button" aria-label={`Open the entry page for ${row.title}`} onClick={()=>openEntryPage(row)}>Open the entry page</button></div></div></React.Fragment>;})}</div>
+   <div className="care-rows" aria-busy={entries.loading||problems.loading}>{problems.items.map(summary=><IngestRow key={summary.import_id} summary={summary} selected={ingestId===summary.import_id} onOpen={()=>openImport(summary)} action={rowFixes(summary.reasons??[],'',summary.collection_id)}/>)}{!problems.more&&entries.items.map((row,index)=>{const nice=polish&&niceToHaveOnly(row.reasons);return <React.Fragment key={row.id}>{nice&&(index===0||!niceToHaveOnly(entries.items[index-1].reasons))&&<h3 className="review-divider">Nice-to-haves</h3>}<div className={`review-row ${itemId===row.id?'selected':''} ${nice?'nice-to-have':''}`}><label className="review-select"><input type="checkbox" aria-label={`Select ${row.title}`} checked={all?!exclusions.includes(row.id):selection.some(value=>value.id===row.id)} onChange={event=>{ticked.current=row.id;if(all)setExclusions(current=>event.target.checked?current.filter(id=>id!==row.id):[...current,row.id]);else setSelection(current=>event.target.checked?[...current,row]:current.filter(value=>value.id!==row.id));}}/></label><button className="review-row-main care-row" data-item-id={row.id} aria-current={itemId===row.id?'true':undefined} onClick={()=>openPanel(row)}><Cover item={row}/><span className="row-text"><strong>{row.title}</strong><small>{row.subtitle||noDetails(row)}</small>{settling(row)?<small>{!identifying(row)?'Updating':row.matching!.phase==='queued'?'Queued':'Identifying'}</small>:<ReasonChips reasons={row.reasons}/>}</span></button>{/* The open row's fixes are in its panel, so they aren't offered twice. */}{!settling(row)&&itemId!==row.id&&rowFixes(row.reasons,row.module,row.collection_id,row)}<div className="review-action review-row-open"><button type="button" className="link-button" aria-label={`Open the entry page for ${row.title}`} onClick={()=>openEntryPage(row)}>Open the entry page</button></div></div></React.Fragment>;})}</div>
    {!entries.items.length&&!problems.items.length&&!entries.loading&&!problems.loading&&<p className="review-empty">{filtersOn?'Nothing here matches these filters.':polish?'Nothing needs you, and nothing could be better.':'Nothing needs you right now.'}</p>}
    {problems.more?<AutoMore more loading={problems.loading} onMore={problems.loadMore} shown={problems.items.length} label="rows"/>:<AutoMore more={entries.more} loading={entries.loading} onMore={entries.loadMore} shown={entries.items.length+problems.items.length} label="rows"/>}
   </section>}
   {tab==='progress'&&<section className="review-group" aria-label="Working">{running.items.map(summary=><IngestRow key={summary.import_id} summary={summary} selected={ingestId===summary.import_id} onOpen={()=>openImport(summary)}/>)}{!running.items.length&&!running.loading&&<p className="review-empty">Nothing is importing right now.</p>}<AutoMore more={running.more} loading={running.loading} onMore={running.loadMore} shown={running.items.length} label="imports"/></section>}
   {tab==='added'&&<section className="review-group" aria-label="Done recently">{added.items.map(entry=><div key={entry.id} className="review-row"><button className="review-row-main" onClick={()=>onOpenEntry(entry.id,entry.collection_id)}>{entry.artwork?<img alt="" src={`/api/v1/collections/${entry.collection_id}/assets/${entry.artwork.id}/thumbnail`}/>:<span className="care-cover-empty" aria-hidden="true">♪</span>}<span className="row-text"><strong>{entry.title}</strong><small>{[entry.subtitle,`${entry.imports} ${entry.imports===1?'import':'imports'}`,new Date(entry.finished_at).toLocaleString()].filter(Boolean).join(' · ')}</small></span></button><button className="review-action" onClick={()=>onOpenEntry(entry.id,entry.collection_id)}>Open</button></div>)}{!added.items.length&&!added.loading&&<p className="review-empty">Nothing has been added yet.</p>}<AutoMore more={added.more} loading={added.loading} onMore={added.loadMore} shown={added.items.length} label="entries"/></section>}
  </div>
- {itemId&&<section className="care-review review-entry-panel" aria-label="Review selected entry" tabIndex={-1}>{selected?.id===itemId?<EntryPanel key={selected.id} item={selected} rowReasons={entries.items.find(row=>row.id===selected.id)?.reasons??[]} userId={userId} collectionTypes={collectionTypes} canAdminister={!!canAdminister} onBack={()=>onQuery({item:''})} onOpenEntryPage={place=>onOpenEntry(selected.id,selected.collection_id,undefined,place)} onShow={id=>onQuery({item:id})} onRemove={()=>setRemoval(selected)} onOpenSettings={section=>onOpenSettings?.(section,selected.collection_id)} onOpenWork={onOpenWork} onChanged={item=>{setSelected(item);onChanged();rowDone();}} onSessionExpired={onSessionExpired}/>:<><button className="care-return" onClick={()=>onQuery({item:''})}>Back to the list</button>{detailError?<p role="alert" className="notice error">{detailError}</p>:<p role="status">Loading entry…</p>}</>}</section>}
+ {itemId&&<section className="care-review review-entry-panel" aria-label="Review selected entry" tabIndex={-1}>{selected?.id===itemId?<ReviewEntryPanel key={selected.id} item={selected} rowReasons={entries.items.find(row=>row.id===selected.id)?.reasons??[]} userId={userId} collectionTypes={collectionTypes} canAdminister={!!canAdminister} onBack={()=>onQuery({item:''})} onOpenEntryPage={place=>onOpenEntry(selected.id,selected.collection_id,undefined,place)} onShow={id=>onQuery({item:id})} onRemove={()=>setRemoval(selected)} onOpenSettings={section=>onOpenSettings?.(section,selected.collection_id)} onOpenWork={onOpenWork} onChanged={item=>{setSelected(item);onChanged();rowDone();}} onSessionExpired={onSessionExpired}/>:<><button className="care-return" onClick={()=>onQuery({item:''})}>Back to the list</button>{detailError?<p role="alert" className="notice error">{detailError}</p>:<p role="status">Loading entry…</p>}</>}</section>}
  {ingestId&&!itemId&&<section className="care-review" aria-label="Selected import" tabIndex={-1}><button className="care-return" onClick={()=>leave(()=>onQuery({ingest:''}))}>Back to the list</button><GuidedIngest key={ingestId} initialImportId={ingestId} collectionId={collection} busy={busy} setBusy={setBusy} onPublished={()=>{onChanged();setRevision(v=>v+1);}} onError={fail}/></section>}
  {removal&&<RemoveEntryDialog key={removal.id} item={removal} onClose={()=>setRemoval(undefined)} onSessionExpired={onSessionExpired} onDone={({removed,kept,freed,later})=>{const entry=removal;setRemoval(undefined);if(!kept&&itemId===entry.id)onQuery({item:''});setRemovalNotice(kept?{text:`Deleted the files of “${entry.title}”${afterDeleting({freed,later})} The entry stays.`}:freed!==undefined?{text:`Deleted “${entry.title}” permanently${afterDeleting({freed,later})}`}:removed?{text:`Removed “${entry.title}”. It’s listed under Removed entries in the Library, where you can restore it or delete it permanently.`,removed}:undefined);setRevision(value=>value+1);}}/>}
  </section>;
 }
-
-// Review's fix panel for one entry, beside the list (in place of it on a
-// narrow screen). It holds the fixes about what the entry is: the problem
-// strip's reasons with their buttons, name, match, search and cover, album
-// grouping for types that combine entries, and the import history with each
-// import's details. These are the entry page's own parts from curation.js,
-// not copies. Every other fix (tracks, copies, the Files tab) is a strip
-// button that opens the entry page at that place and says so (panelFix);
-// "Open the entry page" at the top opens it where the first reason is fixed.
-type PanelProps={item:Item;rowReasons:readonly ReviewReasonView[];userId:string;collectionTypes:CollectionType[];canAdminister:boolean;
- onBack:()=>void;onOpenEntryPage:(place:EntryPlace)=>void;
- // Shows another entry in the panel (one suggested as the same album).
- onShow:(item:string)=>void;
- onRemove:()=>void;onOpenSettings:(section:string)=>void;onOpenWork:(work:string)=>void;onChanged:(item:Item)=>void;onSessionExpired:()=>void};
-const leavingWords={entry:'opens the entry page',settings:'opens Settings',activity:'opens Activity'};
-function EntryPanel({item,rowReasons,userId,collectionTypes,canAdminister,onBack,onOpenEntryPage,onShow,onRemove,onOpenSettings,onOpenWork,onChanged,onSessionExpired}:PanelProps){
- const type=collectionType(item.domain.module);const context=entryFixContext(item,type,canAdminister);
- const canEdit=item.content_permissions.can_edit&&!item.deleted;
- const body=useRef<HTMLDivElement>(null);
- // A strip fix changes what the parts below read; they read again, unless
- // they hold unsaved typing.
- const [reads,setReads]=useState(0);
- // A strip button for a section of the panel: once its part has loaded,
- // bring it into view and focus its heading (parts load lazily).
- const [pending,setPending]=useState<{reach:()=>boolean;until:number}>();
- useEffect(()=>{if(!pending)return;let frame=0;const step=()=>{if(pending.reach()||Date.now()>pending.until){setPending(undefined);return;}frame=requestAnimationFrame(step);};step();return()=>cancelAnimationFrame(frame);},[pending]);
- function go(fix:ProblemFix){
-  const next=panelFix(fix);
-  if(next.kind==='section'){const {section,fallback}=next;setPending({reach:()=>reachSection(section,fallback),until:Date.now()+8000});}
-  else if(next.kind==='entry')onOpenEntryPage(next.place);
-  else if(next.kind==='remove')onRemove();
-  else if(next.kind==='settings')onOpenSettings(next.section);
-  else if(next.kind==='work')onOpenWork(next.work);
- }
- const fixed=(next:Item)=>{onChanged(next);if(!body.current?.querySelector('[data-unsaved="true"]'))setReads(v=>v+1);};
- const leaving=(fix:ProblemFix)=>{const to=leadsTo(panelFix(fix));return to&&leavingWords[to];};
- return <>
-  <div className="review-panel-nav"><button type="button" className="care-return" onClick={onBack}>Back to the list</button><button type="button" onClick={()=>onOpenEntryPage(openingPlace(rowReasons,context))}>Open the entry page</button></div>
-  <header><Cover item={item}/><div><h2>{item.title}</h2>{item.subtitle&&<p>{item.subtitle}</p>}{canEdit&&<div className="button-row"><button type="button" onClick={onRemove}>Remove or delete…</button></div>}</div></header>
-  <ProblemStrip item={item} curation={canEdit} context={context} onGo={go} onChanged={fixed} onSessionExpired={onSessionExpired} leaving={leaving} empty={<p>Nothing on this entry needs you now.</p>}/>
-  {canEdit&&<div key={reads} ref={body} className="review-entry-fixes">
-   <section aria-labelledby="review-identity-heading"><h3 id="review-identity-heading">Identity</h3><p className="muted">{type.identifiedBy}</p><LazyManagement name="curation" part="IdentityReview" props={{userId,item,onChanged,onSessionExpired}}/></section>
-   {type.albumGroups&&<LazyManagement name="curation" part="EntryGrouping" props={{userId,item,onChanged,onOpenEntry:onShow,onSessionExpired}}/>}
-   <section aria-labelledby="review-import-history"><h3 id="review-import-history">Import history</h3><LazyManagement name="curation" props={{section:'history',item,collectionTypes,onSaved:(saved:Item)=>{if(saved.id===item.id)onChanged(saved);},onSessionExpired}}/></section>
-   <p className="muted">Tracks, copies, files and attachments are on the entry page.</p>
-  </div>}
- </>;
-}
-
