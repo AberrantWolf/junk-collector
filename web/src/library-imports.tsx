@@ -21,7 +21,7 @@ import {useReadAlerts} from './read-alerts';
 // `tab` is the source chosen on the page (add-sources-model.ts).
 export type Props={userId:string;collection:string;itemId:string;attach?:string;tab?:string;collections:S['PresentedCollection'][];selected?:S['PresentedCollection'];selectedRead?:SelectedRead;onRetrySelected?:()=>void;onQuery:(v:{item?:string;collection?:string;attach?:string;tab?:string},replace?:boolean)=>void;onReview:(change:{intake?:string;ingest?:string;tab?:string})=>void;onChanged:()=>void;onSessionExpired:()=>void};
 
-// A check taken to another collection ("Switch to a music collection" in
+// A check taken to another collection (the album-type chooser in
 // the check step). The shell draws Add again for the new collection, which
 // takes this, by person and collection, and checks the same files or server
 // folders there. The check left behind, with its grouping choices, stays
@@ -261,7 +261,7 @@ function useImportsPage({userId,collection,itemId,attach='',tab='',collections,s
    replaceReview(found,[],[]);
   },'Checking the folders…');
  }
- // What "Switch to a music collection" can take along (carryCheck). Only
+ // What the switch to another collection can take along (carryCheck). Only
  // something that can be checked again there is taken; otherwise the page
  // stays here, and the check step says what to do first.
  const carry=carryCheck(packages,files);

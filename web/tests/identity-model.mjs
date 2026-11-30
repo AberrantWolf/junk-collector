@@ -181,4 +181,13 @@ assert.equal(model.formatLength(3599500),'60:00');
  assert.deepEqual(model.identityTools(review({providers:[provider(model.onlineSearchProvider,'inapplicable'),provider(model.onlineCoverProvider,'inapplicable')],systems:[{id:'nes',name:'NES'}],catalogs:true})),{...none,systemChoice:true,catalogIdentification:true});
 }
 
+// A source is named by the server's label, from the review's list or a match,
+// and never by its raw provider id.
+{
+ const candidate=(provider,provider_label)=>({identity:{provider,provider_record_id:'r'},provider_label});
+ assert.equal(model.sourceName({provider_labels:{'org.example.a':'Source A'},candidates:[]},'org.example.a'),'Source A');
+ assert.equal(model.sourceName({provider_labels:{},candidates:[candidate('org.example.b','Source B')]},'org.example.b'),'Source B');
+ assert.doesNotMatch(model.sourceName({provider_labels:{},candidates:[]},'org.example.c'),/org\.example/);
+}
+
 console.log('identity model checks passed');

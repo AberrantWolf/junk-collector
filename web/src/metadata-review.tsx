@@ -1,7 +1,7 @@
 import DigitalAlbumMatching from './digital-album-matching';
 import IdentityCover from './identity-cover';
 import {MatchFit,useFileFacts} from './identity-compare';
-import {matchFacts,nameSource,identityTools,onlineSearchProvider,onlineCoverProvider} from './identity-model';
+import {matchFacts,nameSource,sourceName,identityTools,onlineSearchProvider,onlineCoverProvider} from './identity-model';
 import MusicBrainzDiscSubmission from './musicbrainz-disc-submission';
 import {presentationLabel} from './presentation-labels';
 
@@ -195,7 +195,7 @@ export default function MetadataReview({userId,item,onChanged,onSessionExpired}:
  if(!review)return <section className="metadata-review" aria-label="Name, match and cover">{feedback&&<p role="alert" className="error">{feedback.text}</p>}<button onClick={()=>void load(false)}>Try again</button></section>;
  const can=review.permissions.can_update;
  // A match's source by the name the server gives it.
- const providerName=(id:string)=>review.candidates.find(candidate=>candidate.identity.provider===id)?.provider_label??id;
+ const providerName=(id:string)=>sourceName(review,id);
  const selectedKey=review.authority.selected_candidate&&identityKey(review.authority.selected_candidate);const mb=review.providers.find(value=>value.id===onlineSearchProvider);const caa=review.providers.find(value=>value.id===onlineCoverProvider);const titleOverride=review.authority.field_overrides.find(value=>value.field==='title');const subtitleOverride=review.authority.field_overrides.find(value=>value.field==='subtitle');
  const tentative=review.display.resolution==='tentative';
  const activeCandidate=!tentative&&review.display.candidate?review.candidates.find(candidate=>identityKey(candidate.identity)===identityKey(review.display.candidate!)):undefined;
@@ -253,12 +253,12 @@ export default function MetadataReview({userId,item,onChanged,onSessionExpired}:
    </form>
    {activeCandidate&&(titleOverride||subtitleOverride)&&<p className="muted">The match calls it “{activeCandidate.title.value}”{activeCandidate.subtitle?.value?`, ${activeCandidate.subtitle.value}`:''}.</p>}
   </section>
-  {(review.digital_source_eligible||review.display.domain_fields?.digital_source)&&<DigitalSource review={review} busy={busy} onSave={source=>{const previous=review.authority.domain_overrides;const payload=previous?.payload&&typeof previous.payload==='object'&&!Array.isArray(previous.payload)?previous.payload:{};return update({change:'set_domain_overrides',overrides:{module:item.domain.module,schema_version:previous?.schema_version??item.domain.schema_version,payload:{...payload,digital_source:source}}},'Source saved.');}}/>}
+  {(review.digital_source_eligible||review.display.domain_fields?.digital_source)&&<DigitalSource review={review} busy={busy} onSave={source=>{const previous=review.authority.domain_overrides;const payload=previous?.payload&&typeof previous.payload==='object'&&!Array.isArray(previous.payload)?previous.payload:{};return update({change:'set_domain_overrides',overrides:{module:item.domain.module,schema_version:review.domain_schema_version??previous?.schema_version??item.domain.schema_version,payload:{...payload,digital_source:source}}},'Source saved.');}}/>}
   {tools.systemChoice&&<section className="metadata-overrides" aria-label="System" data-unsaved={systemTouched.current&&systemDraft!==savedSystem}><h4>System</h4>
    <label>System<select aria-label="System" disabled={busy||!can} value={systemDraft} onChange={event=>{systemTouched.current=true;setSystemDraft(event.target.value);}}><option value="">{detectedSystem?`Detected: ${detectedSystem}`:'Detected automatically (none yet)'}</option>{review.recognized_systems.map(system=><option key={system.id} value={system.name}>{system.name}</option>)}</select></label>
    <small>{savedSystem?'Chosen by you':'Detected from the files'}</small>
    {savedSystem&&detectedSystem&&savedSystem!==detectedSystem&&<p className="notice">The detected system is different from the one you chose.</p>}
-   <div className="button-row"><button disabled={busy||!can||systemDraft===savedSystem} onClick={()=>void update({change:'set_domain_overrides',overrides:{module:item.domain.module,schema_version:item.domain.schema_version,payload:systemDraft?{platform:systemDraft,automatic_platform:false}:{automatic_platform:true,platform:null}}},'System saved.')}>Save system</button></div>
+   <div className="button-row"><button disabled={busy||!can||systemDraft===savedSystem} onClick={()=>void update({change:'set_domain_overrides',overrides:{module:item.domain.module,schema_version:review.domain_schema_version??item.domain.schema_version,payload:systemDraft?{platform:systemDraft,automatic_platform:false}:{automatic_platform:true,platform:null}}},'System saved.')}>Save system</button></div>
   </section>}
 
   <section className="identity-section candidate-ledger" id="fix-match" aria-labelledby="identity-match-heading">

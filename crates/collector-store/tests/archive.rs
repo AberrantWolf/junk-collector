@@ -25256,6 +25256,14 @@ fn automatic_game_scan_recovers_later_pages_and_retains_direct_owners_and_manual
             .unwrap()
             .album_downloads
     );
+    // Overrides carry the module's own schema version, and every source the
+    // page may name has a label.
+    assert_eq!(review.domain_schema_version, Some(1));
+    assert!(review.candidates.iter().all(|candidate| {
+        review
+            .provider_labels
+            .contains_key(&candidate.identity.provider.0)
+    }));
     assert_eq!(
         review.display.domain_fields["platform"].value,
         "Nintendo - Game Boy"

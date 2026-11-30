@@ -20234,7 +20234,8 @@
           "permissions",
           "terms",
           "recognized_systems",
-          "catalog_identification"
+          "catalog_identification",
+          "provider_labels"
         ],
         "properties": {
           "accepted_reasons": {
@@ -20276,6 +20277,15 @@
           "display": {
             "$ref": "#/components/schemas/ResolvedMetadataDisplay"
           },
+          "domain_schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The schema version a `set_domain_overrides` change must carry: the\nentry's module's current one. Absent when the module isn't installed.",
+            "minimum": 0
+          },
           "identification": {
             "oneOf": [
               {
@@ -20310,6 +20320,16 @@
                 "type": "null"
               }
             ]
+          },
+          "provider_labels": {
+            "type": "object",
+            "description": "What people call each provider the page may name (the matches'\nsources, and the source of the name and fields shown), by provider id.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "providers": {
             "type": "array",

@@ -118,7 +118,7 @@ function withPath(file:File,path:string):File{
  return file;
 }
 
-// "Switch to a music collection" on the check: what can be taken to the
+// Switching the check to another collection (the album-type chooser): what can be taken to the
 // other collection, where it is checked again.
 // - `inbox`: the server folders not skipped, from the same server folder;
 // - `files`: the files chosen on this computer, all of them (they are

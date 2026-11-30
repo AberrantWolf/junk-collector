@@ -5758,12 +5758,25 @@ export interface components {
             catalog_sources: components["schemas"]["MetadataCatalogSourceView"][];
             digital_source_eligible: boolean;
             display: components["schemas"]["ResolvedMetadataDisplay"];
+            /**
+             * Format: int32
+             * @description The schema version a `set_domain_overrides` change must carry: the
+             *     entry's module's current one. Absent when the module isn't installed.
+             */
+            domain_schema_version?: number | null;
             identification?: components["schemas"]["GameIdentification"] | null;
             item_id: components["schemas"]["ItemId"];
             lookup_choices: components["schemas"]["MetadataLookupChoice"][];
             permissions: components["schemas"]["MetadataPermissions"];
             preferred_language: components["schemas"]["LanguageTag"];
             proposed_candidate?: components["schemas"]["MetadataCandidateIdentity"] | null;
+            /**
+             * @description What people call each provider the page may name (the matches'
+             *     sources, and the source of the name and fields shown), by provider id.
+             */
+            provider_labels: {
+                [key: string]: string;
+            };
             providers: components["schemas"]["MetadataProviderView"][];
             read_revision: string;
             /**

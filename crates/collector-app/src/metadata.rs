@@ -800,6 +800,12 @@ pub struct MetadataReviewView {
     /// Whether the entry can be identified against the collection's game
     /// catalogs (`POST /items/{id}/identify-game`).
     pub catalog_identification: bool,
+    /// What people call each provider the page may name (the matches'
+    /// sources, and the source of the name and fields shown), by provider id.
+    pub provider_labels: BTreeMap<String, String>,
+    /// The schema version a `set_domain_overrides` change must carry: the
+    /// entry's module's current one. Absent when the module isn't installed.
+    pub domain_schema_version: Option<u32>,
     pub identification: Option<collector_modules::games::GameIdentification>,
 }
 
@@ -1883,6 +1889,34 @@ impl CollectionService {
             .processing
             .last_metadata_refresh_no_match(item.collection_id, item.id)?;
         let proposed_candidate = proposed.map(|value| value.identity.clone());
+        // A label for every provider the page can name: each match's, and
+        // whichever one the shown name and fields come from.
+        let provider_labels = view
+            .candidates
+            .iter()
+            .map(|candidate| &candidate.identity.provider)
+            .chain(
+                std::iter::once(&view.display.title)
+                    .chain(view.display.subtitle.as_ref())
+                    .chain(view.display.domain_fields.values())
+                    .filter_map(|text| match &text.source {
+                        MetadataValueSource::Candidate { identity } => Some(&identity.provider),
+                        _ => None,
+                    }),
+            )
+            .chain(
+                view.display
+                    .candidate
+                    .iter()
+                    .map(|identity| &identity.provider),
+            )
+            .map(|provider| {
+                (
+                    provider.0.clone(),
+                    collector_modules::metadata_provider_label(&provider.0),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
         let candidates = view
             .candidates
             .into_iter()
@@ -2047,6 +2081,13 @@ impl CollectionService {
                 vec![]
             },
             catalog_identification: games,
+            provider_labels,
+            domain_schema_version: self
+                .modules
+                .descriptors()
+                .into_iter()
+                .find(|descriptor| descriptor.id == item.domain.module)
+                .map(|descriptor| descriptor.schema_version),
             identification,
             item_id,
             revision: view.revision,
@@ -2056,13 +2097,17 @@ impl CollectionService {
             providers: vec![
                 provider(
                     collector_modules::music::MUSICBRAINZ_PROVIDER_ID,
-                    "MusicBrainz",
+                    &collector_modules::metadata_provider_label(
+                        collector_modules::music::MUSICBRAINZ_PROVIDER_ID,
+                    ),
                     music,
                     "Search by disc ID or album name.",
                 ),
                 provider(
                     collector_modules::music::COVER_ART_ARCHIVE_PROVIDER_ID,
-                    "Cover Art Archive",
+                    &collector_modules::metadata_provider_label(
+                        collector_modules::music::COVER_ART_ARCHIVE_PROVIDER_ID,
+                    ),
                     music,
                     "Find cover art, save an image, then choose it as the cover.",
                 ),

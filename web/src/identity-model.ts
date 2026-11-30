@@ -191,3 +191,8 @@ export function identityTools(review:Pick<S['MetadataReviewView'],'providers'|'r
  const applies=(id:string)=>review?.providers.some(provider=>provider.id===id&&provider.availability!=='inapplicable')??false;
  return {onlineSearch:applies(onlineSearchProvider),otherReleaseCovers:applies(onlineCoverProvider),systemChoice:!!review?.recognized_systems.length,catalogIdentification:!!review?.catalog_identification};
 }
+
+// A match's source by the name the server gives it; never a raw provider id.
+export function sourceName(review:Pick<S['MetadataReviewView'],'provider_labels'|'candidates'>,provider:string):string{
+ return review.provider_labels[provider]??review.candidates.find(candidate=>candidate.identity.provider===provider)?.provider_label??'another source';
+}
