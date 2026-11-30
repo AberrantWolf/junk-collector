@@ -2163,6 +2163,23 @@ impl CollectionService {
             job_step("metadata", None, true, None)
         } else if music && metadata_job.is_some() {
             job_step("metadata", metadata_job, false, metadata_message)
+        } else if music
+            && intent.settled
+            && intent.enrichment_error.is_none()
+            && record.view.phase == ImportPhase::Published
+        {
+            // The import finished without a lookup: either this server has
+            // no MusicBrainz lookup set up, or the files gave nothing to look
+            // up (no single album named in their tags). It isn't waiting.
+            let reason = if self
+                .streaming_providers
+                .contains_key(collector_modules::music::MUSICBRAINZ_PROVIDER_ID)
+            {
+                "Nothing was looked up: the files' tags don't name one MusicBrainz album, so the names come from the tags. Choose an album on the entry's Identity tab to look it up."
+            } else {
+                "Not available: this server has no MusicBrainz lookup set up, so the names come from the files' own tags. An administrator can see this under Settings → Server file settings → Online lookups and catalogs."
+            };
+            job_step("metadata", None, true, Some(reason.into()))
         } else if music {
             job_step("metadata", None, false, None)
         } else {

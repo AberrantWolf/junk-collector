@@ -26902,6 +26902,15 @@ fn digital_purchases_preserve_native_originals_and_play_without_encoders() {
     service.resume_guided_ingests().unwrap();
     let detail = service.ingest_detail(&actor, id).unwrap();
     assert_eq!(detail.import.phase, ImportPhase::Published, "{detail:?}");
+    // No MusicBrainz lookup is set up here: the finished import says the
+    // lookup was skipped and why, instead of waiting forever.
+    let lookup = detail
+        .steps
+        .iter()
+        .find(|step| step.step == "metadata")
+        .unwrap();
+    assert_eq!(lookup.state, collector_app::IngestStepState::Skipped);
+    assert!(lookup.message.is_some() && !lookup.retryable && !lookup.skippable);
     let item = detail.summary.target_item_id.unwrap();
     let raw = store.item(item).unwrap();
     assert!(raw.specimens.is_empty());
