@@ -47,7 +47,9 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
   await page.screenshot({path:path.join(scratch,'ingest-activity-desktop.png'),fullPage:true});
   // Each package opens in Review, where its steps and destination can be fixed.
   const batchUrl=page.url();
-  await imports.getByRole('button',{name:'Open in Review',exact:true}).first().click();
+  // The list's order follows each import's state, so the first package's
+  // own row is found by its name.
+  await imports.locator('.intake-members').getByText(names[0],{exact:true}).first().locator('xpath=../..').getByRole('button',{name:'Open in Review',exact:true}).click();
   const review=page.getByRole('region',{name:'Selected import',exact:true});
   const reviewedPackage=review.locator('.ingest-detail > summary');
   await expect(reviewedPackage).toContainText(names[0]);

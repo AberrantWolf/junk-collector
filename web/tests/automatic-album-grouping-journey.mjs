@@ -90,15 +90,15 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  await page.getByRole('searchbox',{name:'Search collection'}).fill('Bulk resolved album');
  await expect(metadata.locator('[data-item-id]')).toHaveCount(separated);
  assert.equal(new Set((await members()).map(member=>member.import.target_item_id)).size,separated);
- // Separated again, each entry suggests the others. A Review row for one
- // opens its entry page at the Identity tab's album grouping, which offers
+ // Separated again, each entry suggests the others. A Review row's "Open
+ // the entry page" opens its entry page at the Identity tab's album grouping, which offers
  // the choice; the page menu offers removing or deleting the entry, for a
  // disc imported twice.
  const [first]=[...new Set((await members()).map(member=>member.import.target_item_id))];
  await page.setViewportSize({width:1440,height:1000});
  const proposals=identity.getByRole('region',{name:'Album grouping proposals'});
  const entryId=()=>decodeURIComponent(new URL(page.url()).pathname.split('/')[2]||'');
- await metadata.locator(`[data-item-id="${first}"]`).click();
+ await metadata.locator(`[data-item-id="${first}"]`).locator('..').getByRole('button',{name:/^Open the entry page/}).click();
  await expect.poll(()=>new URL(page.url()).pathname).toBe(`/entry/${first}/identity`);
  await expect(proposals).toBeVisible();
  await expect(identity.getByRole('heading',{name:'Album grouping',exact:true})).toBeFocused();

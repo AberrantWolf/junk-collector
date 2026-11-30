@@ -2,8 +2,8 @@ import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessag
 import type {components} from './generated/api';
 import ActionMenu from './action-menu';
 import LazyManagement from './lazy-management';
-import {actsHere,fixConfirmation,fixSettings,problemFix,stripContent,type ActingFix,type EntryPlace,type ProblemFix,type FixContext} from './entry-problems';
-import {performFix} from './problem-actions';
+import {actsHere,entryFixContext,problemFix,type EntryPlace,type ProblemFix,type FixContext} from './entry-problems';
+import ProblemStrip,{reachSection} from './problem-strip';
 import {requestTrackEditing} from './music-tracks';
 import {Artwork,entryMenuItems,type EntryActions} from './entry-parts';
 import type {EntryTab,EntryTabProps} from './entry-tab';
@@ -21,7 +21,6 @@ import ReviewQueueBar from './review-queue-bar';
 
 type Item=components['schemas']['PresentedItem'];
 type CollectionType=components['schemas']['ModuleDescriptor'];
-type Review=components['schemas']['MetadataReviewView'];
 export type {EntryTab} from './entry-tab';
 const entryTabs:EntryTab[]=['overview','identity','copies','files','attachments'];
 const tabLabels:Record<EntryTab,string>={overview:'Overview',identity:'Identity',copies:'Copies',files:'Files',attachments:'Attachments'};
@@ -92,7 +91,8 @@ export default function EntryPage(props:Props){
  // Opened from a Review row: go to the section where its reason is fixed,
  // once, on the tab the address already names.
  const arrival=useRef(props.reach);
- useEffect(()=>{const place=arrival.current;if(!loaded||!place?.section)return;arrival.current=undefined;const {section,fallback}=place;setPending({tab:place.tab,reach:()=>reachSection(section,fallback),until:Date.now()+8000});},[loaded]);
+ // `tracks` turns on Edit tracks instead, as the strip's button does.
+ useEffect(()=>{const place=arrival.current;if(!loaded||!(place?.section||place?.tracks))return;arrival.current=undefined;const {section,fallback}=place;const id=item!.id;setPending({tab:place.tab,reach:place.tracks?()=>requestTrackEditing(id):()=>reachSection(section!,fallback),until:Date.now()+8000});},[loaded]);
  const back=<nav className="entry-return" aria-label="Entry navigation"><button type="button" onClick={onBack}>‹ {from==='review'?'Review':'Library'}</button>{from==='review'&&props.queue&&<ReviewQueueBar itemId={itemId} queue={props.queue} revision={`${refresh}/${loaded?`${item!.revision}/${item!.updated_at}`:''}`} onStep={props.onQueueStep} onReturn={onBack} onLeave={props.onQueueLeave} onSessionExpired={onSessionExpired}/>}</nav>;
  // An address that names no entry cannot succeed on retry.
  const notice=error&&<div role="alert" className="notice error">{error}{retryable&&<> <button type="button" onClick={()=>setRetry(v=>v+1)}>Retry</button></>}</div>;
@@ -107,7 +107,7 @@ export default function EntryPage(props:Props){
  // Extra formats are on the Files tab, the same place the strip leads to.
  const menu=entryMenuItems(entry,curation,{...actions,onOpenEntry:props.onOpenEntry,onExtraFormats:()=>go({kind:'place',tab:'files',section:'entry-extra-formats'})});
  const {HeaderActions}=type.components;
- const fixContext:FixContext={tracks:entry.supports_listening&&!entry.deleted,settings:fixSettings(type,requires=>requires==='administer'?props.canAdminister:requires==='manage'?entry.effective_permissions.can_manage_access:entry.effective_permissions.can_curate)};
+ const fixContext:FixContext=entryFixContext(entry,type,props.canAdminister);
  function go(fix:ProblemFix){
   if(fix.kind==='remove')actions.onRemove();
   else if(fix.kind==='work')props.onOpenWork(fix.work);
@@ -123,7 +123,7 @@ export default function EntryPage(props:Props){
    <div className="entry-heading"><h1 id="entry-title" ref={heading} tabIndex={-1}>{entry.title}</h1>{facts.length>0&&<p className="entry-facts">{facts.join(' · ')}</p>}</div>
    <div className="entry-actions">{HeaderActions&&<HeaderActions {...partProps}/>}{menu.length>0&&<ActionMenu label={`${entry.title} actions`}>{menu}</ActionMenu>}</div>
   </header>
-  <EntryProblems item={entry} curation={canEdit} context={fixContext} onGo={go} onChanged={fixed} onSessionExpired={onSessionExpired}/>
+  <ProblemStrip item={entry} curation={canEdit} context={fixContext} onGo={go} onChanged={fixed} onSessionExpired={onSessionExpired}/>
   {/* Tab and section changes replace the history entry, so Back leaves the page instead of stepping through tabs. */}
   <nav ref={tabBar} className="entry-tabs" aria-label={`${entry.title} sections`}>{tabs.map(value=><button key={value} type="button" aria-current={value===current?'page':undefined} onClick={()=>{setPending(undefined);onTab(value);}}>{tabLabels[value]}</button>)}</nav>
   <section key={tabReads} className="entry-tab" aria-label={tabLabels[current]}>
@@ -134,68 +134,4 @@ export default function EntryPage(props:Props){
    {current==='attachments'&&<EntryAttachments {...tabProps}/>}
   </section>
  </article>;
-}
-
-// A request stopped because the strip stopped following it.
-const signalled=(e:unknown)=>e instanceof DOMException&&e.name==='AbortError';
-
-// Scrolls to a section of the shown tab and moves focus there. False while
-// the section is not on the page yet.
-function reachSection(id:string,fallback?:string){
- const target=document.getElementById(id)||(fallback?document.getElementById(fallback):null);
- if(!target)return false;
- target.scrollIntoView({block:'start'});
- const heading=target.matches('h1,h2,h3,h4,h5,h6')?target:target.querySelector<HTMLElement>('h1,h2,h3,h4,h5,h6')||target;
- if(!heading.hasAttribute('tabindex'))heading.setAttribute('tabindex','-1');
- heading.focus({preventScroll:true});
- return true;
-}
-
-// Problem strip: what this entry still needs from a person: the same reasons
-// Review lists for it, each with the server's ways out. A way out is a button only when it works from here (see
-// entry-problems.ts): the strip accepts, retries or discards itself, and
-// opens the place for the rest. With nothing to say it is empty, and CSS
-// hides it.
-function EntryProblems({item,curation,context,onGo,onChanged,onSessionExpired}:{item:Item;curation:boolean;context:FixContext;onGo:(fix:ProblemFix)=>void;onChanged:(item:Item)=>void;onSessionExpired:()=>void}){
- const [review,setReview]=useState<Review>();const [failed,setFailed]=useState(false);const [retry,setRetry]=useState(0);
- const [busy,setBusy]=useState(false);const [error,setError]=useState('');
- // A failed read says so, with Retry, rather than look like nothing is wrong.
- useEffect(()=>{if(!curation){setReview(undefined);setFailed(false);return;}const controller=new AbortController();setFailed(false);api<Review>(`/items/${item.id}/metadata`,{signal:controller.signal}).then(value=>{if(!controller.signal.aborted)setReview(value);}).catch(e=>{if(controller.signal.aborted)return;if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setFailed(true);});return()=>controller.abort();},[item.id,item.revision,item.album_playback?.status,item.updated_at,curation,retry]);
- // A check the strip started runs in the background; the strip follows it
- // until it ends, and stops following when the entry changes or the page
- // closes.
- const [checking,setChecking]=useState(false);const follow=useRef<AbortController|null>(null);
- useEffect(()=>{setError('');return()=>{follow.current?.abort();follow.current=null;setChecking(false);setBusy(false);};},[item.id]);
- // The server says when the album's problem has no reason of its own (the
- // note, shown once without a way out), and while an import still works
- // the strip reads again until the server says the reasons are known.
- const {reasons,note,rereadAfter}=stripContent(curation?review:undefined);
- useEffect(()=>{if(rereadAfter===undefined)return;const timer=setTimeout(()=>setRetry(v=>v+1),rereadAfter);return()=>clearTimeout(timer);},[review,rereadAfter]);
- // Fixes done here change the entry on the server; the strip then reads
- // the entry and its reasons again. A failure says so and the strip reads
- // again, so it shows what is true now.
- async function perform(reason:Review['review_reasons'][number],fix:ActingFix){
-  if(!review)return;
-  const question=fixConfirmation(fix,true);if(question&&!window.confirm(question))return;
-  follow.current?.abort();const controller=new AbortController();follow.current=controller;
-  setBusy(true);setError('');
-  try{
-   const problem=await performFix(fix,reason,{item:item.id,review,signal:controller.signal,onChecking:setChecking});
-   onChanged(await api<Item>(`/items/${item.id}`,{signal:controller.signal}));setRetry(v=>v+1);
-   if(problem)setError(problem);
-  }catch(e){if(signalled(e))return;if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else{setError(requestErrorMessage(e));setRetry(v=>v+1);}}
-  finally{if(!controller.signal.aborted)setBusy(false);}
- }
- const notice=item.content_permissions.message;
- return <section className="entry-problems" aria-label="Needs you" aria-busy={busy}>
-  {notice&&<p className="notice" role="note">{notice}</p>}
-  {item.deleted&&!item.merged_into&&<p className="notice">This entry is removed. Restore it to download or play its files.</p>}
-  {note&&<p className="entry-problem-note">{note}</p>}
-  {failed&&<p role="alert" className="notice error">What this entry still needs could not be loaded. <button type="button" onClick={()=>setRetry(v=>v+1)}>Retry</button></p>}
-  {reasons.length>0&&<><p><strong>{reasons.length===1?'1 thing needs you':`${reasons.length} things need you`}</strong></p>
-   <ul className="entry-problem-list">{reasons.map(reason=><li key={reason.code}><span>{reason.sentence}</span>{reason.ways_out.map(way=>{const fix=problemFix(reason,way.action,context);if(!fix)return null;
-    return <button key={way.action} type="button" disabled={busy} onClick={()=>actsHere(fix)?void perform(reason,fix):onGo(fix)}>{way.label}</button>;})}</li>)}</ul></>}
-  {checking&&<p role="status">Checking the files…</p>}
-  {error&&<p role="alert" className="notice error">{error}</p>}
- </section>;
 }

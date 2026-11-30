@@ -14,10 +14,13 @@ import {startQueue} from './review-queue';
 import {RemoveEntryDialog} from './remove-entry';
 import {afterDeleting} from './deletion-notice';
 import ReviewRowFixes from './review-row-fixes';
-import {fixSettings,openingPlace,type EntryPlace,type FixContext} from './entry-problems';
+import {entryFixContext,fixSettings,leadsTo,openingPlace,panelFix,type EntryPlace,type FixContext,type ProblemFix} from './entry-problems';
+import ProblemStrip,{reachSection} from './problem-strip';
+import LazyManagement from './lazy-management';
 type S=components['schemas'];
 type Item=S['PresentedItem'];
 type Row=S['MetadataCareEntry'];
+type CollectionType=S['ModuleDescriptor'];
 type Ingest=S['IngestSummary'];
 type Counts=S['ReviewCounts'];
 type Page<T>={items:T[];next_cursor:string|null};
@@ -26,16 +29,20 @@ type ReasonGroup=S['ReviewReasonGroup'];
 function toRow(item:Item):Row{const art=item.assets.find(a=>a.id===item.primary_artwork);return {id:item.id,collection_id:item.collection_id,title:item.title,subtitle:item.subtitle,module:item.domain.module,artwork:art?{id:art.id,revision:art.revision,alt_text:art.alt_text}:null,summary_state:'ready',metadata_provisional:item.effective_metadata.title.source.source==='provisional',metadata_tentative:item.effective_metadata.resolution==='tentative',matching:null,reasons:[]};}
 // Whether a type combines several entries into one (the registry's albumGroups).
 const combinesEntries=(module:string)=>!!collectionType(module).albumGroups;
-// An entry row opens the entry page (`onOpenEntry`, at `place`, where its
-// first reason is fixed; `queue` for queue mode): the one place to fix an
-// entry. An import that never became an entry, or one still working, opens
-// beside the list while the address names it (`ingest`). Grouping the
-// ticked entries and a bulk lookup show in place of the list while the
-// address names them (`group`, `batch`).
-export type Props={restore:BrowseRestore;navigationRevision:number;userId:string;collection:string;search:string;intake:string;tab:string;reason:string;system:string;batchId:string;groupIds:string;ingestId:string;onScreen:(change:{batch?:string;group?:string},row?:string)=>void;onLeaveScreen:()=>void;onLibrary:(item:Item)=>void;onOpenEntry:(item:string,collection:string,queue?:string,place?:EntryPlace)=>void;onOpenWork:(work:string)=>void;onQuery:(change:{reason?:string;system?:string;tab?:string;intake?:string;ingest?:string;group?:string},replace?:boolean)=>void;onChanged:()=>void;onCounts?:(counts:Counts)=>void;onSessionExpired:()=>void;
+// Review is for status and fixing. An entry row opens its fix panel beside
+// the list while the address names it (`item`); the row's "Open the entry
+// page" link, and the panel's button, open the entry page (`onOpenEntry`, at
+// `place`, where its first reason is fixed; `queue` for queue mode). An
+// import that never became an entry, or one still working, opens beside the
+// list while the address names it (`ingest`). Grouping the ticked entries
+// and a bulk lookup show in place of the list while the address names them
+// (`group`, `batch`). `collectionTypes` is for the entry page's parts the
+// panel shows.
+export type Props={restore:BrowseRestore;navigationRevision:number;userId:string;collection:string;search:string;intake:string;tab:string;reason:string;system:string;batchId:string;groupIds:string;ingestId:string;itemId:string;collectionTypes:CollectionType[];onScreen:(change:{batch?:string;group?:string},row?:string)=>void;onLeaveScreen:()=>void;onLibrary:(item:Item)=>void;onOpenEntry:(item:string,collection:string,queue?:string,place?:EntryPlace)=>void;onOpenWork:(work:string)=>void;onQuery:(change:Query,replace?:boolean)=>void;onChanged:()=>void;onCounts?:(counts:Counts)=>void;onSessionExpired:()=>void;
  // For row buttons that lead to a Settings section of a collection.
  // Without it those buttons are left out.
  canAdminister?:boolean;onOpenSettings?:(section:string,collection:string)=>void};
+type Query={reason?:string;system?:string;tab?:string;intake?:string;ingest?:string;group?:string;item?:string};
 function Cover({item}:{item:Item|Row}){const row='assets' in item?toRow(item):item;return row.artwork?<img loading="lazy" src={`/api/v1/collections/${row.collection_id}/assets/${row.artwork.id}/thumbnail?revision=${row.artwork.revision}`} alt={row.artwork.alt_text||`${row.title} cover`}/>:<span className="care-cover-empty" aria-label="No cover">◇</span>;}
 
 // Loads a cursor-paged list and keeps loading as the end of the list scrolls
@@ -101,16 +108,21 @@ function IngestRow({summary,selected,onOpen,action}:{summary:Ingest;selected:boo
  return <div className={`review-row ${selected?'selected':''}`}><button className="review-row-main" onClick={onOpen}><span className="care-cover-empty" aria-hidden="true">⇣</span><span className="row-text"><strong>{summary.package_name}</strong><small>{importStep(summary)} · {summary.file_count} {summary.file_count===1?'file':'files'} · {bytes(summary.total_bytes)}{summary.capture_revision!=null?' · originals saved ✓':''}</small><IngestFormatNote summary={summary}/></span></button>{action}</div>;
 }
 
-export default function Review({restore,navigationRevision,userId,collection,search,intake,tab:tabParam,reason,system,batchId,groupIds,ingestId,onScreen,onLeaveScreen,onLibrary,onOpenEntry,onOpenWork,onQuery,onChanged,onCounts,onSessionExpired,canAdminister,onOpenSettings}:Props){
+export default function Review({restore,navigationRevision,userId,collection,search,intake,tab:tabParam,reason,system,batchId,groupIds,ingestId,itemId,collectionTypes,onScreen,onLeaveScreen,onLibrary,onOpenEntry,onOpenWork,onQuery,onChanged,onCounts,onSessionExpired,canAdminister,onOpenSettings}:Props){
  const tab=reviewTab(tabParam);
  const needsTab=tab==='needs'||tab==='polish';const polish=tab==='polish';
  const hideImports=filtersHideImports({system});const narrowed=!!search||!!reason||!!system;
  // A reason chosen across collections names its type too.
  const reasonFilter=splitReason(reason);
  // Leaving an open import asks before dropping an unsaved destination or
- // pausing an upload.
+ // pausing an upload. A change of entry or page needs no `leave`: the app
+ // asks itself before it moves (see browse-navigation.ts).
  function leave(action:()=>void){const panel=document.querySelector('.care-review');if(panel?.querySelector('[data-uploading="true"]')&&!window.confirm('Pause this upload and leave? To resume, select the same files again.'))return;if(!panel?.querySelector('[data-uploading="true"]')&&(panel?.matches('[data-unsaved="true"]')||panel?.querySelector('[data-unsaved="true"]'))&&!window.confirm('Discard unsaved changes and leave?'))return;action();}
+ // Moves within Review: a change that closes or switches the open entry is
+ // asked about by the app; any other change asks here.
+ const move=(change:Query)=>{if(change.item!==undefined&&change.item!==itemId)onQuery(change);else leave(()=>onQuery(change));};
  const [error,setError]=useState('');const [acceptNote,setAcceptNote]=useState('');const [busy,setBusy]=useState(false);const [removal,setRemoval]=useState<Item>();const [removalNotice,setRemovalNotice]=useState<{text:string;removed?:Item}>();const [grouped,setGrouped]=useState<{text:string;destination:string;collection:string}>();
+ const [selected,setSelected]=useState<Item>();const [detailError,setDetailError]=useState('');
  const [counts,setCounts]=useState<Counts>();const [selection,setSelection]=useState<Row[]>([]);const [all,setAll]=useState<S['MetadataCareQuery']>();const [exclusions,setExclusions]=useState<string[]>([]);const [groupItems,setGroupItems]=useState<Item[]>([]);const [revision,setRevision]=useState(0);const [countReads,setCountReads]=useState(0);
  // `error` is about what the person did; `reads` holds the alerts of the
  // lists and counts that read themselves again, each cleared by its own
@@ -161,11 +173,18 @@ export default function Review({restore,navigationRevision,userId,collection,sea
  // bulk lookup screen focuses it.
  const ticked=useRef('');
  const tickedRow=()=>entries.items.some(row=>row.id===ticked.current)?ticked.current:undefined;
- useEffect(()=>{if(screen||ingestId)document.querySelector<HTMLElement>('.review-workspace .care-review')?.focus({preventScroll:true});},[screen,ingestId,groupItems.length]);
+ // The panel opened from a row takes focus; on a narrow screen, where it
+ // shows in place of the list, it comes into view.
+ useEffect(()=>{const panel=document.querySelector<HTMLElement>('.review-workspace .care-review');if(!(screen||ingestId||itemId)||!panel)return;panel.focus({preventScroll:true});const top=panel.getBoundingClientRect().top;if(top<0||top>innerHeight)panel.scrollIntoView({block:'start'});},[screen,ingestId,itemId,groupItems.length]);
+ // The entry the address names, for the fix panel. One grouped into another
+ // opens as that one; one outside the chosen collection is not shown.
+ useEffect(()=>{setDetailError('');if(!itemId){setSelected(undefined);return;}const controller=new AbortController();
+  api<Item>(`/items/${encodeURIComponent(itemId)}`,{signal:controller.signal}).then(item=>{if(controller.signal.aborted)return;if(collection&&item.collection_id!==collection){setSelected(undefined);setDetailError('This entry is outside the selected collection.');return;}if(item.merged_into){onQuery({item:item.merged_into},true);return;}setSelected(item);}).catch(e=>{if(controller.signal.aborted)return;if(isApiRequestError(e)&&e.code==='unauthenticated')onSessionExpired();else setDetailError(requestErrorMessage(e));});
+  return()=>controller.abort();},[itemId,collection,revision]);
  // Coming back from an entry page (Back, or ‹ Review) restores the list's
  // scroll position and focuses the row that was opened, through the app's
  // shared navigation restore.
- useBrowseScrollRestore(restore,!screen&&!ingestId&&!entries.loading&&entries.items.length>0,navigationRevision,true);
+ useBrowseScrollRestore(restore,!screen&&!ingestId&&!itemId&&!entries.loading&&entries.items.length>0,navigationRevision,true);
  async function previewBulk(){setBusy(true);setError('');try{const result=await api<S['BulkLibrarySummary']>('/bulk-library/preview',{method:'POST',body:JSON.stringify({kind:'metadata',selection:all?{selection:'all_matching',query:all,exclusions}:{selection:'explicit',items:selection.map(i=>i.id)},sources:{}})});onScreen({batch:result.id},tickedRow());}catch(e){fail(e);}finally{setBusy(false);}}
  // Accepting needs each entry's current review state, so it is read first.
  // Only the reasons the list shows on the ticked row are accepted (the
@@ -188,38 +207,89 @@ export default function Review({restore,navigationRevision,userId,collection,sea
  // reader's place.
  const fixContext=(module:string):FixContext=>({tracks:false,settings:onOpenSettings?fixSettings(collectionType(module),requires=>requires==='administer'?!!canAdminister:requires==='curate'):[]});
  const rowDone=()=>{entries.reload();problems.reload();setCountReads(value=>value+1);};
- // An entry row opens the entry page where its first reason is fixed.
- const openEntry=(row:Row)=>leave(()=>onOpenEntry(row.id,row.collection_id,undefined,openingPlace(row.reasons,fixContext(row.module))));
- const openImport=(summary:Ingest)=>leave(()=>onQuery({ingest:summary.import_id}));
+ // An entry row opens its fix panel; its link opens the entry page where
+ // its first reason is fixed.
+ const openPanel=(row:Row)=>onQuery({item:row.id,ingest:''});
+ const openEntryPage=(row:Row)=>onOpenEntry(row.id,row.collection_id,undefined,openingPlace(row.reasons,fixContext(row.module)));
+ const openImport=(summary:Ingest)=>move({ingest:summary.import_id,item:''});
  async function removeFromRow(id:string){try{setRemoval(await api<Item>(`/items/${encodeURIComponent(id)}`));}catch(e){fail(e);}}
- const rowFixes=(reasons:readonly ReviewReasonView[],module:string,collectionId:string,entry?:{id:string;collection_id:string;title:string})=><ReviewRowFixes reasons={reasons} entry={entry} context={fixContext(module)} onRemove={id=>void removeFromRow(id)} onOpenSettings={section=>leave(()=>onOpenSettings?.(section,collectionId))} onOpenWork={work=>leave(()=>onOpenWork(work))} onDone={rowDone} onSessionExpired={onSessionExpired}/>;
+ const rowFixes=(reasons:readonly ReviewReasonView[],module:string,collectionId:string,entry?:{id:string;collection_id:string;title:string})=><ReviewRowFixes reasons={reasons} entry={entry} context={fixContext(module)} onRemove={id=>void removeFromRow(id)} onOpenSettings={section=>onOpenSettings?.(section,collectionId)} onOpenWork={onOpenWork} onDone={rowDone} onSessionExpired={onSessionExpired}/>;
  const notices=<>{grouped&&<div role="status" className="notice">{grouped.text} <button onClick={()=>onOpenEntry(grouped.destination,grouped.collection)}>Open it</button><button onClick={()=>setGrouped(undefined)} aria-label="Dismiss notice">×</button></div>}{acceptNote&&<div role="status" className="notice">{acceptNote}<button onClick={()=>setAcceptNote('')} aria-label="Dismiss notice">×</button></div>}{removalNotice&&<div role="status" className="notice">{removalNotice.text}{removalNotice.removed&&<button onClick={()=>onLibrary(removalNotice.removed!)}>Open in Library</button>}<button onClick={()=>setRemovalNotice(undefined)} aria-label="Dismiss notice">×</button></div>}</>;
  // A bulk lookup, or the grouping of the ticked entries, shows in place of
  // the list; leaving it returns to the list as it was.
  if(batchId)return <section className="care-workspace review-workspace" aria-label="Review"><button className="care-return" onClick={onLeaveScreen}>Back to the list</button><BulkReview key={batchId} id={batchId} onOpen={(item,itemCollection)=>onOpenEntry(item,itemCollection||collection)} onSessionExpired={onSessionExpired}/></section>;
  if(groupIds)return <section className="care-workspace review-workspace" aria-label="Review">{error&&<p role="alert" className="notice error">{error} <button onClick={()=>{setError('');onLeaveScreen();}}>Back to the list</button></p>}{!error&&!groupItems.length&&<p role="status" className="muted">Loading the entries to combine…</p>}{!!groupItems.length&&<AlbumGrouping key={groupIds} userId={userId} items={groupItems} onCancel={onLeaveScreen} onCompleted={(destination,result)=>{const into=groupItems.find(item=>item.id===destination);setSelection([]);setRevision(value=>value+1);setGrouped({text:`Combined ${result.sources.length+1} entries into ${into?`“${into.title}”`:'one album'}.`,destination,collection:into?.collection_id||collection});onQuery({group:''},true);}}/>}</section>;
- return <section className={`care-workspace review-workspace ${ingestId?'care-review-open':''}`} aria-label="Review"><nav className="review-tabs" aria-label="Review lists">{shownTabs.map(value=>{const current=value==='needs'?needsTab:tab===value;const n=counts&&tabCount(value,tab,counts);return <button key={value} aria-current={current?'page':undefined} onClick={()=>leave(()=>onQuery({tab:value==='needs'&&polish?'polish':value,ingest:''}))}>{label(value)}{n!==undefined&&<span className="review-tab-count">{n}</span>}</button>;})}</nav><div className="care-list">
+ return <section className={`care-workspace review-workspace ${ingestId||itemId?'care-review-open':''}`} aria-label="Review"><nav className="review-tabs" aria-label="Review lists">{shownTabs.map(value=>{const current=value==='needs'?needsTab:tab===value;const n=counts&&tabCount(value,tab,counts);return <button key={value} aria-current={current?'page':undefined} onClick={()=>move({tab:value==='needs'&&polish?'polish':value,ingest:'',item:''})}>{label(value)}{n!==undefined&&<span className="review-tab-count">{n}</span>}</button>;})}</nav><div className="care-list">
   
-  {!!counts?.setup_systems.length&&<section className="notice review-setup" aria-label={`${catalogWait.noun.many[0].toUpperCase()}${catalogWait.noun.many.slice(1)} waiting for a catalog`}><p>{counts.setup} {counts.setup===1?`${catalogWait.noun.one} is`:`${catalogWait.noun.many} are`} waiting for a catalog. Each system is a separate catalog download in {catalogWait.place}; entries are checked again automatically once one is activated.</p><ul>{counts.setup_systems.map(group=><li key={group.key}><strong>{group.systems.length?group.systems.join(' or '):'System not detected'}</strong> · {group.entries} {group.entries===1?'entry':'entries'} <button aria-current={system===group.key?'true':undefined} onClick={()=>leave(()=>onQuery({tab:polish?'polish':'needs',reason:'',system:group.key,ingest:''}))}>Show</button></li>)}</ul>{system&&<button onClick={()=>onQuery({system:''})}>Show every system</button>}</section>}
+  {!!counts?.setup_systems.length&&<section className="notice review-setup" aria-label={`${catalogWait.noun.many[0].toUpperCase()}${catalogWait.noun.many.slice(1)} waiting for a catalog`}><p>{counts.setup} {counts.setup===1?`${catalogWait.noun.one} is`:`${catalogWait.noun.many} are`} waiting for a catalog. Each system is a separate catalog download in {catalogWait.place}; entries are checked again automatically once one is activated.</p><ul>{counts.setup_systems.map(group=><li key={group.key}><strong>{group.systems.length?group.systems.join(' or '):'System not detected'}</strong> · {group.entries} {group.entries===1?'entry':'entries'} <button aria-current={system===group.key?'true':undefined} onClick={()=>move({tab:polish?'polish':'needs',reason:'',system:group.key,ingest:'',item:''})}>Show</button></li>)}</ul>{system&&<button onClick={()=>onQuery({system:''})}>Show every system</button>}</section>}
   {intake&&<p className="notice">Showing one import only: every list and count on this page. <button onClick={()=>onQuery({intake:''})}>Show all imports</button></p>}
-  {needsTab&&<div className="care-filters"><ReasonFilter offered={offered??[]} value={reason} onChange={value=>onQuery({reason:value})}/><label className="review-polish-switch"><input type="checkbox" role="switch" checked={polish} onChange={event=>leave(()=>onQuery({tab:event.target.checked?'polish':'needs'}))}/>Also show nice-to-haves{counts?` (${counts.nice_to_haves})`:''}</label></div>}
+  {needsTab&&<div className="care-filters"><ReasonFilter offered={offered??[]} value={reason} onChange={value=>onQuery({reason:value})}/><label className="review-polish-switch"><input type="checkbox" role="switch" checked={polish} onChange={event=>move({tab:event.target.checked?'polish':'needs',item:''})}/>Also show nice-to-haves{counts?` (${counts.nice_to_haves})`:''}</label></div>}
   {error&&<p role="alert" className="notice error">{error}</p>}{reads.alert&&<p role="alert" className="notice error">{reads.alert}</p>}{notices}
   {needsTab&&<section className="review-group" aria-label="Needs you">
    {(!!selection.length||all)&&<div className="care-selection" role="region" aria-label="Selected entries"><strong>{all?'All matching entries':selection.length+' selected'}{all&&exclusions.length?` except ${exclusions.length}`:''}</strong>{!all&&<button disabled={busy} onClick={()=>void acceptSelected()}>Accept as is</button>}<button disabled={busy} onClick={()=>void previewBulk()}>Look up again</button>{!all&&selection.length>0&&selection.every(item=>combinesEntries(item.module))&&<button disabled={!groupingAllowed(selection,combinesEntries)} aria-describedby={selection.length>maxGroupedAlbums?'group-limit':undefined} onClick={()=>onScreen({group:selection.map(i=>i.id).join(',')},tickedRow())}>Group as one album</button>}{!all&&selection.length>maxGroupedAlbums&&selection.every(item=>combinesEntries(item.module))&&<span id="group-limit">Group up to {maxGroupedAlbums} albums at a time.</span>}<button onClick={()=>{setSelection([]);setAll(undefined);setExclusions([]);}}>Clear selection</button></div>}
    {/* Queue mode: the entry page, one entry at a time, in this list's order and under these filters. */}
-   {entries.items.length>0&&<button className="review-work-through" onClick={()=>{const first=entries.items[0];leave(()=>onOpenEntry(first.id,first.collection_id,startQueue({collection,search,reason,system,intake},polish?'polish':'needs')));}}>Work through these one at a time</button>}
+   {entries.items.length>0&&<button className="review-work-through" onClick={()=>{const first=entries.items[0];onOpenEntry(first.id,first.collection_id,startQueue({collection,search,reason,system,intake},polish?'polish':'needs'));}}>Work through these one at a time</button>}
    {entries.items.length>0&&!all&&<button className="review-select-all" onClick={()=>{setAll({collection_id:collection||null,search,reason:(reasonFilter.code||null) as S['MetadataCareQuery']['reason'],module:reasonFilter.module||null,level:null,needs_attention:true,setup_system:system||null,intake_id:intake||null,include_polish:polish,cursor:null,limit:null});setExclusions([]);setSelection([]);}}>Select all matching entries</button>}
    {/* One list: an import that never became an entry is its own row, first;
        every other import's trouble is a reason on its entry's row. */}
-   <div className="care-rows" aria-busy={entries.loading||problems.loading}>{problems.items.map(summary=><IngestRow key={summary.import_id} summary={summary} selected={ingestId===summary.import_id} onOpen={()=>openImport(summary)} action={rowFixes(summary.reasons??[],'',summary.collection_id)}/>)}{!problems.more&&entries.items.map((row,index)=>{const nice=polish&&niceToHaveOnly(row.reasons);return <React.Fragment key={row.id}>{nice&&(index===0||!niceToHaveOnly(entries.items[index-1].reasons))&&<h3 className="review-divider">Nice-to-haves</h3>}<div className={`review-row ${nice?'nice-to-have':''}`}><label className="review-select"><input type="checkbox" aria-label={`Select ${row.title}`} checked={all?!exclusions.includes(row.id):selection.some(value=>value.id===row.id)} onChange={event=>{ticked.current=row.id;if(all)setExclusions(current=>event.target.checked?current.filter(id=>id!==row.id):[...current,row.id]);else setSelection(current=>event.target.checked?[...current,row]:current.filter(value=>value.id!==row.id));}}/></label><button className="review-row-main care-row" data-item-id={row.id} onClick={()=>openEntry(row)}><Cover item={row}/><span className="row-text"><strong>{row.title}</strong><small>{row.subtitle||noDetails(row)}</small>{settling(row)?<small>{!identifying(row)?'Updating':row.matching!.phase==='queued'?'Queued':'Identifying'}</small>:<ReasonChips reasons={row.reasons}/>}</span></button>{!settling(row)&&rowFixes(row.reasons,row.module,row.collection_id,row)}</div></React.Fragment>;})}</div>
+   <div className="care-rows" aria-busy={entries.loading||problems.loading}>{problems.items.map(summary=><IngestRow key={summary.import_id} summary={summary} selected={ingestId===summary.import_id} onOpen={()=>openImport(summary)} action={rowFixes(summary.reasons??[],'',summary.collection_id)}/>)}{!problems.more&&entries.items.map((row,index)=>{const nice=polish&&niceToHaveOnly(row.reasons);return <React.Fragment key={row.id}>{nice&&(index===0||!niceToHaveOnly(entries.items[index-1].reasons))&&<h3 className="review-divider">Nice-to-haves</h3>}<div className={`review-row ${itemId===row.id?'selected':''} ${nice?'nice-to-have':''}`}><label className="review-select"><input type="checkbox" aria-label={`Select ${row.title}`} checked={all?!exclusions.includes(row.id):selection.some(value=>value.id===row.id)} onChange={event=>{ticked.current=row.id;if(all)setExclusions(current=>event.target.checked?current.filter(id=>id!==row.id):[...current,row.id]);else setSelection(current=>event.target.checked?[...current,row]:current.filter(value=>value.id!==row.id));}}/></label><button className="review-row-main care-row" data-item-id={row.id} aria-current={itemId===row.id?'true':undefined} onClick={()=>openPanel(row)}><Cover item={row}/><span className="row-text"><strong>{row.title}</strong><small>{row.subtitle||noDetails(row)}</small>{settling(row)?<small>{!identifying(row)?'Updating':row.matching!.phase==='queued'?'Queued':'Identifying'}</small>:<ReasonChips reasons={row.reasons}/>}</span></button>{!settling(row)&&rowFixes(row.reasons,row.module,row.collection_id,row)}<div className="review-action review-row-open"><button type="button" className="link-button" aria-label={`Open the entry page for ${row.title}`} onClick={()=>openEntryPage(row)}>Open the entry page</button></div></div></React.Fragment>;})}</div>
    {!entries.items.length&&!problems.items.length&&!entries.loading&&!problems.loading&&<p className="review-empty">{filtersOn?'Nothing here matches these filters.':polish?'Nothing needs you, and nothing could be better.':'Nothing needs you right now.'}</p>}
    {problems.more?<AutoMore more loading={problems.loading} onMore={problems.loadMore} shown={problems.items.length} label="rows"/>:<AutoMore more={entries.more} loading={entries.loading} onMore={entries.loadMore} shown={entries.items.length+problems.items.length} label="rows"/>}
   </section>}
   {tab==='progress'&&<section className="review-group" aria-label="Working">{running.items.map(summary=><IngestRow key={summary.import_id} summary={summary} selected={ingestId===summary.import_id} onOpen={()=>openImport(summary)}/>)}{!running.items.length&&!running.loading&&<p className="review-empty">Nothing is importing right now.</p>}<AutoMore more={running.more} loading={running.loading} onMore={running.loadMore} shown={running.items.length} label="imports"/></section>}
   {tab==='added'&&<section className="review-group" aria-label="Done recently">{added.items.map(entry=><div key={entry.id} className="review-row"><button className="review-row-main" onClick={()=>onOpenEntry(entry.id,entry.collection_id)}>{entry.artwork?<img alt="" src={`/api/v1/collections/${entry.collection_id}/assets/${entry.artwork.id}/thumbnail`}/>:<span className="care-cover-empty" aria-hidden="true">♪</span>}<span className="row-text"><strong>{entry.title}</strong><small>{[entry.subtitle,`${entry.imports} ${entry.imports===1?'import':'imports'}`,new Date(entry.finished_at).toLocaleString()].filter(Boolean).join(' · ')}</small></span></button><button className="review-action" onClick={()=>onOpenEntry(entry.id,entry.collection_id)}>Open</button></div>)}{!added.items.length&&!added.loading&&<p className="review-empty">Nothing has been added yet.</p>}<AutoMore more={added.more} loading={added.loading} onMore={added.loadMore} shown={added.items.length} label="entries"/></section>}
  </div>
- {ingestId&&<section className="care-review" aria-label="Selected import" tabIndex={-1}><button className="care-return" onClick={()=>leave(()=>onQuery({ingest:''}))}>Back to the list</button><GuidedIngest key={ingestId} initialImportId={ingestId} collectionId={collection} busy={busy} setBusy={setBusy} onPublished={()=>{onChanged();setRevision(v=>v+1);}} onError={fail}/></section>}
- {removal&&<RemoveEntryDialog key={removal.id} item={removal} onClose={()=>setRemoval(undefined)} onSessionExpired={onSessionExpired} onDone={({removed,kept,freed,later})=>{const entry=removal;setRemoval(undefined);setRemovalNotice(kept?{text:`Deleted the files of “${entry.title}”${afterDeleting({freed,later})} The entry stays.`}:freed!==undefined?{text:`Deleted “${entry.title}” permanently${afterDeleting({freed,later})}`}:removed?{text:`Removed “${entry.title}”. It’s listed under Removed entries in the Library, where you can restore it or delete it permanently.`,removed}:undefined);setRevision(value=>value+1);}}/>}
+ {itemId&&<section className="care-review review-entry-panel" aria-label="Review selected entry" tabIndex={-1}>{selected?.id===itemId?<EntryPanel key={selected.id} item={selected} rowReasons={entries.items.find(row=>row.id===selected.id)?.reasons??[]} userId={userId} collectionTypes={collectionTypes} canAdminister={!!canAdminister} onBack={()=>onQuery({item:''})} onOpenEntryPage={place=>onOpenEntry(selected.id,selected.collection_id,undefined,place)} onShow={id=>onQuery({item:id})} onRemove={()=>setRemoval(selected)} onOpenSettings={section=>onOpenSettings?.(section,selected.collection_id)} onOpenWork={onOpenWork} onChanged={item=>{setSelected(item);onChanged();rowDone();}} onSessionExpired={onSessionExpired}/>:<><button className="care-return" onClick={()=>onQuery({item:''})}>Back to the list</button>{detailError?<p role="alert" className="notice error">{detailError}</p>:<p role="status">Loading entry…</p>}</>}</section>}
+ {ingestId&&!itemId&&<section className="care-review" aria-label="Selected import" tabIndex={-1}><button className="care-return" onClick={()=>leave(()=>onQuery({ingest:''}))}>Back to the list</button><GuidedIngest key={ingestId} initialImportId={ingestId} collectionId={collection} busy={busy} setBusy={setBusy} onPublished={()=>{onChanged();setRevision(v=>v+1);}} onError={fail}/></section>}
+ {removal&&<RemoveEntryDialog key={removal.id} item={removal} onClose={()=>setRemoval(undefined)} onSessionExpired={onSessionExpired} onDone={({removed,kept,freed,later})=>{const entry=removal;setRemoval(undefined);if(!kept&&itemId===entry.id)onQuery({item:''});setRemovalNotice(kept?{text:`Deleted the files of “${entry.title}”${afterDeleting({freed,later})} The entry stays.`}:freed!==undefined?{text:`Deleted “${entry.title}” permanently${afterDeleting({freed,later})}`}:removed?{text:`Removed “${entry.title}”. It’s listed under Removed entries in the Library, where you can restore it or delete it permanently.`,removed}:undefined);setRevision(value=>value+1);}}/>}
  </section>;
+}
+
+// Review's fix panel for one entry, beside the list (in place of it on a
+// narrow screen). It holds the fixes about what the entry is: the problem
+// strip's reasons with their buttons, name, match, search and cover, album
+// grouping for types that combine entries, and the import history with each
+// import's details. These are the entry page's own parts from curation.js,
+// not copies. Every other fix (tracks, copies, the Files tab) is a strip
+// button that opens the entry page at that place and says so (panelFix);
+// "Open the entry page" at the top opens it where the first reason is fixed.
+type PanelProps={item:Item;rowReasons:readonly ReviewReasonView[];userId:string;collectionTypes:CollectionType[];canAdminister:boolean;
+ onBack:()=>void;onOpenEntryPage:(place:EntryPlace)=>void;
+ // Shows another entry in the panel (one suggested as the same album).
+ onShow:(item:string)=>void;
+ onRemove:()=>void;onOpenSettings:(section:string)=>void;onOpenWork:(work:string)=>void;onChanged:(item:Item)=>void;onSessionExpired:()=>void};
+const leavingWords={entry:'opens the entry page',settings:'opens Settings',activity:'opens Activity'};
+function EntryPanel({item,rowReasons,userId,collectionTypes,canAdminister,onBack,onOpenEntryPage,onShow,onRemove,onOpenSettings,onOpenWork,onChanged,onSessionExpired}:PanelProps){
+ const type=collectionType(item.domain.module);const context=entryFixContext(item,type,canAdminister);
+ const canEdit=item.content_permissions.can_edit&&!item.deleted;
+ const body=useRef<HTMLDivElement>(null);
+ // A strip fix changes what the parts below read; they read again, unless
+ // they hold unsaved typing.
+ const [reads,setReads]=useState(0);
+ // A strip button for a section of the panel: once its part has loaded,
+ // bring it into view and focus its heading (parts load lazily).
+ const [pending,setPending]=useState<{reach:()=>boolean;until:number}>();
+ useEffect(()=>{if(!pending)return;let frame=0;const step=()=>{if(pending.reach()||Date.now()>pending.until){setPending(undefined);return;}frame=requestAnimationFrame(step);};step();return()=>cancelAnimationFrame(frame);},[pending]);
+ function go(fix:ProblemFix){
+  const next=panelFix(fix);
+  if(next.kind==='section'){const {section,fallback}=next;setPending({reach:()=>reachSection(section,fallback),until:Date.now()+8000});}
+  else if(next.kind==='entry')onOpenEntryPage(next.place);
+  else if(next.kind==='remove')onRemove();
+  else if(next.kind==='settings')onOpenSettings(next.section);
+  else if(next.kind==='work')onOpenWork(next.work);
+ }
+ const fixed=(next:Item)=>{onChanged(next);if(!body.current?.querySelector('[data-unsaved="true"]'))setReads(v=>v+1);};
+ const leaving=(fix:ProblemFix)=>{const to=leadsTo(panelFix(fix));return to&&leavingWords[to];};
+ return <>
+  <div className="review-panel-nav"><button type="button" className="care-return" onClick={onBack}>Back to the list</button><button type="button" onClick={()=>onOpenEntryPage(openingPlace(rowReasons,context))}>Open the entry page</button></div>
+  <header><Cover item={item}/><div><h2>{item.title}</h2>{item.subtitle&&<p>{item.subtitle}</p>}{canEdit&&<div className="button-row"><button type="button" onClick={onRemove}>Remove or delete…</button></div>}</div></header>
+  <ProblemStrip item={item} curation={canEdit} context={context} onGo={go} onChanged={fixed} onSessionExpired={onSessionExpired} leaving={leaving} empty={<p>Nothing on this entry needs you now.</p>}/>
+  {canEdit&&<div key={reads} ref={body} className="review-entry-fixes">
+   <section aria-labelledby="review-identity-heading"><h3 id="review-identity-heading">Identity</h3><p className="muted">{type.identifiedBy}</p><LazyManagement name="curation" part="IdentityReview" props={{userId,item,onChanged,onSessionExpired}}/></section>
+   {type.albumGroups&&<LazyManagement name="curation" part="EntryGrouping" props={{userId,item,onChanged,onOpenEntry:onShow,onSessionExpired}}/>}
+   <section aria-labelledby="review-import-history"><h3 id="review-import-history">Import history</h3><LazyManagement name="curation" props={{section:'history',item,collectionTypes,onSaved:(saved:Item)=>{if(saved.id===item.id)onChanged(saved);},onSessionExpired}}/></section>
+   <p className="muted">Tracks, copies, files and attachments are on the entry page.</p>
+  </div>}
+ </>;
 }
 

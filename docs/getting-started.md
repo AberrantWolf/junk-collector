@@ -81,10 +81,15 @@ a missing or damaged one from the archive.
    page's strip does, such as **Accept as is**, **Retry**, **Discard** (asked
    first), **Add a cover** (opens the file picker) or **Delete** (opens the
    remove or delete choice). A row with no such fix has no button. Choosing an
-   entry row opens its entry page at the place its first reason is fixed (the
-   match, the cover or album grouping on **Identity**, extra formats on
-   **Files**); **‹ Review** comes back to the list as you left it. A row for an
-   import that never became an entry opens beside the list.
+   entry row opens its fix panel beside the list (in place of it on a phone):
+   the same strip of reasons as the entry page, the name, match, search and
+   cover, album grouping, and the import history with each import's details.
+   Buttons for fixes that live only on the entry page (editing tracks, extra
+   formats, an import's files) say "opens the entry page" and open it at that
+   place. **Back to the list** returns to the list as you left it. Each row's
+   **Open the entry page** link, and the panel's button of the same name, open
+   the entry page where the first reason is fixed; **‹ Review** there comes
+   back. A row for an import that never became an entry opens beside the list.
    **Work through these one at a time** opens the first entry of the list, with
    the same filters, on its entry page. A bar there says where you are ("3 of
    12 in Needs you") and has **Previous**, **Done, next** and **Leave queue**.

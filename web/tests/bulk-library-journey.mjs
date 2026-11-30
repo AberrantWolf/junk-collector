@@ -46,9 +46,15 @@ export async function bulkLibraryJourney(page,{scratch,hasFlac,startProviderFixt
  await page.getByRole('searchbox',{name:'Search collection'}).fill('Bulk resolved album');
  const metadata=page.getByRole('region',{name:'Review',exact:true});
  await metadata.getByRole('switch',{name:/Also show nice-to-haves/}).check();
- // A row opens the entry page; ‹ Review comes back to the same list, with
- // the row that was opened focused.
+ // A row opens its fix panel; Back to the list returns to it. The row's
+ // "Open the entry page" opens the entry page; ‹ Review comes back to the
+ // same list, with the row that was opened focused.
  await metadata.locator(`[data-item-id="${ids[0]}"]`).click();
+ const panel=metadata.getByRole('region',{name:'Review selected entry',exact:true});
+ await panel.getByRole('heading',{name:'Bulk resolved album',level:2,exact:true}).waitFor();
+ await panel.getByRole('button',{name:'Back to the list',exact:true}).click();
+ await expect(metadata.locator(`[data-item-id="${ids[0]}"]`)).toBeFocused();
+ await metadata.locator(`[data-item-id="${ids[0]}"]`).locator('..').getByRole('button',{name:/^Open the entry page/}).click();
  await page.getByRole('heading',{name:'Bulk resolved album',level:1,exact:true}).waitFor();
  assert.ok(new URL(page.url()).pathname.startsWith(`/entry/${ids[0]}`));
  await page.getByRole('navigation',{name:'Entry navigation'}).getByRole('button',{name:'‹ Review',exact:true}).click();

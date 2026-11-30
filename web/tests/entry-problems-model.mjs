@@ -2,7 +2,7 @@ import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 import assert from 'node:assert/strict';
 const result=await build({entryPoints:[fileURLToPath(new URL('../src/entry-problems.ts',import.meta.url))],bundle:true,write:false,format:'esm'});
-const {problemFix,rowFixes,actsHere,fixConfirmation,fixSettings,stripContent,openingPlace}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
+const {problemFix,rowFixes,actsHere,fixConfirmation,fixSettings,stripContent,openingPlace,panelFix,leadsTo,entryFixContext}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
 
 // The problem strip shows a button for a way out only when it works from
 // the entry page; each button either does the fix or opens where it is made.
@@ -116,6 +116,41 @@ assert.deepEqual(openingPlace([reason(['retry','discard_import'],{import_id:'i1'
 assert.deepEqual(openingPlace([reason(['number_discs'])],listens),{tab:'overview'},'Edit tracks is on Overview');
 assert.deepEqual(openingPlace([reason(['accept_as_is']),reason(['choose_match'])],plain),{tab:'overview'},'only the first reason decides');
 assert.deepEqual(openingPlace([],plain),{tab:'overview'});
+
+// Review's fix panel holds the Identity parts and import history, so a
+// place on Identity is a section of the panel; tracks and every other tab
+// open the entry page at that place, and the button says it leaves. Fixes
+// done in place, and the ways to Settings and Activity, act as on the strip.
+const panel=(action,reason=none,context=listens)=>panelFix(problemFix(reason,action,context));
+for(const [action,section,fallback] of [['choose_match','fix-match'],['search','fix-search','fix-match'],['name_it','fix-name'],['use_match_name','fix-name'],['add_cover','fix-cover'],['group_album','fix-group'],['keep_separate','fix-group']]){
+ assert.deepEqual(panel(action),{kind:'section',section,fallback},`${action} is fixed in the panel`);
+ assert.equal(leadsTo(panel(action)),undefined,`${action} does not leave Review`);
+}
+assert.deepEqual(panel('edit_tracks'),{kind:'entry',place:{tab:'overview',tracks:true}},'Edit tracks opens the entry page with track editing on');
+assert.deepEqual(panel('number_discs'),{kind:'entry',place:{tab:'overview',tracks:true}});
+assert.deepEqual(panel('extra_formats'),{kind:'entry',place:{tab:'files',section:'entry-extra-formats',fallback:undefined}});
+assert.deepEqual(panel('check_again'),{kind:'entry',place:{tab:'files',section:'entry-imports',fallback:undefined}});
+assert.deepEqual(panel('open_import'),{kind:'entry',place:{tab:'files',section:'entry-imports',fallback:undefined}},'an entry\'s imports without a named import');
+for(const action of ['edit_tracks','extra_formats','check_again'])assert.equal(leadsTo(panel(action)),'entry',`${action} says it opens the entry page`);
+assert.deepEqual(panel('open_import',{import_id:'i1'}),{kind:'work',work:'import:i1'});
+assert.equal(leadsTo(panel('open_import',{import_id:'i1'})),'activity');
+assert.deepEqual(panel('game_catalogs',none,catalogs(true)),{kind:'settings',section:'games/catalogs'});
+assert.equal(leadsTo(panel('game_catalogs',none,catalogs(true))),'settings');
+for(const [action,reason] of [['accept_as_is',none],['verify_files',none],['retry',{job_id:'j1'}],['discard_import',{import_id:'i1'}],['delete',none]]){
+ const value=panel(action,reason);
+ assert.deepEqual(value,problemFix(reason,action,listens),`${action} acts as on the strip`);
+ assert.equal(leadsTo(value),undefined);
+}
+
+// The strip's context for one entry: Edit tracks only with a track list on
+// an entry that is not removed; Settings sections by the role each needs.
+const settingsType={key:'t',components:{settings:[{id:'a',requires:'administer'},{id:'m',requires:'manage'},{id:'c',requires:'curate'}]}};
+const entryOf=(listening,deleted,manage,curate)=>({supports_listening:listening,deleted,effective_permissions:{can_manage_access:manage,can_curate:curate}});
+assert.equal(entryFixContext(entryOf(true,false,false,true),settingsType,false).tracks,true);
+assert.equal(entryFixContext(entryOf(true,true,false,true),settingsType,false).tracks,false,'a removed entry has no track editing');
+assert.equal(entryFixContext(entryOf(false,false,false,true),settingsType,false).tracks,false);
+assert.deepEqual(entryFixContext(entryOf(false,false,true,false),settingsType,true).settings.map(value=>value.allowed),[true,true,false]);
+assert.deepEqual(entryFixContext(entryOf(false,false,false,true),settingsType,false).settings.map(value=>value.allowed),[false,false,true]);
 
 // The strip says an album's playback problem exactly once, as the server
 // decides: by a reason with its ways out, or by the server's note when no

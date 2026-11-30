@@ -151,16 +151,29 @@ export async function intakeReviewJourney(page,{scratch,startProviderFixture,res
    }
   }
   if(!manual){
-   // Look at the real screens for this import: its entry page (where Review
-   // rows lead), then Review's Done recently.
+   // Look at the real screens for this import: Review's fix panel for its
+   // entry (the entry page's own Identity parts and import history), the
+   // entry page it leads to, then Review's Done recently.
    const reviewBase=new URL(`/review?collection=${members[0].import.collection_id}`,page.url());
-   await page.goto(new URL(`/entry/${itemId}/identity?collection=${members[0].import.collection_id}`,page.url()).href);
-   await page.getByRole('region',{name:'Name, match and cover',exact:true}).waitFor();
-   await page.screenshot({path:path.resolve(import.meta.dirname,'../test-results/review-entry-desktop.png'),fullPage:true});
+   await page.goto(`${reviewBase}&item=${itemId}`);
+   const panel=page.getByRole('region',{name:'Review selected entry',exact:true});
+   await panel.getByRole('region',{name:'Name, match and cover',exact:true}).waitFor();
+   await panel.getByRole('heading',{name:'Import history',exact:true}).waitFor();
+   await page.screenshot({path:path.resolve(import.meta.dirname,'../test-results/review-panel-desktop.png'),fullPage:true});
    await page.setViewportSize({width:390,height:844});
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Review panel overflows on mobile');
+   await page.screenshot({path:path.resolve(import.meta.dirname,'../test-results/review-panel-mobile.png'),fullPage:true});
+   // The panel's way to the entry page leaves Review for that page, and
+   // ‹ Review comes back to the panel.
+   await panel.getByRole('button',{name:'Open the entry page',exact:true}).click();
+   await expect.poll(()=>new URL(page.url()).pathname.startsWith(`/entry/${itemId}`)).toBe(true);
+   assert.equal(new URL(page.url()).searchParams.get('from'),'review');
+   await page.getByRole('region',{name:'Name, match and cover',exact:true}).or(page.getByRole('heading',{level:1})).first().waitFor();
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'The entry page overflows on mobile');
    await page.screenshot({path:path.resolve(import.meta.dirname,'../test-results/review-entry-mobile.png'),fullPage:true});
    await page.setViewportSize({width:1440,height:1000});
+   await page.getByRole('navigation',{name:'Entry navigation'}).getByRole('button',{name:'‹ Review',exact:true}).click();
+   await panel.getByRole('heading',{level:2}).waitFor();
    // Done recently, for this batch, lists exactly the entries the batch's
    // summary on Add counts as added (an album that needs you is not one).
    await page.goto(`${reviewBase}&tab=added&intake=${intakeId}`);

@@ -117,7 +117,8 @@ export function rowFixes<R extends Pick<ReviewReasonView,'job_id'|'import_id'|'w
 // page where its first reason (the one its first chip names) is fixed. A
 // reason fixed in one step, or by editing tracks, is fixed from the problem
 // strip at the top, so it lands on Overview.
-export type EntryPlace={tab:EntryTab;section?:string;fallback?:string};
+// `tracks`: turn on "Edit tracks" on Overview once the page shows.
+export type EntryPlace={tab:EntryTab;section?:string;fallback?:string;tracks?:boolean};
 export function openingPlace(reasons:readonly Pick<ReviewReasonView,'job_id'|'import_id'|'ways_out'>[],context:FixContext):EntryPlace{
  const reason=reasons[0];
  for(const way of reason?.ways_out??[]){const fix=problemFix(reason,way.action,context);if(fix?.kind==='place')return {tab:fix.tab,section:fix.section,fallback:fix.fallback};}
@@ -132,4 +133,31 @@ const pendingRereadMs=4000;
 type StripReview={review_reasons:ReviewReasonView[];album_playback_note?:string|null;track_reasons_pending:boolean};
 export function stripContent(review:StripReview|undefined){
  return {reasons:review?.review_reasons??[],note:review?.album_playback_note||undefined,rereadAfter:review?.track_reasons_pending?pendingRereadMs:undefined};
+}
+
+// What a way out's button does on Review's fix panel for one entry. The
+// panel holds the entry's Identity parts (name, match, search, cover and
+// album grouping) and its import history, so a place on the Identity tab is
+// a section of the panel. Tracks, the Files tab and the other tabs live
+// only on the entry page, so those buttons open the entry page at that
+// place (`entry`), and say so. The rest acts as on the entry page's strip.
+export type PanelFix=Exclude<ProblemFix,{kind:'place'|'tracks'}>|{kind:'section';section:string;fallback?:string}|{kind:'entry';place:EntryPlace};
+export function panelFix(fix:ProblemFix):PanelFix{
+ if(fix.kind==='place')return fix.tab==='identity'?{kind:'section',section:fix.section,fallback:fix.fallback}:{kind:'entry',place:{tab:fix.tab,section:fix.section,fallback:fix.fallback}};
+ if(fix.kind==='tracks')return {kind:'entry',place:{tab:'overview',tracks:true}};
+ return fix;
+}
+
+// Where a button leads away from the page it is on, so its label can say
+// so: the entry page, Settings or the import's page in Activity. Undefined
+// for a fix done in place or a place on the same page.
+export function leadsTo(fix:PanelFix):'entry'|'settings'|'activity'|undefined{
+ return fix.kind==='entry'?'entry':fix.kind==='settings'?'settings':fix.kind==='work'?'activity':undefined;
+}
+
+// What the problem strip may offer for one entry: Edit tracks when the
+// entry has a track list, and the Settings sections this person may open,
+// by the role each needs. The entry page and Review's panel both use it.
+export function entryFixContext(entry:{supports_listening:boolean;deleted?:boolean|null;effective_permissions:{can_manage_access:boolean;can_curate:boolean}},type:Pick<CollectionTypeParts,'key'|'components'>,canAdminister:boolean):FixContext{
+ return {tracks:entry.supports_listening&&!entry.deleted,settings:fixSettings(type,requires=>requires==='administer'?canAdminister:requires==='manage'?entry.effective_permissions.can_manage_access:entry.effective_permissions.can_curate)};
 }

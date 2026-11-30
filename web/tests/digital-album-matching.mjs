@@ -291,7 +291,7 @@ try{
   await places.click();
   const nice=page.getByRole('region',{name:'Review',exact:true}).getByRole('switch',{name:/Also show nice-to-haves/});
   if(!await nice.isChecked())await nice.check();
-  await page.locator(`[data-item-id="${id}"]`).click();await page.waitForURL(url=>url.pathname.startsWith(`/entry/${id}`));
+  await page.locator(`[data-item-id="${id}"]`).locator('..').getByRole('button',{name:/^Open the entry page/}).click();await page.waitForURL(url=>url.pathname.startsWith(`/entry/${id}`));
   const identityTab=page.locator('nav.entry-tabs').getByRole('button',{name:'Identity',exact:true});
   if(await identityTab.getAttribute('aria-current')!=='page')await identityTab.click();
  };

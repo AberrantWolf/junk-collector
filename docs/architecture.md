@@ -455,7 +455,7 @@ What each does there: L1 removes the side pane (`library-page.tsx`, and the
 Add into one row (`app.tsx` draws them today); R3 adds queue mode (the
 queue in the entry address through `browse-navigation.ts`, and its steps and
 return to Review in `app.tsx`); E6, then R2, make the problem strip's buttons act
-(`EntryProblems` in `entry-page.tsx`); A2 to A4 change their own state and
+(the strip, now `problem-strip.tsx`); A2 to A4 change their own state and
 handlers in the `useImportsPage` hook; R2 moves the row actions out of `library-metadata.tsx`;
 S1 and S2 move Collections and Game catalogs out of `administration.tsx`.
 
@@ -481,7 +481,7 @@ and the status heading it replaces from `collection-types.ts`.
 | A3 Sources | `add-sources.tsx`, `add-sources-model.ts`, `inbox-package-chooser.tsx`, `package-upload.ts`, `destination-chooser.tsx`, `manual-entry.tsx`, `intake-drafts.ts` | Email receipts (`purchase-inbox.tsx`) is a source on Add and still loads from `purchase-inbox.js`. |
 | A4 After import | `add-after-import.tsx`, `add-after-import-model.ts`, `add-upload.ts`, `upload-bar.tsx` | The finished summary, inbox cleanup offer and the receipt recorded on the new entry. |
 | R1 Lists | `library-metadata.tsx`, `review-list.ts`, `review-reasons.ts`, `bulk-library-review.tsx` | |
-| R2 Row actions | `album-grouping.tsx`, `guided-ingest.tsx`, `review-row-fixes.tsx`, `problem-actions.ts` | `problem-actions.ts` sends the one-step fixes (accept, retry, check again, discard) for the problem strip and Review rows; `entry-problems.ts` decides which way out is which, so they never disagree. `album-grouping.tsx` also holds the Identity tab's album grouping (`EntryGrouping`), for types with `albumGroups`. |
+| R2 Row actions | `album-grouping.tsx`, `guided-ingest.tsx`, `review-row-fixes.tsx`, `problem-actions.ts`, `problem-strip.tsx` | `problem-strip.tsx` is the problem strip, shown on the entry page and in Review's fix panel. `problem-actions.ts` sends the one-step fixes (accept, retry, check again, discard) for the problem strip and Review rows; `entry-problems.ts` decides which way out is which (and, with `panelFix`, which ones Review's panel does itself and which open the entry page), so they never disagree. `album-grouping.tsx` also holds the Identity tab's album grouping (`EntryGrouping`), for types with `albumGroups`. |
 | R3 Queue mode | `review-queue-bar.tsx`, `review-queue.ts` | Queue mode walks Review's Needs you list on the entry page. The queue lives in the entry address (`queue=`, read by `browse-navigation.ts`): the list, its filters, the step number and the server's page cursor for the rows before the entry. Review list cursors resume after their sort key and are not tied to the library revision, so a change between steps does not end them. A step reads one or two rows after that cursor, and the total comes from `/review/counts`, so the list is never loaded to count it. When another entry stands at the step, a read narrowed to the current entry (`item_id`) says whether it left the list or only moved; a moved entry is remembered in the queue so it does not come round again. Review, its counts and the queue build their requests with the same `review-list.ts` functions. |
 | L1 Album rows | `library-rows.tsx` | |
 | L2 Row status and filters | `library-filters.tsx` (L4 added search and Add to it) | A row's one Needs you mark is in `library-rows.tsx`. |
