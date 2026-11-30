@@ -1084,6 +1084,22 @@ impl Store {
                         .map_err(|error| fs_error("remove", &moved, error))?;
                 }
             }
+            // Only the deleted ids are remembered: what the entries'
+            // finished deletions kept so a retry could find leftovers
+            // (folder names with titles, who asked) has nothing left to find.
+            {
+                let db = lock(&self.db)?;
+                db.execute(
+                    "UPDATE private.purged_items SET plan=NULL,requested_by=NULL WHERE collection_id=?1",
+                    [plan.collection_id.to_string()],
+                )
+                .map_err(storage)?;
+                db.execute(
+                    "DELETE FROM private.purged_captures WHERE collection_id=?1",
+                    [plan.collection_id.to_string()],
+                )
+                .map_err(storage)?;
+            }
             let root = self.archive.join(TRASH);
             if root.try_exists().map_err(storage)?
                 && fs::read_dir(&root).map_err(storage)?.next().is_none()

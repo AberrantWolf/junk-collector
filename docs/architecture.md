@@ -174,17 +174,26 @@ Schema version constants live in `collector-store`.
   was lost. Such a retry looks for anything the deletion left behind and
   removes it under the archive writer, then answers success: the entry's
   `.purge` folder, folders named by a deleted entry's id, import and upload
-  scratch folders, and rows about the deleted entries. Something goes only
+  scratch folders, and rows keyed by a deleted entry or by its originals,
+  imports, jobs, covers and other attachments of the entry or its
+  originals, and check results. Photos of its physical copies are not
+  looked for. Something goes only
   when it provably belongs to them: it is named by a deleted entry's id
   (never used again), or its catalog row names a deleted entry or one of its
   originals. Some attachment, check result and job ids are worked out from
   their inputs, so anything another entry, an open import or a running job
-  uses stays, and is logged. Leftover folders are moved into `.purge` before
+  uses stays, and is logged; a kept import keeps its intent row. A folder
+  stays, as a new deletion's plan refuses, while another entry's originals
+  are stored in it or an attachment that stays keeps its bytes in it, and
+  every entry folder stays while any attachment record of the collection
+  can't be read. Leftover folders are moved into `.purge` before
   their rows are deleted, so a crash part way never leaves a folder a
   rebuild would read back. A deletion finished by an older release kept no
   plan, so a retry looks by the entry's id alone. If a step fails, the
   retry says the entry is deleted but some leftovers couldn't be removed
-  yet, and asking again tries again.
+  yet, without the detail, which goes to the server log; asking again
+  tries again. Once the collection's own deletion finishes, its entries'
+  rows keep only their ids.
 
   Deleting chosen originals of an entry that stays works the same way:
   `private.purged_captures` keeps, for each deleted original, its entry,

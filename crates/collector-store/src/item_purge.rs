@@ -1633,6 +1633,9 @@ struct Leftovers {
     /// What was found but can't be shown to be the deleted entries' own, so
     /// it stays. Logged.
     kept: Vec<String>,
+    /// Imports kept because they are open or another entry's; their intent
+    /// rows stay too.
+    kept_imports: Vec<String>,
 }
 
 impl Store {
@@ -1674,11 +1677,12 @@ impl Store {
             }
             record
         };
+        // The detail (paths, database text) is in the server log only.
         self.sweep(id, record.collection_id, record.plan, Sweep::WholeEntry)
-            .map_err(|error| {
-                Error::Unavailable(format!(
-                    "The entry is deleted, but some of what it left behind couldn't be removed yet: {error}. Try again later."
-                ))
+            .map_err(|_| {
+                Error::Unavailable(
+                    "The entry is deleted, but some of what it left behind couldn't be removed yet. Try again later; the server log says why.".into(),
+                )
             })
     }
 
@@ -1700,10 +1704,10 @@ impl Store {
         for plan in plans {
             let swept = self
                 .sweep(id, plan.collection_id, Some(plan), Sweep::ChosenFiles)
-                .map_err(|error| {
-                    Error::Unavailable(format!(
-                        "These files are deleted, but some of what they left behind couldn't be removed yet: {error}. Try again later."
-                    ))
+                .map_err(|_| {
+                    Error::Unavailable(
+                        "These files are deleted, but some of what they left behind couldn't be removed yet. Try again later; the server log says why.".into(),
+                    )
                 })?;
             total.freed_bytes += swept.freed_bytes;
         }
@@ -1783,18 +1787,21 @@ impl Store {
         };
         let mut owned_folders = Vec::new();
 
-        // The entries' own folders, named by their ids.
+        // The entries' own folders, named by their ids. Older imports kept
+        // files, including another entry's, inside them, so whether each
+        // goes is decided below, once what else points into it is known.
+        let mut entry_folders = Vec::new();
         if let Some(collection) = &collection {
             let entries = collection.join("items");
             if entries.try_exists().map_err(storage)? {
                 for entry in fs::read_dir(&entries).map_err(storage)? {
                     let entry = entry.map_err(storage)?;
                     let name = entry.file_name().to_string_lossy().into_owned();
-                    if items
+                    if let Some(item) = items
                         .iter()
-                        .any(|id| name == *id || name.ends_with(&format!("--{id}")))
+                        .find(|id| name == **id || name.ends_with(&format!("--{id}")))
                     {
-                        owned_folders.push(relative(&self.archive, &entry.path())?);
+                        entry_folders.push((item.clone(), relative(&self.archive, &entry.path())?));
                     }
                 }
             }
@@ -1865,6 +1872,12 @@ impl Store {
         // folder goes only when its row names a deleted entry or original.
         let mut asset_ids = plan.assets.iter().cloned().collect::<BTreeSet<_>>();
         let mut asset_rows = BTreeMap::new();
+        // Where each attachment keeps bytes the older way, inside an
+        // entry's folder; one that stays keeps that folder.
+        let mut asset_payloads = BTreeMap::new();
+        // An attachment record that can't be read might keep bytes inside
+        // any entry's folder.
+        let mut unreadable_asset = false;
         {
             let mut statement = db
                 .prepare("SELECT id,record FROM assets WHERE collection_id=?")
@@ -1877,8 +1890,24 @@ impl Store {
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(storage)?;
             for (asset, record) in rows {
-                let record: archive_v3::AssetRecordV3 =
-                    serde_json::from_str(&record).map_err(storage)?;
+                let record: archive_v3::AssetRecordV3 = match serde_json::from_str(&record) {
+                    Ok(record) => record,
+                    Err(error) => {
+                        tracing::warn!(item = %id, %asset, %error, "an attachment record can't be read; keeping it and every entry folder it might use");
+                        kept.push(format!("attachment {asset}, whose record can't be read"));
+                        unreadable_asset = true;
+                        asset_rows.insert(asset, false);
+                        continue;
+                    }
+                };
+                asset_payloads.insert(
+                    asset.clone(),
+                    record
+                        .legacy_payloads
+                        .iter()
+                        .map(|payload| payload.relative_path.clone())
+                        .collect::<Vec<_>>(),
+                );
                 let owned = match &record.asset.subject {
                     AssetSubject::Item { item_id } => items.contains(&item_id.to_string()),
                     AssetSubject::Capture { capture_id } => {
@@ -2006,6 +2035,8 @@ impl Store {
             );
         }
         let mut imports = Vec::new();
+        // Kept imports keep their intent rows too.
+        let mut kept_imports = Vec::new();
         for import in import_ids {
             let row: Option<(Option<String>, String, String)> = db
                 .query_row(
@@ -2020,6 +2051,7 @@ impl Store {
                     item.is_some_and(|item| items.contains(&item)) || captures.contains(&capture);
                 if !owned || !matches!(phase.as_str(), "published" | "cancelled") {
                     kept.push(format!("import {import}, which is open or another entry's"));
+                    kept_imports.push(import);
                     continue;
                 }
             }
@@ -2067,6 +2099,59 @@ impl Store {
             }
             jobs.push(job);
         }
+
+        // Nothing that stays may point into a folder that goes, the same
+        // refusals a new deletion's plan makes: another entry's originals
+        // first saved with a deleted entry, kept in its folder, and an
+        // attachment that stays (another entry's, or a shared work's or
+        // edition's) whose bytes are kept in a folder the older way.
+        let foreign_payloads = asset_payloads
+            .iter()
+            .filter(|(asset, _)| !assets.contains(asset))
+            .flat_map(|(_, paths)| paths.iter().cloned())
+            .collect::<Vec<_>>();
+        let mut hosting = BTreeSet::new();
+        {
+            let mut statement = db
+                .prepare(
+                    "SELECT capture_id,item_id FROM legacy_payload_locators
+                     WHERE item_id IN (SELECT value FROM json_each(?1))",
+                )
+                .map_err(storage)?;
+            let rows = statement
+                .query_map([&items_json], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(storage)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(storage)?;
+            for (capture, item) in rows {
+                if !captures.contains(&capture) {
+                    kept.push(format!(
+                        "the folder of {item}, which still holds files of original {capture}"
+                    ));
+                    hosting.insert(item);
+                }
+            }
+        }
+        for (item, folder) in entry_folders {
+            if unreadable_asset || hosting.contains(&item) {
+                kept.push(format!("folder {folder}"));
+                continue;
+            }
+            owned_folders.push(folder);
+        }
+        owned_folders.retain(|folder| {
+            let used = foreign_payloads
+                .iter()
+                .any(|path| path == folder || under(path, std::slice::from_ref(folder)));
+            if used {
+                kept.push(format!(
+                    "folder {folder}, which holds an attachment that stays"
+                ));
+            }
+            !used
+        });
 
         // Archive folders: those found to be the deleted entries' own, and
         // any the plan lists that are already gone, whose file records in
@@ -2125,6 +2210,7 @@ impl Store {
             folders,
             scratch,
             kept,
+            kept_imports,
         })
     }
 
@@ -2194,7 +2280,7 @@ impl Store {
             let was_current = index_checkpoint::current(&db, &archive_name)?;
             let tx = db.transaction().map_err(storage)?;
             faults::point("entry.sweep_rows")?;
-            delete_entry_rows(&tx, &leftovers.rows)?;
+            delete_entry_rows(&tx, &leftovers.rows, &leftovers.kept_imports)?;
             index_checkpoint::reseal_if_current(&tx, &archive_name, was_current)?;
             tx.commit().map_err(storage)?;
         }
@@ -2491,7 +2577,7 @@ pub(crate) fn entry_row_statements() -> Vec<String> {
         "DELETE FROM entity_owners WHERE root_id IN (SELECT value FROM json_each(:roots))".into(),
         "DELETE FROM entity_references WHERE root_id IN (SELECT value FROM json_each(:roots))".into(),
         // Private rows: the imports, their work and history.
-        format!("DELETE FROM private.guided_ingest_intents WHERE target_item_id IN {ITEMS} OR import_id IN (SELECT value FROM json_each(:imports))"),
+        format!("DELETE FROM private.guided_ingest_intents WHERE (target_item_id IN {ITEMS} AND import_id NOT IN (SELECT value FROM json_each(:kept_imports))) OR import_id IN (SELECT value FROM json_each(:imports))"),
         "DELETE FROM private.imports WHERE id IN (SELECT value FROM json_each(:imports))".into(),
         "DELETE FROM private.item_import_generations WHERE import_id IN (SELECT value FROM json_each(:imports))".into(),
         "DELETE FROM private.import_cleanup WHERE import_id IN (SELECT value FROM json_each(:imports))".into(),
@@ -2536,7 +2622,7 @@ fn unlist(db: &mut Connection, archive: &Path, plan: &ItemPurgePlan) -> Result<(
         .into_owned();
     let was_current = index_checkpoint::current(db, &archive_name)?;
     let tx = db.transaction().map_err(storage)?;
-    delete_entry_rows(&tx, plan)?;
+    delete_entry_rows(&tx, plan, &[])?;
     if plan.edit.is_some() {
         // The surviving entry's track list and summaries no longer include
         // the deleted files.
@@ -2615,8 +2701,9 @@ fn unlist(db: &mut Connection, archive: &Path, plan: &ItemPurgePlan) -> Result<(
 /// Delete the rows naming what the plan lists, and the catalog's record of
 /// the files under its folders. Every statement deletes by id, so running
 /// it again finds nothing more to delete.
-fn delete_entry_rows(tx: &Connection, plan: &ItemPurgePlan) -> Result<()> {
+fn delete_entry_rows(tx: &Connection, plan: &ItemPurgePlan, kept_imports: &[String]) -> Result<()> {
     let values = [
+        (":kept_imports", json(&kept_imports)?),
         (":items", json(&plan.items)?),
         (":captures", json(&plan.captures)?),
         (":assets", json(&plan.assets)?),
@@ -4445,6 +4532,110 @@ mod tests {
         let store = pair.open();
         assert!(Catalog::item(&store, pair.left).is_ok());
         assert!(stored(&pair.archive, b"Left"));
+    }
+
+    /// The folder a deleted entry left behind, under its collection.
+    fn leftover_entry_folder(pair: &Pair, store: &Store) -> PathBuf {
+        pair.archive
+            .join(collection_folder(store))
+            .join("items")
+            .join(format!("right--{}", pair.right))
+    }
+
+    #[test]
+    fn a_retry_keeps_a_leftover_entry_folder_holding_another_entry_s_originals() {
+        let pair = combined_pair();
+        let store = Arc::new(pair.open());
+        let service = service(&store);
+        delete_finished(&pair, &store, &service);
+        // Left's disc was first saved with Right, the older way: its files
+        // sit in Right's folder, and its locator says so.
+        let left = Catalog::item(store.as_ref(), pair.left).unwrap();
+        let capture = left.captures[0].id.to_string();
+        let representation = left.captures[0].representations[0].id.to_string();
+        let folder = leftover_entry_folder(&pair, &store);
+        let file = folder
+            .join("files")
+            .join(&representation)
+            .join("track.flac");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, b"Left's exact original").unwrap();
+        lock(&store.db)
+            .unwrap()
+            .execute(
+                "INSERT INTO legacy_payload_locators(capture_id,item_id,relative_path) VALUES(?,?,'files')",
+                params![capture, pair.right.to_string()],
+            )
+            .unwrap();
+        let result = service
+            .purge_item(&pair.owner, pair.right, Revision(0))
+            .unwrap();
+        assert!(!result.cleanup_pending);
+        assert_eq!(fs::read(&file).unwrap(), b"Left's exact original");
+        let locator: (String, String) = lock(&store.db)
+            .unwrap()
+            .query_row(
+                "SELECT item_id,relative_path FROM legacy_payload_locators WHERE capture_id=?",
+                [&capture],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(locator, (pair.right.to_string(), "files".into()));
+        assert!(Catalog::item(store.as_ref(), pair.left).is_ok());
+    }
+
+    #[test]
+    fn an_unreadable_attachment_record_keeps_entry_folders_but_the_retry_goes_on() {
+        let pair = combined_pair();
+        let store = Arc::new(pair.open());
+        let service = service(&store);
+        delete_finished(&pair, &store, &service);
+        let folder = leftover_entry_folder(&pair, &store);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("kept"), b"might be an attachment's").unwrap();
+        let trash = pair.archive.join(TRASH).join(pair.right.to_string());
+        fs::create_dir_all(&trash).unwrap();
+        fs::write(trash.join("left"), b"left").unwrap();
+        lock(&store.db)
+            .unwrap()
+            .execute(
+                "INSERT INTO assets(id,collection_id,revision,record,deleted) VALUES(?,?,1,'[\"not a record\"]',0)",
+                params![AssetId::new().to_string(), pair.collection.to_string()],
+            )
+            .unwrap();
+        let result = service
+            .purge_item(&pair.owner, pair.right, Revision(0))
+            .unwrap();
+        assert!(!result.cleanup_pending);
+        assert!(folder.join("kept").exists());
+        assert!(!trash.exists());
+    }
+
+    #[test]
+    fn a_failed_retry_says_so_without_the_server_s_detail() {
+        let pair = combined_pair();
+        let store = Arc::new(pair.open());
+        let service = service(&store);
+        delete_finished(&pair, &store, &service);
+        let trash = pair.archive.join(TRASH).join(pair.right.to_string());
+        fs::create_dir_all(&trash).unwrap();
+        fs::write(trash.join("left"), b"left").unwrap();
+        faults::arm(&[("entry.sweep_rows", 1, faults::Mode::Fail)]);
+        let failed = service.purge_item(&pair.owner, pair.right, Revision(0));
+        faults::disarm();
+        let Err(Error::Unavailable(message)) = failed else {
+            panic!("expected the retry to say it couldn't finish: {failed:?}");
+        };
+        assert!(!message.contains("injected"), "{message}");
+        assert!(trash.exists());
+        // Asking again finishes it.
+        assert!(
+            !service
+                .purge_item(&pair.owner, pair.right, Revision(0))
+                .unwrap()
+                .cleanup_pending
+        );
+        assert!(!trash.exists());
     }
 
     /// An entry with two uploaded originals, its owner and a service.
