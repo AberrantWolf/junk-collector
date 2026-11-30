@@ -25,7 +25,7 @@ try{
  browser=await chromium.launch({headless:true});
  page=await browser.newPage();page.setDefaultTimeout(30000);const errors=[];page.on('pageerror',error=>errors.push(error.message));
  await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
- await page.getByRole('button',{name:'Create collection'}).click();const admin=page.locator('.settings-content');await admin.getByLabel('Collection name').fill('Review music');await admin.getByLabel('Collection type').selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection'}).click();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();await expect.poll(()=>page.evaluate(async name=>(await(await fetch('/api/v1/collection-search?limit=100')).json()).items.some(c=>c.name===name),'Review music')).toBe(true);await page.getByRole('button',{name:'Library',exact:true}).click();
+ await page.getByRole('button',{name:'Create collection'}).click();const admin=page.locator('.settings-content');await admin.getByLabel('Collection name').fill('Review music');await admin.getByLabel('Collection type').selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection'}).click();await expect(page.getByRole('heading',{name:'Library',exact:true})).toBeVisible();await expect.poll(()=>page.evaluate(async name=>(await readCatalog('/api/v1/collection-search?limit=100',{busyAsNull:true}))?.items.some(c=>c.name===name),'Review music')).toBe(true);await page.getByRole('button',{name:'Library',exact:true}).click();
  const seeded=await page.evaluate(async()=>{
   const request=async(path,init={})=>{const response=await fetch('/api/v1'+path,{...init,headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID(),...init.headers}});if(!response.ok)throw new Error(path+': '+await response.text());return response.json();};
   const collection=((await request('/collection-search?limit=100')).items).find(value=>value.name==='Review music');const id=crypto.randomUUID();
@@ -56,7 +56,7 @@ try{
  assert.equal(await page.locator('nav.entry-tabs').getByRole('button',{name:'Identity',exact:true}).getAttribute('aria-current'),'page','background Item update changed the editing section');
  assert.equal(await nameSection.getByLabel('Title',{exact:true}).inputValue(),'Draft after import','background update discarded the title draft');
  await expect(nameSection).toHaveAttribute('data-unsaved','true');
- await nameSection.getByRole('button',{name:'Save name',exact:true}).click();await expect.poll(()=>page.evaluate(async id=>(await(await fetch('/api/v1/items/'+id)).json()).title,seeded.id)).toBe('Draft after import');
+ await nameSection.getByRole('button',{name:'Save name',exact:true}).click();await expect.poll(()=>page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id,{busyAsNull:true}))?.title,seeded.id)).toBe('Draft after import');
  await expect(nameSection).toHaveAttribute('data-unsaved','false');await expect(nameSection).toContainText('Typed by you');
  const saved=await page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id)),seeded.id);
  assert.equal(saved.inventory_title,'Existing album','the name typed when the entry was added changed');assert.equal(saved.inventory_subtitle,'First edition');assert.equal(saved.wishlist,true);assert.equal(saved.domain.payload.artist,'Existing artist');assert.equal(saved.captures.length,1);

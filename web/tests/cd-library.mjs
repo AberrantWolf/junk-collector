@@ -32,7 +32,7 @@ try{
   for(const [index,body] of [[0,new TextEncoder().encode(cue)],[1,(()=>{const b=new Uint8Array(bytes);for(let i=0;i<bytes;i+=4)b[i]=1;return b;})()]]){const r=await fetch(`/api/v1/imports/${id}/files/${index}?offset=0`,{method:'PUT',headers:{'content-type':'application/octet-stream'},body});if(!r.ok)throw Error(await r.text());}
   return accepted.imports[0];
  },{bytes:pcm.length});
- await expect.poll(()=>page.evaluate(async id=>(await(await fetch('/api/v1/ingests/'+id)).json()).import.phase,imported.import_id)).toBe('published');assert.equal(providerRequests,0);
+ await expect.poll(()=>page.evaluate(async id=>(await readCatalog('/api/v1/ingests/'+id,{busyAsNull:true}))?.import.phase,imported.import_id)).toBe('published');assert.equal(providerRequests,0);
  // More than two pages of non-CD entries must not crowd the actual check results.
  await page.evaluate(async collection=>{
   for(let index=0;index<104;index++){

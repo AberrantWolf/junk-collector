@@ -22,9 +22,9 @@ export async function automaticAlbumGroupingJourney(page,{scratch,collectionId,r
  // Inbox imports stay on Add, on this batch's page.
  await expect.poll(()=>new URL(page.url()).searchParams.get('item')).toBeTruthy();
  const intake=new URL(page.url()).searchParams.get('item');
- await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).package_count,intake)).toBe(4);
+ await expect.poll(()=>page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}`,{busyAsNull:true}))?.package_count,intake)).toBe(4);
  await expect(imports.getByRole('button',{name:'Open in Review',exact:true})).toHaveCount(4);
- await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,intake),{timeout:90000}).toBe('completed');
+ await expect.poll(()=>page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}`,{busyAsNull:true}))?.state,intake),{timeout:90000}).toBe('completed');
  const members=()=>page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items,intake);
  await expect.poll(async()=>new Set((await members()).map(member=>member.import.target_item_id)).size,{timeout:60000}).toBe(1);
  const rows=await members();const destination=rows[0].import.target_item_id;

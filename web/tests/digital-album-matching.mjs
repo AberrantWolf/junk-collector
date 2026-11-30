@@ -64,10 +64,10 @@ try{
  const spki=createHash('sha256').update(new X509Certificate(await readFile(path.join(scratch,'state/tls/cert.pem'))).publicKey.export({type:'spki',format:'der'})).digest('base64');
  browser=await chromium.launch({mode:process.env.COLLECTOR_TEST_BROWSER||'chrome',headless:true,args:[`--ignore-certificate-errors-spki-list=${spki}`]});const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:1000}});context.setDefaultTimeout(30000);page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
- await page.getByRole('button',{name:'Create collection',exact:true}).click();const admin=page.locator('.settings-content');await admin.getByLabel('Collection name').fill('Matching shelf');await admin.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect.poll(()=>page.evaluate(async()=>(await(await fetch('/api/v1/collection-search?limit=50')).json()).items.some(c=>c.name==='Matching shelf'))).toBe(true);await expect(admin.getByRole('alert')).toHaveCount(0);await page.getByRole('button',{name:'Library',exact:true}).click();
+ await page.getByRole('button',{name:'Create collection',exact:true}).click();const admin=page.locator('.settings-content');await admin.getByLabel('Collection name').fill('Matching shelf');await admin.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect.poll(()=>page.evaluate(async()=>(await readCatalog('/api/v1/collection-search?limit=50',{busyAsNull:true}))?.items.some(c=>c.name==='Matching shelf'))).toBe(true);await expect(admin.getByRole('alert')).toHaveCount(0);await page.getByRole('button',{name:'Library',exact:true}).click();
  const collection=await page.evaluate(async()=>{const result=await readCatalog('/api/v1/collection-search?limit=50');return result.items.find(c=>c.name==='Matching shelf').id;});
  await page.goto(`${origin}/imports?collection=${collection}`);const imports=page.getByRole('region',{name:'Add',exact:true});await imports.getByLabel('Choose files',{exact:true}).setInputFiles([wav,path.join(root,'crates/collector-store/tests/fixtures/digital-matching/02.mp3')]);await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();await includeAllAlbumFiles(imports);await imports.getByRole('button',{name:'Add purchase details to all',exact:true}).click();await imports.getByLabel('Store',{exact:true}).fill('Private matching store');await imports.getByLabel('Order reference').fill('PRIVATE-MATCHING-ORDER');await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));const intake=new URL(page.url()).searchParams.get('item');let item;
- await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,intake);item=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:45000}).toBe('succeeded');
+ await expect.poll(async()=>{const members=await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`,{busyAsNull:true}))?.items??[],intake);item=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:45000}).toBe('succeeded');
  await page.route('**/api/v1/items/'+item,route=>route.fulfill({status:503,json:{error:{code:'catalog_busy',message:'Metadata changed during read'}}}),{times:1});
  await page.route('**/api/v1/library-care/metadata?*',route=>route.fulfill({status:409,json:{error:{code:'revision_conflict',message:'Catalog changed'}}}),{times:1});
  await page.goto(`${origin}/entry/${item}/identity?collection=${collection}`);const matching=page.getByRole('region',{name:'Digital album matching'});await expect(matching.getByRole('button',{name:'Find matching albums',exact:true})).toBeEnabled();// Hold an accepted response while inventory refresh supersedes its request scope.
@@ -178,7 +178,7 @@ try{
  const adoptionJob=(await(await adoptionResponse).json()).job_id;
  const submitted=(await submission).postDataJSON();assert.equal(submitted.lookup.assignments.length,2);
 
- await expect.poll(async()=>page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).title,item),{timeout:60000}).toBe('Matched album');
+ await expect.poll(async()=>page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`,{busyAsNull:true}))?.title,item),{timeout:60000}).toBe('Matched album');
  const staleContribution=await page.evaluate(async ({item,sentBody})=>(await fetch(`/api/v1/items/${item}/acoustid-submissions`,{
   method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(sentBody),
  })).status,{item,sentBody});
@@ -260,7 +260,7 @@ try{
  const nextAdoptionResponse=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith(`/items/${item}/metadata/resolutions`));
  await matching.getByRole('button',{name:'Use this album and track mapping'}).click();
  const nextAdoptionJob=(await(await nextAdoptionResponse).json()).job_id;
- await expect.poll(async()=>page.evaluate(async id=>(await(await fetch(`/api/v1/jobs/${id}`)).json()).state,nextAdoptionJob),{timeout:60000}).toBe('completed');
+ await expect.poll(async()=>page.evaluate(async id=>(await readCatalog(`/api/v1/jobs/${id}`,{busyAsNull:true}))?.state,nextAdoptionJob),{timeout:60000}).toBe('completed');
  await page.getByRole('button',{name:'Reload',exact:true}).click();
  await expect(sourceEditor.getByLabel('Source',{exact:true})).toHaveValue('Steam');
  const refreshedChoices=await metadataReview(item);
@@ -276,7 +276,7 @@ try{
   await expect(intakeForm.getByRole('button',{name:'Start import',exact:true})).toBeVisible();await includeAllAlbumFiles(intakeForm);
   await intakeForm.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
   const intakeId=new URL(page.url()).searchParams.get('item');let nextItem;
-  await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,intakeId);nextItem=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:45000}).toBe('succeeded');
+  await expect.poll(async()=>{const members=await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`,{busyAsNull:true}))?.items??[],intakeId);nextItem=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:45000}).toBe('succeeded');
   newItems.push(nextItem);
  }
  assert.equal(new Set([item,...newItems]).size,3);
