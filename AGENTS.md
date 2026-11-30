@@ -26,6 +26,23 @@ Read [architecture](docs/architecture.md) before changing a subsystem.
 - Before a stable release, interfaces and storage formats may change together
   without compatibility shims, as long as existing data is preserved.
 
+## Reviews and tests
+
+Aim for good, not perfect. Judge every review finding, however severe it
+sounds, by how likely it is that a real user runs into it.
+
+- Fix plausible problems: ones a user can reach through normal use, real files
+  and devices, a slow or failing provider, or one crash or restart at any point.
+  Anything reachable from the public listener is plausible if a deliberate
+  attacker could trigger it.
+- Report implausible problems but don't fix them: states the code can't reach,
+  timing nobody can reproduce, a second failure during recovery from the first.
+  List each with "not fixed: no realistic way for a user to hit this" and one
+  line on why.
+- Test what would break the app if it stopped working: stored data, the
+  invariants above, API contracts and the features users rely on. Don't write
+  tests for behavior nothing depends on or for defects that can't be triggered.
+
 ## Build and test
 
 ```sh
