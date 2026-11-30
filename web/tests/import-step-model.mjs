@@ -6,9 +6,9 @@ import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 import assert from 'node:assert/strict';
 const source=fileURLToPath(new URL('../src/',import.meta.url));
-const result=await build({stdin:{contents:`export {importStep,importPhaseStep,workingImportStep,manualImportStep} from './import-step';export {presentationLabel} from './presentation-labels';`,resolveDir:source,loader:'ts'},bundle:true,write:false,format:'esm',platform:'neutral',mainFields:['module','main'],define:{'process.env.NODE_ENV':'"production"'},alias:{'@collector/runtime':source+'runtime.ts'}});
+const result=await build({stdin:{contents:`export {importStep,importPhaseStep,workingImportStep,manualImportStep,importStepCard,activityImportStep} from './import-step';export {presentationLabel} from './presentation-labels';`,resolveDir:source,loader:'ts'},bundle:true,write:false,format:'esm',platform:'neutral',mainFields:['module','main'],define:{'process.env.NODE_ENV':'"production"'},alias:{'@collector/runtime':source+'runtime.ts'}});
 const model=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
-const {importStep,importPhaseStep,workingImportStep,manualImportStep,presentationLabel}=model;
+const {importStep,importPhaseStep,workingImportStep,manualImportStep,importStepCard,activityImportStep,presentationLabel}=model;
 
 const summary=(extra={})=>({phase:'staging',source:'browser',outcome:'active',work:[],reasons:[],capture_revision:null,permissions:{can_resume_upload:false},...extra});
 const work=(kind,state='running',phase='running')=>({kind,state,phase,jobs:1,shared:false});
@@ -85,4 +85,19 @@ for(const step of [...steps,copyQueued,queuedSave,beforeSave,lookup,lookupQueued
 assert.notEqual(manualImportStep('analyzing','browser',false),importPhaseStep('analyzing'));
 assert.equal(manualImportStep('analyzing','browser',true),importPhaseStep('analyzing'));
 assert.equal(manualImportStep('staging','inbox',false),importPhaseStep('staging','inbox'));
+
+// Activity's line for an import follows the same rules: a guided upload the
+// server says stopped waits for its files, as Review's row says; a working
+// import names the same step; a hand-made import waits for Check import.
+assert.equal(activityImportStep({phase:'staging',source:'browser',guided:true,status:'needs_input',active:false}),importStep(paused));
+assert.notEqual(activityImportStep({phase:'staging',source:'browser',guided:true,status:'needs_input',active:false}),importPhaseStep('staging','browser'));
+for(const step of [copying,copyQueued,queuedSave,beforeSave,lookup])assert.equal(activityImportStep({phase:step.phase,source:step.source,task:step.work[0],guided:true,status:'active',active:true}),importStep(step));
+assert.equal(activityImportStep({phase:'analyzing',source:'browser',guided:false,status:'needs_input',active:false}),manualImportStep('analyzing','browser',false));
+
+// A step card in the import's detail says a finished step finished, and
+// says the step is happening otherwise; each from the same words.
+assert.notEqual(importStepCard('staging','succeeded','inbox'),importStepCard('staging','active','inbox'),'a finished copy is not called copying');
+assert.equal(importStepCard('staging','active','inbox'),importPhaseStep('staging','inbox'));
+assert.notEqual(importStepCard('staging','succeeded','inbox'),importStepCard('staging','succeeded','browser'),'a finished copy is not called an upload');
+assert.equal(importStepCard('identification','succeeded','inbox'),presentationLabel('identification'),'a step with no words of its own keeps its title');
 console.log('import step model ok');

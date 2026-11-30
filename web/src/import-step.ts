@@ -20,6 +20,15 @@ export function importPhaseStep(phase:string,source?:Source):string{
  return stepLabel(key)?.doing??presentationLabel(key);
 }
 
+// A step card in an import's detail: its name for where the step stands,
+// so a finished copy reads "Files copied from the server folder", not the
+// words for copying. A step with no entry in the table keeps its title.
+export function importStepCard(step:string,state:string,source?:Source):string{
+ const words=stepLabel(stepKey(step,source));
+ if(!words)return presentationLabel(step);
+ return state==='succeeded'?words.done:words.doing;
+}
+
 // An import made by hand whose files are in but whose analysis is not
 // running waits for the person to choose Check import; the panel and
 // Activity's detail say so instead of naming a step that isn't happening.
@@ -55,10 +64,20 @@ export function workingImportStep(phase:string,source:Source,task:Task|null|unde
 // needs the person (only when the server lists its reasons), or the step
 // it is on.
 export function importStep(summary:Pick<S['IngestSummary'],'phase'|'source'|'outcome'|'work'|'capture_revision'|'permissions'|'reasons'>):string{
- if(summary.permissions.can_resume_upload)return 'Waiting for files';
+ if(summary.permissions.can_resume_upload)return presentationLabel('upload_stopped');
  if(summary.outcome==='failed')return summary.capture_revision!=null?'Couldn’t finish':'Couldn’t import';
  if(summary.outcome==='cancelled'||summary.phase==='cancelled')return presentationLabel('cancelled');
  if(summary.reasons?.length)return presentationLabel('needs_input');
  if(summary.outcome==='active')return workingImportStep(summary.phase,summary.source,summary.work[0]);
  return presentationLabel(summary.outcome);
+}
+
+// The step on an Activity line for an import, by the same rules as Review's
+// row: a guided upload the server says stopped waits for its files, a
+// working import names its step and task, and an import made by hand whose
+// files are in waits for Check import.
+export function activityImportStep(entry:Pick<S['WorkEntry'],'phase'|'source'|'task'|'active'|'guided'|'status'>):string{
+ if(entry.guided&&entry.status==='needs_input'&&entry.phase==='staging')return presentationLabel('upload_stopped');
+ if(entry.active)return workingImportStep(entry.phase,entry.source,entry.task);
+ return entry.guided?importPhaseStep(entry.phase,entry.source):manualImportStep(entry.phase,entry.source,false);
 }
