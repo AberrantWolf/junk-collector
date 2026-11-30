@@ -3646,13 +3646,15 @@ wait
         )
         .await
         .unwrap();
-    assert_eq!(revoked.status(), StatusCode::FORBIDDEN);
+    // With no role left in the collection, its media answers as for a
+    // missing entry, so a former viewer can't tell what still exists.
+    assert_eq!(revoked.status(), StatusCode::NOT_FOUND);
     let revoked_live = app
         .clone()
         .oneshot(live_request(live_flac, Some(&viewer_token), None))
         .await
         .unwrap();
-    assert_eq!(revoked_live.status(), StatusCode::FORBIDDEN);
+    assert_eq!(revoked_live.status(), StatusCode::NOT_FOUND);
 
     drop(app);
     drop(service);

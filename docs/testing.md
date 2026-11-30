@@ -38,8 +38,13 @@ brew install opus-tools flac ffmpeg                  # macOS
 sudo apt-get install -y opus-tools flac ffmpeg       # Debian or Ubuntu
 ```
 
-Some Rust tests use real encoders when
-`COLLECTOR_TEST_FLAC=/usr/bin/flac` and `COLLECTOR_TEST_FFMPEG=1` are set.
+Some Rust tests use real encoders, and skip themselves unless
+`COLLECTOR_TEST_FLAC` (the path to `flac`) and `COLLECTOR_TEST_FFMPEG=1` are set. CI
+sets both, so set them for a local run that matches it:
+
+```sh
+COLLECTOR_TEST_FLAC="$(command -v flac)" COLLECTOR_TEST_FFMPEG=1 cargo test --workspace
+```
 
 Documentation-only changes need only the architecture check (it validates relative
 links in `README.md`, `AGENTS.md` and `docs/`).
