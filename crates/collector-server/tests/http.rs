@@ -13,7 +13,7 @@ use collector_store::{Store, UploadFile};
 use std::sync::Arc;
 use tower::ServiceExt;
 
-#[path = "support/encoders.rs"]
+#[path = "../../../test-support/encoders.rs"]
 mod encoders;
 
 struct AbsentFixtureModule;
@@ -3046,7 +3046,7 @@ fn published_disc() -> PublishedDisc {
 async fn viewer_media_follows_the_role_and_revocation_answers_as_missing() {
     let PublishedDisc {
         root: _root,
-        state,
+        mut state,
         store,
         viewer,
         collection,
@@ -3054,7 +3054,35 @@ async fn viewer_media_follows_the_role_and_revocation_answers_as_missing() {
         published,
         ..
     } = published_disc();
+    // A stand-in flac that only answers `--version`, so a curator's request
+    // to prepare is admitted without a real encoder. The job never runs.
+    #[cfg(unix)]
+    {
+        let stand_in = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../collector-providers/tests/fixtures/failing-flac.sh");
+        let tool = collector_providers::ConfiguredEncoder::probe(
+            collector_providers::EncoderKind::Flac,
+            stand_in,
+        )
+        .unwrap();
+        state.service = state.service.clone().with_audio_converter(Arc::new(
+            collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap(),
+        ));
+    }
+    let curator = store
+        .create_user("media-curator", "a long media curator password", false)
+        .unwrap();
+    collector_app::AccessPort::set_grant(
+        store.as_ref(),
+        UserId::new(),
+        collection.id,
+        curator,
+        Revision(0),
+        Some(Role::Curator),
+    )
+    .unwrap();
     let (viewer_token, _) = store.issue_session(viewer, "viewer browser").unwrap();
+    let (curator_token, _) = store.issue_session(curator, "curator browser").unwrap();
     let app = router(state);
     let get = |path: String| {
         let app = app.clone();
@@ -3085,9 +3113,8 @@ async fn viewer_media_follows_the_role_and_revocation_answers_as_missing() {
 
     assert_eq!(get(media(item.id)).await.0, StatusCode::OK);
     assert_eq!(get(live(item.id)).await.0, StatusCode::OK);
-    let prepare = app
-        .clone()
-        .oneshot(
+    let prepare = |token: String, key: &'static str| {
+        app.clone().oneshot(
             Request::builder()
                 .method("POST")
                 .uri(format!(
@@ -3095,8 +3122,8 @@ async fn viewer_media_follows_the_role_and_revocation_answers_as_missing() {
                     item.id, published.capture_id
                 ))
                 .header("origin", "https://collector.example")
-                .header("authorization", format!("Bearer {viewer_token}"))
-                .header("idempotency-key", "viewer-cannot-prepare")
+                .header("authorization", format!("Bearer {token}"))
+                .header("idempotency-key", key)
                 .header("content-type", "application/json")
                 .body(Body::from(
                     serde_json::json!({
@@ -3107,9 +3134,19 @@ async fn viewer_media_follows_the_role_and_revocation_answers_as_missing() {
                 ))
                 .unwrap(),
         )
+    };
+    let refused = prepare(viewer_token.clone(), "viewer-cannot-prepare")
         .await
         .unwrap();
-    assert_eq!(prepare.status(), StatusCode::FORBIDDEN);
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    // The same request from a curator gets past the role check, so the
+    // refusal above is about the role and nothing else.
+    let admitted = prepare(curator_token, "curator-can-prepare").await.unwrap();
+    if cfg!(unix) {
+        assert_eq!(admitted.status(), StatusCode::ACCEPTED);
+    } else {
+        assert_ne!(admitted.status(), StatusCode::FORBIDDEN);
+    }
 
     collector_app::AccessPort::set_grant(
         store.as_ref(),
@@ -3128,43 +3165,27 @@ async fn viewer_media_follows_the_role_and_revocation_answers_as_missing() {
     }
 }
 
+/// Music playback over HTTP that needs no encoder: the live stream's
+/// refusals, the original stream as WAV with ranges, a live encoder that
+/// stalls, what a viewer sees before anything is prepared, byte ranges on a
+/// stored file, and that one entry's media can't be reached through another
+/// entry's address.
 #[tokio::test]
-async fn music_derivative_http_availability_preparation_ranges_and_restart() {
-    let Some(flac) = encoders::flac() else {
-        return;
-    };
+async fn music_media_http_original_stream_ranges_and_cross_collection() {
     let PublishedDisc {
         root,
-        mut state,
+        state,
         store,
         owner,
         viewer,
-        actor,
         item,
         other_item_id,
         pcm,
         published,
         ..
     } = published_disc();
-    let tool = collector_providers::ConfiguredEncoder::probe(
-        collector_providers::EncoderKind::Flac,
-        &flac,
-    )
-    .unwrap();
-    state.service = state.service.clone().with_audio_converter(Arc::new(
-        collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap(),
-    ));
-    let service = state.service.clone();
     let (owner_token, _) = store.issue_session(owner, "owner browser").unwrap();
     let (viewer_token, _) = store.issue_session(viewer, "viewer browser").unwrap();
-    let mut without_encoder = state.clone();
-    without_encoder.service = without_encoder
-        .service
-        .clone()
-        .with_audio_converter(Arc::new(
-            collector_providers::ProcessAudioConverter::default(),
-        ));
-    let without_encoder = router(without_encoder);
     let mut separate = state.clone();
     separate.remote_media_allowed = false;
     separate.direct_media = false;
@@ -3191,10 +3212,6 @@ wait
         stalled.live_audio_ffmpeg = tool;
         router(stalled)
     };
-    let ffmpeg = encoders::ffmpeg();
-    if let Some(ffmpeg) = &ffmpeg {
-        state.live_audio_ffmpeg = ffmpeg.clone();
-    }
     let app = router(state);
     let live_path = format!(
         "/api/v1/items/{}/music-stream/{}",
@@ -3294,6 +3311,259 @@ wait
         .await
         .expect("disconnect should terminate and reap the live encoder");
     }
+    let availability_path = format!("/api/v1/items/{}/music-tracks", item.id);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&availability_path)
+                .header("authorization", format!("Bearer {viewer_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let availability: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        availability.as_array().unwrap().len(),
+        collector_core::ConversionProfile::PRESETS.len()
+    );
+    assert_eq!(availability[0]["title"], "Track 01");
+    assert_eq!(availability[0]["start_frame"], 0);
+    assert_eq!(availability[0]["frame_count"], 2352);
+    assert_eq!(availability[0]["state"]["status"], "unavailable");
+    assert_eq!(
+        availability[0]["can_prepare"], false,
+        "viewer cannot prepare"
+    );
+    assert!(availability[0].get("selection").is_none());
+    assert!(availability[0].get("job_id").is_none());
+    let coverage_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/items/{}/music-disc-coverage", item.id))
+                .header("authorization", format!("Bearer {viewer_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(coverage_response.status(), StatusCode::OK);
+    let coverage: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(coverage_response.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(coverage["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(coverage["sources"][0]["match_state"], "no_release");
+    assert_eq!(coverage["sources"][0]["file_count"], 2);
+    assert_eq!(coverage["sources"][0]["track_count"], 1);
+    let cross_collection_prepare = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/v1/items/{other_item_id}/captures/{}/music-tracks/1/prepare",
+                    published.capture_id
+                ))
+                .header("origin", "https://collector.example")
+                .header("authorization", format!("Bearer {owner_token}"))
+                .header("idempotency-key", "cross-collection-prepare")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "source_representation_id": published.representation_id,
+                        "profile": {"codec": "flac"}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_collection_prepare.status(), StatusCode::NOT_FOUND);
+    let original_path = format!(
+        "/api/v1/items/{}/representations/{}/1",
+        item.id, published.representation_id
+    );
+    let original = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&original_path)
+                .header("authorization", format!("Bearer {viewer_token}"))
+                .header("range", "bytes=4-11")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(original.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(original.headers()["content-length"], "8");
+    assert_eq!(
+        original.headers()["etag"],
+        format!("\"{}\"", Digest::sha256(&pcm).hex)
+    );
+    assert_eq!(
+        axum::body::to_bytes(original.into_body(), 8)
+            .await
+            .unwrap()
+            .as_ref(),
+        &pcm[4..12]
+    );
+    let representation = published.representation_id;
+    let length = pcm.len() as u64;
+    let digest = Digest::sha256(&pcm).hex;
+    let media_path = original_path;
+    let cross_collection = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/items/{other_item_id}/representations/{representation}/1"
+                ))
+                .header("authorization", format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_collection.status(), StatusCode::NOT_FOUND);
+    for (range, if_range, expected_status, expected_length) in [
+        ("bytes=0-3", None, StatusCode::PARTIAL_CONTENT, 4),
+        ("bytes=-4", None, StatusCode::PARTIAL_CONTENT, 4),
+        ("bytes=4-", None, StatusCode::PARTIAL_CONTENT, length - 4),
+        (
+            "bytes=0-3",
+            Some(format!("\"{digest}\"")),
+            StatusCode::PARTIAL_CONTENT,
+            4,
+        ),
+        (
+            "bytes=0-3",
+            Some("\"stale\"".into()),
+            StatusCode::OK,
+            length,
+        ),
+        (
+            "bytes=0-3",
+            Some(format!("W/\"{digest}\"")),
+            StatusCode::OK,
+            length,
+        ),
+    ] {
+        let mut request = Request::builder()
+            .uri(&media_path)
+            .header("authorization", format!("Bearer {viewer_token}"))
+            .header("range", range);
+        if let Some(if_range) = if_range {
+            request = request.header("if-range", if_range);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected_status, "{range}");
+        assert_eq!(
+            response.headers()["content-length"],
+            expected_length.to_string(),
+            "{range}"
+        );
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), length as usize)
+                .await
+                .unwrap()
+                .len() as u64,
+            expected_length,
+            "{range}"
+        );
+    }
+    let unsatisfiable = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&media_path)
+                .header("authorization", format!("Bearer {viewer_token}"))
+                .header("range", format!("bytes={length}-"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unsatisfiable.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        unsatisfiable.headers()["content-range"],
+        format!("bytes */{length}")
+    );
+}
+
+#[tokio::test]
+async fn music_derivative_http_availability_preparation_ranges_and_restart() {
+    let Some(flac) = encoders::flac() else {
+        return;
+    };
+    let PublishedDisc {
+        root,
+        mut state,
+        store,
+        owner,
+        viewer,
+        actor,
+        item,
+        other_item_id,
+        pcm,
+        published,
+        ..
+    } = published_disc();
+    let tool = collector_providers::ConfiguredEncoder::probe(
+        collector_providers::EncoderKind::Flac,
+        &flac,
+    )
+    .unwrap();
+    state.service = state.service.clone().with_audio_converter(Arc::new(
+        collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap(),
+    ));
+    let service = state.service.clone();
+    let (owner_token, _) = store.issue_session(owner, "owner browser").unwrap();
+    let (viewer_token, _) = store.issue_session(viewer, "viewer browser").unwrap();
+    let mut without_encoder = state.clone();
+    without_encoder.service = without_encoder
+        .service
+        .clone()
+        .with_audio_converter(Arc::new(
+            collector_providers::ProcessAudioConverter::default(),
+        ));
+    let without_encoder = router(without_encoder);
+    let ffmpeg = encoders::ffmpeg();
+    if let Some(ffmpeg) = &ffmpeg {
+        state.live_audio_ffmpeg = ffmpeg.clone();
+    }
+    let app = router(state);
+    let live_path = format!(
+        "/api/v1/items/{}/music-stream/{}",
+        item.id, published.representation_id
+    );
+    let live_request = |query: &str, token: Option<&str>, range: Option<&str>| {
+        let mut req = Request::builder().uri(format!("{live_path}?{query}"));
+        if let Some(token) = token {
+            req = req.header("authorization", format!("Bearer {token}"));
+        }
+        if let Some(range) = range {
+            req = req.header("range", range);
+        }
+        req.body(Body::empty()).unwrap()
+    };
+    let live_flac = "track=1";
     if ffmpeg.is_some() {
         // Both listeners encode independently without running a durable job.
         let request = |query| {
@@ -3350,63 +3620,9 @@ wait
         );
     }
     let availability_path = format!("/api/v1/items/{}/music-tracks", item.id);
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(&availability_path)
-                .header("authorization", format!("Bearer {viewer_token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let availability: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(response.into_body(), 64 * 1024)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        availability.as_array().unwrap().len(),
-        collector_core::ConversionProfile::PRESETS.len()
-    );
-    assert_eq!(availability[0]["title"], "Track 01");
-    assert_eq!(availability[0]["start_frame"], 0);
-    assert_eq!(availability[0]["frame_count"], 2352);
-    assert_eq!(availability[0]["state"]["status"], "unavailable");
-    assert_eq!(
-        availability[0]["can_prepare"], false,
-        "viewer cannot prepare"
-    );
     let owner_rows = service.music_track_availability(&actor, item.id).unwrap();
     assert!(owner_rows[0].can_prepare);
     assert!(!owner_rows[1].can_prepare, "missing Opus tool");
-    assert!(availability[0].get("selection").is_none());
-    assert!(availability[0].get("job_id").is_none());
-    let coverage_response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!("/api/v1/items/{}/music-disc-coverage", item.id))
-                .header("authorization", format!("Bearer {viewer_token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(coverage_response.status(), StatusCode::OK);
-    let coverage: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(coverage_response.into_body(), 64 * 1024)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(coverage["sources"].as_array().unwrap().len(), 1);
-    assert_eq!(coverage["sources"][0]["match_state"], "no_release");
-    assert_eq!(coverage["sources"][0]["file_count"], 2);
-    assert_eq!(coverage["sources"][0]["track_count"], 1);
 
     let prepare_path = format!(
         "/api/v1/items/{}/captures/{}/music-tracks/1/prepare",
@@ -3439,31 +3655,6 @@ wait
         .await
         .unwrap();
     assert_eq!(missing_opus.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let cross_collection_prepare = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!(
-                    "/api/v1/items/{other_item_id}/captures/{}/music-tracks/1/prepare",
-                    published.capture_id
-                ))
-                .header("origin", "https://collector.example")
-                .header("authorization", format!("Bearer {owner_token}"))
-                .header("idempotency-key", "cross-collection-prepare")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "source_representation_id": published.representation_id,
-                        "profile":{"codec":"flac"}
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(cross_collection_prepare.status(), StatusCode::NOT_FOUND);
     let accepted = app
         .clone()
         .oneshot(
@@ -3654,35 +3845,6 @@ wait
         .unwrap();
     assert_eq!(&full_bytes[..4], b"fLaC");
     assert_eq!(Digest::sha256(&full_bytes).hex, digest);
-    let original_path = format!(
-        "/api/v1/items/{}/representations/{}/1",
-        item.id, published.representation_id
-    );
-    let original = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(&original_path)
-                .header("authorization", format!("Bearer {viewer_token}"))
-                .header("range", "bytes=4-11")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(original.status(), StatusCode::PARTIAL_CONTENT);
-    assert_eq!(original.headers()["content-length"], "8");
-    assert_eq!(
-        original.headers()["etag"],
-        format!("\"{}\"", Digest::sha256(&pcm).hex)
-    );
-    assert_eq!(
-        axum::body::to_bytes(original.into_body(), 8)
-            .await
-            .unwrap()
-            .as_ref(),
-        &pcm[4..12]
-    );
     let cross_collection = app
         .clone()
         .oneshot(

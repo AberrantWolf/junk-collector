@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{io::Write, net::TcpListener, thread, time::Duration};
 
-#[path = "support/encoders.rs"]
+#[path = "../../../test-support/encoders.rs"]
 mod encoders;
 
 struct TestClock {

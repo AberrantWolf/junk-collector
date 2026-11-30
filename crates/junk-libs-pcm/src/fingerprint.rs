@@ -91,60 +91,16 @@ mod tests {
     }
 }
 #[cfg(test)]
+#[path = "../../../test-support/encoders.rs"]
+mod test_encoders;
+#[cfg(test)]
 mod independent_vectors {
     use super::*;
-    use std::path::{Path, PathBuf};
-
-    /// Finds `flac`: `COLLECTOR_TEST_FLAC` if set, otherwise `PATH`. When it
-    /// is missing the test fails if `CI` is set, and otherwise prints a
-    /// `SKIPPED:` line straight to the terminal, where the harness can't hide
-    /// it. Same rule as the server and store tests' `support/encoders.rs`.
-    fn flac() -> Option<PathBuf> {
-        use std::io::Write;
-        fn executable(path: &Path) -> bool {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::metadata(path)
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            }
-            #[cfg(not(unix))]
-            {
-                path.is_file()
-            }
-        }
-        if let Some(path) = std::env::var_os("COLLECTOR_TEST_FLAC") {
-            let path = PathBuf::from(path);
-            assert!(
-                executable(&path),
-                "COLLECTOR_TEST_FLAC is {path:?}, which is not a flac program"
-            );
-            return Some(path);
-        }
-        if let Some(path) = std::env::var_os("PATH")
-            .iter()
-            .flat_map(std::env::split_paths)
-            .map(|directory| directory.join("flac"))
-            .find(|path| executable(path))
-        {
-            return Some(path);
-        }
-        let test = std::thread::current().name().unwrap_or("a test").to_owned();
-        let in_ci = std::env::var("CI").is_ok_and(|value| !value.is_empty() && value != "false");
-        assert!(
-            !in_ci,
-            "{test} needs flac, which is not on PATH; CI must install it (or set COLLECTOR_TEST_FLAC)"
-        );
-        let _ = writeln!(
-            std::io::stderr(),
-            "SKIPPED: {test} needs flac, which is not on PATH (install it or set COLLECTOR_TEST_FLAC)"
-        );
-        None
-    }
+    use std::path::Path;
 
     #[test]
     fn independently_decoded_wav_matches_the_original_flac_fingerprint() {
-        let Some(flac) = flac() else {
+        let Some(flac) = super::test_encoders::flac() else {
             return;
         };
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))

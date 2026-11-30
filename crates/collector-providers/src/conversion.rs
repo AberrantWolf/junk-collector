@@ -688,6 +688,9 @@ fn conversion_io(error: std::io::Error) -> Error {
 }
 
 #[cfg(test)]
+#[path = "../../../test-support/encoders.rs"]
+mod test_encoders;
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::io::Cursor;
@@ -822,7 +825,8 @@ mod tests {
             ),
             Err(Error::Unavailable(_))
         ));
-        if let Ok(tool) = ConfiguredEncoder::probe(EncoderKind::Flac, "flac") {
+        if let Some(flac) = super::test_encoders::flac() {
+            let tool = ConfiguredEncoder::probe(EncoderKind::Flac, flac).unwrap();
             let converter = ProcessAudioConverter::new(Some(tool), None).unwrap();
             let wrong = recipe("0.0-wrong", ConversionSettings::Flac { level: 5 }, 4);
             assert!(matches!(
@@ -834,9 +838,10 @@ mod tests {
 
     #[test]
     fn flac_round_trips_integer_pcm_and_exact_ranges() {
-        let Ok(tool) = ConfiguredEncoder::probe(EncoderKind::Flac, "flac") else {
+        let Some(flac) = super::test_encoders::flac() else {
             return;
         };
+        let tool = ConfiguredEncoder::probe(EncoderKind::Flac, flac).unwrap();
         let version = tool.version().to_owned();
         let converter = ProcessAudioConverter::new(Some(tool), None).unwrap();
         let expected = vec![
@@ -917,9 +922,10 @@ mod tests {
         ));
         assert!(failed_scratch.get_ref().is_empty());
 
-        let Ok(tool) = ConfiguredEncoder::probe(EncoderKind::Flac, "flac") else {
+        let Some(flac) = super::test_encoders::flac() else {
             return;
         };
+        let tool = ConfiguredEncoder::probe(EncoderKind::Flac, flac).unwrap();
         let recipe =
             super::tests::recipe(tool.version(), ConversionSettings::Flac { level: 5 }, 588);
         let converter = ProcessAudioConverter::new(Some(tool), None).unwrap();
@@ -999,9 +1005,10 @@ mod tests {
     #[test]
     fn cancellation_during_independent_validation_clears_output() {
         use std::sync::Arc;
-        let Ok(tool) = ConfiguredEncoder::probe(EncoderKind::Flac, "flac") else {
+        let Some(flac) = super::test_encoders::flac() else {
             return;
         };
+        let tool = ConfiguredEncoder::probe(EncoderKind::Flac, flac).unwrap();
         let version = tool.version().to_owned();
         let converter = ProcessAudioConverter::new(Some(tool), None).unwrap();
         let cancelled = Arc::new(AtomicBool::new(false));

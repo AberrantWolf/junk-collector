@@ -49,6 +49,11 @@ When a tool is missing, what happens depends on `CI`:
   `SKIPPED: <test> needs flac, ...` in the `cargo test` output. The test still
   reports `ok`, so look for those lines; a run that prints none ran everything.
 
+Every Rust test that runs a real encoder finds it through one shared file,
+[`test-support/encoders.rs`](../test-support/encoders.rs). Each crate's tests
+include it with `#[path]`. A new test that needs a real tool should use it too,
+and must not return early on its own when the tool is missing.
+
 Documentation-only changes need only the architecture check (it validates relative
 links in `README.md`, `AGENTS.md` and `docs/`).
 

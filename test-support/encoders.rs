@@ -1,16 +1,27 @@
-//! Finds the real `flac` program for tests that call it.
+//! Finds the real `flac` and `ffmpeg` programs for tests that call them.
 //!
-//! `COLLECTOR_TEST_FLAC` names the program to use; otherwise it is looked up on
-//! `PATH`. When it can't be found, the test fails if `CI` is set. Elsewhere it
-//! prints a `SKIPPED:` line straight to the terminal (the test harness hides
-//! ordinary output from passing tests) and the caller skips the part that
-//! needs it. The server tests have the same helper for `flac` and `ffmpeg`.
+//! This one file is shared by every crate's tests that need a real encoder.
+//! Each includes it with `#[path = ".../test-support/encoders.rs"] mod ...;`,
+//! so there is no extra Cargo dependency.
+//!
+//! `COLLECTOR_TEST_FLAC` or `COLLECTOR_TEST_FFMPEG` names the program to use;
+//! otherwise it is looked up on `PATH`. When it can't be found, the test fails
+//! if `CI` is set. Elsewhere it prints a `SKIPPED:` line straight to the
+//! terminal (the test harness hides ordinary output from passing tests) and the
+//! caller skips the part that needs it.
+
+// Not every crate that includes this file uses both programs.
+#![allow(dead_code)]
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub fn flac() -> Option<PathBuf> {
     find("flac", "COLLECTOR_TEST_FLAC")
+}
+
+pub fn ffmpeg() -> Option<PathBuf> {
+    find("ffmpeg", "COLLECTOR_TEST_FFMPEG")
 }
 
 fn find(program: &str, variable: &str) -> Option<PathBuf> {
