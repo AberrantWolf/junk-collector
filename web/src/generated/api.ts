@@ -4912,6 +4912,14 @@ export interface components {
             total_bytes: components["schemas"]["ByteLength"];
             /** Format: date-time */
             updated_at: string;
+            /**
+             * @description A browser upload that stopped: still receiving files, and nothing
+             *     arrived for it (or another folder of its batch) for a while. False
+             *     while the upload is still arriving. Activity's status and Review's
+             *     lists read the same rule. Resuming is allowed either way
+             *     (`permissions.can_resume_upload`).
+             */
+            upload_stopped: boolean;
             work: components["schemas"]["IngestWork"][];
         };
         IngestWork: {
@@ -6314,6 +6322,14 @@ export interface components {
                 total_bytes: components["schemas"]["ByteLength"];
                 /** Format: date-time */
                 updated_at: string;
+                /**
+                 * @description A browser upload that stopped: still receiving files, and nothing
+                 *     arrived for it (or another folder of its batch) for a while. False
+                 *     while the upload is still arriving. Activity's status and Review's
+                 *     lists read the same rule. Resuming is allowed either way
+                 *     (`permissions.can_resume_upload`).
+                 */
+                upload_stopped: boolean;
                 work: components["schemas"]["IngestWork"][];
             }[];
             next_cursor?: string | null;

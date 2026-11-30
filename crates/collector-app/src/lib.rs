@@ -1006,6 +1006,12 @@ pub struct IngestSummary {
     /// copying step is named by it ("Uploading files" or copying from the
     /// server folder).
     pub source: ImportSourceKind,
+    /// A browser upload that stopped: still receiving files, and nothing
+    /// arrived for it (or another folder of its batch) for a while. False
+    /// while the upload is still arriving. Activity's status and Review's
+    /// lists read the same rule. Resuming is allowed either way
+    /// (`permissions.can_resume_upload`).
+    pub upload_stopped: bool,
     pub file_count: u32,
     pub total_bytes: ByteLength,
     pub target_item_id: Option<ItemId>,

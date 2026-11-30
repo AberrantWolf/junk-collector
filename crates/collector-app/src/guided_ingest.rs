@@ -1895,6 +1895,10 @@ impl CollectionService {
             collection_id: view.collection_id,
             package_name: view.source.package_name.clone(),
             source: view.source.kind,
+            upload_stopped: view.phase == ImportPhase::Staging
+                && view.source.kind == ImportSourceKind::Browser
+                && !intent.cancelled
+                && self.provisional_imports.upload_interrupted(view.id)?,
             file_count: view.files.len().try_into().unwrap_or(u32::MAX),
             total_bytes: ByteLength(view.files.iter().map(|file| file.bytes.0).sum()),
             target_item_id,

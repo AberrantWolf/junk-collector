@@ -63,8 +63,9 @@ export function workingImportStep(phase:string,source:Source,task:Task|null|unde
 // The one status a Review row shows for an import: how it ended, that it
 // needs the person (only when the server lists its reasons), or the step
 // it is on.
-export function importStep(summary:Pick<S['IngestSummary'],'phase'|'source'|'outcome'|'work'|'capture_revision'|'permissions'|'reasons'>):string{
- if(summary.permissions.can_resume_upload)return presentationLabel('upload_stopped');
+export function importStep(summary:Pick<S['IngestSummary'],'phase'|'source'|'outcome'|'work'|'capture_revision'|'upload_stopped'|'reasons'>):string{
+ // The server says whether a browser upload stopped or is still arriving.
+ if(summary.upload_stopped)return presentationLabel('upload_stopped');
  if(summary.outcome==='failed')return summary.capture_revision!=null?'Couldn’t finish':'Couldn’t import';
  if(summary.outcome==='cancelled'||summary.phase==='cancelled')return presentationLabel('cancelled');
  if(summary.reasons?.length)return presentationLabel('needs_input');

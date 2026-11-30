@@ -527,11 +527,7 @@ impl CollectionService {
             CollectionBinding::Assigned { module } => module.0,
             CollectionBinding::LegacyUnassigned => String::new(),
         };
-        let state = if summary.permissions.can_resume_upload
-            && self
-                .provisional_imports
-                .upload_interrupted(summary.import_id)?
-        {
+        let state = if summary.permissions.can_resume_upload && summary.upload_stopped {
             Some(State::UploadInterrupted)
         } else if summary.phase == ImportPhase::AwaitingReview && !choice_made {
             Some(State::ImportPhase(ImportPhase::AwaitingReview))

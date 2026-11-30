@@ -123,8 +123,11 @@ the step, and when it is queued the status says the step is waiting its turn
 task for each working import. A row shows one status, not a list of tasks;
 the per-task lines stay on Add and in the import's detail, whose step cards
 say a finished step finished ("Files copied from the server folder"), from the
-same words. A guided upload the server says stopped is "Waiting for files" on
-Review and on Activity alike.
+same words. A browser upload is "Uploading files" while it arrives
+and "Waiting for files" once the server says it stopped (nothing arrived for a
+while), on Review, Add and Activity alike: the import summary's
+`upload_stopped` and Activity's status read the same server rule. It can be
+resumed either way.
 
 A guided import is working until it is settled, cancelled or stopped. Between
 its analysis and its save it passes through "awaiting review" on its own (the

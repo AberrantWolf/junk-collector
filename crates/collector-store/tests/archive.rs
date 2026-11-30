@@ -37821,6 +37821,18 @@ fn an_interrupted_upload_is_a_reason_until_the_files_arrive() {
             .find(|row| row.import_id == import)
     };
     assert!(listed().is_none(), "an upload still arriving needs nobody");
+    // The summary says it is arriving, not stopped, though it may be
+    // resumed; Activity calls it working by the same rule.
+    let summary = || service.ingest_detail(&actor, import).unwrap().summary;
+    let activity = || {
+        service
+            .work_history_entry(&actor, &collector_app::WorkTarget::Import(import))
+            .unwrap()
+            .status
+    };
+    assert!(!summary().upload_stopped);
+    assert!(summary().permissions.can_resume_upload);
+    assert_eq!(activity(), "active");
     // Ten minutes pass with nothing arriving.
     let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
     private
@@ -37830,6 +37842,9 @@ fn an_interrupted_upload_is_a_reason_until_the_files_arrive() {
         )
         .unwrap();
     let row = listed().expect("an interrupted upload is listed");
+    assert!(summary().upload_stopped);
+    assert!(summary().permissions.can_resume_upload);
+    assert_eq!(activity(), "needs_input");
     assert_eq!(row.reasons.len(), 1, "{:?}", row.reasons);
     let reason = &row.reasons[0];
     assert_eq!(

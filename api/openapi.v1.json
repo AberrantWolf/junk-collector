@@ -17004,6 +17004,7 @@
           "collection_id",
           "package_name",
           "source",
+          "upload_stopped",
           "file_count",
           "total_bytes",
           "capture_id",
@@ -17112,6 +17113,10 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "upload_stopped": {
+            "type": "boolean",
+            "description": "A browser upload that stopped: still receiving files, and nothing\narrived for it (or another folder of its batch) for a while. False\nwhile the upload is still arriving. Activity's status and Review's\nlists read the same rule. Resuming is allowed either way\n(`permissions.can_resume_upload`)."
           },
           "work": {
             "type": "array",
@@ -22368,6 +22373,7 @@
                 "collection_id",
                 "package_name",
                 "source",
+                "upload_stopped",
                 "file_count",
                 "total_bytes",
                 "capture_id",
@@ -22476,6 +22482,10 @@
                 "updated_at": {
                   "type": "string",
                   "format": "date-time"
+                },
+                "upload_stopped": {
+                  "type": "boolean",
+                  "description": "A browser upload that stopped: still receiving files, and nothing\narrived for it (or another folder of its batch) for a while. False\nwhile the upload is still arriving. Activity's status and Review's\nlists read the same rule. Resuming is allowed either way\n(`permissions.can_resume_upload`)."
                 },
                 "work": {
                   "type": "array",

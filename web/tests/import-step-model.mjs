@@ -10,7 +10,7 @@ const result=await build({stdin:{contents:`export {importStep,importPhaseStep,wo
 const model=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
 const {importStep,importPhaseStep,workingImportStep,manualImportStep,importStepCard,activityImportStep,presentationLabel}=model;
 
-const summary=(extra={})=>({phase:'staging',source:'browser',outcome:'active',work:[],reasons:[],capture_revision:null,permissions:{can_resume_upload:false},...extra});
+const summary=(extra={})=>({phase:'staging',source:'browser',outcome:'active',work:[],reasons:[],capture_revision:null,upload_stopped:false,permissions:{can_resume_upload:false},...extra});
 const work=(kind,state='running',phase='running')=>({kind,state,phase,jobs:1,shared:false});
 const reason={code:'import_waiting',level:'decision',label:'Waiting',sentence:'Waiting for a choice.',ways_out:[]};
 
@@ -65,7 +65,12 @@ assert.equal(importStep(unknownTask),importStep(summary({phase:'published',captu
 
 // How the import ended wins over the phase it stopped in, including the phase
 // between analysis and save.
-const paused=summary({permissions:{can_resume_upload:true}});
+const paused=summary({upload_stopped:true,permissions:{can_resume_upload:true}});
+// A browser upload still arriving is uploading, even though it may be
+// resumed; only one the server says stopped waits for its files.
+const arriving=summary({permissions:{can_resume_upload:true}});
+assert.equal(importStep(arriving),importPhaseStep('staging','browser'));
+assert.notEqual(importStep(arriving),importStep(paused));
 const failedCopy=summary({source:'inbox',outcome:'failed'});
 const failedBeforeSave=summary({phase:'awaiting_review',outcome:'failed',reasons:[reason]});
 const failedAfterSave=summary({phase:'published',outcome:'failed',capture_revision:2});

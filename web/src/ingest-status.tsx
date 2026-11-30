@@ -23,6 +23,6 @@ export default function IngestStatus({summary}:{summary:Summary}){
    {work.shared&&<> · Shared download</>}
    {work.jobs>1&&<> · {work.jobs} tasks</>}
   </small>)}
-  {summary.outcome==='active'&&!summary.work.length&&<small>{summary.permissions.can_resume_upload?'Waiting for upload':summary.phase==='awaiting_review'?stepLabel('publishing')!.waiting:'Waiting'}</small>}
+  {summary.outcome==='active'&&!summary.work.length&&<small>{summary.upload_stopped?presentationLabel('upload_stopped'):summary.phase==='staging'?stepLabel('staging')!.doing:summary.phase==='awaiting_review'?stepLabel('publishing')!.waiting:'Waiting'}</small>}
  </div>;
 }
