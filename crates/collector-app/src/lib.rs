@@ -934,6 +934,10 @@ pub struct GuidedIngestIntent {
     pub opus_bitrate_kbps: Option<u16>,
     pub preparation_batch_id: Option<JobId>,
     pub preparation_error: Option<String>,
+    /// The person skipped making extra formats after it failed. The files it
+    /// made were removed, and the import no longer waits on this step.
+    #[serde(default)]
+    pub preparation_skipped: bool,
     pub settled: bool,
     pub cancelled: bool,
     pub created_at: DateTime<Utc>,
@@ -972,6 +976,9 @@ pub struct IngestStepView {
     pub attempt: Option<u32>,
     pub message: Option<String>,
     pub retryable: bool,
+    /// The step is optional and failed, so the person may skip it instead
+    /// of retrying. The server decides which steps are optional.
+    pub skippable: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -1103,6 +1110,13 @@ pub struct RetryIngestCommand {
     pub job_id: Option<JobId>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkipIngestStepCommand {
+    /// The step's name, as `IngestStepView::step` gives it.
+    pub step: String,
+}
+
 /// For each capture: the import it came from, its folder name and its
 /// listing order in an album group.
 /// How an entry is identified, from what its metadata shows. Imports leave
@@ -1224,6 +1238,18 @@ pub trait ProvisionalImportPort: Send + Sync {
     fn cleanup_import(&self, id: ImportId) -> Result<IngestDiscardResult>;
     fn guided_cleanup_status(&self, id: ImportId) -> Result<Option<IngestDiscardResult>>;
     fn save_guided_ingest_intent(&self, intent: GuidedIngestIntent) -> Result<()>;
+    /// Mark an import's failed extra-format step skipped, in one write:
+    /// forget its failure, cancel its batch's queued and running tracks that
+    /// no other request shares, and leave the import for the next pass to
+    /// remove the files that step made.
+    fn skip_guided_preparation(&self, id: ImportId, user: UserId) -> Result<()>;
+    /// Imports whose extra-format step has a batch and a saved failure,
+    /// so a restart can read that failure again under today's rules.
+    fn guided_preparation_failures(
+        &self,
+        after: Option<ImportId>,
+        limit: u16,
+    ) -> Result<Vec<ImportId>>;
     /// Whether another import that hasn't finished still targets this entry.
     fn unsettled_guided_intent_targets(&self, item: ItemId, except: ImportId) -> Result<bool>;
     fn guided_import_records(
@@ -1608,6 +1634,10 @@ pub trait JobPort: Send + Sync {
     ) -> Result<Vec<JobRecord>>;
     fn cancel_preparation_batch(&self, id: JobId, user: UserId) -> Result<()>;
     fn retry_preparation_batch(&self, id: JobId, user: UserId) -> Result<()>;
+    /// Whether something besides this batch still wants this track's extra
+    /// format: a request for that one track, or another album request
+    /// that hasn't been cancelled.
+    fn preparation_job_wanted_elsewhere(&self, job: JobId, batch: JobId) -> Result<bool>;
 }
 
 pub trait AdministrationPort: Send + Sync {

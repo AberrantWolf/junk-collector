@@ -2342,6 +2342,18 @@ impl JobPort for Store {
     fn retry_preparation_batch(&self, id: JobId, user: UserId) -> Result<()> {
         self.retry_preparation_batch_record(id, user)
     }
+
+    fn preparation_job_wanted_elsewhere(&self, job: JobId, batch: JobId) -> Result<bool> {
+        self.read_db()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM private.derivative_direct_requests WHERE job_id=?1)
+                   OR EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.jobs j ON j.id=m.batch_id
+                             WHERE m.job_id=?1 AND m.batch_id<>?2 AND j.cancellation_requested=0 AND j.state<>'cancelled')",
+                params![job.to_string(), batch.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(storage)
+    }
 }
 
 impl AdministrationPort for Store {
@@ -3274,6 +3286,7 @@ fn migrate_databases(db: &mut Connection) -> Result<()> {
         ("opus_bitrate_kbps", "INTEGER"),
         ("preparation_batch_id", "TEXT"),
         ("preparation_error", "TEXT"),
+        ("preparation_skipped", "INTEGER NOT NULL DEFAULT 0"),
         ("anchor_file_index", "INTEGER"),
         ("created_item", "INTEGER NOT NULL DEFAULT 1"),
         ("analysis", "TEXT NOT NULL DEFAULT 'automatic'"),

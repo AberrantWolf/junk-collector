@@ -1526,6 +1526,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ingests/{id}/skip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["skip_ingest_step"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/intake-discoveries": {
         parameters: {
             query?: never;
@@ -4873,6 +4889,11 @@ export interface components {
             job_id?: components["schemas"]["JobId"] | null;
             message?: string | null;
             retryable: boolean;
+            /**
+             * @description The step is optional and failed, so the person may skip it instead
+             *     of retrying. The server decides which steps are optional.
+             */
+            skippable: boolean;
             state: components["schemas"]["IngestStepState"];
             step: string;
         };
@@ -7496,6 +7517,10 @@ export interface components {
              *     name one system, empty when no system could be told at all.
              */
             systems: string[];
+        };
+        SkipIngestStepCommand: {
+            /** @description The step's name, as `IngestStepView::step` gives it. */
+            step: string;
         };
         /** Format: uuid */
         SnapshotId: string;
@@ -12220,6 +12245,62 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    skip_ingest_step: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["ImportId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkipIngestStepCommand"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestDetail"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unprocessable Entity */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

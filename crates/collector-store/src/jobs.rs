@@ -454,7 +454,7 @@ impl Store {
         {
             tx.execute(
                 "UPDATE private.guided_ingest_intents
-                 SET settled=0,preparation_error=NULL,updated_at=? WHERE import_id=?",
+                 SET settled=0,preparation_error=NULL,preparation_skipped=0,updated_at=? WHERE import_id=?",
                 params![now, import],
             )
             .map_err(storage)?;

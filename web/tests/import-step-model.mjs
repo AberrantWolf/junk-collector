@@ -6,9 +6,9 @@ import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 import assert from 'node:assert/strict';
 const source=fileURLToPath(new URL('../src/',import.meta.url));
-const result=await build({stdin:{contents:`export {importStep,importPhaseStep,workingImportStep,manualImportStep,importStepCard,activityImportStep} from './import-step';export {presentationLabel} from './presentation-labels';`,resolveDir:source,loader:'ts'},bundle:true,write:false,format:'esm',platform:'neutral',mainFields:['module','main'],define:{'process.env.NODE_ENV':'"production"'},alias:{'@collector/runtime':source+'runtime.ts'}});
+const result=await build({stdin:{contents:`export {importStep,importPhaseStep,workingImportStep,manualImportStep,importStepCard,activityImportStep,stepWaysOut} from './import-step';export {presentationLabel} from './presentation-labels';`,resolveDir:source,loader:'ts'},bundle:true,write:false,format:'esm',platform:'neutral',mainFields:['module','main'],define:{'process.env.NODE_ENV':'"production"'},alias:{'@collector/runtime':source+'runtime.ts'}});
 const model=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
-const {importStep,importPhaseStep,workingImportStep,manualImportStep,importStepCard,activityImportStep,presentationLabel}=model;
+const {importStep,importPhaseStep,workingImportStep,manualImportStep,importStepCard,activityImportStep,stepWaysOut,presentationLabel}=model;
 
 const summary=(extra={})=>({phase:'staging',source:'browser',outcome:'active',work:[],reasons:[],capture_revision:null,upload_stopped:false,permissions:{can_resume_upload:false},...extra});
 const work=(kind,state='running',phase='running')=>({kind,state,phase,jobs:1,shared:false});
@@ -128,5 +128,12 @@ assert.notEqual(importStep(stoppedAndFailed),importStep(paused));
 // Any upload Activity says needs the person in staging stopped, made by hand
 // or guided.
 for(const guided of [true,false])assert.equal(activityImportStep({phase:'staging',source:'browser',guided,status:'needs_input',active:false}),importStep(paused),`guided=${guided}`);
+
+// A step card offers Skip only when the server says the step may be skipped,
+// beside Retry when the server offers that too.
+assert.deepEqual(stepWaysOut({retryable:true,skippable:true}),['retry','skip'],'a failed optional step can be retried or skipped');
+assert.deepEqual(stepWaysOut({retryable:true,skippable:false}),['retry'],'a required step is never offered a skip');
+assert.deepEqual(stepWaysOut({retryable:false,skippable:true}),['skip'],'skip follows the server even when retry is not offered');
+assert.deepEqual(stepWaysOut({retryable:false,skippable:false}),[],'nothing is offered that the server did not offer');
 
 console.log('import step model ok');
