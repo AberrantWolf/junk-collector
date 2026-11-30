@@ -13,6 +13,9 @@ use collector_store::{Store, UploadFile};
 use std::sync::Arc;
 use tower::ServiceExt;
 
+#[path = "../../../test-support/encoders.rs"]
+mod encoders;
+
 struct AbsentFixtureModule;
 struct StampWebFixtureModule;
 impl collector_modules::CollectionModule for AbsentFixtureModule {
@@ -204,6 +207,19 @@ fn test_authentication(principal: &Principal) -> AuthenticatedPrincipal {
         authenticated_at: chrono::Utc::now(),
     }
 }
+/// For tests about something else that also meet a refusal: someone who can
+/// see the collection but whose role doesn't allow the action is told so.
+/// The rule itself is tested in
+/// `viewer_item_dto_omits_private_fields_and_admin_without_grant_is_denied`,
+/// `direct_grant_api_matches_owner_policy_and_removal_is_immediate` and
+/// `viewer_media_follows_the_role_and_revocation_answers_as_missing`.
+fn assert_role_refused(status: StatusCode) {
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a role that doesn't allow this is told so"
+    );
+}
 fn state() -> (tempfile::TempDir, AppState) {
     let root = tempfile::tempdir().unwrap();
     let store =
@@ -239,9 +255,12 @@ async fn public_surface_matrix_ignores_spoofed_proxy_headers() {
             let app = router(state);
             for (path, enabled) in [
                 ("/pair", true),
-                ("/curate", curation || admin),
+                ("/review", curation || admin),
                 ("/curation.js", curation || admin),
-                ("/admin", admin),
+                // The old Curate and Administration pages are gone; their
+                // places are Review and Settings.
+                ("/curate", false),
+                ("/admin", false),
                 ("/administration.js", admin),
             ] {
                 let response = app
@@ -980,7 +999,7 @@ async fn provisional_import_routes_converge_sources_and_hide_inbox_paths_and_oth
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     let response = app
         .clone()
@@ -1533,8 +1552,23 @@ async fn physical_lifecycle_routes_follow_curation_listener_composition() {
         ),
         (
             "POST",
+            format!("/api/v1/items/{id}/specimens/{specimen}/loans/{loan}/correct"),
+            serde_json::json!({"expected_revision":1,"command":{"contact":"person","lent_at":"2026-09-10","due_at":null,"returned_at":null}}),
+        ),
+        (
+            "POST",
             format!("/api/v1/items/{id}/specimens/{specimen}/dispose"),
             serde_json::json!({"expected_revision":1,"command":{"date":"2026-09-12","reason":"test","possession":"elsewhere"}}),
+        ),
+        (
+            "POST",
+            format!("/api/v1/items/{id}/specimens/{specimen}/dispose/undo"),
+            serde_json::json!({"expected_revision":1}),
+        ),
+        (
+            "DELETE",
+            format!("/api/v1/items/{id}/specimens/{specimen}?expected_revision=1"),
+            serde_json::Value::Null,
         ),
     ];
     for enabled in [false, true] {
@@ -1801,6 +1835,119 @@ async fn browser_origin_attack_matrix() {
 }
 
 #[tokio::test]
+async fn recovery_code_reminder_is_asked_once_and_never_shows_codes() {
+    let (_root, state) = state();
+    state
+        .store
+        .create_user("owner", "a sufficiently long password", true)
+        .unwrap();
+    let app = router(state);
+    let login = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/login")
+                .header("origin", "https://collector.example")
+                .header("content-type", "application/json")
+                .body(Body::from("{\"username\":\"owner\",\"password\":\"a sufficiently long password\",\"device_name\":\"Browser\"}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login.status(), StatusCode::OK);
+    let cookie = login.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let send = |method: &str, uri: &str, cookie: Option<&str>| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("origin", "https://collector.example");
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", cookie);
+        }
+        app.clone().oneshot(request.body(Body::empty()).unwrap())
+    };
+    let status = |response: axum::response::Response| async move {
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice::<serde_json::Value>(
+            &axum::body::to_bytes(response.into_body(), 8192)
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+    };
+
+    // Signed out: neither the status nor the answer is available.
+    let anonymous = send("GET", "/api/v1/security/recovery-codes", None)
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    let anonymous = send("POST", "/api/v1/security/recovery-prompt/dismiss", None)
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+    let first = status(
+        send("GET", "/api/v1/security/recovery-codes", Some(&cookie))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        first,
+        serde_json::json!({"unused": 0, "made_at": null, "ever_made": false, "ask": true})
+    );
+
+    // "Not now" stops the asking, and saying it twice is harmless.
+    for _ in 0..2 {
+        let dismissed = send(
+            "POST",
+            "/api/v1/security/recovery-prompt/dismiss",
+            Some(&cookie),
+        )
+        .await
+        .unwrap();
+        assert_eq!(dismissed.status(), StatusCode::NO_CONTENT);
+    }
+    let declined = status(
+        send("GET", "/api/v1/security/recovery-codes", Some(&cookie))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(declined["ask"], false);
+    assert_eq!(declined["ever_made"], false);
+
+    let made = send("POST", "/api/v1/security/recovery-codes", Some(&cookie))
+        .await
+        .unwrap();
+    assert_eq!(made.status(), StatusCode::OK);
+    let codes: Vec<String> =
+        serde_json::from_slice(&axum::body::to_bytes(made.into_body(), 8192).await.unwrap())
+            .unwrap();
+    let after = status(
+        send("GET", "/api/v1/security/recovery-codes", Some(&cookie))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(after["ask"], false);
+    assert_eq!(after["ever_made"], true);
+    assert_eq!(after["unused"], codes.len());
+    let shown = after.to_string();
+    assert!(
+        codes.iter().all(|code| !shown.contains(code.as_str())),
+        "the status repeated a recovery code"
+    );
+}
+
+#[tokio::test]
 async fn browser_approved_enrollment_issues_and_revokes_native_credential() {
     let (_root, state) = state();
     state
@@ -1991,7 +2138,12 @@ async fn direct_grant_api_matches_owner_policy_and_removal_is_immediate() {
         .unwrap();
     assert_eq!(added.status(), StatusCode::OK);
 
-    for token in [&member_token, &administrator_token] {
+    // A viewer is told they lack the role; an administrator with no grant
+    // gets the same answer as for a collection that doesn't exist.
+    for (token, refused) in [
+        (&member_token, StatusCode::FORBIDDEN),
+        (&administrator_token, StatusCode::NOT_FOUND),
+    ] {
         let denied = app
             .clone()
             .oneshot(
@@ -2003,7 +2155,7 @@ async fn direct_grant_api_matches_owner_policy_and_removal_is_immediate() {
             )
             .await
             .unwrap();
-        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(denied.status(), refused);
         let exact_denied = app
             .clone()
             .oneshot(
@@ -2018,7 +2170,7 @@ async fn direct_grant_api_matches_owner_policy_and_removal_is_immediate() {
             )
             .await
             .unwrap();
-        assert_eq!(exact_denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(exact_denied.status(), refused);
     }
 
     let removed = app
@@ -2050,7 +2202,7 @@ async fn direct_grant_api_matches_owner_policy_and_removal_is_immediate() {
         )
         .await
         .unwrap();
-    assert_eq!(no_access.status(), StatusCode::FORBIDDEN);
+    assert_eq!(no_access.status(), StatusCode::NOT_FOUND);
 
     let last_owner = app
         .oneshot(
@@ -2069,6 +2221,303 @@ async fn direct_grant_api_matches_owner_policy_and_removal_is_immediate() {
         .await
         .unwrap();
     assert_eq!(last_owner.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn people_changes_are_written_to_the_security_audit_log() {
+    let (root, mut state) = state();
+    state.exposure.public_curation = true;
+    let owner = state
+        .store
+        .create_user("owner", "a sufficiently long password", true)
+        .unwrap();
+    let member = state
+        .store
+        .create_user("member", "another sufficiently long password", false)
+        .unwrap();
+    let (owner_token, owner_auth) = state.store.issue_session(owner, "owner browser").unwrap();
+    let (member_token, _) = state.store.issue_session(member, "member browser").unwrap();
+    let collection = state
+        .service
+        .create_collection(&owner_auth, typed_collection("Audited"), &command())
+        .unwrap();
+    let app = router(state);
+    let send = |method: &'static str, token: &str, uri: String, key: &str, body: Option<&str>| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("origin", "https://collector.example")
+            .header("authorization", format!("Bearer {token}"))
+            .header("idempotency-key", key);
+        if body.is_some() {
+            request = request.header("content-type", "application/json");
+        }
+        app.clone().oneshot(
+            request
+                .body(body.map_or_else(Body::empty, |body| Body::from(body.to_owned())))
+                .unwrap(),
+        )
+    };
+    let grant = |username: &str| format!("/api/v1/collections/{}/grants/{username}", collection.id);
+    let audit = || {
+        let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
+        let mut statement = private
+            .prepare("SELECT user_id,metadata FROM security_audit WHERE event='collection_access_changed' ORDER BY created_at,rowid")
+            .unwrap();
+        statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .map(|row| {
+                let (user, metadata) = row.unwrap();
+                let metadata: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+                (
+                    user,
+                    metadata["by"].clone(),
+                    metadata["collection_id"].clone(),
+                    metadata["old_role"].clone(),
+                    metadata["new_role"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let entry = |old: serde_json::Value, new: serde_json::Value| {
+        (
+            member.to_string(),
+            serde_json::json!(owner.to_string()),
+            serde_json::json!(collection.id.to_string()),
+            old,
+            new,
+        )
+    };
+    let viewer = r#"{"expected_revision":0,"role":"viewer"}"#;
+
+    // Give access, and retry the same command: one entry.
+    for _ in 0..2 {
+        let added = send("PUT", &owner_token, grant("member"), "add", Some(viewer))
+            .await
+            .unwrap();
+        assert_eq!(added.status(), StatusCode::OK);
+    }
+    assert_eq!(
+        audit(),
+        [entry(serde_json::Value::Null, serde_json::json!("viewer"))]
+    );
+
+    // Refused: a stale revision, someone who isn't an Owner, the only Owner.
+    let stale = send("PUT", &owner_token, grant("member"), "stale", Some(viewer))
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let not_owner = send(
+        "PUT",
+        &member_token,
+        grant("member"),
+        "self",
+        Some(r#"{"expected_revision":1,"role":"owner"}"#),
+    )
+    .await
+    .unwrap();
+    assert_role_refused(not_owner.status());
+    let last_owner = send(
+        "DELETE",
+        &owner_token,
+        format!("{}?expected_revision=1", grant("owner")),
+        "last-owner",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(last_owner.status(), StatusCode::CONFLICT);
+    assert_eq!(audit().len(), 1);
+
+    let changed = send(
+        "PUT",
+        &owner_token,
+        grant("member"),
+        "curator",
+        Some(r#"{"expected_revision":1,"role":"curator"}"#),
+    )
+    .await
+    .unwrap();
+    assert_eq!(changed.status(), StatusCode::OK);
+    let removed = send(
+        "DELETE",
+        &owner_token,
+        format!("{}?expected_revision=2", grant("member")),
+        "remove",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        audit(),
+        [
+            entry(serde_json::Value::Null, serde_json::json!("viewer")),
+            entry(serde_json::json!("viewer"), serde_json::json!("curator")),
+            entry(serde_json::json!("curator"), serde_json::Value::Null),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn administrators_see_and_change_one_account_s_access_across_collections() {
+    let (_root, mut state) = state();
+    state.exposure.public_administration = true;
+    let owner = state
+        .store
+        .create_user("owner", "a sufficiently long password", true)
+        .unwrap();
+    let member = state
+        .store
+        .create_user("member", "another sufficiently long password", false)
+        .unwrap();
+    let administrator = state
+        .store
+        .create_user("administrator", "administrator long password", true)
+        .unwrap();
+    let (owner_token, owner_auth) = state.store.issue_session(owner, "owner browser").unwrap();
+    let (member_token, _) = state.store.issue_session(member, "member browser").unwrap();
+    let (administrator_token, _) = state
+        .store
+        .issue_session(administrator, "administrator browser")
+        .unwrap();
+    let collection = state
+        .service
+        .create_collection(&owner_auth, typed_collection("Shared music"), &command())
+        .unwrap();
+    state
+        .service
+        .grant(&owner_auth, collection.id, member, Role::Viewer, &command())
+        .unwrap();
+    let app = router(state);
+    let send = |method: &str, user: UserId, token: &str, key: &str, body: Option<String>| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("/api/v1/admin/users/{user}/access"))
+            .header("origin", "https://collector.example")
+            .header("authorization", format!("Bearer {token}"))
+            .header("idempotency-key", key);
+        if body.is_some() {
+            request = request.header("content-type", "application/json");
+        }
+        let request = request
+            .body(body.map_or_else(Body::empty, Body::from))
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default(),
+            )
+        }
+    };
+
+    // Not an administrator: refused, even for their own access.
+    let (status, _) = send("GET", member, &member_token, "-", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let change = |revision: u64, role: &str| {
+        Some(format!(
+            "{{\"changes\":[{{\"collection_id\":\"{}\",\"expected_revision\":{revision},\"role\":{role}}}]}}",
+            collection.id
+        ))
+    };
+    let (status, _) = send("PUT", member, &member_token, "m", change(1, "null")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // An administrator with no role in the collection sees the grants.
+    let (status, owner_view) = send("GET", owner, &administrator_token, "-", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(owner_view["collections"][0]["role"], "owner");
+    assert_eq!(owner_view["collections"][0]["only_owner"], true);
+    let (status, member_view) = send("GET", member, &administrator_token, "-", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(member_view["account"]["username"], "member");
+    assert_eq!(member_view["collections"][0]["name"], "Shared music");
+    assert_eq!(member_view["collections"][0]["role"], "viewer");
+    let revision = member_view["collections"][0]["revision"].as_u64().unwrap();
+
+    // The only Owner can't be removed, with the People page's error.
+    let (status, refused) = send(
+        "PUT",
+        owner,
+        &administrator_token,
+        "remove-owner",
+        change(
+            owner_view["collections"][0]["revision"].as_u64().unwrap(),
+            "null",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["error"]["code"], "last_owner");
+
+    let (status, changed) = send(
+        "PUT",
+        member,
+        &administrator_token,
+        "raise-member",
+        change(revision, "\"curator\""),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(changed["collections"][0]["role"], "curator");
+    // Still no entries for the administrator: the view shows grants only.
+    let entries = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/items?collection_id={}", collection.id))
+                .header("authorization", format!("Bearer {administrator_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(entries.status(), StatusCode::NOT_FOUND);
+
+    // People: an Owner naming an account that doesn't exist is told so,
+    // not signed out. Someone who can't manage access learns nothing.
+    for (token, expected, code) in [
+        (&owner_token, StatusCode::NOT_FOUND, "unknown_account"),
+        (&member_token, StatusCode::FORBIDDEN, "forbidden"),
+    ] {
+        for method in ["GET", "PUT"] {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(format!(
+                    "/api/v1/collections/{}/grants/nobody-by-this-name",
+                    collection.id
+                ))
+                .header("origin", "https://collector.example")
+                .header("authorization", format!("Bearer {token}"))
+                .header("idempotency-key", format!("unknown-{method}-{code}"));
+            let body = if method == "PUT" {
+                request = request.header("content-type", "application/json");
+                Body::from("{\"expected_revision\":0,\"role\":\"viewer\"}")
+            } else {
+                Body::empty()
+            };
+            let response = app
+                .clone()
+                .oneshot(request.body(body).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{method} as {code}");
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"]["code"], code);
+        }
+    }
 }
 
 #[tokio::test]
@@ -2165,6 +2614,180 @@ async fn account_revisions_and_last_admin_default_guards_surface_stable_errors()
     );
 }
 
+#[tokio::test]
+async fn administrators_reset_other_passwords_and_sign_them_out_but_not_their_own() {
+    let (_root, mut state) = state();
+    state.exposure.public_administration = true;
+    let administrator = state
+        .store
+        .create_user("owner", "a sufficiently long password", true)
+        .unwrap();
+    let member = state
+        .store
+        .create_user("member", "the member's old password", false)
+        .unwrap();
+    let (token, _) = state
+        .store
+        .issue_session(administrator, "administrator browser")
+        .unwrap();
+    let (member_token, _) = state.store.issue_session(member, "member browser").unwrap();
+    let store = state.store.clone();
+    let app = router(state);
+    let reset = |user: UserId, body: serde_json::Value, key: &str, bearer: &str| {
+        Request::builder()
+            .method("PUT")
+            .uri(format!("/api/v1/admin/users/{user}/password"))
+            .header("origin", "https://collector.example")
+            .header("authorization", format!("Bearer {bearer}"))
+            .header("idempotency-key", key)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let error_code = |response: axum::response::Response| async move {
+        let body = axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"]["code"].clone()
+    };
+
+    // A member cannot reset anyone's password.
+    let refused = app
+        .clone()
+        .oneshot(reset(
+            administrator,
+            serde_json::json!({"expected_revision":1,"password":"a takeover password"}),
+            "member-resets-owner",
+            &member_token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+    // Too short, a stale revision and your own account are all refused and
+    // change nothing.
+    let short = app
+        .clone()
+        .oneshot(reset(
+            member,
+            serde_json::json!({"expected_revision":1,"password":"short"}),
+            "reset-short",
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(short.status(), StatusCode::BAD_REQUEST);
+    let stale = app
+        .clone()
+        .oneshot(reset(
+            member,
+            serde_json::json!({"expected_revision":7,"password":"the member's new password"}),
+            "reset-stale",
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let own = app
+        .clone()
+        .oneshot(reset(
+            administrator,
+            serde_json::json!({"expected_revision":1,"password":"the owner's new password"}),
+            "reset-own",
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(own.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        store
+            .login("owner", "a sufficiently long password", "check")
+            .is_ok()
+    );
+    assert!(store.authenticate(&member_token).is_ok());
+
+    let done = app
+        .clone()
+        .oneshot(reset(
+            member,
+            serde_json::json!({"expected_revision":1,"password":"the member's new password"}),
+            "reset-member",
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(done.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(done.into_body(), 8192).await.unwrap();
+    let account: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(account["revision"], 2);
+    assert_eq!(account["enabled"], true);
+    // The member is signed out everywhere and only the new password works.
+    assert!(store.authenticate(&member_token).is_err());
+    assert!(
+        store
+            .login("member", "the member's old password", "check")
+            .is_err()
+    );
+    assert!(
+        store
+            .login("member", "the member's new password", "check")
+            .is_ok()
+    );
+    // The administrator's own session is untouched.
+    assert!(store.authenticate(&token).is_ok());
+
+    // Sending the same request again replays the answer without changing
+    // the password a second time.
+    let replay = app
+        .clone()
+        .oneshot(reset(
+            member,
+            serde_json::json!({"expected_revision":1,"password":"the member's new password"}),
+            "reset-member",
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(replay.status(), StatusCode::OK);
+    let reused = app
+        .clone()
+        .oneshot(reset(
+            member,
+            serde_json::json!({"expected_revision":1,"password":"a different new password"}),
+            "reset-member",
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(reused.status(), StatusCode::CONFLICT);
+    assert_eq!(error_code(reused).await, "idempotency_conflict");
+    assert!(
+        store
+            .login("member", "the member's new password", "check")
+            .is_ok()
+    );
+
+    // Settings report how many enabled administrators there are, so the
+    // page can say the last one cannot be disabled or demoted.
+    let settings = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/admin/settings")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(settings.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(settings.into_body(), 65536)
+        .await
+        .unwrap();
+    let settings: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(settings["enabled_administrators"], 1);
+    assert!(settings["file"].is_object());
+}
+
 #[test]
 fn range_boundaries() {
     assert_eq!(parse_range("bytes=0-0", 10), Some((0, 0)));
@@ -2177,11 +2800,23 @@ fn range_boundaries() {
     assert_eq!(parse_range("bytes=0-0", 0), None);
 }
 
-#[tokio::test]
-async fn music_derivative_http_availability_preparation_ranges_revocation_and_restart() {
-    if std::env::var_os("COLLECTOR_TEST_FLAC").is_none() {
-        return;
-    }
+/// A music entry with one published cue/bin capture, owned by `owner` and
+/// viewable by `viewer`, plus an entry in a second collection.
+struct PublishedDisc {
+    root: tempfile::TempDir,
+    state: AppState,
+    store: Arc<Store>,
+    owner: UserId,
+    viewer: UserId,
+    actor: Principal,
+    collection: Collection,
+    item: Item,
+    other_item_id: ItemId,
+    pcm: Vec<u8>,
+    published: collector_app::ImportView,
+}
+
+fn published_disc() -> PublishedDisc {
     let (root, mut state) = state();
     state.exposure.public_curation = true;
     let store = state.store.clone();
@@ -2210,6 +2845,7 @@ async fn music_derivative_http_availability_preparation_ranges_revocation_and_re
         .unwrap();
     collector_app::AccessPort::set_grant(
         store.as_ref(),
+        UserId::new(),
         collection.id,
         viewer,
         Revision(0),
@@ -2387,25 +3023,169 @@ async fn music_derivative_http_availability_preparation_ranges_revocation_and_re
         .service
         .provisional_import(&actor, created.id)
         .unwrap();
-    let tool = collector_providers::ConfiguredEncoder::probe(
-        collector_providers::EncoderKind::Flac,
-        "flac",
+    PublishedDisc {
+        root,
+        state,
+        store,
+        owner,
+        viewer,
+        actor,
+        collection,
+        item,
+        other_item_id,
+        pcm,
+        published,
+    }
+}
+
+/// A viewer plays an entry's stored media and live stream but can't prepare
+/// extra formats. Once their role is removed, the same requests answer exactly
+/// as for an entry that doesn't exist. Needs no encoder: the original stream
+/// is served as WAV.
+#[tokio::test]
+async fn viewer_media_follows_the_role_and_revocation_answers_as_missing() {
+    let PublishedDisc {
+        root: _root,
+        mut state,
+        store,
+        viewer,
+        collection,
+        item,
+        published,
+        ..
+    } = published_disc();
+    // A stand-in flac that only answers `--version`, so a curator's request
+    // to prepare is admitted without a real encoder. The job never runs.
+    #[cfg(unix)]
+    {
+        let stand_in = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../collector-providers/tests/fixtures/failing-flac.sh");
+        let tool = collector_providers::ConfiguredEncoder::probe(
+            collector_providers::EncoderKind::Flac,
+            stand_in,
+        )
+        .unwrap();
+        state.service = state.service.clone().with_audio_converter(Arc::new(
+            collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap(),
+        ));
+    }
+    let curator = store
+        .create_user("media-curator", "a long media curator password", false)
+        .unwrap();
+    collector_app::AccessPort::set_grant(
+        store.as_ref(),
+        UserId::new(),
+        collection.id,
+        curator,
+        Revision(0),
+        Some(Role::Curator),
     )
-    .expect("COLLECTOR_TEST_FLAC requires flac");
-    state.service = state.service.clone().with_audio_converter(Arc::new(
-        collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap(),
-    ));
-    let service = state.service.clone();
+    .unwrap();
+    let (viewer_token, _) = store.issue_session(viewer, "viewer browser").unwrap();
+    let (curator_token, _) = store.issue_session(curator, "curator browser").unwrap();
+    let app = router(state);
+    let get = |path: String| {
+        let app = app.clone();
+        let token = viewer_token.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (status, body)
+        }
+    };
+    let representation = published.representation_id;
+    let media = |item: ItemId| format!("/api/v1/items/{item}/representations/{representation}/0");
+    let live = |item: ItemId| {
+        format!("/api/v1/items/{item}/music-stream/{representation}?track=1&mode=original")
+    };
+
+    assert_eq!(get(media(item.id)).await.0, StatusCode::OK);
+    assert_eq!(get(live(item.id)).await.0, StatusCode::OK);
+    let prepare = |token: String, key: &'static str| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/v1/items/{}/captures/{}/music-tracks/1/prepare",
+                    item.id, published.capture_id
+                ))
+                .header("origin", "https://collector.example")
+                .header("authorization", format!("Bearer {token}"))
+                .header("idempotency-key", key)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "source_representation_id": representation,
+                        "profile": {"codec": "flac"}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+    };
+    let refused = prepare(viewer_token.clone(), "viewer-cannot-prepare")
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    // The same request from a curator gets past the role check, so the
+    // refusal above is about the role and nothing else.
+    let admitted = prepare(curator_token, "curator-can-prepare").await.unwrap();
+    if cfg!(unix) {
+        assert_eq!(admitted.status(), StatusCode::ACCEPTED);
+    } else {
+        assert_ne!(admitted.status(), StatusCode::FORBIDDEN);
+    }
+
+    collector_app::AccessPort::set_grant(
+        store.as_ref(),
+        UserId::new(),
+        collection.id,
+        viewer,
+        Revision(1),
+        None,
+    )
+    .unwrap();
+    let missing = ItemId::new();
+    for path in [&media as &dyn Fn(ItemId) -> String, &live] {
+        let revoked = get(path(item.id)).await;
+        assert_eq!(revoked.0, StatusCode::NOT_FOUND);
+        assert_eq!(revoked, get(path(missing)).await);
+    }
+}
+
+/// Music playback over HTTP that needs no encoder: the live stream's
+/// refusals, the original stream as WAV with ranges, a live encoder that
+/// stalls, what a viewer sees before anything is prepared, byte ranges on a
+/// stored file, and that one entry's media can't be reached through another
+/// entry's address.
+#[tokio::test]
+async fn music_media_http_original_stream_ranges_and_cross_collection() {
+    let PublishedDisc {
+        root,
+        state,
+        store,
+        owner,
+        viewer,
+        item,
+        other_item_id,
+        pcm,
+        published,
+        ..
+    } = published_disc();
     let (owner_token, _) = store.issue_session(owner, "owner browser").unwrap();
     let (viewer_token, _) = store.issue_session(viewer, "viewer browser").unwrap();
-    let mut without_encoder = state.clone();
-    without_encoder.service = without_encoder
-        .service
-        .clone()
-        .with_audio_converter(Arc::new(
-            collector_providers::ProcessAudioConverter::default(),
-        ));
-    let without_encoder = router(without_encoder);
     let mut separate = state.clone();
     separate.remote_media_allowed = false;
     separate.direct_media = false;
@@ -2531,7 +3311,260 @@ wait
         .await
         .expect("disconnect should terminate and reap the live encoder");
     }
-    if std::env::var_os("COLLECTOR_TEST_FFMPEG").is_some() {
+    let availability_path = format!("/api/v1/items/{}/music-tracks", item.id);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&availability_path)
+                .header("authorization", format!("Bearer {viewer_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let availability: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        availability.as_array().unwrap().len(),
+        collector_core::ConversionProfile::PRESETS.len()
+    );
+    assert_eq!(availability[0]["title"], "Track 01");
+    assert_eq!(availability[0]["start_frame"], 0);
+    assert_eq!(availability[0]["frame_count"], 2352);
+    assert_eq!(availability[0]["state"]["status"], "unavailable");
+    assert_eq!(
+        availability[0]["can_prepare"], false,
+        "viewer cannot prepare"
+    );
+    assert!(availability[0].get("selection").is_none());
+    assert!(availability[0].get("job_id").is_none());
+    let coverage_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/items/{}/music-disc-coverage", item.id))
+                .header("authorization", format!("Bearer {viewer_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(coverage_response.status(), StatusCode::OK);
+    let coverage: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(coverage_response.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(coverage["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(coverage["sources"][0]["match_state"], "no_release");
+    assert_eq!(coverage["sources"][0]["file_count"], 2);
+    assert_eq!(coverage["sources"][0]["track_count"], 1);
+    let cross_collection_prepare = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/v1/items/{other_item_id}/captures/{}/music-tracks/1/prepare",
+                    published.capture_id
+                ))
+                .header("origin", "https://collector.example")
+                .header("authorization", format!("Bearer {owner_token}"))
+                .header("idempotency-key", "cross-collection-prepare")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "source_representation_id": published.representation_id,
+                        "profile": {"codec": "flac"}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_collection_prepare.status(), StatusCode::NOT_FOUND);
+    let original_path = format!(
+        "/api/v1/items/{}/representations/{}/1",
+        item.id, published.representation_id
+    );
+    let original = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&original_path)
+                .header("authorization", format!("Bearer {viewer_token}"))
+                .header("range", "bytes=4-11")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(original.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(original.headers()["content-length"], "8");
+    assert_eq!(
+        original.headers()["etag"],
+        format!("\"{}\"", Digest::sha256(&pcm).hex)
+    );
+    assert_eq!(
+        axum::body::to_bytes(original.into_body(), 8)
+            .await
+            .unwrap()
+            .as_ref(),
+        &pcm[4..12]
+    );
+    let representation = published.representation_id;
+    let length = pcm.len() as u64;
+    let digest = Digest::sha256(&pcm).hex;
+    let media_path = original_path;
+    let cross_collection = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/items/{other_item_id}/representations/{representation}/1"
+                ))
+                .header("authorization", format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_collection.status(), StatusCode::NOT_FOUND);
+    for (range, if_range, expected_status, expected_length) in [
+        ("bytes=0-3", None, StatusCode::PARTIAL_CONTENT, 4),
+        ("bytes=-4", None, StatusCode::PARTIAL_CONTENT, 4),
+        ("bytes=4-", None, StatusCode::PARTIAL_CONTENT, length - 4),
+        (
+            "bytes=0-3",
+            Some(format!("\"{digest}\"")),
+            StatusCode::PARTIAL_CONTENT,
+            4,
+        ),
+        (
+            "bytes=0-3",
+            Some("\"stale\"".into()),
+            StatusCode::OK,
+            length,
+        ),
+        (
+            "bytes=0-3",
+            Some(format!("W/\"{digest}\"")),
+            StatusCode::OK,
+            length,
+        ),
+    ] {
+        let mut request = Request::builder()
+            .uri(&media_path)
+            .header("authorization", format!("Bearer {viewer_token}"))
+            .header("range", range);
+        if let Some(if_range) = if_range {
+            request = request.header("if-range", if_range);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected_status, "{range}");
+        assert_eq!(
+            response.headers()["content-length"],
+            expected_length.to_string(),
+            "{range}"
+        );
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), length as usize)
+                .await
+                .unwrap()
+                .len() as u64,
+            expected_length,
+            "{range}"
+        );
+    }
+    let unsatisfiable = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&media_path)
+                .header("authorization", format!("Bearer {viewer_token}"))
+                .header("range", format!("bytes={length}-"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unsatisfiable.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        unsatisfiable.headers()["content-range"],
+        format!("bytes */{length}")
+    );
+}
+
+#[tokio::test]
+async fn music_derivative_http_availability_preparation_ranges_and_restart() {
+    let Some(flac) = encoders::flac() else {
+        return;
+    };
+    let PublishedDisc {
+        root,
+        mut state,
+        store,
+        owner,
+        viewer,
+        actor,
+        item,
+        other_item_id,
+        pcm,
+        published,
+        ..
+    } = published_disc();
+    let tool = collector_providers::ConfiguredEncoder::probe(
+        collector_providers::EncoderKind::Flac,
+        &flac,
+    )
+    .unwrap();
+    state.service = state.service.clone().with_audio_converter(Arc::new(
+        collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap(),
+    ));
+    let service = state.service.clone();
+    let (owner_token, _) = store.issue_session(owner, "owner browser").unwrap();
+    let (viewer_token, _) = store.issue_session(viewer, "viewer browser").unwrap();
+    let mut without_encoder = state.clone();
+    without_encoder.service = without_encoder
+        .service
+        .clone()
+        .with_audio_converter(Arc::new(
+            collector_providers::ProcessAudioConverter::default(),
+        ));
+    let without_encoder = router(without_encoder);
+    let ffmpeg = encoders::ffmpeg();
+    if let Some(ffmpeg) = &ffmpeg {
+        state.live_audio_ffmpeg = ffmpeg.clone();
+    }
+    let app = router(state);
+    let live_path = format!(
+        "/api/v1/items/{}/music-stream/{}",
+        item.id, published.representation_id
+    );
+    let live_request = |query: &str, token: Option<&str>, range: Option<&str>| {
+        let mut req = Request::builder().uri(format!("{live_path}?{query}"));
+        if let Some(token) = token {
+            req = req.header("authorization", format!("Bearer {token}"));
+        }
+        if let Some(range) = range {
+            req = req.header("range", range);
+        }
+        req.body(Body::empty()).unwrap()
+    };
+    let live_flac = "track=1";
+    if ffmpeg.is_some() {
         // Both listeners encode independently without running a durable job.
         let request = |query| {
             app.clone()
@@ -2564,7 +3597,7 @@ wait
         );
         let encoded = root.path().join("live-audio.flac");
         std::fs::write(&encoded, &lossless).unwrap();
-        let decoded = std::process::Command::new("flac")
+        let decoded = std::process::Command::new(&flac)
             .args([
                 "-d",
                 "-c",
@@ -2587,63 +3620,9 @@ wait
         );
     }
     let availability_path = format!("/api/v1/items/{}/music-tracks", item.id);
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(&availability_path)
-                .header("authorization", format!("Bearer {viewer_token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let availability: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(response.into_body(), 64 * 1024)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        availability.as_array().unwrap().len(),
-        collector_core::ConversionProfile::PRESETS.len()
-    );
-    assert_eq!(availability[0]["title"], "Track 01");
-    assert_eq!(availability[0]["start_frame"], 0);
-    assert_eq!(availability[0]["frame_count"], 2352);
-    assert_eq!(availability[0]["state"]["status"], "unavailable");
-    assert_eq!(
-        availability[0]["can_prepare"], false,
-        "viewer cannot prepare"
-    );
     let owner_rows = service.music_track_availability(&actor, item.id).unwrap();
     assert!(owner_rows[0].can_prepare);
     assert!(!owner_rows[1].can_prepare, "missing Opus tool");
-    assert!(availability[0].get("selection").is_none());
-    assert!(availability[0].get("job_id").is_none());
-    let coverage_response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!("/api/v1/items/{}/music-disc-coverage", item.id))
-                .header("authorization", format!("Bearer {viewer_token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(coverage_response.status(), StatusCode::OK);
-    let coverage: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(coverage_response.into_body(), 64 * 1024)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(coverage["sources"].as_array().unwrap().len(), 1);
-    assert_eq!(coverage["sources"][0]["match_state"], "no_release");
-    assert_eq!(coverage["sources"][0]["file_count"], 2);
-    assert_eq!(coverage["sources"][0]["track_count"], 1);
 
     let prepare_path = format!(
         "/api/v1/items/{}/captures/{}/music-tracks/1/prepare",
@@ -2676,47 +3655,6 @@ wait
         .await
         .unwrap();
     assert_eq!(missing_opus.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let cross_collection_prepare = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!(
-                    "/api/v1/items/{other_item_id}/captures/{}/music-tracks/1/prepare",
-                    published.capture_id
-                ))
-                .header("origin", "https://collector.example")
-                .header("authorization", format!("Bearer {owner_token}"))
-                .header("idempotency-key", "cross-collection-prepare")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "source_representation_id": published.representation_id,
-                        "profile":{"codec":"flac"}
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(cross_collection_prepare.status(), StatusCode::NOT_FOUND);
-    let denied = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(&prepare_path)
-                .header("origin", "https://collector.example")
-                .header("authorization", format!("Bearer {viewer_token}"))
-                .header("idempotency-key", "viewer-cannot-prepare")
-                .header("content-type", "application/json")
-                .body(Body::from(prepare_body.clone()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
     let accepted = app
         .clone()
         .oneshot(
@@ -2907,35 +3845,6 @@ wait
         .unwrap();
     assert_eq!(&full_bytes[..4], b"fLaC");
     assert_eq!(Digest::sha256(&full_bytes).hex, digest);
-    let original_path = format!(
-        "/api/v1/items/{}/representations/{}/1",
-        item.id, published.representation_id
-    );
-    let original = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(&original_path)
-                .header("authorization", format!("Bearer {viewer_token}"))
-                .header("range", "bytes=4-11")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(original.status(), StatusCode::PARTIAL_CONTENT);
-    assert_eq!(original.headers()["content-length"], "8");
-    assert_eq!(
-        original.headers()["etag"],
-        format!("\"{}\"", Digest::sha256(&pcm).hex)
-    );
-    assert_eq!(
-        axum::body::to_bytes(original.into_body(), 8)
-            .await
-            .unwrap()
-            .as_ref(),
-        &pcm[4..12]
-    );
     let cross_collection = app
         .clone()
         .oneshot(
@@ -3017,27 +3926,6 @@ wait
         unsatisfiable.headers()["content-range"],
         format!("bytes */{length}")
     );
-
-    collector_app::AccessPort::set_grant(store.as_ref(), collection.id, viewer, Revision(1), None)
-        .unwrap();
-    let revoked = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(&media_path)
-                .header("authorization", format!("Bearer {viewer_token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(revoked.status(), StatusCode::FORBIDDEN);
-    let revoked_live = app
-        .clone()
-        .oneshot(live_request(live_flac, Some(&viewer_token), None))
-        .await
-        .unwrap();
-    assert_eq!(revoked_live.status(), StatusCode::FORBIDDEN);
 
     drop(app);
     drop(service);
@@ -3874,6 +4762,7 @@ async fn viewer_item_dto_omits_private_fields_and_admin_without_grant_is_denied(
     assert!(body["captures"][0].get("legacy_payload_locator").is_none());
 
     let response = app
+        .clone()
         .oneshot(
             Request::builder()
                 .uri(format!("/api/v1/items/{}", saved.id))
@@ -3883,7 +4772,60 @@ async fn viewer_item_dto_omits_private_fields_and_admin_without_grant_is_denied(
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // Someone with no access to the collection can't tell an entry that
+    // exists from one that doesn't: same status, same body, for reads and
+    // writes alike.
+    let answer = |method: &'static str, path: String, token: String| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header("origin", "https://collector.example")
+                        .header("authorization", format!("Bearer {token}"))
+                        .header("idempotency-key", ItemId::new().to_string())
+                        .header("content-type", "application/json")
+                        .body(Body::from("{\"expected_revision\":1}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 8192)
+                .await
+                .unwrap();
+            (status, body)
+        }
+    };
+    let missing = ItemId::new();
+    for (method, suffix) in [("GET", ""), ("POST", "/remove"), ("POST", "/purge")] {
+        let existing = answer(
+            method,
+            format!("/api/v1/items/{}{suffix}", saved.id),
+            admin_token.clone(),
+        )
+        .await;
+        let absent = answer(
+            method,
+            format!("/api/v1/items/{missing}{suffix}"),
+            admin_token.clone(),
+        )
+        .await;
+        assert_eq!(existing.0, StatusCode::NOT_FOUND, "{method} {suffix}");
+        assert_eq!(existing, absent, "{method} {suffix}");
+    }
+    // A viewer can see the entry, so is told they lack the role to change it.
+    let edit = answer(
+        "POST",
+        format!("/api/v1/items/{}/remove", saved.id),
+        viewer_token.clone(),
+    )
+    .await;
+    assert_eq!(edit.0, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -4217,7 +5159,7 @@ async fn asset_routes_filter_metadata_and_bytes_before_role_aware_artwork_select
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     let response = app
         .clone()
@@ -4244,14 +5186,12 @@ async fn asset_routes_filter_metadata_and_bytes_before_role_aware_artwork_select
         serde_json::from_slice::<serde_json::Value>(&body).unwrap()["archived"],
         true
     );
+    // The thumbnail stays readable for curators (checked below, with a hidden
+    // cover), so they can see what they would delete.
     for path in [
         format!("/api/v1/collections/{}/assets/{asset_id}", collection.id),
         format!(
             "/api/v1/collections/{}/assets/{asset_id}/original",
-            collection.id
-        ),
-        format!(
-            "/api/v1/collections/{}/assets/{asset_id}/thumbnail",
             collection.id
         ),
         format!("/api/v1/items/{}/assets/{asset_id}", item.id),
@@ -4278,7 +5218,7 @@ async fn asset_routes_filter_metadata_and_bytes_before_role_aware_artwork_select
     let doc = document["id"].as_str().unwrap();
     for (scope, token, expected) in [
         (collection.id, &viewer_token, StatusCode::OK),
-        (collection.id, &stranger_token, StatusCode::FORBIDDEN),
+        (collection.id, &stranger_token, StatusCode::NOT_FOUND),
         (other_collection.id, &owner_token, StatusCode::NOT_FOUND),
     ] {
         let response = app
@@ -4329,6 +5269,266 @@ async fn asset_routes_filter_metadata_and_bytes_before_role_aware_artwork_select
         .await
         .unwrap();
     assert_eq!(bytes.as_ref(), "日本語".as_bytes());
+
+    // Deleting the document for good: a viewer, a stranger and another
+    // collection's address are refused; the owner's delete frees its bytes,
+    // after which the file is gone, and asking again answers the same.
+    let purge = |scope: CollectionId, token: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/collections/{scope}/assets/{doc}/purge"))
+            .header("authorization", format!("Bearer {token}"))
+            .header("origin", "https://collector.example")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"expected_revision":1}"#))
+            .unwrap()
+    };
+    for (scope, token, expected) in [
+        (collection.id, &viewer_token, StatusCode::FORBIDDEN),
+        (collection.id, &stranger_token, StatusCode::NOT_FOUND),
+        (other_collection.id, &owner_token, StatusCode::NOT_FOUND),
+    ] {
+        let response = app.clone().oneshot(purge(scope, token)).await.unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    let mut freed = Vec::new();
+    for _ in 0..2 {
+        let response = app
+            .clone()
+            .oneshot(purge(collection.id, &owner_token))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        freed.push(result["freed_bytes"].as_u64().unwrap());
+    }
+    assert!(freed[0] >= "日本語 <b>plain text</b>".len() as u64);
+    assert_eq!(freed[0], freed[1]);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/collections/{}/assets/{doc}/original",
+                    collection.id
+                ))
+                .header("authorization", format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // A document hidden with the older archive action is listed for curators
+    // only, and can then be deleted for good like any other.
+    let send = |method: &str, uri: String, token: &str, key: &str, body: Body| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"))
+            .header("origin", "https://collector.example")
+            .header("idempotency-key", key)
+            .header("content-type", "application/json")
+            .body(body)
+            .unwrap()
+    };
+    let response = app
+        .clone()
+        .oneshot(send(
+            "POST",
+            format!(
+                "/api/v1/collections/{}/assets?subject_kind=item&subject_id={}&kind=document&visibility=shared",
+                collection.id, item.id
+            ),
+            &owner_token,
+            "http-hidden-document",
+            Body::from("hidden earlier"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let hidden: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let hidden = hidden["id"].as_str().unwrap().to_owned();
+    let response = app
+        .clone()
+        .oneshot(send(
+            "POST",
+            format!(
+                "/api/v1/collections/{}/assets/{hidden}/archive?expected_revision=1",
+                collection.id
+            ),
+            &owner_token,
+            "http-hide-document",
+            Body::empty(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let list = |token: &str| {
+        Request::builder()
+            .uri(format!("/api/v1/items/{}/hidden-attachments", item.id))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let response = app.clone().oneshot(list(&viewer_token)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = app.clone().oneshot(list(&owner_token)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let listed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["asset"]["id"], hidden.as_str());
+    assert_eq!(listed[0]["asset"]["archived"], true);
+    let frees = listed[0]["frees_bytes"].as_u64().unwrap();
+    assert!(frees >= "hidden earlier".len() as u64);
+    let response = app
+        .clone()
+        .oneshot(send(
+            "POST",
+            format!(
+                "/api/v1/collections/{}/assets/{hidden}/purge",
+                collection.id
+            ),
+            &owner_token,
+            "http-purge-hidden",
+            Body::from(r#"{"expected_revision":2}"#),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        result["freed_bytes"].as_u64().unwrap(),
+        frees,
+        "the list promised a different size than the delete freed"
+    );
+    let response = app.clone().oneshot(list(&owner_token)).await.unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        serde_json::json!([])
+    );
+
+    // A cover hidden the same way is listed with the covers, not with the
+    // photos, scans and documents.
+    let response = app
+        .clone()
+        .oneshot(send(
+            "POST",
+            format!(
+                "/api/v1/collections/{}/assets?subject_kind=item&subject_id={}&kind=cover&visibility=shared",
+                collection.id, item.id
+            ),
+            &owner_token,
+            "http-hidden-cover",
+            Body::from(png.to_vec()),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let cover: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let cover = cover["id"].as_str().unwrap().to_owned();
+    let response = app
+        .clone()
+        .oneshot(send(
+            "POST",
+            format!(
+                "/api/v1/collections/{}/assets/{cover}/archive?expected_revision=1",
+                collection.id
+            ),
+            &owner_token,
+            "http-hide-cover",
+            Body::empty(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let covers = |token: &str| {
+        Request::builder()
+            .uri(format!("/api/v1/items/{}/hidden-covers", item.id))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let response = app.clone().oneshot(covers(&viewer_token)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = app.clone().oneshot(covers(&owner_token)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let listed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let listed = listed.as_array().unwrap();
+    // Covers hidden earlier in this test are listed too; every one is a
+    // hidden cover.
+    assert!(
+        listed
+            .iter()
+            .any(|row| row["asset"]["id"] == cover.as_str())
+    );
+    assert!(
+        listed
+            .iter()
+            .all(|row| row["asset"]["kind"] == "cover" && row["asset"]["archived"] == true)
+    );
+    let response = app.clone().oneshot(list(&owner_token)).await.unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        serde_json::json!([]),
+        "a hidden cover was listed with the attachments"
+    );
+    // Curators can see a hidden cover's thumbnail before deleting it; its
+    // original stays hidden, and a viewer sees nothing.
+    let read = |file: &str, token: &str| {
+        Request::builder()
+            .uri(format!(
+                "/api/v1/collections/{}/assets/{cover}/{file}",
+                collection.id
+            ))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let response = app
+        .clone()
+        .oneshot(read("thumbnail", &owner_token))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = app
+        .clone()
+        .oneshot(read("original", &owner_token))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = app
+        .clone()
+        .oneshot(read("thumbnail", &viewer_token))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -5322,6 +6522,40 @@ async fn browser_command_account_precondition_cannot_switch_or_supply_authority(
 }
 
 #[tokio::test]
+async fn entry_and_settings_pages_load_on_every_listener_with_or_without_trailing_slash() {
+    let (_root, mut state) = state();
+    for ingress in [Ingress::Public, Ingress::Private] {
+        state.ingress = ingress;
+        let app = router(state.clone());
+        for path in [
+            format!("/entry/{}", ItemId::new()),
+            format!("/entry/{}/files", ItemId::new()),
+            "/settings".to_string(),
+            "/settings/profile".to_string(),
+            "/settings/music/import-defaults".to_string(),
+            "/settings/".to_string(),
+            "/lists/".to_string(),
+            "/entry".to_string(),
+            "/entry/".to_string(),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(&path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert!(
+                String::from_utf8_lossy(&body).contains("/app.js"),
+                "{path} did not serve the app"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn collection_lists_reads_and_writes_follow_listener_composition_and_roles() {
     use collector_app::CreateCollectionList;
     let (_root, mut state) = state();
@@ -5571,5 +6805,710 @@ async fn dat_upload_is_administration_only_and_binds_exact_bytes_and_metadata() 
     assert_eq!(
         app.oneshot(changed_platform).await.unwrap().status(),
         StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn collection_rename_and_delete_follow_roles_listener_and_confirmation() {
+    let (_root, mut state) = state();
+    state.ingress = Ingress::Private;
+    let owner = state
+        .store
+        .create_user("shelf-owner", "a long test password", true)
+        .unwrap();
+    let curator = state
+        .store
+        .create_user("shelf-curator", "a long test password", false)
+        .unwrap();
+    let admin = state
+        .store
+        .create_user("other-admin", "a long test password", true)
+        .unwrap();
+    let token = |user| state.store.issue_session(user, "browser").unwrap().0;
+    let (owner_token, curator_token, admin_token) = (token(owner), token(curator), token(admin));
+    async fn call(
+        app: &axum::Router,
+        method: &str,
+        uri: &str,
+        token: &str,
+        key: Option<&str>,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"))
+            .header("origin", "https://collector.example")
+            .header("content-type", "application/json");
+        if let Some(key) = key {
+            request = request.header("idempotency-key", key);
+        }
+        let body = if method == "GET" {
+            Body::empty()
+        } else {
+            Body::from(body.to_string())
+        };
+        let response = app
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+    let app = router(state.clone());
+    let null = serde_json::Value::Null;
+
+    // Creating a collection answers with what the page needs to open it.
+    let (status, created) = call(
+        &app,
+        "POST",
+        "/api/v1/admin/collections",
+        &owner_token,
+        Some("create-shelf"),
+        serde_json::json!({"name": "Shelf", "module": "org.junk.music"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["name"], "Shelf");
+    let id = created["id"].as_str().unwrap().to_owned();
+    Catalog::grant(
+        state.store.as_ref(),
+        id.parse().unwrap(),
+        curator,
+        Role::Curator,
+    )
+    .unwrap();
+
+    let (status, listed) = call(
+        &app,
+        "GET",
+        "/api/v1/managed-collections",
+        &owner_token,
+        None,
+        null.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let shelf = &listed["collections"][0];
+    assert_eq!(
+        (shelf["name"].as_str(), shelf["entry_count"].as_u64()),
+        (Some("Shelf"), Some(0))
+    );
+    assert_eq!(shelf["member_count"], 2);
+    assert_eq!(shelf["can_delete"], true);
+    let revision = shelf["revision"].clone();
+    let (_, listed) = call(
+        &app,
+        "GET",
+        "/api/v1/managed-collections",
+        &curator_token,
+        None,
+        null.clone(),
+    )
+    .await;
+    // A curator sees the collection, and why they can't manage it.
+    let seen = &listed["collections"][0];
+    assert_eq!(
+        (seen["can_rename"].as_bool(), seen["can_delete"].as_bool()),
+        (Some(false), Some(false))
+    );
+    assert!(
+        seen["delete_unavailable"]
+            .as_str()
+            .unwrap()
+            .contains("Owner")
+    );
+    assert_eq!(seen.get("member_count"), None);
+
+    // The delete confirmation shows what goes and what is still running.
+    let deletion = format!("/api/v1/collections/{id}/deletion");
+    let (status, preview) = call(&app, "GET", &deletion, &owner_token, None, null.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (preview["name"].as_str(), preview["entry_count"].as_u64()),
+        (Some("Shelf"), Some(0))
+    );
+    assert_eq!(preview["blockers"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        call(&app, "GET", &deletion, &curator_token, None, null.clone())
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    // Work that is already gone: the refreshed confirmation, with a note.
+    let (status, refreshed) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/collections/{id}/work/cancel"),
+        &owner_token,
+        Some("cancel-nothing"),
+        serde_json::json!({"kind": "task", "id": JobId::new().to_string()}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(refreshed["notice"].is_string());
+    assert_eq!(refreshed["blockers"].as_array().unwrap().len(), 0);
+
+    let rename = format!("/api/v1/collections/{id}/name");
+    let body = serde_json::json!({"expected_revision": revision, "name": "Records"});
+    assert_eq!(
+        call(&app, "PUT", &rename, &owner_token, None, body.clone())
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            &rename,
+            &curator_token,
+            Some("curator-rename"),
+            body.clone()
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, renamed) = call(
+        &app,
+        "PUT",
+        &rename,
+        &owner_token,
+        Some("rename"),
+        body.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (renamed["id"].as_str(), renamed["name"].as_str()),
+        (Some(id.as_str()), Some("Records"))
+    );
+
+    // An administrator without a role may act only where administration is
+    // reachable on the listener.
+    let mut public = state.clone();
+    public.ingress = Ingress::Public;
+    public.exposure = Exposure {
+        public_curation: true,
+        public_administration: false,
+    };
+    let public_app = router(public);
+    let body = serde_json::json!({"expected_revision": renamed["revision"], "name": "Vinyl"});
+    assert_eq!(
+        call(
+            &public_app,
+            "PUT",
+            &rename,
+            &admin_token,
+            Some("admin-public"),
+            body.clone()
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, listed) = call(
+        &public_app,
+        "GET",
+        "/api/v1/managed-collections",
+        &admin_token,
+        None,
+        null.clone(),
+    )
+    .await;
+    assert_eq!(listed["collections"].as_array().unwrap().len(), 0);
+    let (status, renamed) = call(
+        &app,
+        "PUT",
+        &rename,
+        &admin_token,
+        Some("admin-private"),
+        body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(renamed["your_role"], null);
+
+    // Deletion repeats the name and entry count the person was shown.
+    let delete = format!("/api/v1/collections/{id}/delete");
+    for (confirmation, expected, code) in [
+        (
+            serde_json::json!({"confirm_name": "vinyl", "confirm_entry_count": 0}),
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        ),
+        (
+            serde_json::json!({"confirm_name": "Vinyl", "confirm_entry_count": 3}),
+            StatusCode::CONFLICT,
+            "revision_conflict",
+        ),
+    ] {
+        let (status, error) = call(&app, "POST", &delete, &owner_token, None, confirmation).await;
+        assert_eq!(status, expected);
+        assert_eq!(error["error"]["code"], code);
+    }
+    let confirmation = serde_json::json!({"confirm_name": "Vinyl", "confirm_entry_count": 0});
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &delete,
+            &curator_token,
+            None,
+            confirmation.clone()
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, deleted) = call(
+        &app,
+        "POST",
+        &delete,
+        &owner_token,
+        None,
+        confirmation.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (
+            deleted["name"].as_str(),
+            deleted["deleted_entries"].as_u64()
+        ),
+        (Some("Vinyl"), Some(0))
+    );
+    // The web client resends once after a network error: the same answer
+    // for people who could delete it, nothing for anyone else.
+    for token in [&owner_token, &admin_token] {
+        let (status, again) = call(&app, "POST", &delete, token, None, confirmation.clone()).await;
+        assert_eq!(
+            (status, again["collection_id"].as_str()),
+            (StatusCode::OK, Some(id.as_str()))
+        );
+    }
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &delete,
+            &curator_token,
+            None,
+            confirmation.clone()
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, listed) = call(
+        &app,
+        "GET",
+        "/api/v1/managed-collections",
+        &owner_token,
+        None,
+        null.clone(),
+    )
+    .await;
+    assert_eq!(listed["collections"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &format!("/api/v1/collections/{id}"),
+            &owner_token,
+            None,
+            null
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn review_routes_return_the_types_reasons_with_words_and_ways_out() {
+    let (_root, mut state) = state();
+    state.ingress = Ingress::Private;
+    let owner = state
+        .store
+        .create_user("review-http-owner", "a long owner password", true)
+        .unwrap();
+    let viewer = state
+        .store
+        .create_user("review-http-viewer", "a long viewer password", false)
+        .unwrap();
+    let actor = Principal {
+        user_id: owner,
+        administrator: true,
+        device_id: None,
+    };
+    let music = state
+        .service
+        .create_collection(
+            &test_authentication(&actor),
+            typed_collection("Review music"),
+            &command(),
+        )
+        .unwrap();
+    let games = state
+        .service
+        .create_collection(
+            &test_authentication(&actor),
+            CreateCollectionCommand {
+                name: "Review games".into(),
+                module: ModuleId("org.junk.games".into()),
+            },
+            &command(),
+        )
+        .unwrap();
+    state.store.grant(music.id, viewer, Role::Viewer).unwrap();
+    state
+        .service
+        .save_item(
+            &actor,
+            ItemId::new(),
+            collector_app::SaveItemCommand {
+                collection_id: music.id,
+                title: "No cover yet".into(),
+                subtitle: String::new(),
+                identity_link: ItemIdentityLink::None,
+                domain: ModuleData {
+                    module: ModuleId("org.junk.music".into()),
+                    schema_version: 1,
+                    payload: RawJson::from_value(serde_json::json!({})),
+                },
+                identity: IdentityState::Tentative,
+                translations: vec![],
+                identifiers: vec![],
+                wishlist: false,
+            },
+            Revision(0),
+            &command(),
+        )
+        .unwrap();
+    let (owner_token, _) = state.store.issue_session(owner, "browser").unwrap();
+    let (viewer_token, _) = state.store.issue_session(viewer, "browser").unwrap();
+    let app = router(state.clone());
+    let get = |uri: String, token: String| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 256 * 1024)
+                .await
+                .unwrap();
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default(),
+            )
+        }
+    };
+    // The reason filter is scoped to the collection's type.
+    let codes = |value: &serde_json::Value| {
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|group| group["reasons"].as_array().unwrap())
+            .map(|option| option["code"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let (status, options) = get(
+        format!("/api/v1/review/reasons?collection_id={}", music.id),
+        owner_token.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let music_codes = codes(&options);
+    assert!(music_codes.contains(&"grouping_proposal".into()));
+    assert!(!music_codes.contains(&"no_catalog".into()));
+    let (_, options) = get(
+        format!("/api/v1/review/reasons?collection_id={}", games.id),
+        owner_token.clone(),
+    )
+    .await;
+    let game_codes = codes(&options);
+    for album_only in ["grouping_proposal", "discs_need_numbers", "missing_artwork"] {
+        assert!(
+            !game_codes.contains(&album_only.to_string()),
+            "{album_only}"
+        );
+    }
+    assert!(game_codes.contains(&"no_catalog".into()));
+    // Across collections, each type the person curates is its own group.
+    let (status, groups) = get("/api/v1/review/reasons".into(), owner_token.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let groups = groups.as_array().unwrap();
+    assert_eq!(groups.len(), 2, "{groups:?}");
+    for group in groups {
+        let own = codes(&serde_json::Value::Array(vec![group.clone()]));
+        if group["module"] == "org.junk.games" {
+            assert_eq!(own, game_codes);
+        } else {
+            assert_eq!(own, music_codes);
+        }
+        assert!(!group["label"].as_str().unwrap().is_empty());
+    }
+    let (status, groups) = get("/api/v1/review/reasons".into(), viewer_token.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        groups.as_array().unwrap().is_empty(),
+        "a viewer curates nothing"
+    );
+    // Rows carry each reason's level, words and ways out.
+    let (status, page) = get(
+        format!(
+            "/api/v1/library-care/metadata?collection_id={}&needs_attention=true&include_polish=true",
+            music.id
+        ),
+        owner_token.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let reasons = &page["items"][0]["reasons"];
+    let cover = reasons
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|reason| reason["code"] == "missing_artwork")
+        .unwrap();
+    assert_eq!(cover["level"], "polish");
+    assert_eq!(cover["label"], "No cover");
+    assert_eq!(cover["sentence"], "This album has no cover yet.");
+    assert_eq!(cover["ways_out"][0]["action"], "add_cover");
+    assert_eq!(cover["ways_out"][1]["action"], "accept_as_is");
+    assert_eq!(cover["ways_out"][1]["label"], "None exists");
+    // Without nice-to-haves the cover-only entry is not under Needs you.
+    let (_, page) = get(
+        format!(
+            "/api/v1/library-care/metadata?collection_id={}&needs_attention=true",
+            music.id
+        ),
+        owner_token.clone(),
+    )
+    .await;
+    assert!(page["items"].as_array().unwrap().is_empty());
+    let (status, counts) = get(
+        format!("/api/v1/review/counts?collection_id={}", music.id),
+        owner_token.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(counts["needs_you"], 0);
+    assert_eq!(counts["nice_to_haves"], 1);
+    assert_eq!(counts["needs_you_with_polish"], 1);
+    assert_eq!(counts["working"], 0);
+    assert_eq!(counts["done_recently"], 0);
+    // Counts follow the list's filters: a search or reason that leaves the
+    // entry out leaves it out of the count too.
+    for (filter, nice) in [
+        ("search=no-such-words", 0),
+        ("reason=missing_artwork", 1),
+        ("reason=grouping_proposal", 0),
+    ] {
+        let (status, counts) = get(
+            format!("/api/v1/review/counts?collection_id={}&{filter}", music.id),
+            owner_token.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{filter}");
+        assert_eq!(counts["nice_to_haves"], nice, "{filter}");
+        let (_, page) = get(
+            format!(
+                "/api/v1/library-care/metadata?collection_id={}&needs_attention=true&include_polish=true&{filter}",
+                music.id
+            ),
+            owner_token.clone(),
+        )
+        .await;
+        assert_eq!(
+            page["items"].as_array().unwrap().len() as u64,
+            counts["needs_you_with_polish"].as_u64().unwrap(),
+            "{filter}"
+        );
+    }
+    // Across collections, a reason is filtered for one type: the music
+    // entry's missing cover is not listed or counted for video games.
+    for (module, rows) in [("org.junk.music", 1), ("org.junk.games", 0)] {
+        let (status, counts) = get(
+            format!("/api/v1/review/counts?reason=missing_artwork&module={module}"),
+            owner_token.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{counts}");
+        assert_eq!(counts["needs_you_with_polish"], rows, "{module}");
+        let (status, page) = get(
+            format!(
+                "/api/v1/library-care/metadata?needs_attention=true&include_polish=true&reason=missing_artwork&module={module}"
+            ),
+            owner_token.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["items"].as_array().unwrap().len(), rows, "{module}");
+    }
+    // Imports without an entry take the same search and reason filters.
+    let (status, page) = get(
+        format!(
+            "/api/v1/ingests?collection_id={}&status=attention&search=folder&reason=import_waiting",
+            music.id
+        ),
+        owner_token.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page["items"].as_array().unwrap().is_empty());
+    let (status, done) = get(
+        format!("/api/v1/review/done?collection_id={}", music.id),
+        owner_token.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(done["items"].as_array().unwrap().is_empty());
+    // Review is for curators.
+    for uri in [
+        format!("/api/v1/review/reasons?collection_id={}", music.id),
+        format!("/api/v1/review/counts?collection_id={}", music.id),
+        format!("/api/v1/review/done?collection_id={}", music.id),
+    ] {
+        assert_role_refused(get(uri, viewer_token.clone()).await.0);
+    }
+}
+
+/// The Library's Needs you mark comes from the listener: a curator browsing
+/// through the public listener without curation gets plain rows, never
+/// Review's reasons; the private listener marks the same entry.
+#[tokio::test]
+async fn library_needs_you_follows_the_listener_not_only_the_role() {
+    let (_root, state) = state();
+    let owner = state
+        .store
+        .create_user("needs-you-owner", "a long owner password", true)
+        .unwrap();
+    let actor = Principal {
+        user_id: owner,
+        administrator: true,
+        device_id: None,
+    };
+    let collection = state
+        .service
+        .create_collection(
+            &test_authentication(&actor),
+            typed_collection("Needs you"),
+            &command(),
+        )
+        .unwrap();
+    // Two copies of the same track: the album can't play as a whole, which
+    // Review lists under Needs you.
+    let audio = include_bytes!("../../collector-store/tests/fixtures/digital-audio/01.flac");
+    let plan = state
+        .service
+        .plan_ingest(
+            &actor,
+            collector_app::PlanIngestCommand {
+                collection_id: collection.id,
+                packages: vec![collector_app::IngestPackageSelection {
+                    album_tracks: None,
+                    purchase: None,
+                    source: collector_app::ImportSourceSummary {
+                        kind: collector_app::ImportSourceKind::Browser,
+                        label: None,
+                        package_name: "Two copies".into(),
+                    },
+                    anchor_file_index: None,
+                    files: ["01.flac", "alternate.flac"]
+                        .into_iter()
+                        .map(|name| UploadFile {
+                            name: name.into(),
+                            bytes: ByteLength(audio.len() as u64),
+                            sha256: None,
+                            visibility: None,
+                        })
+                        .collect(),
+                }],
+            },
+        )
+        .unwrap();
+    let accepted = state
+        .service
+        .start_ingest(
+            &actor,
+            collector_app::StartIngestCommand {
+                purchase: None,
+                clean_reimport: None,
+                plan,
+                analysis: collector_app::IngestAnalysisPolicy::Automatic,
+                enrichment: collector_app::IngestEnrichmentPolicy::None,
+                prepare_music: false,
+                audio_preparation: None,
+                destination: None,
+            },
+            &command(),
+        )
+        .unwrap();
+    let import = accepted.imports[0].import_id;
+    for index in 0..2 {
+        state
+            .service
+            .stage_provisional_import_chunk(&actor, import, index, 0, audio)
+            .unwrap();
+    }
+    for _ in 0..64 {
+        if !state.service.run_next_job("needs-you-fixture").unwrap() {
+            break;
+        }
+    }
+    state.service.resume_guided_ingests().unwrap();
+    while state.service.rebuild_next_library_entry().unwrap() {}
+    let (token, _) = state.store.issue_session(owner, "browser").unwrap();
+    let mut marks = Vec::new();
+    for ingress in [Ingress::Public, Ingress::Private] {
+        let mut listener = state.clone();
+        listener.ingress = ingress;
+        listener.exposure.public_curation = false;
+        let response = router(listener)
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/library?collection_id={}", collection.id))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 256 * 1024)
+            .await
+            .unwrap();
+        let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        marks.push(page["items"][0].get("needs_you").cloned());
+    }
+    assert_eq!(
+        marks[0], None,
+        "the browsing listener sent Review's reasons"
+    );
+    assert!(
+        marks[1]
+            .as_ref()
+            .is_some_and(|mark| mark["sentence"].is_string()),
+        "the curation listener lost the mark"
     );
 }

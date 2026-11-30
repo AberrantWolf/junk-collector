@@ -14,7 +14,7 @@ export default function PlaybackFormatControl({compact=false}:{compact?:boolean}
   e.preventDefault();const rate=Number(bitrate);
   if(validOpusBitrate(rate))setPlaybackPreference({...preference,bitrate:rate});
  }}>
-  <label>Playback format<select value={preference.format} onChange={e=>setPlaybackPreference({...preference,format:e.target.value as PlaybackFormat})}>
+  <label>Playback format<select aria-label="Playback format" value={preference.format} onChange={e=>setPlaybackPreference({...preference,format:e.target.value as PlaybackFormat})}>
    <option value="original">Original</option><option value="high_bandwidth">High Bandwidth</option><option value="low_bandwidth">Low Bandwidth</option>
   </select></label>
   {preference.format==='low_bandwidth'&&(compact?<details className="dock-bitrate" onKeyDown={event=>{

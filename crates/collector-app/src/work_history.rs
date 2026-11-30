@@ -24,7 +24,12 @@ pub struct WorkQuery {
     pub unattached: bool,
     pub search: String,
     pub status: String,
+    /// Only entries of this kind (`import`, or a job kind such as
+    /// `accuraterip_check`); empty for every kind.
+    pub kind: String,
     pub archived: bool,
+    /// List cleared and uncleared entries together; `archived` is then ignored.
+    pub include_archived: bool,
     pub after: Option<i64>,
     pub before: Option<i64>,
     pub cursor: Option<String>,
@@ -40,6 +45,16 @@ pub struct WorkEntry {
     pub name: String,
     pub kind: String,
     pub phase: String,
+    /// For an import: where its files come from, which names its copying
+    /// step. None for a task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::ImportSourceKind>,
+    /// For an import that is still working: the task it is on (running
+    /// before waiting before queued, as the import's own summary orders
+    /// them), which names its step and whether it is waiting its turn. None
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<crate::IngestWork>,
     pub status: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -164,6 +179,7 @@ impl CollectionService {
     }
     pub fn work_history(&self, actor: &Principal, query: WorkQuery) -> Result<Page<WorkEntry>> {
         if query.search.len() > 200
+            || query.kind.len() > 64
             || query.cursor.as_ref().is_some_and(|c| c.len() > 512)
             || ![
                 "",
@@ -185,6 +201,7 @@ impl CollectionService {
         let mut page = self.jobs.work_page(actor.user_id, &query)?;
         for entry in &mut page.items {
             self.present_work_actions(actor, entry);
+            self.present_import_task(actor, entry)?;
         }
         Ok(page)
     }
@@ -194,7 +211,23 @@ impl CollectionService {
             self.authorize(actor, id, Action::Curate)?;
         }
         self.present_work_actions(actor, &mut entry);
+        self.present_import_task(actor, &mut entry)?;
         Ok(entry)
+    }
+    /// Names the task a working import is on, read the same way as the
+    /// import's own summary on Review, so both screens name the same step.
+    fn present_import_task(&self, actor: &Principal, entry: &mut WorkEntry) -> Result<()> {
+        if let WorkTarget::Import(id) = entry.target
+            && entry.active
+        {
+            entry.task = crate::guided_ingest::current_import_work(
+                self.provisional_imports
+                    .import_work_records(id, actor.user_id)?,
+            )
+            .into_iter()
+            .next();
+        }
+        Ok(())
     }
     fn present_work_actions(&self, actor: &Principal, entry: &mut WorkEntry) {
         if entry

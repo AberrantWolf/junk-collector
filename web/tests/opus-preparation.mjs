@@ -1,14 +1,16 @@
 // Isolated UI journey through the actual server, shared browser harness and opusenc.
-import {chromium,expect} from './support/browser.mjs';
+import {chromium,expect,readCatalog} from './support/browser.mjs';
 import {root,serverBinary,spawn,spawnSync,stopProcess,waitForServer,fixturePort} from './support/runtime.mjs';
 import {mkdtemp,writeFile,readFile,rm,unlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
+import {settingsSection} from './shell.mjs';
+import {showAlbumFiles} from './support/check-step.mjs';
 
 async function includeAllAlbumFiles(imports){
- await imports.locator('summary').filter({hasText:'Files and album playback'}).click();
+ await showAlbumFiles(imports);
  await imports.getByLabel('Use folder for album playback: All files',{exact:true}).check();
 }
 const opus=process.env.COLLECTOR_OPUS||spawnSync('which',['opusenc'],{encoding:'utf8'}).stdout?.trim();
@@ -17,17 +19,12 @@ const scratch=await mkdtemp(path.join(tmpdir(),'collector-opus-'));
 const password=randomBytes(24).toString('hex');
 let server,browser,page,logs='';
 async function request(page,route,body,method='POST'){
+ // Preparing extra formats keeps the catalog busy for longer than most journeys.
+ if(body===undefined)return readCatalog(page,'/api/v1'+route,{busyMs:10000});
  return page.evaluate(async ({route,body,method})=>{
-  // Reads retry while background work briefly holds the catalog.
-  const until=Date.now()+10000;
-  for(;;){
-   const response=await fetch('/api/v1'+route,body===undefined?{}:{method,headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(body)});
-   if(response.ok)return response.json();
-   const text=await response.text();
-   let code;try{code=JSON.parse(text).error?.code;}catch{}
-   if(body===undefined&&response.status===503&&code==='catalog_busy'&&Date.now()<until){await new Promise(r=>setTimeout(r,100));continue;}
-   throw Error(text);
-  }
+  const response=await fetch('/api/v1'+route,{method,headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(body)});
+  if(response.ok)return response.json();
+  throw Error(await response.text());
  },{route,body,method});
 }
 async function setDefaultBitrate(page,collection,bitrate_kbps,scope='cd_and_digital'){
@@ -39,10 +36,10 @@ async function setDefaultBitrate(page,collection,bitrate_kbps,scope='cd_and_digi
  },'PUT');
 }
 async function reviewImport(imports,files){
- await imports.getByLabel("Choose one package's files").setInputFiles(files);
+ await imports.getByLabel('Choose files',{exact:true}).setInputFiles(files);
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();
- await imports.getByLabel('Automatic metadata and artwork').uncheck();
- return imports.getByLabel('Audio preparation after import');
+ await imports.getByLabel('Look up names and covers').uncheck();
+ return imports.getByLabel('Also save as');
 }
 async function bulk(page,id){
  const summary=await request(page,`/bulk-library/${id}`);
@@ -111,20 +108,21 @@ opus = "${wrapper}"
  await page.getByLabel('Password',{exact:true}).fill(password);
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('button',{name:'Create collection',exact:true}).click();
- const admin=page.getByRole('dialog',{name:'Administration'});
+ const admin=page.locator('.settings-content');
  await admin.getByLabel('Collection name').fill('Opus fixture');
  await admin.getByLabel('Collection type').selectOption('org.junk.music');
  await admin.getByRole('button',{name:'Create collection',exact:true}).click();
  await expect.poll(async()=>(await request(page,'/collection-search?limit=50')).items.some(c=>c.name==='Opus fixture')).toBe(true);
  await expect(admin.getByRole('alert')).toHaveCount(0);
- await admin.getByRole('button',{name:'Library settings',exact:true}).click();
- await admin.getByLabel('Check CD rips with AccurateRip on import').uncheck();
- await admin.getByLabel('Automatic Opus preparation').selectOption('cd_and_digital');
- await admin.getByLabel('Default Opus bitrate').selectOption('96');
- await admin.getByRole('button',{name:'Save CD defaults',exact:true}).click();
- await expect(admin.getByRole('region',{name:'CD library defaults'}).getByRole('status')).toBeVisible();
+ // The new collection opens; its import defaults are in Settings → This collection.
+ const defaults=await settingsSection(page,'Import defaults');
+ await defaults.getByLabel('Check CD rips with AccurateRip on import').uncheck();
+ await defaults.getByLabel('Make an Opus extra format for').selectOption('cd_and_digital');
+ await defaults.getByLabel('Opus bitrate').selectOption('96');
+ await defaults.getByRole('button',{name:'Save import defaults',exact:true}).click();
+ await expect(defaults.getByRole('status')).toBeVisible();
  const collection=(await request(page,'/collection-search?limit=50')).items.find(c=>c.name==='Opus fixture').id;
- await admin.getByRole('button',{name:'Close administration'}).click();
+ await page.getByRole('button',{name:'Library',exact:true}).click();
 
  let detailReads=0;
  page.on('request',request=>{
@@ -133,14 +131,14 @@ opus = "${wrapper}"
  await page.goto(`${origin}/library-care/music-preparation?collection=${collection}&opus_bitrate_kbps=128`);
  // The page opens on Saved formats; preparing a new format is one step in.
  await page.getByRole('button',{name:'Add a format…'}).click();
- const preparation=page.getByRole('region',{name:'Prepare audio workspace'});
+ const preparation=page.getByRole('region',{name:'Make extra formats'});
  await expect.poll(()=>preparationRows(page,collection,128)).toBe(0);
  await expect(preparation.getByRole('button',{name:'Select all matching results'})).toBeDisabled();
  await expect(preparation.locator('[data-item-id]')).toHaveCount(0);
  const intakePage=await context.newPage();
  intakePage.on('pageerror',error=>errors.push(error.message));
  await intakePage.goto(`${origin}/imports?collection=${collection}`);
- const imports=intakePage.getByRole('region',{name:'Imports workspace'});
+ const imports=intakePage.getByRole('region',{name:'Add',exact:true});
  const audio=['01.flac','02.mp3','03.wav'].map(file=>path.join(root,'crates/collector-store/tests/fixtures/digital-audio',file));
  const defaultChoice=await reviewImport(imports,audio);
  await includeAllAlbumFiles(imports);
@@ -174,7 +172,7 @@ opus = "${wrapper}"
  const cue=path.join(scratch,'Opus CD.cue'),bin=path.join(scratch,'disc.bin');
  await writeFile(cue,'FILE "disc.bin" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n');
  await writeFile(bin,Buffer.alloc(225*2352,1));
- await imports.getByRole('button',{name:'Back to Add to library',exact:true}).click();
+ await imports.getByRole('button',{name:'Back to Add',exact:true}).click();
  const override=await reviewImport(imports,[cue,bin]);
  await expect(override).toHaveValue('default');
  await override.selectOption('none');
@@ -206,62 +204,70 @@ opus = "${wrapper}"
  await preparation.getByRole('button',{name:'Select all matching results'}).click();
  await writeFile(refuse,'refuse');
  const accepted=page.waitForResponse(response=>response.url().endsWith('/api/v1/bulk-library/music-preparation')&&response.request().method()==='POST');
- await preparation.getByRole('button',{name:'Start Opus 128 kbps preparation'}).click();
+ await preparation.getByRole('button',{name:'Make Opus 128 kbps extra formats'}).click();
  const queued=await (await accepted).json();
  assert.equal(queued.selected,2);
  assert.equal(queued.tracks,0,'Submission should return before track planning');
- const batch=preparation.getByRole('region',{name:'Review batch'});
+ const batch=preparation.getByRole('region',{name:'Work on several albums'});
  await batch.waitFor();
  await expect.poll(async()=>{const b=await bulk(page,queued.id);return [b.succeeded,b.failed,b.pending];},{timeout:45000}).toEqual([0,2,0]);
  await expect.poll(async()=>{const b=await bulk(page,queued.id);return [b.tracks,b.already_ready];}).toEqual([4,0]);
  const failedBatch=(await request(page,`/items/${digital}/music-preparation-batches`)).find(batch=>batch.profile.bitrate_kbps===128);
  assert.ok(failedBatch.members.every(track=>/opusenc conversion failed: fixture encoder refusal/.test(track.error)));
  await unlink(refuse);
- await batch.getByRole('button',{name:'Retry unfinished tasks'}).click();
+ await batch.getByRole('button',{name:'Retry unfinished work'}).click();
  await expect.poll(async()=>{const b=await bulk(page,queued.id);return [b.succeeded,b.failed,b.pending];},{timeout:45000}).toEqual([2,0,0]);
- await expect(batch.getByRole('button',{name:'Retry unfinished tasks'})).toHaveCount(0);
- await preparation.getByRole('button',{name:'Back to preparation results'}).click();
+ await expect(batch.getByRole('button',{name:'Retry unfinished work'})).toHaveCount(0);
+ await preparation.getByRole('button',{name:'Back to the album list'}).click();
  await expect.poll(()=>preparationRows(page,collection,128)).toBe(0);
  await expect(preparation.locator('[data-item-id]')).toHaveCount(0);
 
  // A different preset stays independently eligible in the single-album workflow.
  await page.goto(`${origin}/activity?collection=${collection}&batch=${queued.id}`);
- await page.getByRole('region',{name:'Review batch'}).getByRole('button',{name:'Open album preparation'}).first().click();
- await preparation.getByRole('region',{name:'Album preparation'}).waitFor();
- await expect(preparation.getByRole('region',{name:'Prepare album'})).toHaveCount(0);
- await expect(preparation.getByRole('region',{name:'Album preparation'}).locator('.notice[role=status]')).toBeVisible();
+ await page.getByRole('region',{name:'Work on several albums'}).getByRole('button',{name:'Open extra formats'}).first().click();
+ await preparation.getByRole('region',{name:'Album extra formats'}).waitFor();
+ // The album's Opus 128 kbps line has nothing left to finish.
+ const opus128=preparation.getByRole('region',{name:'Album extra formats'}).getByRole('listitem',{name:'Opus 128 kbps'});
+ await expect(opus128).toBeVisible();await expect(opus128.getByRole('button',{name:'Finish'})).toHaveCount(0);
  for(const id of [digital,cdImport.target_item_id]){const reps=(await request(page,`/items/${id}`)).captures.flatMap(c=>c.representations).filter(r=>r.profile?.codec==='opus'&&r.profile.bitrate_kbps===128);assert.ok(reps.length>0,'128 kbps output missing');}
- await preparation.getByRole('button',{name:'Back to preparation results'}).click();
+ await preparation.getByRole('button',{name:'Back to the album list'}).click();
  await bitrate.selectOption('192');
  await unlink(gate);
  await preparation.getByRole('checkbox',{name:'Select Renamed CD fixture'}).check();
  const cancelAccepted=page.waitForResponse(response=>response.url().endsWith('/api/v1/bulk-library/music-preparation')&&response.request().method()==='POST');
- await preparation.getByRole('button',{name:'Start Opus 192 kbps preparation'}).click();
+ await preparation.getByRole('button',{name:'Make Opus 192 kbps extra formats'}).click();
  const cancelled=await (await cancelAccepted).json();
  await expect.poll(async()=>{const b=await bulk(page,cancelled.id);return [b.tracks,b.already_ready];},{timeout:45000}).toEqual([1,0]);
  await batch.getByRole('button',{name:'Cancel remaining work'}).click();
  await expect.poll(async()=>(await bulk(page,cancelled.id)).state,{timeout:45000}).toBe('cancelled');
  await expect(batch.getByRole('button',{name:'Cancel remaining work'})).toHaveCount(0);
- await preparation.getByRole('button',{name:'Back to preparation results'}).click();
+ await preparation.getByRole('button',{name:'Back to the album list'}).click();
  await writeFile(gate,'ready');
  await digitalRow.click();
- const album=preparation.getByRole('region',{name:'Album preparation'});
- await expect(album.getByRole('region',{name:'Prepare album'})).toBeVisible();
+ const album=preparation.getByRole('region',{name:'Album extra formats'});
+ const formats=album.getByRole('region',{name:'Extra formats'});await formats.getByLabel('Add a format').waitFor();
  await unlink(gate);
- await album.getByRole('button',{name:'Prepare missing Opus 192 kbps tracks'}).click();
- await album.getByRole('button',{name:'Cancel outstanding tracks'}).click();
+ await formats.getByLabel('Add a format').selectOption('192');await formats.getByRole('button',{name:'Add',exact:true}).click();
+ const opus192Line=formats.getByRole('listitem',{name:'Opus 192 kbps'});
+ await opus192Line.getByRole('button',{name:'Stop',exact:true}).click();
  await expect.poll(async()=>(await request(page,`/items/${digital}/music-preparation-batches`)).find(batch=>batch.profile.bitrate_kbps===192)?.cancelled_by_user,{timeout:45000}).toBe(true);
- await expect(album.getByRole('region',{name:'Album preparation progress'})).toBeVisible();
+ // A track already being encoded finishes stopping once the encoder runs.
+ await expect(opus192Line).toBeVisible();
  await writeFile(gate,'ready');
+ await expect(opus192Line).toContainText('stopped',{timeout:45000});
+ // Wait for the retry's answer only from the click: stopping may take longer
+ // than a response wait lasts.
  const retryResponse=page.waitForResponse(response=>
   /\/api\/v1\/music-preparation-batches\/[^/]+\/retry$/.test(response.url())
   &&response.request().method()==='POST');
- await album.getByRole('button',{name:'Retry unfinished tracks'}).click();
+ await opus192Line.getByRole('button',{name:'Retry unfinished tracks'}).click();
  assert.equal((await retryResponse).status(),200,'Retry must be accepted after cancellation settles');
  let opus192=[];
  await expect.poll(async()=>{opus192=(await request(page,`/items/${digital}`)).captures.flatMap(c=>c.representations).filter(r=>r.profile?.codec==='opus'&&r.profile.bitrate_kbps===192).map(r=>r.id);return opus192.length;},{timeout:45000}).toBe(3);
- await expect(album.getByRole('region',{name:'Prepare album'})).toHaveCount(0,{timeout:45000});
- const opusLink=album.locator(opus192.map(id=>`a[href^="/api/v1/items/${digital}/representations/${id}/"]`).join(',')).first();
+ await expect(opus192Line).toContainText(/(\d+) of \1 tracks/,{timeout:45000});await expect(opus192Line.getByRole('button',{name:'Finish'})).toHaveCount(0);
+ // Downloads are on the album's track list (its Overview tab).
+ await page.goto(`${origin}/entry/${digital}/overview`);
+ const opusLink=page.locator(opus192.map(id=>`a[href^="/api/v1/items/${digital}/representations/${id}/"]`).join(',')).first();
  await expect(opusLink).toBeVisible();
  const href=await opusLink.getAttribute('href');
  const magic=await page.evaluate(async href=>{
@@ -307,18 +313,18 @@ opus = "${wrapper}"
  await selectAll.click();
  await preparation.getByRole('checkbox',{name:'Select Scale fixture 00'}).uncheck();
  const scaleResponse=page.waitForResponse(response=>response.url().endsWith('/api/v1/bulk-library/music-preparation')&&response.request().method()==='POST');
- await preparation.getByRole('button',{name:'Start Opus 128 kbps preparation'}).click();
+ await preparation.getByRole('button',{name:'Make Opus 128 kbps extra formats'}).click();
  const response=await scaleResponse;
  const scale=await response.json();
  assert.equal(scale.selected,scaleAlbums-1);
  assert.equal(scale.tracks,0);
- const scaleBatch=preparation.getByRole('region',{name:'Review batch'});
+ const scaleBatch=preparation.getByRole('region',{name:'Work on several albums'});
  await scaleBatch.waitFor();
  await expect.poll(async()=>{const b=await bulk(page,scale.id);return [b.failed,b.pending];},{timeout:45000}).toEqual([54,0]);
  await scaleBatch.getByRole('button',{name:'Next album results'}).click();
- await expect(scaleBatch.getByRole('button',{name:'Open album preparation'})).toHaveCount(4);
+ await expect(scaleBatch.getByRole('button',{name:'Open extra formats'})).toHaveCount(4);
  await scaleBatch.getByRole('button',{name:'Previous album results'}).click();
- await expect(scaleBatch.getByRole('button',{name:'Open album preparation'})).toHaveCount(50);
+ await expect(scaleBatch.getByRole('button',{name:'Open extra formats'})).toHaveCount(50);
  console.log(`54-album Start request reached response headers in ${Math.round(response.request().timing().responseStart)} ms (local fixture).`);
 
  await page.setViewportSize({width:390,height:844});

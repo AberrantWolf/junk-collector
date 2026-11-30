@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AssetId, Error, LanguageTag, MatchStrength, ModuleData, ModuleId, ObservationId, RawJson,
-    Result,
+    AssetId, Error, ItemId, LanguageTag, MatchStrength, ModuleData, ModuleId, ObservationId,
+    RawJson, Result,
 };
 
 #[derive(
@@ -207,6 +207,11 @@ pub struct MetadataAuthority {
     /// so a later change brings the reason back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepted_reviews: Vec<AcceptedReview>,
+    /// Entries the curator said are separate albums, not discs or copies of
+    /// this one. Review stops proposing to group them; grouping by hand still
+    /// works.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub separate_entries: Vec<ItemId>,
     /// Legacy/provider-specific authority keys remain exact and portable.
     #[schema(value_type = Object)]
     pub retained_unknown_fields: BTreeMap<String, RawJson>,
@@ -241,6 +246,8 @@ impl<'de> Deserialize<'de> for MetadataAuthority {
             domain_overrides: Option<ModuleData>,
             #[serde(default)]
             accepted_reviews: Vec<AcceptedReview>,
+            #[serde(default)]
+            separate_entries: Vec<ItemId>,
             retained_unknown_fields: BTreeMap<String, RawJson>,
         }
         #[derive(Deserialize)]
@@ -257,6 +264,7 @@ impl<'de> Deserialize<'de> for MetadataAuthority {
             artwork_choice: wire.artwork_choice,
             domain_overrides: wire.domain_overrides,
             accepted_reviews: wire.accepted_reviews,
+            separate_entries: wire.separate_entries,
             retained_unknown_fields: wire.retained_unknown_fields,
         };
         for raw in wire.field_overrides {
@@ -327,6 +335,12 @@ impl MetadataAuthority {
             })
         {
             return Err(Error::Invalid("accepted review reasons are invalid".into()));
+        }
+        if self.separate_entries.len() > 1024
+            || self.separate_entries.iter().collect::<BTreeSet<_>>().len()
+                != self.separate_entries.len()
+        {
+            return Err(Error::Invalid("separate entries are invalid".into()));
         }
         if self.retained_unknown_fields.len() > 128
             || self.retained_unknown_fields.iter().any(|(key, value)| {

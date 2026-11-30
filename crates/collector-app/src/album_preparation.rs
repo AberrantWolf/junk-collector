@@ -23,6 +23,16 @@ pub struct MusicAlbumSourcePlan {
     pub already_available: u16,
     pub preparing: u16,
     pub eligible: u16,
+    /// Tracks from this source that can never be made in the format, grouped
+    /// by the reason (for example a 32-bit float WAV can't become FLAC
+    /// without changing it).
+    pub unavailable: Vec<MusicAlbumUnavailableTracks>,
+}
+
+#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
+pub struct MusicAlbumUnavailableTracks {
+    pub reason: String,
+    pub track_positions: Vec<u16>,
 }
 
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
@@ -332,12 +342,12 @@ impl CollectionService {
                 .collect::<Vec<_>>();
             if matches.len() != 1 || !selected_capture.insert(matches[0].capture_id) {
                 return Err(Error::Invalid(
-                    "select at most one supported source for each captured disc".into(),
+                    "Select at most one set of original files for each disc.".into(),
                 ));
             }
         }
         if selected.is_empty() {
-            return Err(Error::Invalid("select at least one captured disc".into()));
+            return Err(Error::Invalid("Select at least one disc.".into()));
         }
         let selected_rows = rows.iter().filter(|row| {
             preparation_row(row, profile) && selected.contains(&row.source_representation_id)
@@ -347,13 +357,13 @@ impl CollectionService {
             .any(|row| row.album_selection == collector_api_types::MusicAlbumSelection::NeedsReview)
         {
             return Err(Error::Unavailable(
-                "Choose which alternate audio files belong to the album before preparing it."
+                "Choose which audio files belong to the album before making an extra format."
                     .into(),
             ));
         }
         if selected_rows.clone().count() > MAX_ALBUM_PREPARATION_MEMBERS {
             return Err(Error::Invalid(format!(
-                "Select at most {MAX_ALBUM_PREPARATION_MEMBERS} tracks per album batch."
+                "Select at most {MAX_ALBUM_PREPARATION_MEMBERS} tracks per album."
             )));
         }
         if !selected_rows.clone().any(|row| {
@@ -411,7 +421,7 @@ impl CollectionService {
                 })
             {
                 row.state = MusicTrackAvailabilityState::Unavailable {
-                    reason: "Another user is preparing this output.".into(),
+                    reason: "Someone else is already making this extra format.".into(),
                 };
                 row.can_prepare = true;
             }
@@ -579,7 +589,7 @@ impl CollectionService {
             != Some(item_id)
         {
             return Err(Error::Unavailable(
-                "The import's album changed. Open the album to prepare it.".into(),
+                "The import's album changed. Open the album to make its extra formats.".into(),
             ));
         }
         // Admission belongs to this import. Siblings may still be applying
@@ -607,7 +617,7 @@ impl CollectionService {
                     })?;
                 if *profile == ConversionProfile::Flac && disc.ambiguous {
                     return Err(Error::Unavailable(
-                        "This disc has alternative sources. Use Prepare album to choose one."
+                        "This disc has more than one set of original files. Choose one under Extra formats on the album's Files tab."
                             .into(),
                     ));
                 }
@@ -641,7 +651,10 @@ impl CollectionService {
             );
         let float_wav = |member: &&crate::MusicPreparationMemberView| {
             member.state == MusicPreparationMemberState::Ineligible
-                && member.error.as_deref() == Some(crate::file_music::FLOAT_WAV_NO_SAVED_FLAC)
+                && member
+                    .error
+                    .as_deref()
+                    .is_some_and(crate::file_music::is_float_wav_no_saved_flac)
         };
         let left_alone = view.members.iter().filter(float_wav).count();
         let failures = view
@@ -651,7 +664,7 @@ impl CollectionService {
             .filter_map(|member| {
                 member.error.clone().or_else(|| {
                     (member.state == MusicPreparationMemberState::Cancelled)
-                        .then(|| "Track preparation was cancelled.".into())
+                        .then(|| "Making this track's extra format was cancelled.".into())
                 })
             })
             .chain(view.admission_error)
@@ -663,19 +676,60 @@ impl CollectionService {
                     reason.clone()
                 } else {
                     format!(
-                        "{reason} ({} other tracks need attention.)",
+                        "{reason} ({} other tracks also failed.)",
                         failures.len() - 1
                     )
                 }
             }),
             (left_alone > 0).then(|| {
                 format!(
-                    "{left_alone} 32-bit float WAV {} no saved FLAC copy, because FLAC stores only integer samples. {} with live FLAC or Opus conversion.",
+                    "{left_alone} 32-bit float WAV {} no FLAC extra format, because FLAC stores only integer samples. {} with High Bandwidth or Low Bandwidth.",
                     if left_alone == 1 { "track has" } else { "tracks have" },
                     if left_alone == 1 { "It plays" } else { "They play" },
                 )
             }),
         ))
+    }
+
+    /// Why an import asked for FLAC gets none at all, when every album track
+    /// it brought is a 32-bit float WAV: FLAC stores only integer samples. The
+    /// folder is then imported with its original files only, which is not a
+    /// failure. `None` when any of its tracks could have a FLAC copy, or its
+    /// tracks aren't read yet.
+    pub(crate) fn guided_flac_impossible_reason(
+        &self,
+        user_id: collector_core::UserId,
+        item: &collector_core::Item,
+        representation: RepresentationId,
+    ) -> Result<Option<String>> {
+        let rows = self.music_track_availability_for_item(user_id, item)?;
+        let tracks = rows
+            .iter()
+            .filter(|row| {
+                row.source_representation_id == representation
+                    && preparation_row(row, &ConversionProfile::Flac)
+            })
+            .collect::<Vec<_>>();
+        let all_float = !tracks.is_empty()
+            && tracks.iter().all(|row| {
+                matches!(
+                    &row.state,
+                    MusicTrackAvailabilityState::Unavailable { reason }
+                        if crate::file_music::is_float_wav_no_saved_flac(reason)
+                )
+            });
+        Ok(all_float.then(|| {
+            let one = tracks.len() == 1;
+            format!(
+                "{} 32-bit float WAV, and FLAC stores only whole-number samples. {} with High Bandwidth or Low Bandwidth, and an Opus extra format can still be made.",
+                if one {
+                    "Its one track is".to_string()
+                } else {
+                    format!("All {} of its tracks are", tracks.len())
+                },
+                if one { "It plays" } else { "They play" },
+            )
+        }))
     }
 
     pub fn music_preparation_batches(
@@ -782,7 +836,7 @@ impl CollectionService {
                     state: MusicPreparationMemberState::Ineligible,
                     job_id: None,
                     attempt: None,
-                    error: Some(reason),
+                    error: Some(crate::file_music::current_track_reason(reason)),
                 },
                 FrozenPreparationMember::Prepare {
                     member_id,
@@ -823,7 +877,7 @@ impl CollectionService {
                                 };
                                 let error = if job.state == crate::JobState::Completed {
                                     Some(
-                                        "Track preparation completed without publishing its output."
+                                        "This track's extra format finished but was not saved."
                                             .into(),
                                     )
                                 } else {
@@ -835,7 +889,7 @@ impl CollectionService {
                                 (MusicPreparationMemberState::Cancelled, None, None)
                             }
                             Err(Error::NotFound) if matches!(record.state, crate::JobState::Failed | crate::JobState::Completed) => {
-                                (MusicPreparationMemberState::Failed, None, Some(record.error.clone().unwrap_or_else(|| "This track could not be started. Retry album preparation.".into())))
+                                (MusicPreparationMemberState::Failed, None, Some(record.error.clone().unwrap_or_else(|| "This track could not be started. Retry the album's extra format.".into())))
                             }
                             Err(Error::NotFound) => (MusicPreparationMemberState::Queued, None, None),
                             Err(error) => return Err(error),
@@ -1036,9 +1090,7 @@ pub(crate) fn album_plan_for_item(
         }
         let disc = &mut plan.discs[first];
         disc.ambiguous = true;
-        disc.message = Some(
-            "Multiple captures belong to the same physical carrier. Choose one source.".into(),
-        );
+        disc.message = Some("Several imports belong to the same disc. Choose one.".into());
         for source in &mut disc.sources {
             source.default_selected = false;
         }
@@ -1086,9 +1138,10 @@ fn album_plan_from_rows(
     for (capture_id, sources) in grouped {
         let ambiguous = sources.len() > 1;
         if ambiguous {
-            blockers.push(format!(
-                "Captured disc {capture_id} has alternative preservation sources; choose one before preparing it."
-            ));
+            blockers.push(
+                "A disc has more than one set of original files; choose one before making this format."
+                    .into(),
+            );
         }
         let mut source_plans = Vec::new();
         for (source_representation_id, tracks) in sources {
@@ -1112,12 +1165,18 @@ fn album_plan_from_rows(
                     matches!(state, MusicTrackAvailabilityState::Available { .. })
                 }),
                 preparing: count(|state| matches!(state, MusicTrackAvailabilityState::Preparing)),
+                // Tracks still to make: a track already saved or being made
+                // counts above, not here.
                 eligible: tracks
                     .iter()
-                    .filter(|row| row.can_prepare)
+                    .filter(|row| {
+                        row.can_prepare
+                            && matches!(row.state, MusicTrackAvailabilityState::Unavailable { .. })
+                    })
                     .count()
                     .try_into()
                     .unwrap_or(u16::MAX),
+                unavailable: unavailable_tracks(&tracks),
             });
         }
         discs.push(MusicAlbumDiscPlan {
@@ -1132,7 +1191,7 @@ fn album_plan_from_rows(
     }
     if total_tracks > MAX_ALBUM_PREPARATION_MEMBERS {
         blockers.push(format!(
-            "This album has {total_tracks} tracks; a batch can prepare at most {MAX_ALBUM_PREPARATION_MEMBERS}."
+            "This album has {total_tracks} tracks; an extra format can be made for at most {MAX_ALBUM_PREPARATION_MEMBERS}."
         ));
     }
     let can_submit = discs.iter().any(|disc| {
@@ -1164,7 +1223,43 @@ fn album_plan_from_rows(
     }
 }
 
-fn preparation_member_id(
+/// Why a track can't be made, said as a reason. A stored track reason may be
+/// advice for playback instead (and must keep its wording), so the plan
+/// words that case itself.
+fn plan_reason(reason: &str) -> String {
+    if crate::file_music::is_float_wav_no_saved_flac(reason) {
+        "A 32-bit float WAV can't be saved as FLAC without changing it, because FLAC stores only whole-number samples. It still plays, converted as it streams.".into()
+    } else {
+        reason.into()
+    }
+}
+
+/// Tracks that can't be made, grouped by reason in the order first seen.
+fn unavailable_tracks(tracks: &[&MusicTrackAvailability]) -> Vec<MusicAlbumUnavailableTracks> {
+    let mut groups: Vec<MusicAlbumUnavailableTracks> = Vec::new();
+    for row in tracks {
+        let MusicTrackAvailabilityState::Unavailable { reason } = &row.state else {
+            continue;
+        };
+        if row.can_prepare {
+            continue;
+        }
+        let reason = plan_reason(reason);
+        match groups.iter_mut().find(|group| group.reason == reason) {
+            Some(group) => group.track_positions.push(row.track_position),
+            None => groups.push(MusicAlbumUnavailableTracks {
+                reason,
+                track_positions: vec![row.track_position],
+            }),
+        }
+    }
+    groups
+}
+
+/// The id a batch's member for one track must have; `validate` checks it.
+/// Public only so store tests can build a valid batch.
+#[doc(hidden)]
+pub fn preparation_member_id(
     batch: JobId,
     capture: CaptureId,
     source: RepresentationId,
@@ -1255,5 +1350,59 @@ mod tests {
         let oversized = album_plan_from_rows(item, &oversized, &ConversionProfile::Flac);
         assert_eq!(oversized.maximum_members, 256);
         assert!(!oversized.blockers.is_empty());
+    }
+
+    #[test]
+    fn album_plan_says_why_each_remaining_track_cannot_be_made() {
+        let item = collector_core::ItemId::new();
+        let capture = CaptureId::new();
+        let source = RepresentationId::new();
+        let row = |track_position, state, can_prepare| MusicTrackAvailability {
+            can_stream_original: false,
+            album_selection: collector_api_types::MusicAlbumSelection::Included,
+            display_position: None,
+            audio_format: None,
+            source_label: "Original".into(),
+            disc_position: Some(1),
+            capture_id: capture,
+            source_representation_id: source,
+            track_position,
+            start_frame: PcmFrame(0),
+            frame_count: PcmFrame(588),
+            title: format!("Track {track_position:02}"),
+            profile: Some(ConversionProfile::Flac),
+            state,
+            can_prepare,
+        };
+        let float = || MusicTrackAvailabilityState::Unavailable {
+            reason: crate::file_music::FLOAT_WAV_NO_SAVED_FLAC.into(),
+        };
+        let rows = [
+            row(
+                1,
+                MusicTrackAvailabilityState::Unavailable {
+                    reason: "not prepared".into(),
+                },
+                true,
+            ),
+            row(2, float(), false),
+            row(3, float(), false),
+            // Being made already: preparable, but not still to make.
+            row(4, MusicTrackAvailabilityState::Preparing, true),
+        ];
+        let plan = album_plan_from_rows(item, &rows, &ConversionProfile::Flac);
+        let source = &plan.discs[0].sources[0];
+        assert_eq!(source.eligible, 1);
+        assert_eq!(source.preparing, 1);
+        assert_eq!(source.unavailable.len(), 1);
+        // The stored float WAV text is playback advice; the plan says why.
+        assert!(
+            source.unavailable[0]
+                .reason
+                .contains("can't be saved as FLAC")
+        );
+        assert_eq!(source.unavailable[0].track_positions, vec![2, 3]);
+        // A track that can still be made is not listed as unavailable.
+        assert!(plan.can_submit);
     }
 }

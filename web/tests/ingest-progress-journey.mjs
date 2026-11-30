@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {expect} from '@playwright/test';
 
 export async function ingestProgressJourney(page,{scratch,holdProvider,collectionId}){
- const imports=page.getByRole('region',{name:'Imports workspace'});
+ const imports=page.getByRole('region',{name:'Add',exact:true});
  const names=Array.from({length:31},(_,i)=>`Activity album ${String(i+1).padStart(2,'0')}`);
  for(const [index,name] of names.entries()){
   const folder=path.join(scratch,'inbox',name);await mkdir(folder);
@@ -12,19 +12,18 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
   await writeFile(path.join(folder,'disc.bin'),Buffer.alloc((10+(index%2?index:0))*2352,1));
  }
  await page.goto(new URL(`/imports?collection=${collectionId}`,page.url()).href);
- await imports.getByRole('combobox',{name:/^Source/}).selectOption('inbox');
- const chooser=imports.getByRole('region',{name:'Inbox package chooser'});
+ await imports.getByRole('radio',{name:'Server folder'}).check();
+ const chooser=imports.getByRole('region',{name:'Folders in the server folder'});
  await chooser.getByRole('searchbox').fill('Activity album');
  for(const name of names)await chooser.getByLabel(name,{exact:true}).check();
- await imports.getByRole('button',{name:'Review packages',exact:true}).click();
+ await imports.getByRole('button',{name:'Check folders',exact:true}).click();
  await imports.getByRole('button',{name:'Start import',exact:true}).waitFor();
  const release=holdProvider();
  try{
   await imports.getByRole('button',{name:'Start import',exact:true}).click();
-  // Inbox imports open Review > In progress; this journey watches the batch page.
-  await expect.poll(()=>new URL(page.url()).searchParams.get('intake')).toBeTruthy();
-  const intakeId=new URL(page.url()).searchParams.get('intake');
-  await page.goto(new URL(`/imports?collection=${new URL(page.url()).searchParams.get('collection')}&item=${intakeId}`,page.url()).href);
+  // Inbox imports stay on Add, on this batch's page.
+  await expect.poll(()=>new URL(page.url()).searchParams.get('item')).toBeTruthy();
+  const intakeId=new URL(page.url()).searchParams.get('item');
   await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).package_count,intakeId)).toBe(31);
   await expect.poll(()=>page.evaluate(async id=>{
    const rows=(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items;
@@ -32,14 +31,14 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
   },intakeId),{timeout:60000}).toBe(true);
   // Inbox imports never ask for a browser upload to be resumed.
   assert.equal(await imports.getByLabel('Reselect folder to resume upload',{exact:true}).count(),0);
-  const members=()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,intakeId);
+  const members=()=>page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items,intakeId);
   assert.ok((await members()).every(m=>!m.import?.permissions.can_resume_upload));
   // While the provider is held, metadata work is running for one package, queued for others, and shared between identical discs.
   const metadataWork=async state=>(await members()).some(m=>m.import?.work.some(w=>w.kind==='metadata_resolution'&&w.state===state));
   await expect.poll(()=>metadataWork('running'),{timeout:180000}).toBe(true);
   await expect.poll(()=>metadataWork('queued'),{timeout:60000}).toBe(true);
   await expect.poll(async()=>(await members()).some(m=>m.import?.work.some(w=>w.shared)),{timeout:60000}).toBe(true);
-  const activity=imports.getByLabel('Current ingest activity');
+  const activity=imports.getByLabel('Current import work');
   await expect(activity.locator('.ingest-work-running').first()).toBeVisible();
   await expect(activity.locator('.ingest-work-queued').first()).toBeVisible();
   const rows=await members();
@@ -48,13 +47,15 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
   await page.screenshot({path:path.join(scratch,'ingest-activity-desktop.png'),fullPage:true});
   // Each package opens in Review, where its steps and destination can be fixed.
   const batchUrl=page.url();
-  await imports.getByRole('button',{name:'Open in Review',exact:true}).first().click();
+  // The list's order follows each import's state, so the first package's
+  // own row is found by its name.
+  await imports.locator('.intake-members').getByText(names[0],{exact:true}).first().locator('xpath=../..').getByRole('button',{name:'Open in Review',exact:true}).click();
   const review=page.getByRole('region',{name:'Selected import',exact:true});
   const reviewedPackage=review.locator('.ingest-detail > summary');
   await expect(reviewedPackage).toContainText(names[0]);
-  await expect(page.getByRole('region',{name:'Imports in progress',exact:true}).locator('.review-row').first()).toBeVisible();
+  await expect(page.getByRole('region',{name:'Working',exact:true}).locator('.review-row').first()).toBeVisible();
   // Every workflow step reported by the server is listed, including the inbox copy.
-  const steps=(await page.evaluate(async id=>(await(await fetch(`/api/v1/ingests/${id}`)).json()).steps,rows[0].import_id));
+  const steps=(await page.evaluate(async id=>(await readCatalog(`/api/v1/ingests/${id}`)).steps,rows[0].import_id));
   assert.ok(steps.some(step=>step.step==='staging'));
   await expect(review.locator('.ingest-steps > div')).toHaveCount(steps.length);
   await page.screenshot({path:path.join(scratch,'active-import-review-desktop.png')});
@@ -78,14 +79,19 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
   await confirmDiscard(()=>back.click(),true);
   await expect(review).toHaveCount(0);
   await page.setViewportSize({width:390,height:844});
-  await page.getByRole('region',{name:'Imports in progress',exact:true}).locator('.review-row-main').filter({hasText:names[1]}).click();
-  await expect(reviewedPackage).toContainText(names[1]);
+  // Open another import that is still working. Which ones are left varies:
+  // a lookup can time out while the provider is held, which moves that
+  // import from Working to Needs you.
+  const workingRows=page.getByRole('region',{name:'Working',exact:true}).locator('.review-row-main');
+  const opened=(await workingRows.filter({hasNotText:names[0]}).first().textContent()).match(/Activity album \d\d/)[0];
+  await workingRows.filter({hasText:opened}).click();
+  await expect(reviewedPackage).toContainText(opened);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Import review overflows on mobile');
   await page.screenshot({path:path.join(scratch,'active-import-review-mobile.png')});
   await page.setViewportSize({width:1440,height:1000});
   await page.goto(batchUrl);
   await page.reload({waitUntil:'domcontentloaded'});
-  await expect(imports.getByLabel('Current ingest activity').locator('.ingest-work-running').first()).toBeVisible({timeout:180000});
+  await expect(imports.getByLabel('Current import work').locator('.ingest-work-running').first()).toBeVisible({timeout:180000});
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   // A package can also be listed under Needs you (a lookup can time out while
@@ -100,9 +106,9 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
  // slot. This checks settlement of 31 packages, without imposing a two-minute
  // throughput requirement on the one-worker configuration.
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,intake),{timeout:240000}).toBe('completed');
- await expect(imports.getByLabel('Current ingest activity').locator('.ingest-work-running')).toHaveCount(0);
+ await expect(imports.getByLabel('Current import work').locator('.ingest-work-running')).toHaveCount(0);
  const entries=await page.evaluate(async id=>
-  (await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items.map(member=>member.import.target_item_id),intake);
+  (await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items.map(member=>member.import.target_item_id),intake);
  assert.equal(new Set(entries).size,31,'Conflicting release disc placements retain reviewed grouping');
  console.log('31-album real inbox activity: active/queued/shared provider stages, reload, mobile, terminal polling and preserved reviewed grouping passed.');
 }

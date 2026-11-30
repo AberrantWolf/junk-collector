@@ -75,7 +75,7 @@ export default function ImportAlbumEditor({albums,onClose,onChanged,onSessionExp
   {remaining.length>0&&<form onSubmit={event=>{event.preventDefault();void save();}}>
    <p>Fields to change for {remaining.length} {remaining.length===1?'album':'albums'}. Digital source only applies to digital-only albums.</p>
    <fieldset className="intake-album-fields" disabled={busy}>
-    <legend>Album metadata</legend>
+    <legend>Album name and details</legend>
     {fields.map(({key,label,maxLength})=><div key={key}>
      <label className="intake-select"><input type="checkbox" checked={key in draft} onChange={event=>{
       const checked=event.target.checked;

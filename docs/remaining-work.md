@@ -1,5 +1,16 @@
 # Remaining work
 
+## Roadmap
+
+Each major version adds a supported collection type:
+
+- **v1:** music. The open items below are v1 work.
+- **v2 and v3:** DVD playback and better retro game support, one per version. The
+  order is not decided yet.
+- **Later versions:** more collection types.
+
+Work for a later collection type stays off `main` until its version starts.
+
 ## Open items
 
 - **Shutdown under load:** stop blocking audio work within the container's stop grace
@@ -24,6 +35,12 @@
   storage and fix slow paths that show up. A longer-term goal is warm browse/search
   under 500 ms p95 with 100,000 items and five users on a modest four-core host; it is
   not a release gate.
+- **Recovery after a failed entry save (watch):** the next save of that entry reads the
+  newest record of every Capture in the collection, holding the archive writer, to find
+  the few that belong to the entry. On a large collection this one save is slow and
+  other saves wait for it. It runs only after a save failed partway, and no data is at
+  risk. If it shows up in practice, list the `captures/` folder names, ask the catalog
+  which have no row, and read only those, reusing the rebuild's per-Capture reader.
 
 AccurateRip submission is not planned in Collector: submit results with an existing
 supported ripper using the physical disc.

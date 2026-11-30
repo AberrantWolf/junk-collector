@@ -27,8 +27,9 @@ pub struct GameIdentification {
     pub candidates: Vec<MetadataCandidateObservation>,
     pub limitations: Vec<String>,
     /// The standard system the file's own header names (an iNES or N64
-    /// header, or a Mega Drive or GBA header). Absent when the bytes alone
-    /// don't settle it, and on identifications recorded before this existed.
+    /// header, or a Mega Drive or GBA header), or else the one its
+    /// system-specific extension names (".sfc", ".gb"). Absent when neither
+    /// settles it, and on identifications recorded before this existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detected_system: Option<String>,
 }
@@ -73,7 +74,7 @@ pub fn identify_game(
                 result.status = GameDetectionStatus::Ambiguous;
                 result
                     .limitations
-                    .push("Multiple CUE anchors require a package choice".into());
+                    .push("Several CUE files: choose the one that describes the disc".into());
                 return Ok(result);
             }
         }
@@ -136,7 +137,9 @@ pub fn identify_game(
             Some(DetectedFormat::RawSystem(system)) => {
                 super::systems::standard_system(system).map(|system| system.id)
             }
-            _ => None,
+            // No header names a system; a system-specific extension such as
+            // ".sfc" still does, so the catalog notice can name one system.
+            _ => super::systems::extension_system(inventory.files[*index].display_name.as_str()),
         };
         let file = &inventory.files[*index];
         let choices: Vec<GameHashProfile> = match format {
@@ -170,9 +173,9 @@ pub fn identify_game(
             }
         }
     } else {
-        result.limitations.push(
-            "Unanchored multi-file packages have no supported automatic interpretation".into(),
-        );
+        result
+            .limitations
+            .push("A folder of several files with no CUE file can't be read automatically".into());
         return Ok(result);
     }
     result.analyses = hashes.values().cloned().collect();

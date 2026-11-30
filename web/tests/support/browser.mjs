@@ -2,7 +2,9 @@ import {chromium as playwrightChromium,expect} from '@playwright/test';
 import {accessSync,constants} from 'node:fs';
 import {createHash,X509Certificate} from 'node:crypto';
 import {deadline,onCleanup,cleanup} from './runtime.mjs';
+import {catalogReadsScript} from './catalog-reads.mjs';
 export {expect};
+export {readCatalog,readEntry} from './catalog-reads.mjs';
 // Exact disposable-fixture trust also covers service-worker script fetches.
 export function fixtureCertificateArgs(pem){
  const key=new X509Certificate(pem).publicKey.export({type:'spki',format:'der'});
@@ -41,7 +43,7 @@ export async function launchBrowser(options={}){
  browser.close=close;
  browser.fixtureProcess=child;
  const context=browser.newContext.bind(browser);
- browser.newContext=async options=>{const result=await context(options);result.setDefaultTimeout(15000);result.setDefaultNavigationTimeout(30000);return result;};
+ browser.newContext=async options=>{const result=await context(options);result.setDefaultTimeout(15000);result.setDefaultNavigationTimeout(30000);await result.addInitScript(catalogReadsScript);return result;};
  return browser;
 }
 export const chromium={launch:launchBrowser};
@@ -50,7 +52,12 @@ process.once('beforeExit',()=>void cleanup().catch(error=>{console.error(error);
 
 // Use the browser chooser so selection waits for an enabled, actionable control
 // after draft restoration. Direct protocol file injection bypasses those checks.
+// A picker drawn as a button hides its input inside a label, so click what the
+// user sees: the wrapping label when there is one, else the input itself.
 export async function chooseFolder(page,input,directory){
- const [chooser]=await Promise.all([page.waitForEvent('filechooser'),input.click()]);
+ await expect(input).toBeEnabled();
+ const label=input.locator('xpath=ancestor::label[1]');
+ const control=await label.count()?label:input;
+ const [chooser]=await Promise.all([page.waitForEvent('filechooser'),control.click()]);
  await chooser.setFiles(directory);
 }

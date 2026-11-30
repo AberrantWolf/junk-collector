@@ -1,6 +1,6 @@
 //! Security policy evaluated over snapshots held stable by the persistence adapter.
 //! Adapters load these facts and apply returned effects in the same transaction.
-use collector_core::{Error, Result, Revision, Role};
+use collector_core::{Error, Result, Revision, Role, UserId};
 
 /// Mail intake must not persist data for a disabled or missing account.
 /// The store evaluates this policy against facts held stable through commit.
@@ -50,6 +50,20 @@ pub fn account_update(
     } else {
         credential_effects(CredentialChange::Disable)
     })
+}
+
+/// An administrator may set another account's password, never their own:
+/// their own goes through the password change that keeps this session.
+pub fn administrator_password_reset(actor: UserId, target: UserId, password: &str) -> Result<()> {
+    if actor == target {
+        return Err(Error::Invalid(
+            "Change your own password in Settings → You → Sign-in".into(),
+        ));
+    }
+    if !(12..=1024).contains(&password.len()) {
+        return Err(Error::Invalid("Passwords must be 12–1024 bytes".into()));
+    }
+    Ok(())
 }
 
 pub struct GrantAuthority {
@@ -117,6 +131,10 @@ pub enum CredentialChange {
     Disable,
     ReplaceRecoveryCodes,
     RecoverPassword,
+    /// An administrator set someone else's password: whoever knew the old
+    /// one is signed out, while the person's own passkeys and recovery codes
+    /// keep working.
+    AdministratorReset,
     LocalRecovery,
     RevokeOtherAccess,
 }
@@ -147,6 +165,12 @@ pub fn credential_effects(change: CredentialChange) -> CredentialEffects {
             native_credentials: true,
             enrollments: true,
             recovery_batches: true,
+            ..Default::default()
+        },
+        AdministratorReset => CredentialEffects {
+            browser_sessions: true,
+            native_credentials: true,
+            enrollments: true,
             ..Default::default()
         },
         RevokeOtherAccess => CredentialEffects {

@@ -40,19 +40,19 @@ export default function SavedFormats({collection,search,onOpenAlbum,onAddFormat,
  const formatOptions=totals.map(total=>({value:key(total.profile),label:profileLabel(total.profile)}));
  const chosen=items.filter(album=>selected.includes(album.item_id));
  const chosenFormats=[...new Map(chosen.flatMap(album=>album.formats).map(f=>[key(f.profile),profileLabel(f.profile)])).entries()];
- return <section className="saved-formats" aria-label="Saved formats">
-  <p className="muted">Every supported original plays without a saved copy: the server converts it while it streams. Saved copies are extras, made because someone asked for them.</p>
-  {totals.length>0&&<ul className="saved-format-totals" aria-label="Space used by saved formats">{totals.map(total=><li key={key(total.profile)}><strong>{profileLabel(total.profile)}</strong> {bytes(total.bytes)} · {total.albums} {total.albums===1?'album':'albums'}</li>)}</ul>}
+ return <section className="saved-formats" aria-label="Extra formats">
+  <p className="muted">Every supported original plays without an extra format: the server converts it while it streams. Extra formats are copies made because someone asked for them.</p>
+  {totals.length>0&&<ul className="saved-format-totals" aria-label="Space used by extra formats">{totals.map(total=><li key={key(total.profile)}><strong>{profileLabel(total.profile)}</strong> {bytes(total.bytes)} · {total.albums} {total.albums===1?'album':'albums'}</li>)}</ul>}
   <div className="care-filters">
-   <label>Format<select value={format} onChange={e=>setFormat(e.target.value)}><option value="">Any saved format</option>{formatOptions.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-   <label>Made for<select value={origin} onChange={e=>setOrigin(e.target.value)}><option value="">Anything</option>{(Object.keys(origins) as S['FormatRequest'][]).map(value=><option key={value} value={value}>{origins[value]}</option>)}</select></label>
+   <label>Format<select aria-label="Format" value={format} onChange={e=>setFormat(e.target.value)}><option value="">Any extra format</option>{formatOptions.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+   <label>Made for<select aria-label="Made for" value={origin} onChange={e=>setOrigin(e.target.value)}><option value="">Anything</option>{(Object.keys(origins) as S['FormatRequest'][]).map(value=><option key={value} value={value}>{origins[value]}</option>)}</select></label>
    <label className="inline-check"><input type="checkbox" checked={partial} onChange={e=>setPartial(e.target.checked)}/> Only partly made</label>
    <label className="inline-check"><input type="checkbox" checked={severalOpus} onChange={e=>setSeveralOpus(e.target.checked)}/> Several Opus bitrates</label>
    <button onClick={onAddFormat}>Add a format…</button>
   </div>
   {error&&<p role="alert" className="notice error">{error}</p>}
   {notice&&<p role="status" className="notice">{notice}</p>}
-  {selected.length>0&&<div className="care-selection" role="region" aria-label="Selected albums"><strong>{selected.length} selected</strong><label>Remove format<select value={bulkFormat} onChange={e=>setBulkFormat(e.target.value)}><option value="">Choose…</option>{chosenFormats.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label><button disabled={busy||!bulkFormat} onClick={()=>void remove(chosen,bulkFormat)}>Remove from selected</button><button onClick={()=>setSelected([])}>Clear selection</button></div>}
+  {selected.length>0&&<div className="care-selection" role="region" aria-label="Selected albums"><strong>{selected.length} selected</strong><label>Remove format<select aria-label="Remove format" value={bulkFormat} onChange={e=>setBulkFormat(e.target.value)}><option value="">Choose…</option>{chosenFormats.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label><button disabled={busy||!bulkFormat} onClick={()=>void remove(chosen,bulkFormat)}>Remove from selected</button><button onClick={()=>setSelected([])}>Clear selection</button></div>}
   <div className="care-rows" aria-busy={loading}>{items.map(album=><div className="review-row saved-format-row" key={album.item_id}>
    <label className="review-select"><input type="checkbox" aria-label={`Select ${album.title}`} checked={selected.includes(album.item_id)} onChange={e=>setSelected(current=>e.target.checked?[...current,album.item_id]:current.filter(id=>id!==album.item_id))}/></label>
    <button className="review-row-main" onClick={()=>onOpenAlbum(album.item_id)}>{album.artwork?<img loading="lazy" src={`/api/v1/collections/${album.collection_id}/assets/${album.artwork.id}/thumbnail?revision=${album.artwork.revision}`} alt=""/>:<span className="care-cover-empty" aria-hidden="true">♪</span>}<span className="row-text"><strong>{album.title}</strong><small>{album.subtitle}</small></span></button>
@@ -63,7 +63,7 @@ export default function SavedFormats({collection,search,onOpenAlbum,onAddFormat,
     <span className="button-row">{incomplete&&<button onClick={()=>onOpenAlbum(album.item_id)}>Fix</button>}<button disabled={busy} onClick={()=>void remove([album],key(f.profile))}>Remove</button></span>
    </div>;})}</div>
   </div>)}</div>
-  {!items.length&&!loading&&!error&&<p className="review-empty">{format||origin||partial||severalOpus||search?'No albums match these filters.':'No saved formats yet. Originals play as they are.'}</p>}
+  {!items.length&&!loading&&!error&&<p className="review-empty">{format||origin||partial||severalOpus||search?'No albums match these filters.':'No extra formats yet. Originals play as they are.'}</p>}
   <div ref={sentinel} className="auto-more">{cursor?<button disabled={loading} onClick={()=>setPages(v=>v+1)}>{loading?'Loading more albums…':'Show more albums'}</button>:items.length>0&&<small className="muted">All {items.length} albums shown</small>}</div>
  </section>;
 }

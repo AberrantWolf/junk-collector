@@ -6,8 +6,10 @@ import {mkdtemp,mkdir,writeFile,copyFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import {settingsSection,openEntry,entryTab,openExpert} from './shell.mjs';
 import {randomBytes,createHash,X509Certificate} from 'node:crypto';
 import {clickAction} from './actions.mjs';
+import {showFolderDetails,showAlbumFiles} from './support/check-step.mjs';
 const root=path.resolve(import.meta.dirname,'../..');
 const scratch=await mkdtemp(path.join(tmpdir(),'collector-purchases-'));
 const config=path.join(scratch,'collector.toml');
@@ -26,7 +28,7 @@ const binary=(process.env.COLLECTOR_SERVER_BINARY||path.join(root,'target/debug/
 const setup=spawnSync(binary,['--config',config,'setup','--username','owner'],{input:password,encoding:'utf8'});assert.equal(setup.status,0,setup.stderr);
 let logs='';const server=spawn(binary,['--config',config,'serve'],{stdio:['ignore','pipe','pipe']});server.stdout.on('data',b=>logs+=b);server.stderr.on('data',b=>logs+=b);
 async function openFileTree(row){
- await row.locator('summary').filter({hasText:'Files and album playback'}).click();
+ await showAlbumFiles(row);
  await row.locator('.import-file-tree').waitFor();
  for(;;){const closed=row.locator('.import-file-tree button[aria-expanded="false"]');if(!await closed.count())break;await closed.first().click();}
 }
@@ -46,16 +48,16 @@ try{
  const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:1000}});context.setDefaultTimeout(30000);
  page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
- await page.getByRole('button',{name:'Create collection',exact:true}).click();const admin=page.getByRole('dialog',{name:'Administration'});
- await admin.getByLabel('Collection name').fill('Digital shelf');await admin.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect.poll(()=>page.evaluate(async()=>(await(await fetch('/api/v1/collection-search?limit=50')).json()).items.map(c=>c.name))).toContain('Digital shelf');await expect(admin.getByRole('alert')).toHaveCount(0);await admin.getByRole('button',{name:'Close administration'}).click();
- await page.getByRole('button',{name:'Administration',exact:true}).click();
- await admin.getByLabel('Collection name').fill('Game Purchases');await admin.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.games');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect.poll(()=>page.evaluate(async()=>(await(await fetch('/api/v1/collection-search?limit=50')).json()).items.map(c=>c.name))).toContain('Game Purchases');await expect(admin.getByRole('alert')).toHaveCount(0);await admin.getByRole('button',{name:'Close administration'}).click();
+ await page.getByRole('button',{name:'Create collection',exact:true}).click();const admin=page.locator('.settings-content');
+ await admin.getByLabel('Collection name').fill('Digital shelf');await admin.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect.poll(()=>page.evaluate(async()=>(await(await fetch('/api/v1/collection-search?limit=50')).json()).items.map(c=>c.name))).toContain('Digital shelf');await expect(admin.getByRole('alert')).toHaveCount(0);await page.getByRole('button',{name:'Library',exact:true}).click();
+ await settingsSection(page,'Collections');
+ await admin.getByLabel('Collection name').fill('Game Purchases');await admin.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.games');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect.poll(()=>page.evaluate(async()=>(await(await fetch('/api/v1/collection-search?limit=50')).json()).items.map(c=>c.name))).toContain('Game Purchases');await expect(admin.getByRole('alert')).toHaveCount(0);await page.getByRole('button',{name:'Library',exact:true}).click();
  const collection=await page.evaluate(async()=>{const response=await fetch('/api/v1/collection-search?limit=50');const data=await response.json();return data.items.find(c=>c.name==='Digital shelf').id;});
  await page.goto(`${origin}/imports?collection=${collection}`);
- const imports=page.getByRole('region',{name:'Imports workspace'});
- await imports.getByLabel("Choose one package's files").setInputFiles(['01.flac','02.mp3','receipt.txt','booklet.txt','cover.png'].map(file=>path.join(fixture,file)));
+ const imports=page.getByRole('region',{name:'Add',exact:true});
+ await imports.getByLabel('Choose files',{exact:true}).setInputFiles(['01.flac','02.mp3','receipt.txt','booklet.txt','cover.png'].map(file=>path.join(fixture,file)));
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();
- await imports.getByLabel('Store',{exact:true}).fill('Private store');await imports.getByLabel('Purchase date').fill('2026-10-19');await imports.getByLabel('Order reference').fill('Private order 482');await imports.getByLabel('Price',{exact:true}).fill('1500');
+ await imports.getByRole('button',{name:'Add purchase details to all',exact:true}).click();await imports.getByLabel('Store',{exact:true}).fill('Private store');await imports.getByLabel('Purchase date').fill('2026-10-19');await imports.getByLabel('Order reference').fill('Private order 482');await imports.getByLabel('Currency',{exact:true}).fill('JPY');await imports.getByLabel('Price',{exact:true}).fill('1500');
  await openFileTree(imports);
  await imports.getByLabel('Use folder for album playback: All files',{exact:true}).check();
  await expect(imports.getByLabel(/Curators only: receipt.txt/)).toBeChecked();await expect(imports.getByLabel(/Curators only: booklet.txt/)).toBeChecked();await imports.getByLabel(/Curators only: booklet.txt/).uncheck();
@@ -70,11 +72,11 @@ try{
 
  let item;
  await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,intake);item=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:45000}).toBe('succeeded');
- const stored=await page.evaluate(async id=>await(await fetch(`/api/v1/items/${id}`)).json(),item);assert.equal(stored.title,'Purchased album');assert.equal(stored.specimens.length,0);assert.equal(stored.captures[0].purchase.store,'Private store');assert.equal(stored.captures[0].purchase.cost.minor_units,1500);assert.ok(stored.primary_artwork);
- await page.goto(`${origin}/?collection=${collection}&item=${item}`);
+ const stored=await page.evaluate(async id=>await readCatalog(`/api/v1/items/${id}`),item);assert.equal(stored.title,'Purchased album');assert.equal(stored.specimens.length,0);assert.equal(stored.captures[0].purchase.store,'Private store');assert.equal(stored.captures[0].purchase.cost.minor_units,1500);assert.ok(stored.primary_artwork);
+ await page.goto(`${origin}/entry/${item}`);
  const tracks=page.getByRole('region',{name:'Album tracks'});await expect(tracks.locator('.music-track[data-track-position="1"] .track-title strong')).toHaveAttribute('title','FLAC original');await expect(tracks.locator('.music-track[data-track-position="2"] .track-title strong')).toHaveAttribute('title','MP3 original');assert.equal(await tracks.getByRole('button',{name:'Inspect CD structure'}).count(),0);
  const player=page.getByRole('region',{name:'Music player'});
- await tracks.getByRole('button',{name:'Play album',exact:true}).click();
+ await page.locator('.entry-actions').getByRole('button',{name:'Play',exact:true}).click();
  await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');if(audio){audio.loop=true;return !audio.paused&&audio.currentTime>.02;}return false;});
  await expectQueue(player,2);
  await player.getByRole('button',{name:'Next track',exact:true}).click();
@@ -97,9 +99,9 @@ try{
  let releaseAlbum;const heldAlbum=new Promise(resolve=>{releaseAlbum=resolve;});
  let albumRequestError;let albumRequested;const requestedAlbum=new Promise(resolve=>{albumRequested=resolve;});
  await page.route(`**/api/v1/items/${item}/client-playback`,async route=>{try{const response=await route.fetch();albumRequested();await heldAlbum;await route.fulfill({response}).catch(()=>{});}catch(error){albumRequestError=error;albumRequested();await route.abort().catch(()=>{});}},{times:1});
- await tracks.getByRole('button',{name:'Play album',exact:true}).click();await requestedAlbum;assert.ifError(albumRequestError);
- await page.getByRole('button',{name:'Close details',exact:true}).click();
- await page.locator('.collection-row').filter({hasText:'Purchased album'}).click();
+ await page.locator('.entry-actions').getByRole('button',{name:'Play',exact:true}).click();await requestedAlbum;assert.ifError(albumRequestError);
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();
+ await page.getByRole('button',{name:'Open Purchased album',exact:true}).click();await page.locator('h1#entry-title').waitFor();
  await tracks.locator('.music-track').last().getByRole('button',{name:/^Play track /}).click();
  await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');if(audio){audio.loop=true;return !audio.paused&&audio.currentTime>.02&&audio.currentSrc.endsWith('/1');}return false;});
  releaseAlbum();await expectQueue(player,1);
@@ -113,11 +115,15 @@ try{
  await page.waitForFunction(()=>{const a=document.querySelector('.music-player audio');if(a&&a.currentSrc.endsWith('/1')){a.loop=true;return !a.paused&&a.currentTime>.02;}return false;});
  await page.locator('.music-player audio').evaluate(a=>{a.pause();a.currentTime=.1;});
  await page.reload();assert.equal(await page.locator('.music-player audio').evaluate(a=>a.paused),true);
- await page.goto(`${origin}/?collection=${collection}&item=${item}`);await page.getByRole('button',{name:'Album management',exact:true}).click();await page.getByRole('button',{name:'Edit / attach files',exact:true}).click();
- const editor=page.getByRole('dialog',{name:'Edit entry'});await editor.getByRole('button',{name:'Music',exact:true}).click();await clickAction(editor,'Edit track details',0);
- await editor.getByLabel('Track title',{exact:true}).fill('My retained title');await editor.getByRole('button',{name:'Save track details',exact:true}).click();await expect(editor.locator('.music-track[data-track-position="1"] .track-title strong')).toHaveAttribute('title','My retained title');
- await editor.locator('details').filter({has:page.getByRole('button',{name:'Edit purchase details',exact:true,includeHidden:true})}).locator('> summary').click();await editor.getByRole('button',{name:'Edit purchase details',exact:true}).click();await editor.getByLabel('Store',{exact:true}).fill('Corrected private store');await editor.getByRole('button',{name:'Save purchase details',exact:true}).click();await editor.getByText('Corrected private store',{exact:true}).waitFor();
- await editor.getByRole('button',{name:'Close curator'}).click();await page.reload();await expect(tracks.locator('.music-track[data-track-position="1"] .track-title strong')).toHaveAttribute('title','My retained title');
+ await page.goto(`${origin}/entry/${item}`);await openEntry(page,null,'overview');
+ // Track titles are edited on the Overview tab; an import's purchase details are on the Copies tab.
+ const editor=page.locator('.entry-page');const trackForm=editor.getByRole('form',{name:'Edit tracks'});
+ await editor.getByRole('switch',{name:'Edit tracks'}).click();
+ await trackForm.locator('.track-edit-row[data-track-position="1"]').first().getByLabel(/^Title of /).fill('My retained title');await trackForm.getByRole('button',{name:'Save tracks',exact:true}).click();
+ await expect(trackForm).toHaveCount(0);await expect(editor.locator('.music-track[data-track-position="1"] .track-title strong')).toHaveAttribute('title','My retained title');
+ await entryTab(page,'copies');
+ await editor.getByRole('region',{name:'Bought as files'}).getByRole('button',{name:'Edit',exact:true}).click();await editor.getByLabel('Store',{exact:true}).fill('Corrected private store');await editor.getByRole('button',{name:'Save purchase details',exact:true}).click();await editor.getByRole('region',{name:'Bought as files'}).getByText(/Corrected private store/).waitFor();
+ await entryTab(page,'overview');await page.reload();await expect(tracks.locator('.music-track[data-track-position="1"] .track-title strong')).toHaveAttribute('title','My retained title');
  await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  await page.setViewportSize({width:1440,height:1000});
  // Mixed files in the same inbox directory, first reviewed under the wrong collection.
@@ -125,15 +131,16 @@ try{
  await copyFile(path.join(fixture,'02.mp3'),path.join(fixture,'01.mp3'));
  const gameCollection=await page.evaluate(async()=>{const response=await fetch('/api/v1/collection-search?limit=50');return (await response.json()).items.find(c=>c.name==='Game Purchases').id;});
  async function reviewInboxPurchase(){
-  await imports.getByRole('combobox',{name:/^Source/}).selectOption('inbox');
-  await imports.getByRole('region',{name:'Inbox package chooser'}).getByLabel('Digital purchase',{exact:true}).check();
-  await imports.getByRole('button',{name:'Review packages',exact:true}).click();
+  await imports.getByRole('radio',{name:'Server folder'}).check();
+  await imports.getByRole('region',{name:'Folders in the server folder'}).getByLabel('Digital purchase',{exact:true}).check();
+  await imports.getByRole('button',{name:'Check folders',exact:true}).click();
  }
  await page.goto(`${origin}/imports?collection=${gameCollection}`);
  await reviewInboxPurchase();
  const destinationHint=imports.getByRole('region',{name:'Audio import destination'});
  await expect(destinationHint).toContainText('Game Purchases');
- await destinationHint.getByRole('button',{name:'Switch to Digital shelf'}).click();
+ // The music collections come from the shared collection search.
+ await destinationHint.getByRole('button',{name:/^Digital shelf/}).click();
  await page.waitForURL(url=>url.searchParams.get('collection')===collection);
  await reviewInboxPurchase();
  await openFileTree(imports);
@@ -196,69 +203,70 @@ try{
   await page.setViewportSize({width,height:1000});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Mixed import review overflows');
  }
- await imports.getByLabel('Store',{exact:true}).fill('Separate inbox purchase');
+ await imports.getByRole('button',{name:'Add purchase details to all',exact:true}).click();await imports.getByLabel('Store',{exact:true}).fill('Separate inbox purchase');
  await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
  const inboxId=new URL(page.url()).searchParams.get('item');
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,inboxId),{timeout:60000}).toBe('completed');
- const inboxItem=await page.evaluate(async id=>{const data=await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json();return data.items[0].import.target_item_id;},inboxId);
+ const inboxItem=await page.evaluate(async id=>{const data=await readCatalog(`/api/v1/intakes/${id}/members?limit=32`);return data.items[0].import.target_item_id;},inboxId);
  assert.notEqual(inboxItem,item);
- const inboxCapture=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),inboxItem);
+ const inboxCapture=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)),inboxItem);
  assert.equal(inboxCapture.specimens.length,0);assert.equal(inboxCapture.captures[0].association.specimen_id,null);assert.equal(inboxCapture.captures[0].purchase.store,'Separate inbox purchase');
  assert.deepEqual(inboxCapture.captures[0].representations[0].files.map(file=>file.name).sort(),
   ['01.flac','01.mp3','02.FLAC','02.mp3','booklet.txt','cover.png','receipt.txt']);
  assert.deepEqual(inboxCapture.captures[0].representations[0].files.filter(file=>/\.flac$/i.test(file.name)).map(file=>file.name),
   ['02.FLAC','01.flac'],'Preservation must use the reviewed file order');
- const inboxTracks=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/client-playback`)).json()).tracks,inboxItem);
+ const inboxTracks=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/client-playback`)).tracks,inboxItem);
  assert.deepEqual(inboxTracks.map(track=>[track.disc_position,track.display_position,track.audio_format.codec]),[[1,1,'flac'],[2,7,'flac']]);
  await writeFile(path.join(fixture,'broken.mp3'),Buffer.from('not a valid audio stream'));
  await page.goto(`${origin}/imports?collection=${collection}`);
- await imports.getByLabel("Choose one package's files").setInputFiles(path.join(fixture,'broken.mp3'));
+ await imports.getByLabel('Choose files',{exact:true}).setInputFiles(path.join(fixture,'broken.mp3'));
  await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
  const brokenId=new URL(page.url()).searchParams.get('item');let broken;
  await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,brokenId);broken=members[0]?.import?.target_item_id;return members[0]?.import?.phase==='published'?members[0].import.outcome:'waiting_for_preservation';},{timeout:60000}).toBe('failed');
- await page.goto(`${origin}/?collection=${collection}&item=${broken}`);
+ await page.goto(`${origin}/entry/${broken}`);
  // The track panel finishes loading with no playable tracks.
- const trackPanel=page.getByRole('region',{name:/^(Prepare audio|Album tracks)$/});
+ const trackPanel=page.getByRole('region',{name:/^(Make extra formats|Album tracks)$/});
  await trackPanel.locator('p.notice').waitFor();
  await expect(trackPanel.getByRole('status')).toHaveCount(0);
  assert.equal(await page.getByRole('button',{name:'Inspect CD structure'}).count(),0);
  // Same-format copies still require a choice after tag analysis.
  await copyFile(path.join(fixture,'01.flac'),path.join(fixture,'alternate.flac'));
  await page.goto(`${origin}/imports?collection=${collection}`);
- await imports.getByLabel("Choose one package's files").setInputFiles(['01.flac','alternate.flac'].map(name=>path.join(fixture,name)));
+ await imports.getByLabel('Choose files',{exact:true}).setInputFiles(['01.flac','alternate.flac'].map(name=>path.join(fixture,name)));
  await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
  const alternateIntake=new URL(page.url()).searchParams.get('item');let alternate;
  await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,alternateIntake);alternate=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:60000}).toBe('succeeded');
- await page.goto(`${origin}/?collection=${collection}&item=${alternate}`);
- await expect(page.locator('.album-playback-notice')).toBeVisible();
+ await page.goto(`${origin}/entry/${alternate}`);
+ // The problem says so once, in the problem strip, in the server's words.
+ const playbackSentence=(await page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id)).album_playback?.sentence,alternate));
+ const strip=page.getByRole('region',{name:'Needs you'});
+ await expect(strip.getByText(playbackSentence,{exact:true})).toHaveCount(1);
+ await expect(page.getByText(playbackSentence)).toHaveCount(1);
  await expect(tracks.locator('.music-track')).not.toHaveCount(0);
- const attentionBefore=await page.evaluate(async collection=>(await(await fetch(`/api/v1/items?collection_id=${collection}&filter=album_playback_needs_attention`)).json()).items.map(item=>item.id),collection);
- assert.ok(attentionBefore.includes(alternate),'ambiguous purchase missing from playback attention results');
+ assert.equal(await page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id)).album_playback?.status,alternate),'needs_attention','ambiguous purchase does not report album playback');
 
  const beforeAmbiguous=await page.evaluate(()=>Object.entries(localStorage).filter(([key])=>key.startsWith('collector.music-queue.v1.')));
- // The server refuses album playback until alternate encodings are chosen.
- const refusedAlbum=page.waitForResponse(r=>new URL(r.url()).pathname===`/api/v1/items/${alternate}/client-playback`);
- await tracks.getByRole('button',{name:'Play album',exact:true}).click();
- assert.equal((await refusedAlbum).ok(),false,'ambiguous album playback was accepted');
- await expect(tracks.getByRole('alert')).toBeVisible();
+ // The server refuses album playback until a version of each track is chosen,
+ // and the header says so in the server's words without touching the queue.
+ assert.equal((await page.evaluate(async id=>(await fetch(`/api/v1/items/${id}/client-playback`)).ok,alternate)),false,'ambiguous album playback was accepted');
+ await page.locator('.entry-actions').getByRole('button',{name:'Play',exact:true}).click();
+ await expect(page.locator('.entry-actions [role=alert]')).toBeVisible();
  assert.deepEqual(await page.evaluate(()=>Object.entries(localStorage).filter(([key])=>key.startsWith('collector.music-queue.v1.'))),beforeAmbiguous);
  await tracks.locator('.music-track').last().getByRole('button',{name:/^Play track /}).click();
  await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');if(audio){audio.loop=true;return !audio.paused&&audio.currentTime>.02&&audio.currentSrc.endsWith('/1');}return false;});
  await player.getByRole('button',{name:'Pause',exact:true}).click();await player.locator('audio').evaluate(audio=>audio.loop=false);
- await page.getByRole('button',{name:'Album management',exact:true}).click();await page.getByRole('button',{name:'Edit / attach files',exact:true}).click();
- await editor.getByRole('button',{name:'Music',exact:true}).click();
- for(const [index,included] of [[0,true],[1,false]]){
-  await clickAction(editor,'Edit track details',index);
-  await editor.getByLabel('Album playback and lists',{exact:true}).selectOption(included?'include':'exclude');
-  await editor.getByRole('button',{name:'Save track details',exact:true}).click();
-  await expect(editor.getByRole('form',{name:'Edit purchased track'})).toHaveCount(0);
- }
- await editor.getByRole('button',{name:'Close curator'}).click();
- await expect(page.locator('.album-playback-notice')).toHaveCount(0);
- const attentionAfter=await page.evaluate(async collection=>(await(await fetch(`/api/v1/items?collection_id=${collection}&filter=album_playback_needs_attention`)).json()).items.map(item=>item.id),collection);
- assert.ok(!attentionAfter.includes(alternate),'repaired purchase remains in playback attention results');
+ // Which version plays is chosen in Edit tracks on the Overview tab; one Save writes both choices.
+ await openEntry(page,null,'overview');
+ await editor.getByRole('switch',{name:'Edit tracks'}).click();
+ const versions=trackForm.getByRole('combobox',{name:/^In the album: /});await expect(versions).toHaveCount(2);
+ await versions.nth(0).selectOption('include');await versions.nth(1).selectOption('exclude');
+ await trackForm.getByRole('button',{name:'Save tracks',exact:true}).click();
+ await expect(trackForm).toHaveCount(0);
+ // The entry page's problem strip no longer reports album playback.
+ await expect(strip.getByText(playbackSentence,{exact:true})).toHaveCount(0);
+ assert.equal(await page.evaluate(async id=>(await readCatalog('/api/v1/items/'+id)).album_playback?.status,alternate),'ready','repaired purchase still reports album playback');
  await page.reload();
- await tracks.getByRole('button',{name:'Play album',exact:true}).click();
+ await page.locator('.entry-actions').getByRole('button',{name:'Play',exact:true}).click();
  await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');if(audio){audio.loop=true;return !audio.paused&&audio.currentTime>.02&&audio.currentSrc.endsWith('/0');}return false;});
  await expectQueue(player,1);
  await player.getByRole('button',{name:'Pause',exact:true}).click();await player.locator('audio').evaluate(audio=>audio.loop=false);
@@ -268,11 +276,11 @@ try{
  const suffixedWav=Buffer.concat([cleanWav,Buffer.from('ID3\xffuninterpreted trailer\xff','latin1')]);
  await writeFile(wavFile,suffixedWav);
  await page.goto(`${origin}/imports?collection=${collection}`);
- await imports.getByLabel("Choose one package's files").setInputFiles(wavFile);
+ await imports.getByLabel('Choose files',{exact:true}).setInputFiles(wavFile);
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();
- await imports.getByLabel('Store',{exact:true}).fill('WAV store');
- await imports.getByLabel('Audio preparation after import',{exact:true}).selectOption('flac');
- await expect(imports.getByLabel('Physical copy label')).toHaveCount(0);
+ await imports.getByRole('button',{name:'Add purchase details to all',exact:true}).click();await imports.getByLabel('Store',{exact:true}).fill('WAV store');
+ await imports.getByLabel('Also save as',{exact:true}).selectOption('flac');
+ await showFolderDetails(imports);await expect(imports.getByLabel('Copy label')).toHaveCount(0);
  await imports.getByRole('button',{name:'Start import',exact:true}).click();
  await page.waitForURL(url=>url.searchParams.has('item'));
  const wavIntake=new URL(page.url()).searchParams.get('item');
@@ -281,8 +289,8 @@ try{
  await imports.getByRole('button',{name:'Open in Review',exact:true}).click();
  const wavReview=page.getByRole('region',{name:'Selected import',exact:true});
  // Trailing bytes outside the WAV RIFF segment are reported as an import limitation.
- const wavImport=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items[0].import.import_id,wavIntake);
- const wavLimitations=(await page.evaluate(async id=>(await(await fetch(`/api/v1/ingests/${id}`)).json()),wavImport)).import.limitations;
+ const wavImport=await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items[0].import.import_id,wavIntake);
+ const wavLimitations=(await page.evaluate(async id=>(await readCatalog(`/api/v1/ingests/${id}`)),wavImport)).import.limitations;
  assert.equal(wavLimitations.length,1);
  const wavSteps=wavReview.locator('.ingest-steps p');
  await expect(wavSteps).toHaveCount(1);
@@ -293,8 +301,8 @@ try{
  
  await page.goto(wavBatch);
  await page.setViewportSize({width:1440,height:1000});
- const wavItem=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items[0].import.target_item_id,wavIntake);
- const wavStored=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),wavItem);
+ const wavItem=await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items[0].import.target_item_id,wavIntake);
+ const wavStored=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)),wavItem);
  assert.equal(wavStored.specimens.length,0);assert.equal(wavStored.captures[0].purchase.store,'WAV store');
  assert.equal(wavStored.captures[0].representations.length,2);
  const wavSource=wavStored.captures[0].representations.find(rep=>rep.files.some(file=>file.name==='03.wav'));
@@ -303,11 +311,11 @@ try{
   const bytes=await response.arrayBuffer();return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
  },{item:wavItem,source:wavSource.id});
  assert.equal(originalDigest,createHash('sha256').update(suffixedWav).digest('hex'));
- const wavRows=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/music-tracks`)).json()).filter(row=>row.profile?.codec==='flac'),wavItem);
+ const wavRows=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/music-tracks`)).filter(row=>row.profile?.codec==='flac'),wavItem);
  assert.equal(wavRows.length,1);assert.equal(wavRows[0].audio_format.sample_rate,96000);
  assert.equal(wavRows[0].audio_format.bits_per_sample,24);assert.equal(wavRows[0].audio_format.channels,1);
- await page.goto(`${origin}/?collection=${collection}&item=${wavItem}`);
- await tracks.getByRole('button',{name:'Play album',exact:true}).click();
+ await page.goto(`${origin}/entry/${wavItem}`);
+ await page.locator('.entry-actions').getByRole('button',{name:'Play',exact:true}).click();
  await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');if(audio){audio.loop=true;return !audio.paused&&audio.currentTime>.02;}return false;});
  await player.getByRole('button',{name:'Pause',exact:true}).click();await player.locator('audio').evaluate(audio=>audio.loop=false);
  await page.reload();await expect(tracks.locator('.music-track[data-track-position="1"] .track-title strong')).toHaveAttribute('title','03.wav');
@@ -317,21 +325,20 @@ try{
  // Preparation remains available later from the real Music editor.
  await page.setViewportSize({width:1440,height:1000});
  await page.goto(`${origin}/imports?collection=${collection}`);
- await imports.getByLabel("Choose one package's files").setInputFiles(wavFile);
- await expect(imports.getByLabel('Audio preparation after import',{exact:true})).toHaveValue('default');
+ await imports.getByLabel('Choose files',{exact:true}).setInputFiles(wavFile);
+ await expect(imports.getByLabel('Also save as',{exact:true})).toHaveValue('default');
  await imports.getByRole('button',{name:'Start import',exact:true}).click();
  await page.waitForURL(url=>url.searchParams.has('item'));
  const laterIntake=new URL(page.url()).searchParams.get('item');
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,laterIntake),{timeout:60000}).toBe('completed');
- const laterItem=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items[0].import.target_item_id,laterIntake);
- await page.goto(`${origin}/?collection=${collection}&item=${laterItem}`);
+ const laterItem=await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items[0].import.target_item_id,laterIntake);
+ await page.goto(`${origin}/entry/${laterItem}`);
  // The strict WAV reader plays the declared 24-bit segment before any FLAC is prepared.
  // Nothing is playing after navigation, so the format is chosen in Account.
- await page.getByRole('button',{name:'Account & security',exact:true}).click();
- const accountDialog=page.getByRole('dialog',{name:'Account & security'});
- await accountDialog.getByRole('button',{name:'Playback',exact:true}).click();
- await accountDialog.getByLabel('Playback format').selectOption('high_bandwidth');
- await accountDialog.getByRole('button',{name:'Close account and security',exact:true}).click();
+ const playbackSettings=await settingsSection(page,'Playback');
+ await playbackSettings.getByRole('radio',{name:/^High Bandwidth/}).check();
+ // Settings sections add their own history entry, so return by address.
+ await page.goto(`${origin}/entry/${laterItem}`);
  const liveWav=page.waitForResponse(r=>r.request().method()==='GET'&&r.url().includes('/music-stream/')&&r.url().includes('mode=high_bandwidth'));
  await tracks.getByRole('button',{name:'Play track 1: 03.wav',exact:true}).click();
  const converted=await liveWav;
@@ -340,43 +347,44 @@ try{
  await expect.poll(()=>player.locator('audio').evaluate(audio=>!audio.paused&&audio.currentTime>.02)).toBe(true);
  await player.getByRole('button',{name:'Pause',exact:true}).click();
  await player.getByLabel('Playback format').selectOption('high_bandwidth');
- await page.getByRole('button',{name:'Album management',exact:true}).click();await page.getByRole('button',{name:'Edit / attach files',exact:true}).click();
- await editor.getByRole('button',{name:'Music',exact:true}).click();
- const prepareLater=editor.getByRole('region',{name:'Prepare album',exact:true});
- await expect(prepareLater.getByLabel('Include this original',{exact:true})).toBeChecked();
- await prepareLater.getByRole('button',{name:'Prepare missing FLAC tracks',exact:true}).click();
+ await openEntry(page,null,'files');
+ // Extra formats on the Files tab: one Add for the whole album.
+ const prepareLater=editor.getByRole('region',{name:'Extra formats',exact:true});
+ await prepareLater.getByLabel('Add a format').selectOption('flac');
+ await prepareLater.getByRole('button',{name:'Add',exact:true}).click();
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/music-tracks`)).json())[0]?.state.status,laterItem),{timeout:45000}).toBe('available');
  // Cached track availability may need two five-second refresh cycles after
  // the worker publishes; backend availability alone does not refresh the UI.
+ await entryTab(page,'overview');
  const preparedPlay=editor.getByRole('button',{name:'Play track 1: 03.wav',exact:true});
  await expect(preparedPlay).toBeEnabled({timeout:15000});
  await preparedPlay.click();
  await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');if(audio){audio.loop=true;return !audio.paused&&audio.currentTime>.02;}return false;});
- await editor.getByRole('button',{name:'Close curator'}).click();
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  await player.getByRole('button',{name:'Pause',exact:true}).click();await player.locator('audio').evaluate(audio=>audio.loop=false);
- await page.reload();await tracks.getByRole('button',{name:'Play album',exact:true}).click();
+ await page.reload();await page.locator('.collection-entry').filter({has:page.locator(`[data-item-id="${laterItem}"]`)}).getByRole('button',{name:/^Play album: /}).click();
  await page.waitForFunction(()=>{const audio=document.querySelector('.music-player audio');if(audio){audio.loop=true;return !audio.paused&&audio.currentTime>.02;}return false;});
  await player.getByRole('button',{name:'Pause',exact:true}).click();await player.locator('audio').evaluate(audio=>audio.loop=false);
  // Saved formats lists the FLAC copy made from the album's preparation tools,
  // with what it was made for; the original is not listed.
  await page.goto(`${origin}/library-care/music-preparation?collection=${collection}`);
- const savedFormats=page.getByRole('region',{name:'Saved formats',exact:true});
+ const savedFormats=page.getByRole('region',{name:'Extra formats',exact:true});
  await expect(savedFormats.locator('.saved-format').filter({hasText:'Made for an album'}).first()).toContainText('FLAC');
- await expect(savedFormats.getByLabel('Space used by saved formats')).toContainText('FLAC');
+ await expect(savedFormats.getByLabel('Space used by extra formats')).toContainText('FLAC');
  await page.screenshot({path:path.resolve(import.meta.dirname,'../test-results/saved-formats-desktop.png'),fullPage:true});
  // Trailing INFO/ID3 supplies real metadata/artwork; downloads are portable tagged FLACs.
  const taggedFile=path.join(root,'crates/collector-store/tests/fixtures/digital-audio/03-tagged.wav');
  await page.goto(`${origin}/imports?collection=${collection}`);
- await imports.getByLabel("Choose one package's files").setInputFiles(taggedFile);
- await imports.getByLabel('Audio preparation after import',{exact:true}).selectOption('flac');
+ await imports.getByLabel('Choose files',{exact:true}).setInputFiles(taggedFile);
+ await imports.getByLabel('Also save as',{exact:true}).selectOption('flac');
  await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
  const taggedIntake=new URL(page.url()).searchParams.get('item');
  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,taggedIntake),{timeout:60000}).toBe('completed');
- const taggedItem=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items[0].import.target_item_id,taggedIntake);
- await page.goto(`${origin}/?collection=${collection}&item=${taggedItem}`);
+ const taggedItem=await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items[0].import.target_item_id,taggedIntake);
+ await page.goto(`${origin}/entry/${taggedItem}`);
  await expect(tracks.locator('.music-track .track-title strong[title="WAV title"]')).toBeVisible();
- assert.deepEqual((await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/client-playback`)).json()).tracks,taggedItem)).map(track=>[track.display_position,track.disc_position]),[[7,2]]);
- await expect(page.getByRole('region',{name:'Selected entry'}).getByRole('img').first()).toBeVisible();
+ assert.deepEqual((await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/client-playback`)).tracks,taggedItem)).map(track=>[track.display_position,track.disc_position]),[[7,2]]);
+ await expect(page.locator('.entry-page').getByRole('img').first()).toBeVisible();
  const downloadEvent=page.waitForEvent('download');await tracks.locator('a.track-format.ready[href*="/music-exports/"]').first().click();
  const download=await downloadEvent;assert.ok(download.suggestedFilename().includes('Tagged WAV album'));assert.ok(download.suggestedFilename().endsWith('.flac'));
  const exportPath=path.join(scratch,'tagged-export.flac');await download.saveAs(exportPath);
@@ -386,11 +394,11 @@ try{
  const picturePath=path.join(scratch,'export-cover.png');assert.equal(spawnSync(metadataTool,[`--export-picture-to=${picturePath}`,exportPath]).status,0);
  assert.ok((await readFile(picturePath)).length>0);
  // Refresh the existing retained source without another upload or replacing the capture.
- const beforeAnalysis=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),taggedItem);
- await page.getByRole('button',{name:'Album management',exact:true}).click();await page.getByRole('button',{name:'Edit / attach files',exact:true}).click();await editor.getByRole('button',{name:'Music',exact:true}).click();
- await editor.getByRole('button',{name:/Analyze retained digital audio/}).click();
- const analysis=editor.getByRole('region',{name:'Digital audio analysis',exact:true});
- const run=analysis.getByRole('button',{name:'Analyze audio',exact:true});
+ const beforeAnalysis=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)),taggedItem);
+ // Expert checks, closed at the bottom of the Files tab, run the analysis.
+ await openEntry(page,null);
+ const analysis=await openExpert(page);
+ const run=analysis.getByRole('button',{name:'Analyze audio',exact:true}).first();
  await expect(run).toBeEnabled();
  const analysisPost=page.waitForResponse(response=>response.url().endsWith('/operations')&&response.request().method()==='POST').then(async response=>({ok:response.ok(),body:await response.json()})).catch(error=>({ok:false,error:String(error)}));
  await run.click();
@@ -400,9 +408,10 @@ try{
  let analysisObservation;
  await expect.poll(async()=>{const history=await page.evaluate(async({capture,representation})=>(await(await fetch(`/api/v1/captures/${capture}/operations?representation_id=${representation}&limit=100`)).json()).items,{capture:beforeAnalysis.captures[0].id,representation:analyzedSource.id});analysisObservation=history.find(summary=>Array.isArray(summary.result?.file_tracks?.tracks));return analysisObservation?.result.file_tracks.tracks.length;},{timeout:45000}).toBe(1);
  await expect(analysis.locator(`[id="processing-result-${analysisObservation.observation_id}"]`)).toBeVisible({timeout:45000});
- await editor.getByRole('button',{name:'Music',exact:true}).click();await expect(editor.locator('.music-track .track-title strong[title="WAV title"]')).toBeVisible();
- await editor.getByRole('button',{name:'Close curator'}).click();
- const afterAnalysis=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),taggedItem);
+ await entryTab(page,'overview');
+ await expect(editor.locator('.music-track .track-title strong[title="WAV title"]')).toBeVisible();
+ await page.getByRole('button',{name:'‹ Library',exact:true}).click();
+ const afterAnalysis=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)),taggedItem);
  assert.deepEqual(afterAnalysis.captures,beforeAnalysis.captures);assert.equal(afterAnalysis.primary_artwork,beforeAnalysis.primary_artwork);
  await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  
@@ -410,13 +419,13 @@ try{
  // context. Hosted Chrome can stop delivering directory input events on the
  // previous long-lived export/playback page, including for a plain file input.
  await page.close();page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
- const steamImports=page.getByRole('region',{name:'Imports workspace'});
+ const steamImports=page.getByRole('region',{name:'Add',exact:true});
  // Folder review uses names only and bounds rendered children even for large inventories.
  const large=path.join(scratch,'Large review');await mkdir(large);
  for(let i=0;i<1001;i++)await writeFile(path.join(large,`${String(i).padStart(4,'0')}.flac`),'review inventory only');
  await page.goto(`${origin}/imports?collection=${collection}`);
  await chooseFolder(page,steamImports.getByLabel('Choose folders',{exact:true}),large);
- await steamImports.locator('summary').filter({hasText:'Files and album playback'}).click();
+ await showAlbumFiles(steamImports);
  assert.equal(await steamImports.locator('.import-tree-file').count(),0);
  await steamImports.getByRole('button',{name:'▸ Large review',exact:true}).click();
  const fileLabels=()=>steamImports.locator('.import-tree-file input[aria-label^="Use for album playback:"]').evaluateAll(inputs=>inputs.map(input=>input.getAttribute('aria-label')));
@@ -456,15 +465,19 @@ try{
  await copyFile(path.join(fixture,'cover.png'),path.join(steam,'Game Name OST/cover.png'));
  await writeFile(path.join(steam,'Game Name OST/Booklet/booklet.txt'),'PRIVATE STEAM BOOKLET');
  await page.goto(`${origin}/imports?collection=${collection}`);
+ // The large review is still saved and waits for its files; set it aside.
+ await steamImports.getByRole('button',{name:'Start a new check instead',exact:true}).click();
  await chooseFolder(page,steamImports.getByLabel('Choose folders',{exact:true}),steam);
  await expect(steamImports.getByRole('button',{name:'Start import',exact:true})).toBeVisible();
- const packageRows=steamImports.locator('.intake-review-row');await expect(packageRows).toHaveCount(3);
+ // Each folder is listed once its check finishes, so the three can take a
+ // few seconds to arrive.
+ const packageRows=steamImports.locator('.check-folder');await expect(packageRows).toHaveCount(3,{timeout:30000});
  const flacRow=packageRows.filter({has:page.getByText('Game Name OST',{exact:true})});
  const wildRow=packageRows.filter({has:page.getByText('Wild Album',{exact:true})});
  const otherRow=packageRows.filter({has:page.getByText('Other Album',{exact:true})});
  await expect(flacRow).toHaveCount(1);await expect(wildRow).toHaveCount(1);await expect(otherRow).toHaveCount(1);
  await expect(steamImports.getByRole('button',{name:'Start import',exact:true})).toBeDisabled();
- await expect(wildRow.locator('p.notice')).toBeVisible();
+  await expect(wildRow.locator('.check-folder-reason')).toBeVisible();
  await openFileTree(wildRow);
  await wildRow.getByRole('button',{name:'Select FLAC',exact:true}).click();
  await wildRow.getByLabel(/Use for album playback: .*All FLAC\/01.flac$/).uncheck();
@@ -496,7 +509,7 @@ try{
  await expect(moveBonusDown).toBeDisabled();
  await expect(otherTrack('FLAC/01')).toHaveValue('10');
  await expect(otherTrack('FLAC/02')).toHaveAttribute('placeholder','1');
- await chooseFolder(page,steamImports.getByLabel('Reselect folder for reviewed import',{exact:true}),steam);
+ await chooseFolder(page,steamImports.getByLabel('Choose the same folder again',{exact:true}),steam);
  await openFileTree(flacRow);
  await expect(flacRow.getByLabel(/Curators only: .*Booklet\/booklet.txt/)).toBeChecked();
  await expect(flacRow.getByLabel(/Curators only: .*cover.png/)).not.toBeChecked();
@@ -513,12 +526,12 @@ try{
  assert.equal(steamAlbum.captures.length,1);assert.equal(steamAlbum.specimens.length,0);
  const steamFiles=steamAlbum.captures[0].representations[0].files;
  assert.equal(steamFiles.length,5);
- const selectedSteam=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/client-playback`)).json()).tracks,flacMember.import.target_item_id);
+ const selectedSteam=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/client-playback`)).tracks,flacMember.import.target_item_id);
  assert.equal(selectedSteam.length,1);assert.equal(selectedSteam[0].audio_format.codec,'flac');
  // The album lists only the copy it plays; the MP3 and WAV copies of the same
  // track are kept, collapsed, rather than shown as extra album tracks.
  const importsUrl=page.url();
- await page.goto(`${origin}/?collection=${collection}&item=${flacMember.import.target_item_id}`);
+ await page.goto(`${origin}/entry/${flacMember.import.target_item_id}`);
  const albumTracks=page.getByRole('region',{name:'Album tracks'});
  const otherCopies=albumTracks.locator('details.other-tracks');
  await expect(albumTracks.locator('.music-track')).toHaveCount(3);
@@ -530,25 +543,34 @@ try{
  await expect(otherCopies.getByRole('button',{name:'Play original',exact:true})).toHaveCount(0);
  // One choice switches every track to another copy, and Automatic restores the
  // best-quality pick. Playback follows the saved choice.
- const playedCodecs=()=>page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/client-playback`)).json()).tracks.map(track=>track.audio_format.codec).join(),flacMember.import.target_item_id);
- const albumUses=albumTracks.getByRole('combobox',{name:'Album uses'});
+ const playedCodecs=()=>page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/client-playback`)).tracks.map(track=>track.audio_format.codec).join(),flacMember.import.target_item_id);
+ // The choice is part of Edit tracks: Cancel drops it, Save writes it with
+ // the rest, and the listening list comes back after saving.
+ const albumEdit=albumTracks.getByRole('switch',{name:'Edit tracks'});await albumEdit.click();
+ const albumUses=albumTracks.getByRole('combobox',{name:'Album uses'});// Saving closes the form; wait for that, so the next switch click opens it again.
+ const saveAlbumTracks=async()=>{await albumTracks.getByRole('button',{name:'Save tracks',exact:true}).click();await expect(albumTracks.getByRole('form',{name:'Edit tracks'})).toHaveCount(0);};
  await expect(albumUses).toHaveValue('flac');
  await albumUses.selectOption('mp3');
+ page.once('dialog',dialog=>dialog.accept());await albumTracks.getByRole('button',{name:'Cancel',exact:true}).click();
+ await expect(albumTracks.getByRole('form',{name:'Edit tracks'})).toHaveCount(0);assert.equal(await playedCodecs(),'flac','a cancelled choice was saved');
+ await albumEdit.click();await albumUses.selectOption('mp3');await saveAlbumTracks();
  await expect.poll(playedCodecs).toBe('mp3');
- await expect(albumUses).toHaveValue('mp3');
  await expect(albumTracks.locator('.music-track')).toHaveCount(3);
  await expect(otherCopies.locator('.music-track')).toHaveCount(2);
- await albumTracks.getByRole('button',{name:'Use best quality automatically'}).click();
+ await albumEdit.click();
+ await expect(albumUses).toHaveValue('mp3');
+ await albumTracks.getByRole('button',{name:'Use best quality automatically'}).click();await saveAlbumTracks();
  await expect.poll(playedCodecs).toBe('flac');
- await expect(albumUses).toHaveValue('flac');
+ await albumEdit.click();await expect(albumUses).toHaveValue('flac');
+ await albumEdit.click();
  await page.goto(importsUrl);
  const wildMember=steamMembers.find(m=>m.plan.default_title==='Wild Album');
- const selectedWild=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/client-playback`)).json()).tracks,wildMember.import.target_item_id);
+ const selectedWild=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/client-playback`)).tracks,wildMember.import.target_item_id);
  assert.equal(selectedWild.length,1);assert.equal(selectedWild[0].disc_position,2);
  assert.equal(selectedWild[0].display_position,1);
  const otherMember=steamMembers.find(m=>m.plan.default_title==='Other Album');
- const selectedOther=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/client-playback`)).json()).tracks,otherMember.import.target_item_id);
- const otherAlbum=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),otherMember.import.target_item_id);
+ const selectedOther=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/client-playback`)).tracks,otherMember.import.target_item_id);
+ const otherAlbum=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)),otherMember.import.target_item_id);
  const otherFiles=otherAlbum.captures[0].representations[0].files;
  const otherDiscOne=selectedOther.filter(track=>(track.disc_position??1)===1);
  const otherDiscTwo=selectedOther.filter(track=>track.disc_position===2);
@@ -576,11 +598,11 @@ try{
  await page.route(`**/api/v1/intakes/${steamIntake}/members?*`,shortMembers);
  await page.reload();
  const published=steamImports.locator('.intake-members .care-row');
- const morePackages=steamImports.getByRole('button',{name:'More packages',exact:true});
+ const morePackages=steamImports.getByRole('button',{name:'More folders',exact:true});
  await expect(published).toHaveCount(1);
  await morePackages.click();
  try{
-  const loading=steamImports.getByRole('button',{name:'Loading packages…',exact:true});
+  const loading=steamImports.getByRole('button',{name:'Loading folders…',exact:true});
   await expect(loading).toBeDisabled();
   await expect.poll(()=>continuationRequests).toBe(1);
  }finally{releasePage();}
@@ -643,20 +665,37 @@ try{
  await page.unroute(`**/api/v1/intakes/${steamIntake}/members?*`,shortMembers);
  await page.setViewportSize({width:1440,height:1000});
  // Finished batches leave Add to library; their results are in Review.
- await steamImports.getByRole('button',{name:'Back to Add to library',exact:true}).click();
+ await steamImports.getByRole('button',{name:'Back to Add',exact:true}).click();
  const savedImports=steamImports.getByRole('region',{name:'Unfinished imports'});
  await expect(savedImports.locator('button.collection-row')).toHaveCount(0);
  await savedImports.getByRole('button',{name:'See finished imports in Review',exact:true}).click();
- const added=page.getByRole('region',{name:'Added recently',exact:true});
- await expect(added.getByText('Game Name OST',{exact:true})).toBeVisible();
+ const added=page.getByRole('region',{name:'Done recently',exact:true});
+ // Done recently lists entries under their own names, newest first, and an
+ // entry that needs you is under Needs you instead. The FLAC album is the
+ // newest entry that needs nothing; its name comes from its file tags.
+ const steamTitle=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)).title,flacMember.import.target_item_id);
+ const newest=added.locator('.review-row').first();
+ await expect(newest.locator('strong')).toHaveText(steamTitle);
+ // Other entries made from the same tagged file share that name, and one of
+ // them can finish a moment later; Open on the FLAC album's row leads to it.
+ const sameName=added.locator('.review-row').filter({has:page.locator('strong',{hasText:steamTitle})});
+ let opened=false;
+ const shown=await sameName.count();
+ for(let index=0;index<shown&&!opened;index++){
+  await sameName.nth(index).getByRole('button',{name:'Open',exact:true}).click();
+  await page.waitForURL(url=>url.pathname.startsWith('/entry/'));
+  opened=new URL(page.url()).pathname.includes(flacMember.import.target_item_id);
+  if(!opened){await page.goBack();await expect(sameName).toHaveCount(shown);}
+ }
+ assert.ok(opened,'Done recently has no row that opens the FLAC album');
  // Immediate Library refresh exposes the newly imported version and its track.
- await page.goto(`${origin}/?collection=${collection}&item=${flacMember.import.target_item_id}`);
+ await page.goto(`${origin}/entry/${flacMember.import.target_item_id}`);
  await expect(page.getByRole('region',{name:'Album tracks'}).locator('.music-track .track-title strong[title="FLAC original"]')).toBeVisible();
  // Separate top-level digital discs may join one reviewed album without
  // borrowing a physical carrier or a MusicBrainz medium assignment.
  await page.close();page=await context.newPage();page.on('pageerror',error=>errors.push(error.message));
- const discImports=page.getByRole('region',{name:'Imports workspace'});
- const discRows=discImports.locator('.intake-review-row');
+ const discImports=page.getByRole('region',{name:'Add',exact:true});
+ const discRows=discImports.locator('.check-folder');
  const discs=path.join(scratch,'Two discs');
  for(const disc of [1,2]){
   const folder=path.join(discs,`Disc ${disc}`);await mkdir(folder,{recursive:true});
@@ -668,14 +707,17 @@ try{
  await chooseFolder(page,discImports.getByLabel('Choose folders',{exact:true}),discs);
  await expect(discRows).toHaveCount(2);
  for(const row of await discRows.all()){
-  await row.getByLabel('Album group',{exact:true}).fill('Two reviewed discs');
-  await row.locator('summary').filter({hasText:'Files and album playback'}).click();
+  await showAlbumFiles(row);
   await row.getByRole('button',{name:'Select MP3',exact:true}).click();
  }
- await discImports.getByLabel('Audio preparation after import',{exact:true}).selectOption('flac');
+ // Tick both discs and group them; the group shows as one row.
+ for(const tick of await discImports.locator('.check-tick').all())await tick.check();
+ await page.getByRole('group',{name:'Ticked folders'}).getByRole('button',{name:'Group as one album',exact:true}).click();
+ await expect(discImports.locator('.check-album-group')).toHaveCount(1);
+ await discImports.getByLabel('Also save as',{exact:true}).selectOption('flac');
  // A failed replacement preview must leave the previously reviewed files attached.
  await page.route('**/api/v1/ingests/plan',route=>route.fulfill({status:422,json:{error:{code:'invalid',message:'Replacement review rejected'}}}),{times:1});
- await discImports.getByLabel("Choose one package's files").setInputFiles(wavFile);
+ await discImports.getByLabel('Choose files',{exact:true}).setInputFiles(wavFile);
  await expect(discImports.getByRole('alert')).toContainText('Replacement review rejected');
 
  await discImports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
@@ -688,62 +730,87 @@ try{
  const groupedAlbum=await page.evaluate(async id=>(await fetch(`/api/v1/items/${id}`)).json(),groupedMembers[0].import.target_item_id);
  assert.deepEqual(groupedAlbum.captures.map(capture=>capture.representations.length),[1,1],
   'No preparation batch should encode the other disc’s excluded WAV');
-  // Combining two entries that both hold disc 1 gives an album with two copies.
-  // Choosing one makes album playback use only it; the other stays listed apart.
-  // Which copies and formats are offered is checked in tests/unit/album-copies.test.mjs.
+ // Two purchases holding disc 1 and disc 2 are one copy, so no copy choice.
+ await page.goto(`${origin}/entry/${groupedMembers[0].import.target_item_id}`);
+ const groupedTracks=page.getByRole('region',{name:'Album tracks'});
+ await expect(groupedTracks.locator('.music-track').first()).toBeVisible();
+ await groupedTracks.getByRole('switch',{name:'Edit tracks'}).click();await expect(groupedTracks.getByRole('form',{name:'Edit tracks'})).toBeVisible();
+ await expect(page.getByRole('combobox',{name:'Plays from'})).toHaveCount(0);
+ await groupedTracks.getByRole('switch',{name:'Edit tracks'}).click();
+ // Combining two entries that both hold disc 1 gives an album with two copies.
+ // Choosing one makes album playback use only it; the other stays listed apart.
  const combined=await page.evaluate(async ids=>{
   const post=async(path,body)=>{const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(body)});if(!response.ok)throw Error(await response.text());return response.json();};
-  const entries=await Promise.all(ids.map(async id=>{const item=await(await fetch(`/api/v1/items/${id}`)).json();return {item_id:id,expected_revision:item.revision};}));
+  const entries=await Promise.all(ids.map(async id=>{const item=await readCatalog(`/api/v1/items/${id}`);return {item_id:id,expected_revision:item.revision};}));
   const preview={destination:ids[0],entries,choices:{title_from:ids[0],subtitle_from:ids[0],assemblies:[],disc_positions:[]}};
   const reviewed=await post('/api/v1/album-groups/preview',preview);
   if(!reviewed.can_confirm)throw Error(JSON.stringify(reviewed.conflicts));
   return (await post('/api/v1/album-groups',{preview,token:reviewed.token})).destination;
  },[otherMember.import.target_item_id,flacMember.import.target_item_id]);
- await page.goto(`${origin}/?collection=${collection}&item=${combined}`);
+ await page.goto(`${origin}/entry/${combined}`);
  const combinedTracks=page.getByRole('region',{name:'Album tracks'});
+ const combinedEdit=combinedTracks.getByRole('switch',{name:'Edit tracks'});await combinedEdit.click();
  const playsFrom=combinedTracks.getByRole('combobox',{name:'Plays from'});
  await expect(playsFrom).toHaveValue('');
+ await expect(playsFrom.locator('option')).toHaveCount(3);
  const sources=()=>page.evaluate(async id=>{const response=await fetch(`/api/v1/items/${id}/client-playback`);return response.ok?[...new Set((await response.json()).tracks.map(track=>track.source_representation_id))]:[];},combined);
  const chosen=await playsFrom.locator('option').nth(1).getAttribute('value');
+ const saveCombined=()=>combinedTracks.getByRole('button',{name:'Save tracks',exact:true}).click();
  await playsFrom.selectOption(chosen);
  await expect(playsFrom).not.toHaveValue('');
+ await saveCombined();
  await expect.poll(async()=>(await sources()).length).toBe(1);
+ const kept=(await sources())[0];
  // One copy chosen, the album is no longer reported as needing attention.
- await expect(page.locator('aside.detail').getByText('Album playback needs attention')).toBeHidden({timeout:15000});
- await expect(combinedTracks.locator('details.other-tracks')).toBeVisible();
+ await expect(page.locator('.entry-page').getByText('Album playback needs attention')).toBeHidden({timeout:15000});
+ // Only the FLAC purchase has a format choice, and only while the album uses it.
+ await combinedEdit.click();await expect(playsFrom).toHaveValue(chosen);
+ await expect(combinedTracks.getByRole('combobox',{name:/^Album uses/})).toHaveCount(await playsFrom.inputValue()===steamAlbum.captures[0].representations[0].id?1:0);
  await page.screenshot({path:path.join(scratch,'plays-from-desktop.png'),fullPage:true});
  await page.setViewportSize({width:390,height:844});
  await page.screenshot({path:path.join(scratch,'plays-from-mobile.png'),fullPage:true});console.log(`Plays from screenshots: ${scratch}`);
  await page.setViewportSize({width:1440,height:1000});
+ await combinedEdit.click();
+ await expect(combinedTracks.locator('details.other-tracks')).toBeVisible();
+ await combinedEdit.click();
+ const other=await playsFrom.locator('option').nth(1).getAttribute('value')===chosen?await playsFrom.locator('option').nth(2).getAttribute('value'):await playsFrom.locator('option').nth(1).getAttribute('value');
+ await playsFrom.selectOption(other);await saveCombined();
+ await expect(combinedTracks.getByRole('form',{name:'Edit tracks'})).toHaveCount(0);
+ await expect.poll(async()=>{const now=await sources();return now.length===1&&now[0]!==kept;}).toBe(true);
+ // The track list reads the entry again after the save; open the form only
+ // once it shows the saved choice, so it is not redrawn under the click.
+ await combinedEdit.click();await expect(playsFrom).toHaveValue(other);
  await combinedTracks.getByRole('button',{name:'Use every copy'}).click();
  await expect(playsFrom).toHaveValue('');
+ await saveCombined();await expect(combinedTracks.getByRole('form',{name:'Edit tracks'})).toHaveCount(0);
  // A combined album offers every choice, and says the combine can't be undone after deleting.
- await page.getByRole('button',{name:'Album management',exact:true}).click();
- await page.getByRole('button',{name:'Remove item',exact:true}).click();
+ await clickAction(page,'Remove or delete…');
  const removeDialog=page.getByRole('dialog',{name:/^Remove /});
  await expect(removeDialog.getByRole('radio')).toHaveCount(3);
  await removeDialog.getByRole('radio',{name:/Delete everything/}).check();
  await expect(removeDialog).toContainText('combine can no longer be undone');
  await removeDialog.getByRole('button',{name:'Cancel',exact:true}).click();
  await expect(removeDialog).toHaveCount(0);
- // One copy of the combined album is deleted from its disc menu; the album keeps the other.
- const beforeCaptures=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).captures.map(capture=>capture.id),combined);
+ // One copy of the combined album is deleted from its import's menu on the Files tab; the album keeps the other.
+ const beforeCaptures=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)).captures.map(capture=>capture.id),combined);
  assert.equal(beforeCaptures.length,2);
- await combinedTracks.getByRole('button',{name:/^Disc 1 actions$|^Other copy 1 actions$/}).first().click();
+ const combinedFiles=await openEntry(page,null,'files');
+ await combinedFiles.getByRole('button',{name:/^Imported .* actions$/}).first().click();
  await page.getByRole('button',{name:'Delete these files…',exact:true}).click();
  const filesDialog=page.getByRole('dialog',{name:/^Delete /});
  await expect(filesDialog).toContainText('stays');
  await page.screenshot({path:path.join(scratch,'delete-files-desktop.png')});
  await filesDialog.getByRole('button',{name:'Delete files permanently',exact:true}).click();
  await expect(filesDialog).toHaveCount(0,{timeout:30000});
- await expect(combinedTracks.getByText(/and freed/)).toBeVisible();
+ await expect(combinedFiles.getByText(/and freed/)).toBeVisible();
  await expect.poll(async()=>(await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()).captures.length,combined))).toBe(1);
- await expect(combinedTracks.getByRole('combobox',{name:'Plays from'})).toHaveCount(0);
+ await entryTab(page,'overview');await combinedTracks.getByRole('switch',{name:'Edit tracks'}).click();
+ await expect(page.getByRole('form',{name:'Edit tracks'})).toBeVisible();await expect(page.getByRole('combobox',{name:'Plays from'})).toHaveCount(0);
+ await combinedTracks.getByRole('switch',{name:'Edit tracks'}).click();
  // Choosing "Delete everything" removes the entry and deletes its files and data for good.
  const doomed=wildMember.import.target_item_id;
- await page.goto(`${origin}/?collection=${collection}&item=${doomed}`);
- await page.getByRole('button',{name:'Album management',exact:true}).click();
- await page.getByRole('button',{name:'Remove item',exact:true}).click();
+ await page.goto(`${origin}/entry/${doomed}`);
+ await clickAction(page,'Remove or delete…');
  await expect(removeDialog.getByRole('button',{name:'Remove entry',exact:true})).toBeVisible();
  await removeDialog.getByRole('radio',{name:/Delete everything/}).check();
  await page.screenshot({path:path.join(scratch,'remove-entry-desktop.png')});

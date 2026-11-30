@@ -19,7 +19,70 @@ pub struct InboxCleanupView {
     pub error: Option<String>,
 }
 
+/// What removing a finished import's server folder files says when they are
+/// already gone: nothing is left to remove.
+pub const INBOX_FILES_GONE: &str =
+    "These files are no longer in the server folder, so there is nothing to remove.";
+
 impl CollectionService {
+    /// Finished server folder imports of the caller whose files are still
+    /// there, newest first. `present` says whether an import's folder or file
+    /// still exists in its server folder (an existence check, never a read);
+    /// imports whose files are gone, or whose server folder is no longer
+    /// configured, are left out. `intake` keeps only the imports of one batch
+    /// import. At most twenty pages of imports are read per
+    /// call, so a long history of folders removed by hand cannot make one
+    /// request slow; the cursor continues where it stopped.
+    pub fn inbox_files_page(
+        &self,
+        actor: &Principal,
+        collection: Option<CollectionId>,
+        intake: Option<JobId>,
+        mut cursor: Option<ImportId>,
+        limit: u16,
+        present: impl Fn(ImportId, &ImportSourceSummary) -> bool,
+    ) -> Result<Page<IngestSummary>> {
+        let filter = crate::IngestListFilter {
+            collection,
+            status: Some(crate::IngestListStatus::InboxFiles),
+            intake,
+            ..Default::default()
+        };
+        let mut items = Vec::new();
+        for _ in 0..20 {
+            let page = self.ingest_page(actor, filter.clone(), cursor, limit)?;
+            for summary in page.items {
+                let record = self.provisional_imports.import_record(summary.import_id)?;
+                if !present(summary.import_id, &record.view.source) {
+                    continue;
+                }
+                let id = summary.import_id;
+                items.push(summary);
+                if items.len() == usize::from(limit) {
+                    return Ok(Page {
+                        items,
+                        next_cursor: Some(id.to_string()),
+                    });
+                }
+            }
+            cursor = match page.next_cursor {
+                Some(next) => Some(next.parse().map_err(|_| {
+                    Error::Storage("the import list returned an invalid cursor".into())
+                })?),
+                None => {
+                    return Ok(Page {
+                        items,
+                        next_cursor: None,
+                    });
+                }
+            };
+        }
+        Ok(Page {
+            items,
+            next_cursor: cursor.map(|id| id.to_string()),
+        })
+    }
+
     pub fn request_inbox_cleanup(
         &self,
         actor: &Principal,
@@ -38,7 +101,7 @@ impl CollectionService {
             |effects| {
                 if !command.source_is_idle {
                     return Err(Error::Invalid(
-                        "Confirm that copying and editing the inbox source have finished.".into(),
+                        "Confirm that nothing is still copying into or editing the server folder.".into(),
                     ));
                 }
                 let summary = self.ingest_summary(actor, record.view.clone())?;
@@ -46,7 +109,7 @@ impl CollectionService {
                     || !summary.permissions.can_clean_inbox
                 {
                     return Err(Error::Invalid(
-                        "Finish preservation and wait for requested processing to settle before removing inbox files."
+                        "Wait until the originals are saved and the requested work has finished before removing server folder files."
                             .into(),
                     ));
                 }

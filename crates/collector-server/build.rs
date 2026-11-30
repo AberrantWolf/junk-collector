@@ -18,7 +18,7 @@ fn main() {
     if !web.join("src").is_dir() {
         return;
     }
-    for input in ["src", "build.mjs", "package-lock.json"] {
+    for input in ["src", "build.mjs", "build-guard.mjs", "package-lock.json"] {
         println!("cargo:rerun-if-changed={}", web.join(input).display());
     }
     let expected = source_digest(&web);
@@ -56,7 +56,11 @@ fn recorded(path: &Path) -> String {
 /// Same fingerprint as `web/source-digest.mjs`: FNV-1a 64 over each file's
 /// relative path, a zero byte, its contents and a zero byte, in byte order of path.
 fn source_digest(web: &Path) -> String {
-    let mut files = vec!["build.mjs".to_owned(), "package-lock.json".to_owned()];
+    let mut files = vec![
+        "build.mjs".to_owned(),
+        "build-guard.mjs".to_owned(),
+        "package-lock.json".to_owned(),
+    ];
     collect(web, Path::new("src"), &mut files);
     files.sort();
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;

@@ -21,7 +21,7 @@ worker.addEventListener('fetch',event=>{
  if(url.origin!==self.location.origin||!/^\/api\/v1\/items\/[0-9a-f-]+\/representations\/[0-9a-f-]+\/\d+$/.test(url.pathname)||!['GET','HEAD'].includes(request.method))return;
  event.respondWith((async()=>{
   try{
-   const client=await worker.clients.get(event.clientId);if(!client)throw new Error('Open Collector to play local media.');
+   const client=await worker.clients.get(event.clientId);if(!client)throw new Error('Open Junk Collector to play local media.');
    const metadata=await rpc(client,url.pathname,'HEAD',undefined,undefined,undefined,request.signal);
    if(metadata.direct)return fetch(request);
    if(metadata.status!==200)return new Response(request.method==='HEAD'?null:metadata.body||metadata.error,{status:metadata.status,headers:metadata.headers});

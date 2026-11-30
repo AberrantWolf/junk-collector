@@ -8,7 +8,7 @@ import path from 'node:path';
 const web=import.meta.dirname;
 const extensions=new Set(['.ts','.tsx','.css','.js','.mjs','.json','.html','.svg']);
 export function sourceFiles(){
- const files=['build.mjs','package-lock.json'];
+ const files=['build.mjs','build-guard.mjs','package-lock.json'];
  const walk=directory=>{for(const entry of readdirSync(path.join(web,directory),{withFileTypes:true})){
   if(entry.name.startsWith('.'))continue;
   const relative=directory+'/'+entry.name;

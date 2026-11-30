@@ -323,8 +323,99 @@ fn parse(row: StoredImport) -> Result<ImportRecord> {
 /// A copy job that failed after every file arrived and the import moved on
 /// (it lost its claim and a later attempt found the inbox changed) is not a
 /// stop: the import detail shows that copy as finished, so the list must too.
-/// Activity (`work_history.rs`) repeats this exception for its own alias.
-pub(crate) const IMPORT_NEEDS_YOU: &str = "(g.enrichment_error IS NOT NULL OR g.preparation_error IS NOT NULL OR EXISTS(SELECT 1 FROM private.jobs j WHERE json_extract(j.request,'$.import_id')=imports.id AND j.state='failed' AND NOT (j.kind='import_staging' AND imports.phase NOT IN ('staging','cancelled') AND NOT EXISTS(SELECT 1 FROM json_each(imports.files) f WHERE json_extract(f.value,'$.received_bytes') IS NOT json_extract(f.value,'$.bytes') OR json_extract(f.value,'$.digest') IS NULL))))";
+/// Activity (`work_history.rs`) uses this for guided imports and repeats the
+/// exception for imports made by hand.
+/// Superseded failures (a later run of the same step exists) and inbox
+/// cleanup (about the server folder, not the import) do not count. A disc
+/// check or cover fetch that stopped counts. The job condition names the
+/// user so the `jobs_import_owner` index is used.
+pub(crate) const IMPORT_NEEDS_YOU: &str = "(g.enrichment_error IS NOT NULL OR g.preparation_error IS NOT NULL OR g.cd_check_error IS NOT NULL OR EXISTS(SELECT 1 FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.kind<>'inbox_cleanup' AND j.state='failed' AND NOT EXISTS(SELECT 1 FROM private.jobs later WHERE later.user_id=j.user_id AND json_extract(later.request,'$.import_id')=imports.id AND later.kind=j.kind AND (later.created_at,later.id)>(j.created_at,j.id)) AND NOT (j.kind='import_staging' AND imports.phase NOT IN ('staging','cancelled') AND NOT EXISTS(SELECT 1 FROM json_each(imports.files) f WHERE json_extract(f.value,'$.received_bytes') IS NOT json_extract(f.value,'$.bytes') OR json_extract(f.value,'$.digest') IS NULL))))";
+/// The SQL condition, over a `private.imports` row named `imports`, for one
+/// import status: `active` (still working), `attention` (needs the user),
+/// `attention_without_entry` (needs the user and never became a live entry)
+/// or `added` (finished cleanly). Reads private rows only.
+/// An import waiting for a choice (over a row named `imports`). A guided
+/// import that is still working (not settled, not cancelled) passes through
+/// `awaiting_review` on its own: the guided advance fills in the choice and
+/// queues the save, and a failed advance is a stopped step
+/// (`IMPORT_NEEDS_YOU`). So only a guided import that stopped working, or a
+/// manual one, waits for a person here.
+pub(crate) const IMPORT_WAITING_ROW: &str = "(imports.phase='awaiting_review' AND imports.review IS NULL AND NOT EXISTS(SELECT 1 FROM private.guided_ingest_intents working WHERE working.import_id=imports.id AND working.settled=0 AND working.cancelled=0))";
+/// A browser upload that stopped: still staging, and nothing arrived for ten
+/// minutes, for it or for any other folder of its batch import. The browser
+/// uploads a batch's folders one after another, so a folder waiting its turn
+/// is not interrupted while another one is arriving.
+pub(crate) const UPLOAD_INTERRUPTED_ROW: &str = "(imports.phase='staging' AND imports.source_kind='browser' AND imports.updated_at<=CAST(strftime('%s','now') AS INTEGER)-600 AND NOT EXISTS(SELECT 1 FROM private.intake_members own JOIN private.intake_members peer ON peer.intake_id=own.intake_id JOIN private.imports busy ON busy.id=peer.import_id WHERE own.import_id=imports.id AND busy.updated_at>CAST(strftime('%s','now') AS INTEGER)-600))";
+pub(crate) fn import_status_condition(status: &str) -> String {
+    // Stopped, waiting for a choice, or an upload nobody has added to for
+    // ten minutes: each needs a person.
+    let failed =
+        format!("({IMPORT_NEEDS_YOU} OR {IMPORT_WAITING_ROW} OR {UPLOAD_INTERRUPTED_ROW})");
+    match status {
+        "active" => format!(
+            "EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=0 AND g.cancelled=0 AND NOT {failed})"
+        ),
+        "attention" => format!(
+            "EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.cancelled=0 AND {failed})"
+        ),
+        "attention_without_entry" => attention_without_entry(None),
+        _ => format!(
+            "imports.phase='published' AND EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=1 AND g.cancelled=0 AND NOT {failed})"
+        ),
+    }
+}
+/// The one Review reason an import that needs the user carries, as a
+/// condition over `imports` and its intent `g`, in this order: a stopped
+/// step (failure comes first on every screen), then an interrupted upload,
+/// then a wait for a choice. `None`
+/// for a reason no import carries. Entry rows (through their imports) and
+/// rows of imports without an entry both use it, so they agree.
+pub(crate) fn import_reason_condition(
+    reason: collector_app::MetadataReviewReason,
+) -> Option<String> {
+    use collector_app::review_reasons as R;
+    match reason {
+        R::IMPORT_FAILED => Some(IMPORT_NEEDS_YOU.into()),
+        R::UPLOAD_INTERRUPTED => Some(format!(
+            "{UPLOAD_INTERRUPTED_ROW} AND NOT {IMPORT_NEEDS_YOU}"
+        )),
+        R::IMPORT_WAITING => Some(format!(
+            "{IMPORT_WAITING_ROW} AND NOT {UPLOAD_INTERRUPTED_ROW} AND NOT {IMPORT_NEEDS_YOU}"
+        )),
+        _ => None,
+    }
+}
+
+/// An import that needs the user and never became a live entry (over a row
+/// named `imports`), optionally only with one Review reason.
+pub(crate) fn attention_without_entry(
+    reason: Option<collector_app::MetadataReviewReason>,
+) -> String {
+    let failed =
+        format!("({IMPORT_NEEDS_YOU} OR {IMPORT_WAITING_ROW} OR {UPLOAD_INTERRUPTED_ROW})");
+    let reason = match reason {
+        None => "1".to_string(),
+        Some(reason) => import_reason_condition(reason).unwrap_or_else(|| "0".into()),
+    };
+    format!(
+        "EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.cancelled=0 AND {failed} AND ({reason}) AND NOT EXISTS(SELECT 1 FROM main.items it WHERE it.id=g.target_item_id AND it.deleted=0))"
+    )
+}
+
+/// The import went into a collection of the type in parameter `{module}`
+/// (over a row named `imports`).
+pub(crate) const IMPORT_COLLECTION_TYPE: &str = "EXISTS(SELECT 1 FROM main.collections ct WHERE ct.id=imports.collection_id AND json_extract(ct.record,'$.binding.module')=?{module})";
+
+/// Search words over an import's folder name (parameter `{search}`; an empty
+/// value matches every import), as Review's Needs you search reads them.
+pub(crate) const IMPORT_NAME_SEARCH: &str =
+    "(?{search}='' OR instr(lower(imports.package_name),lower(?{search}))>0)";
+
+/// An import from a server folder whose files are still there (over a row
+/// named `imports`): saved and settled, and no removal of its folder has
+/// finished or is queued or running. Matches what may be asked of
+/// `request_inbox_cleanup`, which checks again before removing anything.
+pub(crate) const INBOX_FILES_LEFT: &str = "(imports.source_kind='inbox' AND imports.phase='published' AND EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=1 AND g.cancelled=0) AND NOT EXISTS(SELECT 1 FROM private.inbox_cleanup c LEFT JOIN private.jobs j ON j.id=c.job_id WHERE c.import_id=imports.id AND (json_extract(c.record,'$.completed')=1 OR j.state IN ('queued','running','cancel_requested'))))";
 const SELECT: &str = "SELECT id,user_id,revision,collection_id,source_kind,source_label,package_name,files,capture_id,representation_id,item_id,specimen_id,component_id,carrier_id,expected_item_revision,candidates,limitations,review,analysis_job_id,phase,created_at,updated_at FROM private.imports";
 
 fn insert_import(tx: &rusqlite::Transaction<'_>, record: &ImportRecord) -> Result<()> {
@@ -493,7 +584,224 @@ fn import_publication_files(initial: &ImportRecord) -> Result<Vec<StoredFile>> {
         .collect()
 }
 
+/// The import, folder name and album listing order each capture came from.
+/// Reads private import rows only.
+pub(crate) fn import_names_for_captures(
+    db: &Connection,
+    captures: &[CaptureId],
+) -> Result<collector_app::ImportOrigins> {
+    let mut statement = db
+        .prepare("SELECT imports.capture_id,imports.id,imports.package_name,json_extract(g.bulk_context,'$.album_order') FROM private.imports imports LEFT JOIN private.guided_ingest_intents g ON g.import_id=imports.id WHERE imports.capture_id IN (SELECT value FROM json_each(?1)) ORDER BY imports.created_at,imports.id")
+        .map_err(storage)?;
+    let rows = statement
+        .query_map([serde_json::to_string(captures).map_err(storage)?], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+            ))
+        })
+        .map_err(storage)?;
+    let mut names = std::collections::BTreeMap::new();
+    for row in rows {
+        let (capture, id, name, order) = row.map_err(storage)?;
+        names.insert(
+            capture.parse().map_err(storage)?,
+            (
+                id.parse().map_err(storage)?,
+                name,
+                order.and_then(|value| u32::try_from(value).ok()),
+            ),
+        );
+    }
+    Ok(names)
+}
+
+/// How one capture's import row says its files arrived: the source kind
+/// and label, and for "Run this import again" the capture it replaced.
+type ImportArrival = (String, Option<String>, Option<String>);
+
+fn import_arrivals(
+    db: &Connection,
+    captures: &[String],
+) -> Result<std::collections::BTreeMap<String, ImportArrival>> {
+    // A capture has at most one import row (capture_id is unique). A re-run
+    // from the saved originals is marked on its guided intent.
+    let mut statement = db
+        .prepare("SELECT imports.capture_id,imports.source_kind,imports.source_label,CASE WHEN json_extract(g.clean_reimport,'$.retained_representation') IS NOT NULL THEN COALESCE(json_extract(g.clean_reimport,'$.replace_captures[0]'),'') END FROM private.imports imports LEFT JOIN private.guided_ingest_intents g ON g.import_id=imports.id WHERE imports.capture_id IN (SELECT value FROM json_each(?1))")
+        .map_err(storage)?;
+    let rows = statement
+        .query_map([serde_json::to_string(captures).map_err(storage)?], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ),
+            ))
+        })
+        .map_err(storage)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(storage)
+}
+
+fn first_source(kind: &str, label: Option<String>) -> Result<collector_app::FirstImportSource> {
+    Ok(match parse_source(kind)? {
+        ImportSourceKind::Inbox => collector_app::FirstImportSource::ServerFolder {
+            folder: label.filter(|value| !value.trim().is_empty()),
+        },
+        ImportSourceKind::Browser => collector_app::FirstImportSource::Upload,
+    })
+}
+
+/// Where each capture's files came from. A re-run from the saved originals
+/// is named as such (it planned a browser-kind import but uploaded
+/// nothing), with where the files first came from, found by following the
+/// captures each re-run replaced. Reads private import rows only.
+pub(crate) fn import_sources_for_captures(
+    db: &Connection,
+    captures: &[CaptureId],
+) -> Result<std::collections::BTreeMap<CaptureId, collector_app::CaptureSource>> {
+    let ids = captures.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    let mut sources = std::collections::BTreeMap::new();
+    for (capture, (kind, label, replaced)) in import_arrivals(db, &ids)? {
+        let source = match replaced {
+            None => match first_source(&kind, label)? {
+                collector_app::FirstImportSource::ServerFolder { folder } => {
+                    collector_app::CaptureSource::ServerFolder { folder }
+                }
+                collector_app::FirstImportSource::Upload => collector_app::CaptureSource::Upload,
+            },
+            Some(mut previous) => {
+                // Follow re-runs of re-runs back to the first import; a
+                // bounded walk, since each step is one earlier capture.
+                let mut first = None;
+                for _ in 0..16 {
+                    if previous.is_empty() {
+                        break;
+                    }
+                    let Some((kind, label, replaced)) =
+                        import_arrivals(db, std::slice::from_ref(&previous))?.remove(&previous)
+                    else {
+                        break;
+                    };
+                    match replaced {
+                        Some(earlier) => previous = earlier,
+                        None => {
+                            first = Some(first_source(&kind, label)?);
+                            break;
+                        }
+                    }
+                }
+                collector_app::CaptureSource::SavedOriginals { first }
+            }
+        };
+        sources.insert(capture.parse().map_err(storage)?, source);
+    }
+    Ok(sources)
+}
+
 impl ProvisionalImportPort for Store {
+    fn import_sources_for_captures(
+        &self,
+        captures: &[CaptureId],
+    ) -> Result<std::collections::BTreeMap<CaptureId, collector_app::CaptureSource>> {
+        let db = self.read_db()?;
+        import_sources_for_captures(&db, captures)
+    }
+    fn captures_still_publishing(
+        &self,
+        captures: &[CaptureId],
+        item_revision: Revision,
+    ) -> Result<std::collections::BTreeSet<CaptureId>> {
+        if captures.is_empty() {
+            return Ok(Default::default());
+        }
+        let ids = captures.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let db = self.read_db()?;
+        // Still being published: its publication job is queued or running
+        // (a failed or stopped one leaves the saved files shown), and the
+        // entry is still at the revision the publication started from (once
+        // the entry has taken the files in, its revision has moved on).
+        let mut statement = db
+            .prepare_cached(
+                "SELECT i.capture_id FROM private.imports i
+                 WHERE i.phase='publishing' AND i.capture_id IN (SELECT value FROM json_each(?1))
+                   AND (i.expected_item_revision IS NULL OR i.expected_item_revision=?2)
+                   AND EXISTS(SELECT 1 FROM private.jobs j
+                              WHERE j.state IN ('queued','running','cancel_requested')
+                                AND j.kind='import_publication'
+                                AND json_extract(j.request,'$.import_id')=i.id)",
+            )
+            .map_err(storage)?;
+        let rows = statement
+            .query_map(
+                params![
+                    serde_json::to_string(&ids).map_err(storage)?,
+                    i64::try_from(item_revision.0).map_err(storage)?
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(storage)?;
+        rows.map(|row| row.map_err(storage)?.parse().map_err(storage))
+            .collect()
+    }
+    fn album_group_titles(&self) -> Result<Vec<(UserId, JobId, ItemId, String)>> {
+        let db = self.read_db()?;
+        let mut statement = db
+            .prepare("SELECT DISTINCT g.user_id,json_extract(g.bulk_context,'$.intake_id'),g.target_item_id,json_extract(g.bulk_context,'$.manual_title') FROM private.guided_ingest_intents g JOIN main.items i ON i.id=g.target_item_id AND i.deleted=0 WHERE g.created_item=1 AND json_extract(g.bulk_context,'$.manual_title') IS NOT NULL AND NOT COALESCE(json_extract(g.bulk_context,'$.title_release_checked'),0)")
+            .map_err(storage)?;
+        let rows = statement
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(storage)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage)?;
+        rows.into_iter()
+            .map(|(user, intake, item, title)| {
+                Ok((
+                    user.parse().map_err(storage)?,
+                    intake.parse().map_err(storage)?,
+                    item.parse().map_err(storage)?,
+                    title,
+                ))
+            })
+            .collect()
+    }
+    fn mark_album_group_title_checked(&self, intake: JobId, item: ItemId) -> Result<()> {
+        lock(&self.db)?
+            .execute(
+                "UPDATE private.guided_ingest_intents SET bulk_context=json_set(bulk_context,'$.title_release_checked',json('true')) WHERE target_item_id=? AND json_extract(bulk_context,'$.intake_id')=?",
+                params![item.to_string(), intake.to_string()],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+    fn import_names_for_captures(
+        &self,
+        captures: &[CaptureId],
+    ) -> Result<collector_app::ImportOrigins> {
+        let db = self.read_db()?;
+        import_names_for_captures(&db, captures)
+    }
+    fn upload_interrupted(&self, id: ImportId) -> Result<bool> {
+        self.read_db()?
+            .query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM private.imports imports WHERE imports.id=? AND {UPLOAD_INTERRUPTED_ROW})"
+                ),
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(storage)
+    }
     fn items_with_active_ingest(&self, items: &[ItemId]) -> Result<Vec<ItemId>> {
         let db = self.read_db()?;
         let mut statement=db.prepare("SELECT DISTINCT g.target_item_id FROM private.guided_ingest_intents g
@@ -1130,14 +1438,26 @@ impl ProvisionalImportPort for Store {
             sql.push_str(" AND EXISTS(SELECT 1 FROM private.intake_members m WHERE m.import_id=imports.id AND m.intake_id=?)");
         }
         // These read only private import and Job rows, never payloads.
-        let failed = IMPORT_NEEDS_YOU;
         match status {
-            Some(Status::Active) => sql.push_str(&format!(" AND EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=0 AND g.cancelled=0 AND NOT {failed})")),
-            Some(Status::Attention) => sql.push_str(&format!(" AND EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.cancelled=0 AND {failed})")),
-            Some(Status::Added) => sql.push_str(&format!(" AND imports.phase='published' AND EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=1 AND g.cancelled=0 AND NOT {failed})")),
+            Some(Status::Active) => {
+                sql.push_str(&format!(" AND {}", import_status_condition("active")))
+            }
+            // An import that became an entry is a reason on that entry, so
+            // only imports without one are listed here.
+            // Review's search and reason filters narrow these rows the way
+            // its counts do.
+            Some(Status::Attention) => sql.push_str(&format!(
+                " AND {} AND (?='' OR instr(lower(imports.package_name),lower(?))>0) AND (? IS NULL OR {})",
+                attention_without_entry(filter.reason),
+                IMPORT_COLLECTION_TYPE.replace("{module}", "")
+            )),
+            Some(Status::Added) => {
+                sql.push_str(&format!(" AND {}", import_status_condition("added")))
+            }
+            Some(Status::InboxFiles) => sql.push_str(&format!(" AND {INBOX_FILES_LEFT}")),
             None => {}
         }
-        let newest_first = status == Some(Status::Added);
+        let newest_first = matches!(status, Some(Status::Added | Status::InboxFiles));
         if cursor.is_some() {
             sql.push_str(if newest_first {
                 " AND id<?"
@@ -1157,6 +1477,13 @@ impl ProvisionalImportPort for Store {
         }
         if let Some(intake) = filter.intake {
             values.push(Box::new(intake.to_string()));
+        }
+        if status == Some(Status::Attention) {
+            values.push(Box::new(filter.search.clone()));
+            values.push(Box::new(filter.search.clone()));
+            let module = filter.module.as_ref().map(|module| module.0.clone());
+            values.push(Box::new(module.clone()));
+            values.push(Box::new(module));
         }
         if let Some(cursor) = cursor {
             values.push(Box::new(cursor.to_string()));
@@ -1884,6 +2211,11 @@ impl Store {
         if record.view.revision != initial.view.revision {
             return Err(Error::Conflict);
         }
+        // An earlier attempt may have stopped just after it wrote one of the
+        // entry revisions below into the archive.
+        if let Some(item_id) = record.view.association.item_id {
+            self.catch_up_item_projection_under_writer(item_id)?;
+        }
         // Revision checks guard a new publication, not completion of an
         // irreversible archive commit recovered after process interruption.
         let committed_capture = match self.capture(record.view.capture_id) {
@@ -2103,16 +2435,20 @@ impl Store {
             created_at: record.view.created_at,
         };
         evidence.validate()?;
-        let evidence_exists: Option<String> = lock(&self.db)?
-            .query_row(
-                "SELECT record FROM evidence WHERE id=?",
-                [evidence.id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(storage)?;
-        if let Some(existing) = evidence_exists {
-            if existing != serde_json::to_string(&evidence).map_err(storage)? {
+        // An earlier attempt may have published this record already, even
+        // when it stopped before the catalog row was written. Reuse it. A
+        // record written by an older release of this same check differs only
+        // in the version it names, and says the same thing.
+        if let Some(existing) =
+            self.committed_evidence_under_writer(&collection, evidence.collection_id, evidence.id)?
+        {
+            let same_claim = archive_v3::EvidenceRecordV3 {
+                implementation_version: existing.implementation_version.clone(),
+                ..evidence.clone()
+            };
+            if serde_json::to_value(&existing).map_err(storage)?
+                != serde_json::to_value(&same_claim).map_err(storage)?
+            {
                 return Err(Error::Storage(
                     "preallocated Evidence identity has different published content".into(),
                 ));
@@ -2306,3 +2642,6 @@ impl Store {
         self.save_import(record, revision)
     }
 }
+
+#[cfg(test)]
+mod recovery_tests;

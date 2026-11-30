@@ -415,7 +415,7 @@ impl CollectionService {
                 })
                 .collect::<Result<BTreeSet<_>>>()?;
             if choice.is_none() && values.len() > 1 {
-                conflicts.push(conflict(kind,"Choose which manual metadata value to keep; the entries have different saved values."));
+                conflicts.push(conflict(kind,"Choose which typed name or detail to keep; the entries have different saved values."));
             }
         }
         let mut album_ids = BTreeSet::new();
@@ -443,7 +443,7 @@ impl CollectionService {
         if artworks.len() > 1 && command.choices.artwork_from.is_none() {
             conflicts.push(conflict(
                 GroupConflictKind::Artwork,
-                "Choose the selected artwork to keep; every image is retained.",
+                "Choose which cover to keep; every image is kept.",
             ));
         }
         result.title = chosen(command.choices.title_from)?.0.title.clone();
@@ -677,6 +677,72 @@ impl CollectionService {
             conflicts,
         ))
     }
+    /// Keep every grouped entry's track and disc choices (they name their
+    /// own imports, so they never clash) and number the album's discs where
+    /// its imports don't: tags, then folder names, then the order the
+    /// entries were picked in. Anything ambiguous is left for "Number the
+    /// discs" rather than guessed.
+    fn group_album_discs(
+        &self,
+        records: &[(Item, Option<MetadataAuthorityRecord>)],
+        command: &PreviewAlbumGroup,
+        item: &Item,
+        authority: &mut MetadataAuthority,
+    ) -> Result<()> {
+        let parse = |data: Option<&ModuleData>| crate::disc_numbering::read_music_overrides(data);
+        let mut overrides = parse(authority.domain_overrides.as_ref())?;
+        let before = overrides.clone();
+        for (source, record) in records {
+            let Some(record) = record else { continue };
+            let other = metadata_authority_for_inventory(source, record)?;
+            let theirs = parse(other.domain_overrides.as_ref())?;
+            for assignment in theirs.disc_assignments {
+                if !overrides.disc_assignments.iter().any(|existing| {
+                    existing.source_representation_id == assignment.source_representation_id
+                }) {
+                    overrides.disc_assignments.push(assignment);
+                }
+            }
+            for edit in theirs.track_overrides {
+                if !overrides.track_overrides.iter().any(|existing| {
+                    existing.source_representation_id == edit.source_representation_id
+                        && existing.track_position == edit.track_position
+                }) {
+                    overrides.track_overrides.push(edit);
+                }
+            }
+        }
+        // The order the person picked the entries in.
+        let mut sources = self.music_disc_sources(item)?;
+        for source in &mut sources {
+            source.order = command
+                .entries
+                .iter()
+                .position(|entry| {
+                    records.iter().any(|(record, _)| {
+                        record.id == entry.item_id
+                            && record
+                                .captures
+                                .iter()
+                                .flat_map(|capture| &capture.representations)
+                                .any(|representation| representation.id == source.id)
+                    })
+                })
+                .map(|position| position as u32);
+        }
+        crate::disc_numbering::number_automatically(&mut overrides, &sources, true);
+        if serde_json::to_value(&overrides).ok() != serde_json::to_value(&before).ok() {
+            authority.domain_overrides = Some(ModuleData {
+                module: item.domain.module.clone(),
+                schema_version: item.domain.schema_version,
+                payload: RawJson::from_value(
+                    serde_json::to_value(&overrides)
+                        .map_err(|error| Error::Invalid(error.to_string()))?,
+                ),
+            });
+        }
+        Ok(())
+    }
     fn compose_group_metadata(
         &self,
         records: &[(Item, Option<MetadataAuthorityRecord>)],
@@ -748,6 +814,11 @@ impl CollectionService {
             authority.domain_overrides =
                 source_authority(source)?.and_then(|value| value.domain_overrides);
         }
+        if collector_modules::review::reasons_for(&item.domain.module.0)
+            .contains(&collector_modules::review::reasons::DISCS_NEED_NUMBERS)
+        {
+            self.group_album_discs(records, command, item, &mut authority)?;
+        }
         if let Some(source) = command.choices.identity_from {
             let selected = source_authority(source)?;
             authority.selected_candidate = selected
@@ -774,7 +845,7 @@ impl CollectionService {
         }
         if candidates.len() > 4096 {
             return Err(Error::Invalid(
-                "Album group has too many retained metadata versions for one resolution.".into(),
+                "These entries have too many saved name versions to combine at once.".into(),
             ));
         }
         let candidates = candidates.into_values().collect::<Vec<_>>();
@@ -860,7 +931,7 @@ impl CollectionService {
                     .cloned(),
             )? {
                 reason =
-                    Some("Metadata changed after grouping; automatic undo is unavailable.".into());
+                    Some("Names or details changed after grouping, so it can no longer be undone automatically.".into());
                 break;
             }
         }

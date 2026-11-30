@@ -2,20 +2,20 @@ use collector_app::{
     AccessPort, AcquireAccurateRipCommand, ActiveOwnership, AdministrationPort,
     AuthenticatedPrincipal, CarrierDetails, Catalog, CollectionService,
     CollectionTypeAdministrationService, CollectionTypePort, CommandContext, ComponentDetails,
-    ContentPort, CreateAssetCommand, CreateCollectionCommand, CreateImportCommand, CredentialKind,
-    DisposeSpecimenCommand, FrozenAcquisitionJob, FrozenJobInput, FrozenPreparationMember,
-    IdempotencyPort, ImportCandidate, ImportCatalogSnapshotCommand, ImportDeclaredFile,
-    ImportIdentityDecision, ImportPhase, ImportPort, ImportRecord, ImportReviewDecision,
-    ImportSourceKind, ImportSourceSummary, ImportView, IngestEnrichmentPolicy,
-    IngestPackageSelection, JobPort, JobSpec, MediaResource, MetadataAuthorityChange,
-    MetadataAuthorityRecord, PlanIngestCommand, PrepareMusicAlbum, PrepareMusicTrack,
-    ProcessingExecutionContext, ProcessingPort, ProcessingQuery, ProviderArtworkLink, ProviderPort,
-    ProviderRequest, ProviderResponse, ProviderStreamResponse, ProvisionalImportPort,
-    PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
+    ContentPort, CorrectLoanCommand, CreateAssetCommand, CreateCollectionCommand,
+    CreateImportCommand, CredentialKind, DisposeSpecimenCommand, FrozenAcquisitionJob,
+    FrozenJobInput, FrozenPreparationMember, IdempotencyPort, ImportCandidate,
+    ImportCatalogSnapshotCommand, ImportDeclaredFile, ImportIdentityDecision, ImportPhase,
+    ImportPort, ImportRecord, ImportReviewDecision, ImportSourceKind, ImportSourceSummary,
+    ImportView, IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
+    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand, PrepareMusicAlbum,
+    PrepareMusicTrack, ProcessingExecutionContext, ProcessingPort, ProcessingQuery,
+    ProviderArtworkLink, ProviderPort, ProviderRequest, ProviderResponse, ProviderStreamResponse,
+    ProvisionalImportPort, PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
     RefreshProviderMetadataCommand, ReturnLoanCommand, ReturnedPossession, ReviewImportCommand,
     SaveItemCommand, SnapshotPort, SnapshotQuery, SnapshotRecord, SpecimenDetails,
     StartIngestCommand, StartLoanCommand, StartProcessingCommand, StreamingProviderPort,
-    UpdateAssetCommand, UpdateMetadataAuthorityCommand,
+    UndoDisposalCommand, UpdateAssetCommand, UpdateMetadataAuthorityCommand,
 };
 use collector_core::*;
 use collector_modules::*;
@@ -29,6 +29,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{io::Write, net::TcpListener, thread, time::Duration};
+
+#[path = "../../../test-support/encoders.rs"]
+mod encoders;
 
 struct TestClock {
     seconds: std::sync::atomic::AtomicI64,
@@ -2704,7 +2707,7 @@ fn exact_collection_read_checks_grant_and_rejects_invalid_page_inputs() {
     );
     assert!(matches!(
         service.presented_collection(&outsider, collection.id),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     assert!(matches!(
         service.collections_page(&owner, "", Some("invalid"), 50, None, None),
@@ -2884,7 +2887,14 @@ fn concurrent_last_authority_changes_cannot_both_commit() {
         let barrier = barrier.clone();
         workers.push(std::thread::spawn(move || {
             barrier.wait();
-            AccessPort::set_grant(&*store, collection.id, grant.user_id, grant.revision, None)
+            AccessPort::set_grant(
+                &*store,
+                UserId::new(),
+                collection.id,
+                grant.user_id,
+                grant.revision,
+                None,
+            )
         }));
     }
     barrier.wait();
@@ -4708,6 +4718,167 @@ fn inbox_cleanup_changed_sources_corrupt_archive_and_new_files_never_authorize_d
     }
 }
 
+// Settings → Storage lists finished server-folder imports whose files are
+// still in the folder: listed until a removal finishes, hidden while one is
+// queued, and listed again when one fails (asking again resumes it).
+#[test]
+fn imports_with_inbox_files_left_are_listed_until_their_removal_finishes() {
+    let (root, store, actor, service, id, source) = inbox_cleanup_fixture();
+    let listed = |service: &CollectionService| {
+        service
+            .ingest_page(
+                &actor,
+                collector_app::IngestListFilter {
+                    collection: None,
+                    status: Some(collector_app::IngestListStatus::InboxFiles),
+                    intake: None,
+                    ..Default::default()
+                },
+                None,
+                50,
+            )
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|summary| summary.import_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&service), vec![id]);
+    drop(service);
+    drop(store);
+    let store = Arc::new(
+        Store::open_with_publication_fault(
+            root.path().join("archive"),
+            root.path().join("state"),
+            Arc::new(FailPublicationOnce {
+                point: collector_store::PublicationFaultPoint::BytesStaged,
+                failed: AtomicBool::new(false),
+            }),
+        )
+        .unwrap(),
+    );
+    let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+    request_cleanup(&service, &actor, id, &source);
+    assert!(
+        listed(&service).is_empty(),
+        "a queued removal is not listed"
+    );
+    assert!(service.run_next_job("interrupted-cleanup").unwrap());
+    assert_eq!(
+        store.inbox_cleanup_status(id).unwrap().unwrap().state,
+        JobState::Failed
+    );
+    assert_eq!(
+        listed(&service),
+        vec![id],
+        "a failed removal is listed again"
+    );
+    request_cleanup(&service, &actor, id, &source);
+    assert!(service.run_next_job("resumed-cleanup").unwrap());
+    assert!(store.inbox_cleanup_status(id).unwrap().unwrap().completed);
+    assert!(
+        listed(&service).is_empty(),
+        "a finished removal is not listed"
+    );
+    // Another person's imports are never listed: removal is the requester's.
+    let other = Principal {
+        user_id: UserId::new(),
+        ..actor.clone()
+    };
+    assert!(
+        service
+            .ingest_page(
+                &other,
+                collector_app::IngestListFilter {
+                    collection: None,
+                    status: Some(collector_app::IngestListStatus::InboxFiles),
+                    intake: None,
+                    ..Default::default()
+                },
+                None,
+                50,
+            )
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}
+
+// Files someone removed from the server folder by hand are not listed, and
+// asking to remove them queues nothing: the server says they are gone.
+#[test]
+fn inbox_files_already_gone_are_not_listed_and_removing_them_queues_nothing() {
+    let (_root, store, actor, service, id, source) = inbox_cleanup_fixture();
+    let present = |_: ImportId, summary: &ImportSourceSummary| {
+        source.with_file_name(&summary.package_name).exists()
+    };
+    let listed = |service: &CollectionService| {
+        service
+            .inbox_files_page(&actor, None, None, None, 50, present)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|summary| summary.import_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&service), vec![id]);
+    // Asking for one batch import's folders leaves out imports from others.
+    assert!(
+        service
+            .inbox_files_page(&actor, None, Some(JobId::new()), None, 50, present)
+            .unwrap()
+            .items
+            .is_empty(),
+        "an import from another batch is not listed"
+    );
+    // ...and the batch's own import is. The fixture imports without a batch,
+    // so it is made a member of one here.
+    let batch = JobId::new();
+    rusqlite::Connection::open(_root.path().join("state/private.sqlite"))
+        .unwrap()
+        .execute(
+            "INSERT INTO intake_members(intake_id,position,file_count,import_id,record) VALUES(?,0,2,?,'{}')",
+            rusqlite::params![batch.to_string(), id.to_string()],
+        )
+        .unwrap();
+    assert_eq!(
+        service
+            .inbox_files_page(&actor, None, Some(batch), None, 50, present)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|summary| summary.import_id)
+            .collect::<Vec<_>>(),
+        vec![id],
+        "the batch's own import is listed"
+    );
+    std::fs::remove_dir_all(&source).unwrap();
+    assert!(
+        listed(&service).is_empty(),
+        "files removed by hand are not listed"
+    );
+    let refused = service
+        .request_inbox_cleanup(
+            &actor,
+            id,
+            collector_app::CleanupInboxCommand {
+                source_is_idle: true,
+            },
+            &command(),
+            |summary| {
+                if present(id, summary) {
+                    Ok(source.to_str().unwrap().into())
+                } else {
+                    Err(Error::Invalid(collector_app::INBOX_FILES_GONE.into()))
+                }
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.to_string(), collector_app::INBOX_FILES_GONE);
+    assert!(store.inbox_cleanup_status(id).unwrap().is_none());
+    assert!(!service.run_next_job("nothing-queued").unwrap());
+}
+
 #[test]
 fn inbox_cleanup_restart_resumes_the_quarantine_and_never_deletes_a_replacement_package() {
     for phase in [
@@ -6433,7 +6604,7 @@ fn focused_inventory_commands_preserve_history_and_are_idempotent() {
             },
             &CommandContext::new("reject-active-loan-disposal").unwrap(),
         ),
-        Err(Error::Conflict)
+        Err(Error::Invalid(_))
     ));
     let returned = service
         .return_loan(
@@ -6564,6 +6735,537 @@ fn focused_inventory_commands_preserve_history_and_are_idempotent() {
     assert!(durable.specimens[1].loans.is_empty());
 }
 
+/// A copy, its parts, a returned loan and purchase details, for the copy
+/// delete and disposal undo tests.
+fn copy_with_history(
+    service: &CollectionService,
+    actor: &Principal,
+    collection: CollectionId,
+    key: &str,
+) -> (Item, SpecimenId) {
+    let day = |d: u32| chrono::NaiveDate::from_ymd_opt(2026, 9, d).unwrap();
+    let base = save_inventory(service, actor, item(collection), Revision(0)).unwrap();
+    let mut saved = base;
+    for (index, (label, ownership, possession)) in [
+        (
+            "Keep this copy",
+            ActiveOwnership::Owned,
+            Possession::Present,
+        ),
+        (
+            "Shop copy",
+            ActiveOwnership::Borrowed,
+            Possession::Elsewhere,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        saved = service
+            .create_specimen(
+                actor,
+                saved.id,
+                saved.revision,
+                SpecimenDetails {
+                    label: label.into(),
+                    condition: Condition::Good,
+                    ownership,
+                    possession,
+                    acquisition: Some(Acquisition {
+                        date: Some(day(1)),
+                        cost: None,
+                        source: Some("A shop".into()),
+                        coordinates: None,
+                    }),
+                    private_notes: Some("Obi kept".into()),
+                },
+                &CommandContext::new(format!("{key}-copy-{index}")).unwrap(),
+            )
+            .unwrap();
+    }
+    let specimen = saved.specimens[1].id;
+    saved = service
+        .create_component(
+            actor,
+            saved.id,
+            specimen,
+            saved.revision,
+            ComponentDetails {
+                label: "Disc 1".into(),
+                kind: ComponentKind::OpticalDisc,
+                position: 1,
+                carrier: None,
+            },
+            &CommandContext::new(format!("{key}-part")).unwrap(),
+        )
+        .unwrap();
+    saved = service
+        .start_loan(
+            actor,
+            saved.id,
+            specimen,
+            saved.revision,
+            StartLoanCommand {
+                contact: "Sam".into(),
+                lent_at: day(2),
+                due_at: None,
+            },
+            &CommandContext::new(format!("{key}-lend")).unwrap(),
+        )
+        .unwrap();
+    let loan = saved.specimens[1].loans[0].id;
+    saved = service
+        .return_loan(
+            actor,
+            (saved.id, specimen, loan),
+            saved.revision,
+            ReturnLoanCommand {
+                returned_at: day(3),
+                possession: ReturnedPossession::Elsewhere,
+            },
+            &CommandContext::new(format!("{key}-return")).unwrap(),
+        )
+        .unwrap();
+    (saved, specimen)
+}
+
+#[test]
+fn a_copy_is_deleted_with_its_parts_loans_and_purchase_and_nothing_else() {
+    let (root, store, actor, service, collection) = setup();
+    let (saved, specimen) = copy_with_history(&service, &actor, collection.id, "delete");
+    let kept = serde_json::to_value(&saved.specimens[0]).unwrap();
+    let viewer_id = store
+        .create_user("viewer", "another long password", false)
+        .unwrap();
+    store.grant(collection.id, viewer_id, Role::Viewer).unwrap();
+    let viewer = Principal {
+        user_id: viewer_id,
+        administrator: false,
+        device_id: None,
+    };
+    // A viewer can't delete a copy.
+    assert!(matches!(
+        service.delete_specimen(
+            &viewer,
+            (saved.id, specimen),
+            saved.revision,
+            &CommandContext::new("delete-as-viewer").unwrap(),
+        ),
+        Err(Error::Forbidden)
+    ));
+    // A request from an older version is a clash.
+    assert!(matches!(
+        service.delete_specimen(
+            &actor,
+            (saved.id, specimen),
+            Revision(saved.revision.0 - 1),
+            &CommandContext::new("delete-stale").unwrap(),
+        ),
+        Err(Error::Conflict)
+    ));
+    // A copy that isn't the entry's is not found.
+    assert!(matches!(
+        service.delete_specimen(
+            &actor,
+            (saved.id, SpecimenId::new()),
+            saved.revision,
+            &CommandContext::new("delete-missing").unwrap(),
+        ),
+        Err(Error::NotFound)
+    ));
+    let context = CommandContext::new("delete-copy").unwrap();
+    let deleted = service
+        .delete_specimen(&actor, (saved.id, specimen), saved.revision, &context)
+        .unwrap();
+    assert_eq!(deleted.specimens.len(), 1);
+    assert_eq!(serde_json::to_value(&deleted.specimens[0]).unwrap(), kept);
+    // Repeating the same request returns the same result.
+    let replay = service
+        .delete_specimen(&actor, (saved.id, specimen), saved.revision, &context)
+        .unwrap();
+    assert_eq!(replay.revision, deleted.revision);
+    // The delete is durable.
+    store.reindex().unwrap();
+    drop(service);
+    drop(store);
+    let reopened = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
+    let durable = reopened.item(saved.id).unwrap();
+    assert_eq!(durable.specimens.len(), 1);
+    assert_eq!(serde_json::to_value(&durable.specimens[0]).unwrap(), kept);
+}
+
+#[test]
+fn a_copy_that_is_lent_or_has_files_or_attachments_is_not_deleted() {
+    let (_root, store, actor, service, collection) = setup();
+    let (saved, specimen) = copy_with_history(&service, &actor, collection.id, "refuse");
+    let refused = |copy, key: &str| {
+        let revision = store.item(saved.id).unwrap().revision;
+        let result = service.delete_specimen(
+            &actor,
+            (saved.id, copy),
+            revision,
+            &CommandContext::new(key).unwrap(),
+        );
+        assert!(
+            matches!(result, Err(Error::Invalid(_))),
+            "{key}: {result:?}"
+        );
+        assert_eq!(store.item(saved.id).unwrap().specimens.len(), 2, "{key}");
+    };
+    // Lent out: who has it would be forgotten.
+    let lent = service
+        .start_loan(
+            &actor,
+            saved.id,
+            specimen,
+            saved.revision,
+            StartLoanCommand {
+                contact: "Alex".into(),
+                lent_at: chrono::NaiveDate::from_ymd_opt(2026, 9, 5).unwrap(),
+                due_at: None,
+            },
+            &CommandContext::new("refuse-lend-again").unwrap(),
+        )
+        .unwrap();
+    refused(specimen, "refuse-lent");
+    let loan = lent.specimens[1].loans[1].id;
+    let back = service
+        .return_loan(
+            &actor,
+            (saved.id, specimen, loan),
+            lent.revision,
+            ReturnLoanCommand {
+                returned_at: chrono::NaiveDate::from_ymd_opt(2026, 9, 6).unwrap(),
+                possession: ReturnedPossession::Present,
+            },
+            &CommandContext::new("refuse-return-again").unwrap(),
+        )
+        .unwrap();
+    // An attachment on one of its parts.
+    let part = back.specimens[1].components[0].id;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(2, 2)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    service
+        .create_asset(
+            &actor,
+            CreateAssetCommand {
+                collection_id: collection.id,
+                subject: AssetSubject::Component { component_id: part },
+                kind: AssetKind::Photo,
+                visibility: Visibility::Curators,
+                alt_text: "Disc face".into(),
+            },
+            png.get_ref(),
+            &CommandContext::new("refuse-photo").unwrap(),
+        )
+        .unwrap();
+    refused(specimen, "refuse-attachment");
+    // Imported files that belong to the other copy.
+    let other = saved.specimens[0].id;
+    save_capture_record(
+        &service,
+        &actor,
+        Capture {
+            purchase: None,
+            id: CaptureId::new(),
+            collection_id: collection.id,
+            revision: Revision(0),
+            association: CaptureAssociation {
+                item_id: Some(saved.id),
+                specimen_id: Some(other),
+                ..Default::default()
+            },
+            created_at: chrono::Utc::now(),
+            representations: vec![],
+        },
+        Revision(0),
+    )
+    .unwrap();
+    refused(other, "refuse-files");
+}
+
+#[test]
+fn a_disposal_is_undone_exactly() {
+    let (_root, store, actor, service, collection) = setup();
+    let (saved, specimen) = copy_with_history(&service, &actor, collection.id, "undo");
+    let before = serde_json::to_value(&saved.specimens[1]).unwrap();
+    let dispose = |revision, reason: &str, key: &str| {
+        service.dispose_specimen(
+            &actor,
+            saved.id,
+            specimen,
+            revision,
+            DisposeSpecimenCommand {
+                date: chrono::NaiveDate::from_ymd_opt(2026, 9, 8).unwrap(),
+                reason: reason.into(),
+                possession: ReturnedPossession::Unknown,
+            },
+            &CommandContext::new(key).unwrap(),
+        )
+    };
+    let gone = dispose(saved.revision, "Sold", "undo-dispose").unwrap();
+    // Correcting what happened keeps the state the first record kept.
+    let gone = dispose(gone.revision, "Given away", "undo-correct").unwrap();
+    assert!(matches!(
+        &gone.specimens[1].ownership,
+        Ownership::Disposed { reason, before: Some(_), .. } if reason == "Given away"
+    ));
+    let viewer_id = store
+        .create_user("viewer", "another long password", false)
+        .unwrap();
+    store.grant(collection.id, viewer_id, Role::Viewer).unwrap();
+    let viewer = Principal {
+        user_id: viewer_id,
+        administrator: false,
+        device_id: None,
+    };
+    assert!(matches!(
+        service.undo_disposal(
+            &viewer,
+            (saved.id, specimen),
+            gone.revision,
+            UndoDisposalCommand::default(),
+            &CommandContext::new("undo-as-viewer").unwrap(),
+        ),
+        Err(Error::Forbidden)
+    ));
+    let undone = service
+        .undo_disposal(
+            &actor,
+            (saved.id, specimen),
+            gone.revision,
+            UndoDisposalCommand::default(),
+            &CommandContext::new("undo-undo").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(serde_json::to_value(&undone.specimens[1]).unwrap(), before);
+    // A copy that isn't gone has nothing to undo.
+    assert!(matches!(
+        service.undo_disposal(
+            &actor,
+            (saved.id, specimen),
+            undone.revision,
+            UndoDisposalCommand::default(),
+            &CommandContext::new("undo-again").unwrap(),
+        ),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn a_disposal_recorded_without_its_earlier_state_is_undone_only_as_the_person_says() {
+    let (_root, store, actor, service, collection) = setup();
+    let (saved, specimen) = copy_with_history(&service, &actor, collection.id, "old");
+    // A disposal saved before the earlier state was kept, as an older
+    // release wrote it.
+    let mut old = store.item(saved.id).unwrap();
+    old.specimens[1].ownership = serde_json::from_value(serde_json::json!({
+        "state": "disposed", "date": "2026-09-08", "reason": "Lost"
+    }))
+    .unwrap();
+    old.specimens[1].possession = Possession::Unknown;
+    let old = Catalog::save(&*store, old, saved.revision).unwrap();
+    assert!(matches!(
+        service.undo_disposal(
+            &actor,
+            (saved.id, specimen),
+            old.revision,
+            UndoDisposalCommand::default(),
+            &CommandContext::new("old-undo-unsaid").unwrap(),
+        ),
+        Err(Error::Invalid(_))
+    ));
+    let undone = service
+        .undo_disposal(
+            &actor,
+            (saved.id, specimen),
+            old.revision,
+            UndoDisposalCommand {
+                ownership: Some(ActiveOwnership::Owned),
+                possession: Some(ReturnedPossession::Present),
+            },
+            &CommandContext::new("old-undo").unwrap(),
+        )
+        .unwrap();
+    let copy = &undone.specimens[1];
+    assert!(matches!(copy.ownership, Ownership::Owned));
+    assert_eq!(copy.possession, Possession::Present);
+    assert_eq!(copy.loans.len(), 1);
+    assert_eq!(copy.components.len(), 1);
+    assert!(copy.acquisition.is_some());
+}
+
+#[test]
+fn loans_are_corrected_in_place_and_rule_refusals_are_not_clashes() {
+    let (_root, _store, actor, service, collection) = setup();
+    let day = |d: u32| chrono::NaiveDate::from_ymd_opt(2026, 9, d).unwrap();
+    let base = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
+    let copy = service
+        .create_specimen(
+            &actor,
+            base.id,
+            base.revision,
+            SpecimenDetails {
+                label: "Copy".into(),
+                condition: Condition::Good,
+                ownership: ActiveOwnership::Owned,
+                possession: Possession::Present,
+                acquisition: None,
+                private_notes: None,
+            },
+            &CommandContext::new("loan-fix-copy").unwrap(),
+        )
+        .unwrap();
+    let specimen = copy.specimens[0].id;
+    let lent = service
+        .start_loan(
+            &actor,
+            base.id,
+            specimen,
+            copy.revision,
+            StartLoanCommand {
+                contact: "Sma".into(),
+                lent_at: day(10),
+                due_at: None,
+            },
+            &CommandContext::new("loan-fix-start").unwrap(),
+        )
+        .unwrap();
+    let loan = lent.specimens[0].loans[0].id;
+    // A return before the lent day is a rule refusal, not a revision clash.
+    assert!(matches!(
+        service.return_loan(
+            &actor,
+            (base.id, specimen, loan),
+            lent.revision,
+            ReturnLoanCommand {
+                returned_at: day(5),
+                possession: ReturnedPossession::Present,
+            },
+            &CommandContext::new("loan-fix-early-return").unwrap(),
+        ),
+        Err(Error::Invalid(_))
+    ));
+    // A request from an older version is a clash even when a rule would also refuse it.
+    assert!(matches!(
+        service.start_loan(
+            &actor,
+            base.id,
+            specimen,
+            copy.revision,
+            StartLoanCommand {
+                contact: "Someone".into(),
+                lent_at: day(11),
+                due_at: None,
+            },
+            &CommandContext::new("loan-fix-stale").unwrap(),
+        ),
+        Err(Error::Conflict)
+    ));
+    let fix = |contact: &str, lent_at, due_at, returned_at| CorrectLoanCommand {
+        contact: contact.into(),
+        lent_at,
+        due_at,
+        returned_at,
+    };
+    let corrected = service
+        .correct_loan(
+            &actor,
+            (base.id, specimen, loan),
+            lent.revision,
+            fix("Sam", day(9), Some(day(20)), None),
+            &CommandContext::new("loan-fix-name").unwrap(),
+        )
+        .unwrap();
+    let fixed = &corrected.specimens[0].loans[0];
+    assert_eq!(
+        (
+            fixed.id,
+            fixed.contact.as_str(),
+            fixed.lent_at,
+            fixed.due_at,
+            fixed.returned_at
+        ),
+        (loan, "Sam", day(9), Some(day(20)), None)
+    );
+    assert_eq!(corrected.specimens[0].possession, Possession::Lent);
+    // A return is recorded by the return command, not by a correction.
+    assert!(matches!(
+        service.correct_loan(
+            &actor,
+            (base.id, specimen, loan),
+            corrected.revision,
+            fix("Sam", day(9), None, Some(day(12))),
+            &CommandContext::new("loan-fix-return-by-correction").unwrap(),
+        ),
+        Err(Error::Invalid(_))
+    ));
+    for (key, bad) in [
+        ("loan-fix-due", fix("Sam", day(9), Some(day(1)), None)),
+        ("loan-fix-blank", fix("  ", day(9), None, None)),
+    ] {
+        assert!(matches!(
+            service.correct_loan(
+                &actor,
+                (base.id, specimen, loan),
+                corrected.revision,
+                bad,
+                &CommandContext::new(key).unwrap(),
+            ),
+            Err(Error::Invalid(_))
+        ));
+    }
+    let returned = service
+        .return_loan(
+            &actor,
+            (base.id, specimen, loan),
+            corrected.revision,
+            ReturnLoanCommand {
+                returned_at: day(12),
+                possession: ReturnedPossession::Elsewhere,
+            },
+            &CommandContext::new("loan-fix-return").unwrap(),
+        )
+        .unwrap();
+    // A wrong return date is corrected; the loan stays returned.
+    let redated = service
+        .correct_loan(
+            &actor,
+            (base.id, specimen, loan),
+            returned.revision,
+            fix("Sam", day(9), Some(day(20)), Some(day(14))),
+            &CommandContext::new("loan-fix-return-date").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(redated.specimens[0].loans[0].returned_at, Some(day(14)));
+    assert_eq!(redated.specimens[0].possession, Possession::Elsewhere);
+    assert!(matches!(
+        service.correct_loan(
+            &actor,
+            (base.id, specimen, loan),
+            redated.revision,
+            fix("Sam", day(9), None, Some(day(8))),
+            &CommandContext::new("loan-fix-return-early").unwrap(),
+        ),
+        Err(Error::Invalid(_))
+    ));
+    // A return recorded by mistake is undone: the loan is current again.
+    let reopened = service
+        .correct_loan(
+            &actor,
+            (base.id, specimen, loan),
+            redated.revision,
+            fix("Sam", day(9), Some(day(20)), None),
+            &CommandContext::new("loan-fix-reopen").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(reopened.specimens[0].loans.len(), 1);
+    assert_eq!(reopened.specimens[0].loans[0].returned_at, None);
+    assert_eq!(reopened.specimens[0].possession, Possession::Lent);
+}
+
 #[test]
 fn component_order_and_references_are_protected_by_focused_commands() {
     let (_root, store, actor, service, collection) = setup();
@@ -6690,7 +7392,7 @@ fn component_order_and_references_are_protected_by_focused_commands() {
             current.revision,
             &CommandContext::new("remove-referenced-disc").unwrap(),
         ),
-        Err(Error::Conflict)
+        Err(Error::Invalid(_))
     ));
 
     let current = store.item(base.id).unwrap();
@@ -6737,7 +7439,7 @@ fn component_order_and_references_are_protected_by_focused_commands() {
             with_asset.revision,
             &CommandContext::new("remove-asset-subject").unwrap(),
         ),
-        Err(Error::Conflict)
+        Err(Error::Invalid(_))
     ));
 }
 
@@ -6855,7 +7557,13 @@ fn subprocess_command_receipt_worker() {
         .unwrap(),
         "grant.update" => serde_json::to_value(
             effects
-                .set_grant(collection, target, Revision(0), Some(Role::Viewer))
+                .set_grant(
+                    UserId::new(),
+                    collection,
+                    target,
+                    Revision(0),
+                    Some(Role::Viewer),
+                )
                 .unwrap(),
         )
         .unwrap(),
@@ -7237,6 +7945,26 @@ fn successful_command_replay_is_not_revalidated_against_later_revisions() {
     );
 }
 
+/// A collection that exists, for import records; the store refuses imports
+/// into a collection that doesn't.
+fn existing_collection(store: &Store) -> CollectionId {
+    Catalog::create_collection(
+        store,
+        UserId::new(),
+        Collection {
+            id: CollectionId::new(),
+            revision: Revision(1),
+            name: "Imports".into(),
+            created_at: chrono::Utc::now(),
+            binding: CollectionBinding::Assigned {
+                module: ModuleId("org.junk.music".into()),
+            },
+        },
+    )
+    .unwrap()
+    .id
+}
+
 fn provisional_import(user_id: UserId, collection_id: CollectionId) -> ImportRecord {
     let timestamp = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
     ImportRecord {
@@ -7281,7 +8009,7 @@ fn durable_import_records_survive_reopen() {
     let archive = root.path().join("archive");
     let state = root.path().join("state");
     let store = Store::open(&archive, &state).unwrap();
-    let record = provisional_import(UserId::new(), CollectionId::new());
+    let record = provisional_import(UserId::new(), existing_collection(&store));
     let expected = serde_json::to_value(store.create_import(record).unwrap()).unwrap();
     drop(store);
 
@@ -8202,22 +8930,16 @@ fn ingest_activity_distinguishes_upload_wait_queue_claim_and_cancellation() {
     use collector_app::IngestWorkState;
     let (_root, store, actor, service, collection) = setup();
     let target = store.save(item(collection.id), Revision(0)).unwrap();
+    // Whether the entry reports anything about playing it as an album.
     let attention = || {
         service
-            .browse_presented(
-                &actor,
-                BrowseQuery {
-                    collection_id: Some(collection.id),
-                    filter: BrowseFilter::AlbumPlaybackNeedsAttention,
-                    ..Default::default()
-                },
-            )
+            .item_presented(&actor, target.id)
             .unwrap()
-            .items
-            .iter()
-            .any(|item| item.id == target.id)
+            .album_playback
+            .is_some()
     };
-    assert!(attention());
+    // An entry with no files has no album to play, so nothing to fix.
+    assert!(!attention());
     let plan = service
         .plan_ingest(
             &actor,
@@ -8319,7 +9041,7 @@ fn ingest_activity_distinguishes_upload_wait_queue_claim_and_cancellation() {
     assert!(service.ingest_detail(&outsider, id).is_err());
     assert!(matches!(
         service.item_presented(&outsider, target.id),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     assert!(
         store
@@ -8336,10 +9058,9 @@ fn ingest_activity_distinguishes_upload_wait_queue_claim_and_cancellation() {
             .unwrap()
             .import_in_progress
     );
-    assert!(
-        attention(),
-        "A blocked import must not display progress forever"
-    );
+    // The failed import is Review's reason, not a playback problem: the
+    // entry still has no files.
+    assert!(!attention(), "a failed import left no files to play");
     service
         .retry_ingest(
             &actor,
@@ -8367,7 +9088,7 @@ fn ingest_activity_distinguishes_upload_wait_queue_claim_and_cancellation() {
             .unwrap()
             .import_in_progress
     );
-    assert!(attention());
+    assert!(!attention());
     assert!(
         service
             .ingest_detail(&actor, id)
@@ -8785,7 +9506,8 @@ fn guided_optional_provider_failure_preserves_master_and_manual_title_authority(
     assert!(detail.steps.iter().any(|step| step.step == "workflow"
         && step.message.is_some()
         && step.state == collector_app::IngestStepState::Failed));
-    // A published import with a failed step is listed for attention, not as
+    // A published import with a failed step needs the user, but as a reason
+    // on the entry it went into: it is not listed again as an import, nor as
     // cleanly added or still running.
     let listed = |status| {
         service
@@ -8795,6 +9517,7 @@ fn guided_optional_provider_failure_preserves_master_and_manual_title_authority(
                     collection: Some(collection.id),
                     status: Some(status),
                     intake: None,
+                    ..Default::default()
                 },
                 None,
                 50,
@@ -8804,9 +9527,24 @@ fn guided_optional_provider_failure_preserves_master_and_manual_title_authority(
             .iter()
             .any(|summary| summary.import_id == id)
     };
-    assert!(listed(collector_app::IngestListStatus::Attention));
+    assert!(!listed(collector_app::IngestListStatus::Attention));
     assert!(!listed(collector_app::IngestListStatus::Added));
     assert!(!listed(collector_app::IngestListStatus::Active));
+    let failed = service
+        .metadata_review(&actor, target)
+        .unwrap()
+        .review_reasons
+        .into_iter()
+        .find(|reason| reason.code == collector_app::review_reasons::IMPORT_FAILED)
+        .expect("the stopped import is a reason on its entry");
+    assert_eq!(failed.import_id, Some(id));
+    assert_eq!(failed.level, collector_app::ReviewLevel::Decision);
+    assert!(
+        ways(&failed).contains(&collector_modules::review::actions::OPEN_IMPORT),
+        "{:?}",
+        failed.ways_out
+    );
+    assert_views_agree(&service, &actor, collection.id, target);
     let presented = service.item_presented(&actor, target).unwrap();
     assert_eq!(presented.title, "My manual album title");
     assert_eq!(
@@ -8859,6 +9597,16 @@ fn guided_optional_provider_failure_preserves_master_and_manual_title_authority(
     assert_eq!(
         cancelled.summary.outcome,
         collector_app::IngestStepState::Cancelled
+    );
+    // Stopping the import for good from its page clears the reason.
+    assert!(
+        reason_on(
+            &service,
+            &actor,
+            target,
+            collector_app::review_reasons::IMPORT_FAILED
+        )
+        .is_none()
     );
     assert_eq!(
         serde_json::to_value(store.capture(detail.summary.capture_id).unwrap()).unwrap(),
@@ -9398,7 +10146,10 @@ fn durable_import_updates_preserve_identity_and_raw_review_observations() {
     )
     .unwrap();
     let mut record = store
-        .create_import(provisional_import(UserId::new(), CollectionId::new()))
+        .create_import(provisional_import(
+            UserId::new(),
+            existing_collection(&store),
+        ))
         .unwrap();
     let capture_id = record.view.capture_id;
     let representation_id = record.view.representation_id;
@@ -9503,7 +10254,7 @@ fn import_validation_rejects_unsafe_or_incoherent_staging_state() {
 fn durable_import_allows_published_unidentified_unattached_capture_identity() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
-    let mut record = provisional_import(UserId::new(), CollectionId::new());
+    let mut record = provisional_import(UserId::new(), existing_collection(&store));
     record.view.files[0].received_bytes = ByteLength(4);
     record.view.files[0].digest = Some(Digest::sha256(b"data"));
     record.view.review = Some(ImportReviewDecision {
@@ -11906,7 +12657,7 @@ fn processing_summary_marks_changed_input_historical_and_denies_other_collection
     };
     assert!(matches!(
         service.processing_summaries(&stranger, query),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
 }
 
@@ -12284,10 +13035,18 @@ fn metadata_authority_refresh_selection_replay_and_reindex_preserve_manual_and_r
     service
         .update_metadata_authority(&curator, saved.id, curator_update.clone(), &curator_context)
         .unwrap();
-    AccessPort::set_grant(&*store, collection.id, curator_user, Revision(1), None).unwrap();
+    AccessPort::set_grant(
+        &*store,
+        UserId::new(),
+        collection.id,
+        curator_user,
+        Revision(1),
+        None,
+    )
+    .unwrap();
     assert!(matches!(
         service.update_metadata_authority(&curator, saved.id, curator_update, &curator_context,),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
 
     AdministrationPort::reindex(&*store).unwrap();
@@ -12330,7 +13089,7 @@ fn metadata_authority_refresh_selection_replay_and_reindex_preserve_manual_and_r
             },
             &command(),
         ),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
 
     let archive = root.path().join("archive");
@@ -12873,6 +13632,62 @@ fn unattached_import_publication_commits_preallocated_capture_payload_and_eviden
     );
 }
 
+/// Two publish jobs for one import: the first moves the files into place and
+/// then fails before its revision is saved. The second finds the files there.
+/// Undoing the first at the next start must not take away files the saved
+/// capture uses.
+#[test]
+fn undoing_a_failed_import_publication_keeps_files_another_publication_reused() {
+    let (root, store, actor, service, collection) = setup();
+    let reviewed = reviewed_unattached_import(&service, &actor, collection.id, "publish-twice");
+    let first = service
+        .enqueue_import_publication(&actor, reviewed.id, &command())
+        .unwrap();
+    let second = service
+        .enqueue_import_publication(&actor, reviewed.id, &command())
+        .unwrap();
+    assert_ne!(first, second);
+    drop(service);
+    drop(store);
+    let store = Arc::new(
+        Store::open_with_publication_fault(
+            root.path().join("archive"),
+            root.path().join("state"),
+            Arc::new(FailPublicationOnce {
+                point: collector_store::PublicationFaultPoint::PayloadPublished,
+                failed: AtomicBool::new(false),
+            }),
+        )
+        .unwrap(),
+    );
+    let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+    while service.run_next_job("publication-worker").unwrap() {}
+    drop(service);
+    drop(store);
+
+    // The next start undoes whatever didn't finish; publishing again after
+    // that must leave the capture with its files.
+    let store =
+        Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
+    let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+    if Catalog::capture(&*store, reviewed.capture_id).is_err() {
+        service.retry_job(&actor, second, &command()).unwrap();
+        while service.run_next_job("publication-worker").unwrap() {}
+    }
+    let capture = Catalog::capture(&*store, reviewed.capture_id).unwrap();
+    assert_eq!(
+        capture.representations[0].files[0].digest,
+        Digest::sha256(b"data")
+    );
+    let payload = find_file_with_bytes(&root.path().join("archive"), b"data")
+        .expect("the saved capture's original file is still in the archive");
+    assert!(
+        payload
+            .to_string_lossy()
+            .contains(&reviewed.capture_id.to_string())
+    );
+}
+
 #[test]
 fn queued_import_publication_cancellation_retains_scratch_without_publishing() {
     let (root, store, actor, service, collection) = setup();
@@ -13022,7 +13837,15 @@ fn revoked_curator_grant_before_import_commit_fails_without_publication() {
     let job = service
         .enqueue_import_publication(&curator, reviewed.id, &command())
         .unwrap();
-    AccessPort::set_grant(&*store, collection.id, curator_id, Revision(1), None).unwrap();
+    AccessPort::set_grant(
+        &*store,
+        UserId::new(),
+        collection.id,
+        curator_id,
+        Revision(1),
+        None,
+    )
+    .unwrap();
     assert!(service.run_next_job("revoked-worker").unwrap());
     assert_eq!(service.job(&curator, job).unwrap().state, JobState::Failed);
     assert!(matches!(
@@ -13071,7 +13894,15 @@ fn revoked_grant_after_import_commit_does_not_block_reconciliation() {
 
     let reopened =
         Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
-    AccessPort::set_grant(&*reopened, collection.id, curator_id, Revision(1), None).unwrap();
+    AccessPort::set_grant(
+        &*reopened,
+        UserId::new(),
+        collection.id,
+        curator_id,
+        Revision(1),
+        None,
+    )
+    .unwrap();
     let recovered = CollectionService::new(reopened.clone(), Arc::new(Registry::builtins()));
     assert!(recovered.run_next_job("new-worker").unwrap());
     assert_eq!(
@@ -14055,6 +14886,20 @@ fn derivative_import_sectors(
     sectors: usize,
     analyze: bool,
 ) -> ImportView {
+    derivative_import_into(service, actor, collection, variant, sectors, analyze, None)
+}
+
+/// A CD image import, reviewed into `entry` (an existing entry and its
+/// revision) the way a person adds a disc to an entry, or published alone.
+fn derivative_import_into(
+    service: &CollectionService,
+    actor: &Principal,
+    collection: CollectionId,
+    variant: u8,
+    sectors: usize,
+    analyze: bool,
+    entry: Option<(ItemId, Revision)>,
+) -> ImportView {
     // Track 1 owns stored HTOA plus track 2's stored INDEX 00: 3 sectors.
     // Track 2 owns the final two sectors. No AccurateRip evidence is requested.
     let cue = b"FILE \"disc.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 00 00:00:00\n INDEX 01 00:00:01\n TRACK 02 AUDIO\n INDEX 00 00:00:02\n INDEX 01 00:00:03\n";
@@ -14135,8 +14980,11 @@ fn derivative_import_sectors(
             ReviewImportCommand {
                 expected_revision: analyzed.revision,
                 identity: ImportIdentityDecision::Unidentified,
-                association: CaptureAssociation::default(),
-                expected_item_revision: None,
+                association: CaptureAssociation {
+                    item_id: entry.map(|(item, _)| item),
+                    ..Default::default()
+                },
+                expected_item_revision: entry.map(|(_, revision)| revision),
             },
             &command(),
         )
@@ -14442,6 +15290,10 @@ fn preparation_readiness_requires_recorded_coverage_for_a_partially_prepared_cd(
                     level: None,
                     needs_attention: true,
                     setup_system: None,
+                    intake_id: None,
+                    include_polish: false,
+                    module: None,
+                    item_id: None,
                     cursor: None,
                     limit: Some(1),
                 },
@@ -14827,6 +15679,7 @@ fn album_requests_from_another_curator_keep_job_details_private_and_respect_role
     );
     AccessPort::set_grant(
         store.as_ref(),
+        UserId::new(),
         collection.id,
         user,
         Revision(1),
@@ -15414,14 +16267,14 @@ fn derivative_cancellation_at_every_publication_phase_is_atomic() {
 
 #[test]
 fn derivative_real_flac_publication_uses_independent_pcm_validation() {
-    if std::env::var_os("COLLECTOR_TEST_FLAC").is_none() {
+    let Some(flac) = encoders::flac() else {
         return;
-    }
+    };
     let tool = collector_providers::ConfiguredEncoder::probe(
         collector_providers::EncoderKind::Flac,
-        "flac",
+        &flac,
     )
-    .expect("COLLECTOR_TEST_FLAC requires real flac");
+    .unwrap();
     let version = tool.version().to_string();
     let converter = collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap();
     let (_root, store, actor, service, collection) = setup();
@@ -16381,49 +17234,6 @@ fn browse_keysets_filters_effective_titles_and_creation_order_survive_reindex() 
         collect(BrowseSort::Title, BrowseFilter::All)[0],
         saved[1].id
     );
-    let other = store
-        .create_user("browse-viewer", "a long viewer password", false)
-        .unwrap();
-    store.grant(collection.id, other, Role::Viewer).unwrap();
-    let job = JobSpec {
-        id: JobId::new(),
-        user_id: actor.user_id,
-        collection_id: Some(collection.id),
-        item_id: Some(saved[0].id),
-        kind: "integrity_verification".into(),
-        phase: "queued".into(),
-        total_units: 1,
-        request: serde_json::json!({}),
-        frozen_input: None,
-    };
-    store.enqueue_job(job).unwrap();
-    let claim = store.claim_job("fx01", 30).unwrap().unwrap();
-    store
-        .fail_job(claim.id, &claim.claim_token, "fixture failure")
-        .unwrap();
-    assert_eq!(
-        collect(BrowseSort::Title, BrowseFilter::NeedsAttention),
-        vec![saved[0].id]
-    );
-    let viewer = Principal {
-        user_id: other,
-        administrator: false,
-        device_id: None,
-    };
-    assert!(
-        service
-            .browse_presented(
-                &viewer,
-                BrowseQuery {
-                    listening_only: false,
-                    filter: BrowseFilter::NeedsAttention,
-                    ..Default::default()
-                }
-            )
-            .unwrap()
-            .items
-            .is_empty()
-    );
     let stranger = store
         .create_user("browse-stranger", "a long stranger password", true)
         .unwrap();
@@ -16810,6 +17620,27 @@ fn manual_analysis_ownership_survives_guided_cancel_and_restart() {
         .work_history_entry(&actor, &collector_app::WorkTarget::Import(id))
         .unwrap();
     assert!(shared_history.shared);
+    // An import says where its files come from, which names its copying
+    // step; a task has no source.
+    assert_eq!(
+        shared_history.source,
+        Some(collector_app::ImportSourceKind::Browser)
+    );
+    // A working import names the task it is on, as its Review summary does.
+    assert_eq!(
+        shared_history.task.as_ref().map(|work| work.kind.as_str()),
+        Some("import_analysis")
+    );
+    assert_eq!(
+        shared_history.task.as_ref().map(|work| work.kind.as_str()),
+        service
+            .ingest_detail(&actor, id)
+            .unwrap()
+            .summary
+            .work
+            .first()
+            .map(|work| work.kind.as_str())
+    );
     assert!(
         !shared_history
             .actions
@@ -16831,6 +17662,7 @@ fn manual_analysis_ownership_survives_guided_cancel_and_restart() {
         .work_history_entry(&actor, &collector_app::WorkTarget::Job(direct))
         .unwrap();
     assert!(direct_history.shared);
+    assert_eq!(direct_history.source, None);
     let claim = store
         .claim_job("interrupted-shared-worker", 30)
         .unwrap()
@@ -17006,6 +17838,39 @@ fn history_filters_dismissal_clear_recovery_and_authorization() {
             .items
             .len(),
         1
+    );
+    // An entry's import history lists imports only, cleared or not.
+    let imports = service
+        .work_history(
+            &actor,
+            WorkQuery {
+                kind: "import".into(),
+                include_archived: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(imports.items.len(), 3);
+    assert!(imports.items.iter().any(|entry| entry.archived));
+    assert!(
+        imports
+            .items
+            .iter()
+            .all(|entry| matches!(entry.target, WorkTarget::Import(_)))
+    );
+    assert!(
+        service
+            .work_history(
+                &actor,
+                WorkQuery {
+                    kind: "accuraterip_check".into(),
+                    include_archived: true,
+                    ..Default::default()
+                }
+            )
+            .unwrap()
+            .items
+            .is_empty()
     );
     assert!(Catalog::capture(&*store, second.capture_id).is_ok());
     assert!(
@@ -17372,6 +18237,14 @@ fn clean_reimport_reuses_validated_originals_preserves_authority_and_survives_re
     );
     assert_eq!(
         service
+            .item_presented(&actor, original.id)
+            .unwrap()
+            .reimport_import_id,
+        Some(id),
+        "a replacement under way is presented"
+    );
+    assert_eq!(
+        service
             .start_ingest(&actor, request.clone(), &key)
             .unwrap()
             .imports[0]
@@ -17394,6 +18267,26 @@ fn clean_reimport_reuses_validated_originals_preserves_authority_and_survives_re
     let replaced = store.item(original.id).unwrap();
     assert_eq!(replaced.captures.len(), 1);
     assert_ne!(replaced.captures[0].id, old.id);
+    // The new import is named as a re-run of the saved originals, which
+    // were first uploaded; nothing was uploaded this time.
+    assert_eq!(
+        service
+            .item_presented(&actor, original.id)
+            .unwrap()
+            .captures[0]
+            .origin,
+        Some(collector_app::CaptureSource::SavedOriginals {
+            first: Some(collector_app::FirstImportSource::Upload)
+        })
+    );
+    assert_eq!(
+        service
+            .item_presented(&actor, original.id)
+            .unwrap()
+            .reimport_import_id,
+        None,
+        "a finished replacement is no longer presented as under way"
+    );
     assert_eq!(
         replaced.captures[0].representations[0].files[0].digest,
         Digest::sha256(b"data")
@@ -17710,6 +18603,778 @@ fn reimport_retained_command(
         enrichment: IngestEnrichmentPolicy::None,
         prepare_music: false,
         audio_preparation: None,
+    }
+}
+
+/// Pauses a publication at its `target`-th checkpoint while armed, so a
+/// test can read the entry part-way through an import's publication.
+struct PauseAtCheckpoint {
+    armed: AtomicBool,
+    target: usize,
+    count: std::sync::atomic::AtomicUsize,
+    /// Sends `true` when paused.
+    reached: std::sync::Mutex<std::sync::mpsc::Sender<bool>>,
+    resume: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl PauseAtCheckpoint {
+    fn arm(&self, armed: bool) {
+        self.count.store(0, Ordering::SeqCst);
+        self.armed.store(armed, Ordering::SeqCst);
+    }
+}
+
+impl collector_store::PublicationFaultInjector for PauseAtCheckpoint {
+    fn check(&self, _point: collector_store::PublicationFaultPoint) -> Result<()> {
+        if self.armed.load(Ordering::SeqCst)
+            && self.count.fetch_add(1, Ordering::SeqCst) + 1 == self.target
+        {
+            self.reached.lock().unwrap().send(true).unwrap();
+            self.resume.lock().unwrap().recv().unwrap();
+        }
+        Ok(())
+    }
+}
+
+/// Runs the queued work with `pause` armed and reads the entry as the page
+/// does when the work pauses. `None` when the work finished first.
+fn drain_reading_at_pause(
+    service: &CollectionService,
+    actor: &Principal,
+    item: ItemId,
+    pause: &PauseAtCheckpoint,
+    paused: &std::sync::mpsc::Receiver<bool>,
+    resume: &std::sync::mpsc::Sender<()>,
+    finished: &std::sync::mpsc::Sender<bool>,
+) -> Option<collector_app::PresentedItem> {
+    pause.arm(true);
+    let seen = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            drain_reimport(service);
+            finished.send(false).unwrap();
+        });
+        let seen = if paused.recv().unwrap() {
+            // Some checkpoints are passed while holding a lock the read
+            // needs; that read then finishes as soon as the lock is let
+            // go, which is still part-way through the publication.
+            let (read, entry) = std::sync::mpsc::channel();
+            // A read the catalog turns away while it is busy is tried
+            // again, as the page does.
+            scope.spawn(move || {
+                let entry = loop {
+                    match service.item_presented(actor, item) {
+                        Err(Error::CatalogBusy) => std::thread::yield_now(),
+                        entry => break entry.unwrap(),
+                    }
+                };
+                read.send(entry).unwrap()
+            });
+            let early = entry.recv_timeout(Duration::from_secs(2)).ok();
+            resume.send(()).unwrap();
+            Some(early.unwrap_or_else(|| entry.recv().unwrap()))
+        } else {
+            None
+        };
+        worker.join().unwrap();
+        seen
+    });
+    pause.arm(false);
+    // After a pause the worker's "finished" is still queued; take it so the
+    // next run starts clean.
+    while paused.try_recv().is_ok() {}
+    seen
+}
+
+/// "Run this import again" can be chosen as soon as the entry shows the
+/// first import's files, while that import is still being published. Read
+/// the entry at every checkpoint of that publication: whenever it shows the
+/// files, a re-run started from what it shows must be accepted and must
+/// replace them. Then read the entry at every checkpoint of the re-run's
+/// publication: it always shows the old files or the new ones, never none.
+#[test]
+fn clean_reimport_from_an_entry_read_during_publication_replaces_the_files() {
+    let wav = include_bytes!("fixtures/digital-audio/03.wav").as_slice();
+    for target in 1.. {
+        let (root, store, actor, service, collection) = setup();
+        let original = store.save(item(collection.id), Revision(0)).unwrap();
+        let plan = reimport_plan(
+            &service,
+            &actor,
+            collection.id,
+            vec![UploadFile {
+                visibility: Default::default(),
+                name: "03.wav".into(),
+                bytes: ByteLength(wav.len() as u64),
+                sha256: None,
+            }],
+        );
+        let first = service
+            .start_ingest(
+                &actor,
+                StartIngestCommand {
+                    purchase: None,
+                    clean_reimport: None,
+                    plan,
+                    analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
+                    enrichment: IngestEnrichmentPolicy::None,
+                    prepare_music: false,
+                    audio_preparation: None,
+                    destination: Some(collector_app::IngestDestination {
+                        item_id: original.id,
+                        expected_revision: original.revision,
+                    }),
+                },
+                &command(),
+            )
+            .unwrap()
+            .imports[0]
+            .import_id;
+        drop(service);
+        drop(store);
+        let (reached, paused) = std::sync::mpsc::channel();
+        let finished = reached.clone();
+        let (resume, resumed) = std::sync::mpsc::channel();
+        let pause = Arc::new(PauseAtCheckpoint {
+            armed: AtomicBool::new(false),
+            target,
+            count: Default::default(),
+            reached: std::sync::Mutex::new(reached),
+            resume: std::sync::Mutex::new(resumed),
+        });
+        let store = Arc::new(
+            Store::open_with_publication_fault(
+                root.path().join("archive"),
+                root.path().join("state"),
+                pause.clone(),
+            )
+            .unwrap(),
+        );
+        let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+        service
+            .stage_provisional_import_chunk(&actor, first, 0, 0, wav)
+            .unwrap();
+        let during_first = drain_reading_at_pause(
+            &service,
+            &actor,
+            original.id,
+            &pause,
+            &paused,
+            &resume,
+            &finished,
+        );
+        assert_eq!(
+            service.ingest_detail(&actor, first).unwrap().import.phase,
+            ImportPhase::Published
+        );
+        let done = service.item_presented(&actor, original.id).unwrap();
+        assert_eq!(
+            done.captures.len(),
+            1,
+            "a finished import's files are shown"
+        );
+        let old = done.captures[0].id;
+        // Re-run from what the page showed part-way, or, when it showed no
+        // files yet, from the finished entry.
+        let seen = during_first
+            .clone()
+            .filter(|seen| !seen.captures.is_empty())
+            .unwrap_or_else(|| done.clone());
+        assert_eq!(seen.captures[0].id, old);
+        let mut request =
+            reimport_retained_command(&service, &actor, &store.item(original.id).unwrap());
+        request.destination.as_mut().unwrap().expected_revision = seen.revision;
+        let id = service
+            .start_ingest(&actor, request, &command())
+            .unwrap_or_else(|error| {
+                panic!("re-run from the entry read at checkpoint {target} was refused: {error}")
+            })
+            .imports[0]
+            .import_id;
+        let during_rerun = drain_reading_at_pause(
+            &service,
+            &actor,
+            original.id,
+            &pause,
+            &paused,
+            &resume,
+            &finished,
+        );
+        assert_eq!(
+            service.ingest_detail(&actor, id).unwrap().import.phase,
+            ImportPhase::Published,
+            "checkpoint {target}"
+        );
+        let replaced = store.item(original.id).unwrap();
+        assert_eq!(replaced.captures.len(), 1);
+        let new = replaced.captures[0].id;
+        assert_ne!(new, old, "checkpoint {target}");
+        if let Some(during) = &during_rerun {
+            let shown = during.captures.iter().map(|c| c.id).collect::<Vec<_>>();
+            assert!(
+                shown == [old] || shown == [new],
+                "part-way through the re-run at checkpoint {target} the entry showed {shown:?}, not the old files {old} or the new {new}"
+            );
+        }
+        if during_first.is_none() && during_rerun.is_none() {
+            // Every checkpoint of both publications has been tried.
+            break;
+        }
+    }
+}
+
+/// Fails every publication checkpoint from the `from`-th on while armed.
+struct FailFromCheckpoint {
+    armed: AtomicBool,
+    from: usize,
+    count: std::sync::atomic::AtomicUsize,
+}
+
+impl collector_store::PublicationFaultInjector for FailFromCheckpoint {
+    fn check(&self, _point: collector_store::PublicationFaultPoint) -> Result<()> {
+        if self.armed.load(Ordering::SeqCst)
+            && self.count.fetch_add(1, Ordering::SeqCst) + 1 >= self.from
+        {
+            return Err(Error::Storage("injected publication failure".into()));
+        }
+        Ok(())
+    }
+}
+
+/// A publication that fails after it saved the files, or whose import is
+/// then dismissed in Review, hides nothing: the saved files show on the
+/// entry. (A Review import, not a guided one, so that Review lets it be
+/// dismissed.)
+#[test]
+fn a_failed_or_dismissed_publication_shows_its_saved_files() {
+    use collector_app::{WorkHistoryAction as A, WorkHistoryCommand as C, WorkTarget};
+    let mut tried = 0;
+    for from in 1..60 {
+        let (root, store, actor, service, collection) = setup();
+        let original = store.save(item(collection.id), Revision(0)).unwrap();
+        let staged = staged_import(&service, &actor, collection.id, "failing");
+        let analyzed = service.provisional_import(&actor, staged.id).unwrap();
+        let import = service
+            .review_provisional_import(
+                &actor,
+                staged.id,
+                ReviewImportCommand {
+                    expected_revision: analyzed.revision,
+                    identity: ImportIdentityDecision::Unidentified,
+                    association: CaptureAssociation {
+                        item_id: Some(original.id),
+                        ..Default::default()
+                    },
+                    expected_item_revision: Some(original.revision),
+                },
+                &command(),
+            )
+            .unwrap()
+            .id;
+        drop(service);
+        drop(store);
+        let fail = Arc::new(FailFromCheckpoint {
+            armed: AtomicBool::new(true),
+            from,
+            count: Default::default(),
+        });
+        let store = Arc::new(
+            Store::open_with_publication_fault(
+                root.path().join("archive"),
+                root.path().join("state"),
+                fail.clone(),
+            )
+            .unwrap(),
+        );
+        let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+        let publication = service
+            .enqueue_import_publication(&actor, import, &command())
+            .unwrap();
+        while service.run_next_job("failing publication").unwrap() {}
+        fail.armed.store(false, Ordering::SeqCst);
+        let record = service.provisional_import(&actor, import).unwrap();
+        if record.phase == ImportPhase::Published {
+            // Every checkpoint before this one has been tried.
+            break;
+        }
+        if store.capture(record.capture_id).is_err() {
+            // Failed before the files were saved: nothing to show yet.
+            continue;
+        }
+        tried += 1;
+        assert_eq!(
+            service.job(&actor, publication).unwrap().state,
+            JobState::Failed,
+            "checkpoint {from}"
+        );
+        let shown = |when: &str| {
+            let entry = service.item_presented(&actor, original.id).unwrap();
+            assert_eq!(
+                entry.captures.iter().map(|c| c.id).collect::<Vec<_>>(),
+                [record.capture_id],
+                "checkpoint {from}: the saved files are hidden {when}"
+            );
+        };
+        shown("after the publication failed");
+        service
+            .change_work_history(
+                &actor,
+                C {
+                    target: WorkTarget::Import(import),
+                    action: A::Dismiss,
+                },
+                &command(),
+            )
+            .unwrap_or_else(|error| panic!("checkpoint {from}: dismiss refused: {error}"));
+        shown("after the import was dismissed");
+    }
+    assert!(tried > 0, "no checkpoint failed after the files were saved");
+}
+
+/// Runs jobs until none is left, tolerating the failures a fault causes.
+fn drain_tolerating_faults(service: &CollectionService) {
+    for _ in 0..40 {
+        let _ = service.resume_guided_ingests();
+        match service.run_next_job("faulted") {
+            Ok(true) | Err(_) => {}
+            Ok(false) => return,
+        }
+    }
+}
+
+/// Retries every failed job of this import's publication or staging.
+fn retry_failed_jobs(service: &CollectionService, actor: &Principal) {
+    for job in service.jobs(actor).unwrap() {
+        if job.state == JobState::Failed {
+            service
+                .retry_job(actor, job.id, &command())
+                .unwrap_or_else(|error| panic!("Retry of {} refused: {error}", job.kind));
+        }
+    }
+}
+
+/// After a crash, or a failure in the same process, the import finishes on
+/// its own or after Retry; the entry then shows exactly its new files, and a
+/// full rebuild and another start both succeed.
+#[allow(clippy::too_many_arguments)]
+fn assert_publication_settles(
+    service: &CollectionService,
+    store: &Store,
+    actor: &Principal,
+    import: ImportId,
+    entry: ItemId,
+    old_capture: Option<CaptureId>,
+    when: &str,
+) {
+    drain_tolerating_faults(service);
+    if service.ingest_detail(actor, import).unwrap().import.phase != ImportPhase::Published {
+        retry_failed_jobs(service, actor);
+        drain_tolerating_faults(service);
+    }
+    assert_eq!(
+        service.ingest_detail(actor, import).unwrap().import.phase,
+        ImportPhase::Published,
+        "{when}: the import neither finished nor finished after Retry; jobs: {:?}",
+        service
+            .jobs(actor)
+            .unwrap()
+            .into_iter()
+            .map(|job| (job.kind, job.state, job.error))
+            .collect::<Vec<_>>()
+    );
+    let saved = store.item(entry).unwrap();
+    assert_eq!(saved.captures.len(), 1, "{when}");
+    assert_ne!(Some(saved.captures[0].id), old_capture, "{when}");
+    let presented = service.item_presented(actor, entry).unwrap();
+    assert_eq!(
+        presented.captures.iter().map(|c| c.id).collect::<Vec<_>>(),
+        [saved.captures[0].id],
+        "{when}"
+    );
+    store
+        .reindex()
+        .unwrap_or_else(|error| panic!("{when}: full rebuild refused: {error}"));
+}
+
+/// Fails the next publication step at `point` once, while armed.
+struct FailOnceAt {
+    armed: AtomicBool,
+    point: collector_store::PublicationFaultPoint,
+}
+
+impl collector_store::PublicationFaultInjector for FailOnceAt {
+    fn check(&self, point: collector_store::PublicationFaultPoint) -> Result<()> {
+        if point == self.point && self.armed.swap(false, Ordering::SeqCst) {
+            return Err(Error::Storage("injected publication failure".into()));
+        }
+        Ok(())
+    }
+}
+
+/// An entry save or an artwork save that fails at its last step, after its
+/// revision is in the archive but before its catalog row is written, doesn't
+/// block later saves until a restart. The saved change shows, a caller
+/// still holding the older revision gets an ordinary Conflict, and a save
+/// from the newer revision succeeds.
+#[test]
+fn a_save_that_fails_at_its_last_step_does_not_block_later_saves() {
+    let (root, store, actor, service, collection) = setup();
+    let saved = Catalog::save(&*store, item(collection.id), Revision(0)).unwrap();
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(24, 24, image::Rgb([12, 34, 56]))
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+    let artwork = service
+        .create_asset(
+            &actor,
+            CreateAssetCommand {
+                collection_id: collection.id,
+                subject: AssetSubject::Item { item_id: saved.id },
+                kind: AssetKind::Cover,
+                visibility: Visibility::Shared,
+                alt_text: "Cover".into(),
+            },
+            &encoded.into_inner(),
+            &command(),
+        )
+        .unwrap();
+    drop(service);
+    drop(store);
+    let fail = Arc::new(FailOnceAt {
+        armed: AtomicBool::new(false),
+        point: collector_store::PublicationFaultPoint::RevisionCommitted,
+    });
+    let store = Arc::new(
+        Store::open_with_publication_fault(
+            root.path().join("archive"),
+            root.path().join("state"),
+            fail.clone(),
+        )
+        .unwrap(),
+    );
+    let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+
+    // The entry.
+    let before = store.item(saved.id).unwrap();
+    let mut first = before.clone();
+    first.title = "Saved before the failure".into();
+    fail.armed.store(true, Ordering::SeqCst);
+    assert!(Catalog::save(&*store, first, before.revision).is_err());
+    let mut stale = before.clone();
+    stale.title = "From the older revision".into();
+    assert!(
+        matches!(
+            Catalog::save(&*store, stale, before.revision),
+            Err(Error::Conflict)
+        ),
+        "a save from the older revision is an ordinary Conflict"
+    );
+    let current = store.item(saved.id).unwrap();
+    assert_eq!(current.revision, Revision(before.revision.0 + 1));
+    assert_eq!(current.title, "Saved before the failure");
+    let mut next = current.clone();
+    next.title = "Saved after the failure".into();
+    let next = Catalog::save(&*store, next, current.revision).unwrap();
+    assert_eq!(store.item(saved.id).unwrap().title, next.title);
+
+    // The artwork.
+    let alt = |text: &str| UpdateAssetCommand {
+        visibility: Visibility::Shared,
+        alt_text: text.into(),
+    };
+    fail.armed.store(true, Ordering::SeqCst);
+    assert!(
+        service
+            .update_asset(
+                &actor,
+                artwork.id,
+                artwork.revision,
+                alt("Saved before the failure"),
+                &command()
+            )
+            .is_err()
+    );
+    assert!(matches!(
+        service.update_asset(
+            &actor,
+            artwork.id,
+            artwork.revision,
+            alt("From the older revision"),
+            &command()
+        ),
+        Err(Error::Conflict)
+    ));
+    let current = collector_app::ContentPort::asset_state(&*store, artwork.id).unwrap();
+    assert_eq!(current.revision, Revision(artwork.revision.0 + 1));
+    assert_eq!(current.asset.alt_text, "Saved before the failure");
+    let updated = service
+        .update_asset(
+            &actor,
+            artwork.id,
+            current.revision,
+            alt("Saved after the failure"),
+            &command(),
+        )
+        .unwrap();
+    assert_eq!(updated.alt_text, "Saved after the failure");
+
+    store.reindex().unwrap();
+    drop(service);
+    drop(store);
+    let reopened = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
+    assert_eq!(
+        reopened.item(saved.id).unwrap().title,
+        "Saved after the failure"
+    );
+}
+
+/// Fails the `nth` check of `point` (counting from 1), once.
+struct FailNthAt {
+    remaining: std::sync::atomic::AtomicUsize,
+    point: collector_store::PublicationFaultPoint,
+}
+
+impl FailNthAt {
+    /// Counts down one hit and says whether it was the last one. Written as a
+    /// compare-and-swap loop because `fetch_update` is deprecated on newer Rust
+    /// and its replacement doesn't exist on older stable releases.
+    fn take_one(&self) -> bool {
+        let mut left = self.remaining.load(Ordering::SeqCst);
+        loop {
+            let Some(next) = left.checked_sub(1) else {
+                return false;
+            };
+            match self
+                .remaining
+                .compare_exchange(left, next, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return left == 1,
+                Err(current) => left = current,
+            }
+        }
+    }
+}
+
+impl collector_store::PublicationFaultInjector for FailNthAt {
+    fn check(&self, point: collector_store::PublicationFaultPoint) -> Result<()> {
+        if point == self.point && self.take_one() {
+            return Err(Error::Storage("injected publication failure".into()));
+        }
+        Ok(())
+    }
+}
+
+/// An entry save that carries a Capture with no catalog row yet (an entry
+/// from before Captures had their own rows) writes that Capture's revision
+/// after the entry's. When the save fails after both folders are in place,
+/// the next save brings the Capture's row forward first: the files show
+/// again without a restart, a save that names the Capture succeeds, and a
+/// rebuild and a restart agree.
+#[test]
+fn a_save_that_fails_after_writing_a_legacy_capture_catches_it_up() {
+    let (root, store, _actor, service, collection) = setup();
+    let saved = Catalog::save(&*store, item(collection.id), Revision(0)).unwrap();
+    drop(service);
+    drop(store);
+    let fail = Arc::new(FailNthAt {
+        remaining: std::sync::atomic::AtomicUsize::new(0),
+        point: collector_store::PublicationFaultPoint::RevisionCommitted,
+    });
+    let store = Arc::new(
+        Store::open_with_publication_fault(
+            root.path().join("archive"),
+            root.path().join("state"),
+            fail.clone(),
+        )
+        .unwrap(),
+    );
+    let capture = Capture {
+        purchase: None,
+        id: CaptureId::new(),
+        collection_id: collection.id,
+        revision: Revision(1),
+        association: CaptureAssociation {
+            item_id: Some(saved.id),
+            ..Default::default()
+        },
+        created_at: chrono::Utc::now(),
+        representations: vec![],
+    };
+    let mut first = saved.clone();
+    first.title = "Saved before the failure".into();
+    first.captures = vec![capture.clone()];
+    // The entry's revision is the first one committed, the Capture's the
+    // second: fail just after the Capture's folder is in place.
+    fail.remaining.store(2, Ordering::SeqCst);
+    assert!(Catalog::save(&*store, first.clone(), saved.revision).is_err());
+
+    assert!(
+        matches!(
+            Catalog::save(&*store, first, saved.revision),
+            Err(Error::Conflict)
+        ),
+        "retrying from the older revision is an ordinary Conflict"
+    );
+    let current = store.item(saved.id).unwrap();
+    assert_eq!(current.title, "Saved before the failure");
+    assert_eq!(
+        current
+            .captures
+            .iter()
+            .map(|value| value.id)
+            .collect::<Vec<_>>(),
+        vec![capture.id],
+        "the Capture written before the failure shows without a restart"
+    );
+    let mut next = current.clone();
+    next.title = "Saved after the failure".into();
+    next.captures = vec![capture.clone()];
+    let next = Catalog::save(&*store, next, current.revision).unwrap();
+    assert_eq!(next.captures.len(), 1);
+
+    store.reindex().unwrap();
+    let rebuilt = store.item(saved.id).unwrap();
+    assert_eq!(rebuilt.title, "Saved after the failure");
+    assert_eq!(rebuilt.captures.len(), 1);
+    assert_eq!(rebuilt.captures[0].id, capture.id);
+    drop(store);
+    let reopened = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
+    let reopened = reopened.item(saved.id).unwrap();
+    assert_eq!(reopened.title, "Saved after the failure");
+    assert_eq!(reopened.captures.len(), 1);
+}
+
+/// A fault at every step of an import's publication (a first import and a
+/// re-run): the next start opens the store and the import finishes, or it
+/// shows as failed and Retry finishes it. Retry in the same process works
+/// too. Nothing is lost either way.
+#[test]
+fn a_fault_at_any_publication_step_is_finished_on_restart_or_by_retry() {
+    let wav = include_bytes!("fixtures/digital-audio/03.wav").as_slice();
+    for rerun in [false, true] {
+        for restart in [true, false] {
+            let mut tried = 0;
+            for from in 1.. {
+                let (root, store, actor, service, collection) = setup();
+                let (entry, old_capture, request) = if rerun {
+                    let original = reimport_original(&store, &service, &actor, collection.id);
+                    let request = reimport_retained_command(&service, &actor, &original);
+                    (original.id, Some(original.captures[0].id), request)
+                } else {
+                    let original = store.save(item(collection.id), Revision(0)).unwrap();
+                    let plan = reimport_plan(
+                        &service,
+                        &actor,
+                        collection.id,
+                        vec![UploadFile {
+                            visibility: Default::default(),
+                            name: "03.wav".into(),
+                            bytes: ByteLength(wav.len() as u64),
+                            sha256: None,
+                        }],
+                    );
+                    let request = StartIngestCommand {
+                        purchase: None,
+                        clean_reimport: None,
+                        plan,
+                        analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
+                        enrichment: IngestEnrichmentPolicy::None,
+                        prepare_music: false,
+                        audio_preparation: None,
+                        destination: Some(collector_app::IngestDestination {
+                            item_id: original.id,
+                            expected_revision: original.revision,
+                        }),
+                    };
+                    (original.id, None, request)
+                };
+                let import = service
+                    .start_ingest(&actor, request, &command())
+                    .unwrap()
+                    .imports[0]
+                    .import_id;
+                drop(service);
+                drop(store);
+                let fail = Arc::new(FailFromCheckpoint {
+                    armed: AtomicBool::new(true),
+                    from,
+                    count: Default::default(),
+                });
+                let store = Arc::new(
+                    Store::open_with_publication_fault(
+                        root.path().join("archive"),
+                        root.path().join("state"),
+                        fail.clone(),
+                    )
+                    .unwrap(),
+                );
+                let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+                if !rerun {
+                    service
+                        .stage_provisional_import_chunk(&actor, import, 0, 0, wav)
+                        .unwrap();
+                }
+                drain_tolerating_faults(&service);
+                if fail.count.load(Ordering::SeqCst) < from {
+                    // The publication finished before this step: all tried.
+                    assert_eq!(
+                        service.ingest_detail(&actor, import).unwrap().import.phase,
+                        ImportPhase::Published
+                    );
+                    break;
+                }
+                tried += 1;
+                let when = format!(
+                    "{} {} at step {from}",
+                    if rerun { "re-run" } else { "first import" },
+                    if restart { "restarted" } else { "retried" }
+                );
+                if restart {
+                    // Everything after the fault fails, as after a crash; then
+                    // the server starts again without the fault.
+                    drop(service);
+                    drop(store);
+                    let store = Arc::new(
+                        Store::open(root.path().join("archive"), root.path().join("state"))
+                            .unwrap_or_else(|error| {
+                                panic!("{when}: the store did not open: {error}")
+                            }),
+                    );
+                    // A full rebuild before the import settles works too.
+                    store.reindex().unwrap_or_else(|error| {
+                        panic!("{when}: rebuild before settling refused: {error}")
+                    });
+                    let service =
+                        CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+                    assert_publication_settles(
+                        &service,
+                        &store,
+                        &actor,
+                        import,
+                        entry,
+                        old_capture,
+                        &when,
+                    );
+                    drop(service);
+                    drop(store);
+                    Store::open(root.path().join("archive"), root.path().join("state"))
+                        .unwrap_or_else(|error| {
+                            panic!("{when}: the store did not open after settling: {error}")
+                        });
+                } else {
+                    fail.armed.store(false, Ordering::SeqCst);
+                    assert_publication_settles(
+                        &service,
+                        &store,
+                        &actor,
+                        import,
+                        entry,
+                        old_capture,
+                        &when,
+                    );
+                }
+            }
+            assert!(tried > 3, "too few publication steps were faulted");
+        }
     }
 }
 
@@ -18715,10 +20380,19 @@ fn durable_metadata_resolution_preserves_language_receipts_manual_fields_and_reo
     assert!(
         !review
             .review_reasons
-            .contains(&collector_app::MetadataReviewReason::AlbumAmbiguity)
+            .iter()
+            .any(|reason| reason.code == collector_app::review_reasons::SEVERAL_MATCHES)
     );
     assert!(review.authority.selected_candidate.is_none());
     assert!(review.authority.automatic_candidate.is_some());
+    // An album offers no game tools, and its FLAC downloads carry its names.
+    assert!(!review.catalog_identification && review.recognized_systems.is_empty());
+    assert!(
+        service
+            .item_presented(&actor, saved.id)
+            .unwrap()
+            .album_downloads
+    );
     store.reindex().unwrap();
     assert_eq!(
         service
@@ -18757,7 +20431,7 @@ fn durable_metadata_resolution_preserves_language_receipts_manual_fields_and_reo
     };
     assert!(matches!(
         service.metadata_resolutions(&stranger, saved.id),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     let query = collector_app::MetadataCareQuery {
         collection_id: Some(collection.id),
@@ -18766,6 +20440,10 @@ fn durable_metadata_resolution_preserves_language_receipts_manual_fields_and_reo
         level: None,
         needs_attention: true,
         setup_system: None,
+        intake_id: None,
+        include_polish: false,
+        module: None,
+        item_id: None,
         cursor: None,
         limit: Some(1),
     };
@@ -18778,15 +20456,18 @@ fn durable_metadata_resolution_preserves_language_receipts_manual_fields_and_reo
         1
     );
     // List rows and the detail panel share one reason policy, and the Review
-    // counts agree with the rows the list returns.
+    // counts agree with the rows the list returns. The list's reasons known
+    // once the tracks are read are saved by the library build; the detail
+    // works them out when read, so they agree once the build has run.
+    while service.rebuild_next_library_entry().unwrap() {}
     let row = service.metadata_care(&actor, query.clone()).unwrap().items[0].clone();
     let mut listed = row.reasons.clone();
-    listed.sort_by_key(|reason| reason.key());
+    listed.sort_by_key(|reason| reason.code.key());
     let mut detailed = service
         .metadata_review(&actor, row.id)
         .unwrap()
         .review_reasons;
-    detailed.sort_by_key(|reason| reason.key());
+    detailed.sort_by_key(|reason| reason.code.key());
     assert_eq!(listed, detailed);
     let all = service
         .metadata_care(
@@ -18801,18 +20482,18 @@ fn durable_metadata_resolution_preserves_language_receipts_manual_fields_and_reo
         .len() as u64;
     assert_eq!(
         service
-            .review_counts(&actor, Some(collection.id))
+            .review_counts(&actor, review_counts_query(collection.id, None))
             .unwrap()
             .needs_you,
         all
     );
     assert!(matches!(
-        service.review_counts(&stranger, Some(collection.id)),
-        Err(Error::Forbidden)
+        service.review_counts(&stranger, review_counts_query(collection.id, None)),
+        Err(Error::NotFound)
     ));
     assert!(matches!(
         service.metadata_care(&stranger, query),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
 }
 
@@ -19734,6 +21415,10 @@ fn bulk_preparation_freezes_filter_membership_reuses_outputs_and_retries_only_fa
         level: None,
         needs_attention: true,
         setup_system: None,
+        intake_id: None,
+        include_polish: false,
+        module: None,
+        item_id: None,
         cursor: None,
         limit: Some(1),
     };
@@ -19780,6 +21465,16 @@ fn bulk_preparation_freezes_filter_membership_reuses_outputs_and_retries_only_fa
     service
         .start_bulk_library(&actor, preview.id, &start_receipt)
         .unwrap();
+    assert_eq!(
+        service
+            .active_bulk_libraries(&actor, Some(collection.id), 50)
+            .unwrap()
+            .iter()
+            .map(|batch| batch.id)
+            .collect::<Vec<_>>(),
+        vec![preview.id],
+        "a started batch is reported as running"
+    );
     for _ in 0..40 {
         while service.run_next_job("bulk-care").unwrap() {}
         service.resume_bulk_library().unwrap();
@@ -19789,6 +21484,13 @@ fn bulk_preparation_freezes_filter_membership_reuses_outputs_and_retries_only_fa
     }
     let result = service.bulk_library(&actor, preview.id).unwrap();
     assert_eq!(result.state, BulkLibraryState::Completed);
+    assert!(
+        service
+            .active_bulk_libraries(&actor, None, 50)
+            .unwrap()
+            .is_empty(),
+        "a finished batch is no longer reported as running"
+    );
     assert_eq!(result.succeeded, 1);
     assert_eq!(result.failed, 1);
     assert_eq!(encoder.calls.load(Ordering::SeqCst), 2);
@@ -19860,6 +21562,10 @@ fn bulk_preparation_freezes_filter_membership_reuses_outputs_and_retries_only_fa
                     level: None,
                     needs_attention: true,
                     setup_system: None,
+                    intake_id: None,
+                    include_polish: false,
+                    module: None,
+                    item_id: None,
                     cursor: None,
                     limit: None
                 },
@@ -21104,7 +22810,7 @@ fn collection_lists_enforce_collection_roles_and_frozen_source_revisions() {
                 limit: None
             }
         ),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     let other = service
         .create_collection(
@@ -21367,6 +23073,107 @@ fn collection_lists_generic_items_and_music_source_choices_remain_distinct() {
 }
 
 #[test]
+fn collection_lists_append_several_entries_all_or_none() {
+    use collector_app::{
+        CollectionListChange as Change, CollectionListPort, CreateCollectionList,
+        UpdateCollectionList,
+    };
+    let (_root, store, actor, service, collection) = setup();
+    let games = service
+        .create_collection(
+            &store
+                .login("owner", "a long test password", "lists")
+                .unwrap()
+                .1,
+            CreateCollectionCommand {
+                name: "Games".into(),
+                module: ModuleId("org.junk.games".into()),
+            },
+            &command(),
+        )
+        .unwrap();
+    let game = |title: &str| {
+        let mut game = item(games.id);
+        game.title = title.into();
+        game.domain = ModuleData {
+            module: ModuleId("org.junk.games".into()),
+            schema_version: 1,
+            payload: RawJson::from_json("{}").unwrap(),
+        };
+        save_inventory(&service, &actor, game, Revision(0)).unwrap()
+    };
+    let (first, second, third) = (game("First"), game("Second"), game("Third"));
+    let elsewhere = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
+    let removed = game("Removed");
+    // The removal is what matters here; presenting the removed entry
+    // afterwards is outside this test.
+    let _ = service.set_item_removed(&actor, removed.id, removed.revision, true, &command());
+    assert!(Catalog::item(&*store, removed.id).unwrap().deleted);
+    let list = service
+        .create_collection_list(
+            &actor,
+            games.id,
+            CreateCollectionList {
+                kind: None,
+                name: "Backlog".into(),
+            },
+            &command(),
+        )
+        .unwrap();
+    let append = |revision: Revision, item_ids: Vec<ItemId>| {
+        service.update_collection_list(
+            &actor,
+            games.id,
+            list.id,
+            UpdateCollectionList {
+                expected_revision: revision,
+                change: Change::AppendEntries { item_ids },
+            },
+            &command(),
+        )
+    };
+    // One entry that can't be added refuses the whole change, wherever it
+    // sits in the selection: the list keeps its revision and entries.
+    for refused in [
+        vec![first.id, removed.id, second.id],
+        vec![first.id, second.id, elsewhere.id],
+        vec![first.id, ItemId::new()],
+        vec![first.id, second.id, first.id],
+        vec![],
+    ] {
+        assert!(append(list.revision, refused).is_err());
+        let record = store.collection_list(list.id).unwrap();
+        assert_eq!(record.revision, list.revision);
+        assert!(record.entries.is_empty());
+    }
+    let too_many = (0..=collector_app::MAX_APPENDED_ENTRIES)
+        .map(|_| ItemId::new())
+        .collect();
+    assert!(matches!(
+        append(list.revision, too_many),
+        Err(Error::Invalid(_))
+    ));
+    let added = append(list.revision, vec![third.id, first.id, second.id]).unwrap();
+    assert_eq!(added.entry_count, 3);
+    assert_eq!(added.revision, Revision(list.revision.0 + 1));
+    let record = store.collection_list(list.id).unwrap();
+    let order: Vec<ItemId> = record
+        .entries
+        .iter()
+        .map(|entry| match entry.target {
+            ListTarget::Item { item_id } => item_id,
+            _ => panic!("a games list holds whole entries"),
+        })
+        .collect();
+    assert_eq!(order, vec![third.id, first.id, second.id]);
+    // A stale revision is a conflict, not a second copy.
+    assert!(matches!(
+        append(list.revision, vec![first.id]),
+        Err(Error::Conflict)
+    ));
+}
+
+#[test]
 fn collection_lists_follow_merged_capture_ownership_and_guarded_undo() {
     use collector_app::{
         AlbumGroupChoices, CollectionListChange as Change, ConfirmAlbumGroup, CreateCollectionList,
@@ -21558,17 +23365,6 @@ fn collection_lists_block_partial_disc_expansion_when_originals_are_missing() {
             readiness,
             collector_app::AlbumPlaybackReadiness::Ready
         ));
-        let page = service
-            .browse_presented(
-                &actor,
-                BrowseQuery {
-                    collection_id: Some(collection.id),
-                    filter: BrowseFilter::AlbumPlaybackNeedsAttention,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        assert!(!page.items.iter().any(|entry| entry.id == album.id));
         let pcm: Vec<u8> = (0..5 * 588)
             .flat_map(|i| [i as u8, 0x80, 0xff, 0x7f])
             .collect();
@@ -21717,7 +23513,7 @@ fn song_search_is_literal_unicode_paged_authorized_and_rebuilt_with_manual_metad
     };
     assert!(matches!(
         service.music_search(&stranger, collection.id, query("", None, 50)),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     let authority = service.metadata_view(&actor, saved.id).unwrap();
     service
@@ -23468,6 +25264,23 @@ fn automatic_game_scan_recovers_later_pages_and_retains_direct_owners_and_manual
     );
     let review = service.metadata_review(&actor, game).unwrap();
     assert_eq!(review.display.title.value, "My deliberate title");
+    // A game is identified against game catalogs and has a system to choose;
+    // its soundtrack downloads are the plain files.
+    assert!(review.catalog_identification && !review.recognized_systems.is_empty());
+    assert!(
+        !service
+            .item_presented(&actor, game)
+            .unwrap()
+            .album_downloads
+    );
+    // Overrides carry the module's own schema version, and every source the
+    // page may name has a label.
+    assert_eq!(review.domain_schema_version, Some(1));
+    assert!(review.candidates.iter().all(|candidate| {
+        review
+            .provider_labels
+            .contains_key(&candidate.identity.provider.0)
+    }));
     assert_eq!(
         review.display.domain_fields["platform"].value,
         "Nintendo - Game Boy"
@@ -23864,10 +25677,18 @@ fn cover_art_retention_reuses_responses_with_item_owned_assets_and_durable_retri
     );
     assert_eq!(store.asset_states_for_item(items[0].id).unwrap().len(), 2);
     // Access loss cannot turn shared response ownership into a new write grant.
-    AccessPort::set_grant(&*store, collection.id, other_id, Revision(1), None).unwrap();
+    AccessPort::set_grant(
+        &*store,
+        UserId::new(),
+        collection.id,
+        other_id,
+        Revision(1),
+        None,
+    )
+    .unwrap();
     assert!(matches!(
         service.resolve_metadata(&other, items[0].id, pending_request.clone(), &command()),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     let payload = files_named(&root.path().join("archive"), "source.bin")
         .into_iter()
@@ -25446,6 +27267,21 @@ fn same_codec_alternates_require_selection_without_retargeting_tracks() {
         Some(collector_app::AlbumPlaybackReadiness::NeedsAttention { .. })
     ));
     assert!(service.album_playback_snapshot(&actor, item, None).is_err());
+    // Once the tracks are read, Review says the same thing, with a way out.
+    while service.rebuild_next_library_entry().unwrap() {}
+    let blocked = service
+        .metadata_review(&actor, item)
+        .unwrap()
+        .review_reasons
+        .into_iter()
+        .find(|reason| reason.code == collector_app::review_reasons::ALBUM_PLAYBACK)
+        .expect("blocked playback is a reason");
+    assert_eq!(blocked.level, collector_app::ReviewLevel::Blocked);
+    assert_eq!(
+        blocked.ways_out[0].action,
+        collector_modules::review::actions::EDIT_TRACKS
+    );
+    assert_views_agree(&service, &actor, collection.id, item);
     let review = service.metadata_review(&actor, item).unwrap();
     service.update_metadata_authority(&actor,item,UpdateMetadataAuthorityCommand {
         expected_revision:review.revision,change:MetadataAuthorityChange::SetDomainOverrides {overrides:ModuleData {
@@ -25459,17 +27295,17 @@ fn same_codec_alternates_require_selection_without_retargeting_tracks() {
         service.item_presented(&actor, item).unwrap().album_playback,
         Some(collector_app::AlbumPlaybackReadiness::Ready)
     );
-    let attention = service
-        .browse_presented(
+    while service.rebuild_next_library_entry().unwrap() {}
+    assert!(
+        reason_on(
+            &service,
             &actor,
-            BrowseQuery {
-                collection_id: Some(collection.id),
-                filter: BrowseFilter::AlbumPlaybackNeedsAttention,
-                ..Default::default()
-            },
+            item,
+            collector_app::review_reasons::ALBUM_PLAYBACK
         )
-        .unwrap();
-    assert!(!attention.items.iter().any(|entry| entry.id == item));
+        .is_none(),
+        "choosing what plays clears it"
+    );
     assert_eq!(
         service
             .album_playback_snapshot(&actor, item, None)
@@ -25574,8 +27410,16 @@ fn rows_mentioning(root: &std::path::Path, id: &str) -> Vec<String> {
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap();
         for table in tables {
-            // The deletion's own guard and command receipts name the entry on purpose.
-            if ["purged_items", "command_receipts", "command_outcomes"].contains(&table.as_str()) {
+            // The deletion's own records (kept so a retry can find
+            // leftovers) and command receipts name the entry on purpose.
+            if [
+                "purged_items",
+                "purged_captures",
+                "command_receipts",
+                "command_outcomes",
+            ]
+            .contains(&table.as_str())
+            {
                 continue;
             }
             let columns = db
@@ -25718,13 +27562,7 @@ fn a_removed_entry_can_be_deleted_permanently_with_everything_it_owns() {
             .join(item.to_string())
             .exists()
     );
-    assert!(
-        !root
-            .path()
-            .join("state/item-purges")
-            .join(format!("{item}.json"))
-            .exists()
-    );
+    assert!(!deletion_saved(&root, item));
     assert!(store.item(kept).unwrap().captures.len() == 1);
     // A replayed command can't bring the deleted entry back.
     let mut revived = self::item(collection.id);
@@ -25847,8 +27685,9 @@ fn an_entry_in_the_older_archive_layout_can_be_deleted_permanently() {
     let representation = item.captures[0].representations[0].id.to_string();
     assert!(!archive_paths_mentioning(root.path(), &representation).is_empty());
     let removed = Catalog::set_item_removed(&*store, item_id, item.revision, true).unwrap();
-    let freed = Catalog::purge_removed_item(&*store, item_id, removed.revision).unwrap();
-    assert!(freed > 0);
+    let freed =
+        Catalog::purge_removed_item(&*store, item_id, removed.revision, UserId::new()).unwrap();
+    assert!(freed.freed_bytes > 0 && !freed.cleanup_pending);
     assert!(matches!(
         Catalog::item(&*store, item_id),
         Err(Error::NotFound)
@@ -26038,13 +27877,7 @@ fn one_disc_can_be_deleted_from_an_album_with_or_without_its_copy_record() {
         rows_mentioning_outside_lookup_history(root.path(), &copy.to_string()),
         Vec::<String>::new()
     );
-    assert!(
-        !root
-            .path()
-            .join("state/item-purges")
-            .join(format!("{album}.json"))
-            .exists()
-    );
+    assert!(!deletion_saved(&root, album));
     drop(service);
     drop(store);
     let store = reopen_and_rebuild(&root);
@@ -26109,6 +27942,7 @@ fn a_rebuild_between_the_two_steps_of_deleting_a_disc_still_loads() {
         .unwrap(),
     );
     let service = CollectionService::new(faulty.clone(), Arc::new(Registry::builtins()));
+    // The files are deleted; only saving the album is left to do.
     assert!(
         service
             .purge_item_files(
@@ -26120,26 +27954,16 @@ fn a_rebuild_between_the_two_steps_of_deleting_a_disc_still_loads() {
                     remove_copies: false,
                 },
             )
-            .is_err()
+            .unwrap()
+            .cleanup_pending
     );
-    assert!(
-        root.path()
-            .join("state/item-purges")
-            .join(format!("{album}.json"))
-            .exists()
-    );
+    assert!(deletion_saved(&root, album));
     drop(service);
     drop(faulty);
     // A full rebuild must load although the album's last revision lists the deleted evidence.
     std::fs::remove_file(root.path().join("state/catalog.sqlite")).unwrap();
     let store = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
-    assert!(
-        !root
-            .path()
-            .join("state/item-purges")
-            .join(format!("{album}.json"))
-            .exists()
-    );
+    assert!(!deletion_saved(&root, album));
     let item = Catalog::item(&store, album).unwrap();
     assert!(item.captures.is_empty());
     assert!(Catalog::evidence(&store, album).unwrap().is_empty());
@@ -26178,16 +28002,13 @@ fn a_later_deletion_finishes_an_earlier_one_that_stopped_part_way() {
             },
         )
     };
-    assert!(delete(current.revision).is_err());
-    let journal = root
-        .path()
-        .join("state/item-purges")
-        .join(format!("{album}.json"));
-    assert!(journal.exists());
-    // The next deletion on this entry saves the earlier one's new revision
-    // first, so its plan is never replaced while it still has work left.
-    assert!(matches!(delete(current.revision), Err(Error::Conflict)));
-    assert!(!journal.exists());
+    assert!(delete(current.revision).unwrap().cleanup_pending);
+    assert!(deletion_saved(&root, album));
+    // Asking again finishes the earlier deletion first, saving the entry's
+    // new revision, so its plan is never replaced while it still has work
+    // left; since that was the whole request, it answers done.
+    assert!(!delete(current.revision).unwrap().cleanup_pending);
+    assert!(!deletion_saved(&root, album));
     let saved = Catalog::item(faulty.as_ref(), album).unwrap();
     assert!(saved.revision > current.revision);
     assert!(saved.captures.is_empty());
@@ -26975,10 +28796,12 @@ fn automatic_group_sources(
                 collector_modules::music::MusicBrainzTrackObservation {
                     position: 1,
                     title: "Opening".into(),
+                    length_ms: None,
                 },
                 collector_modules::music::MusicBrainzTrackObservation {
                     position: 2,
                     title: "Finale".into(),
+                    length_ms: None,
                 },
             ],
         });
@@ -27216,7 +29039,7 @@ fn unregistered_disc_uses_selected_release_tracks_and_preserves_manual_titles_af
     };
     assert!(matches!(
         service.music_album_coverage(&outsider, items[0].id),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
 }
 
@@ -27648,6 +29471,7 @@ fn automatic_group_candidates_are_paged_and_require_a_current_curator() {
         .unwrap();
     AccessPort::set_grant(
         &*store,
+        UserId::new(),
         collection.id,
         curator,
         Revision(0),
@@ -27673,6 +29497,7 @@ fn automatic_group_candidates_are_paged_and_require_a_current_curator() {
         .unwrap();
     AccessPort::set_grant(
         &*store,
+        UserId::new(),
         collection.id,
         curator,
         grant.revision,
@@ -28082,11 +29907,44 @@ fn automatic_disc_grouping_rebuilds_single_identity_catalog_without_resetting_pr
             .metadata_review(&actor, item)
             .unwrap()
             .review_reasons
-            .contains(&collector_app::MetadataReviewReason::GroupingProposal)
+            .iter()
+            .any(|reason| reason.code == collector_app::review_reasons::GROUPING_PROPOSAL)
     };
     assert!(proposed(items[0].id));
-    service.reconcile_automatic_album_groups().unwrap();
-    assert_eq!(automatic_group_live(&store, &items).len(), 2);
+    // "These are separate" is recorded on the entry and silences the
+    // proposal for both entries, while grouping by hand stays possible.
+    let separate = |change| {
+        let revision = service
+            .metadata_review(&actor, items[0].id)
+            .unwrap()
+            .revision;
+        service
+            .update_metadata_authority(
+                &actor,
+                items[0].id,
+                collector_app::UpdateMetadataAuthorityCommand {
+                    expected_revision: revision,
+                    change,
+                },
+                &command(),
+            )
+            .unwrap();
+    };
+    separate(collector_app::MetadataAuthorityChange::KeepSeparate {
+        item_ids: vec![items[1].id],
+    });
+    assert!(!proposed(items[0].id));
+    assert!(!proposed(items[1].id));
+    assert!(
+        store
+            .album_group_proposals(actor.user_id, items[0].id, None, 10)
+            .unwrap()
+            .items
+            .is_empty(),
+        "a dismissed proposal is not shown again"
+    );
+    store.reindex().unwrap();
+    assert!(!proposed(items[1].id), "the choice survives a rebuild");
     let claim = store
         .claim_job("after-catalog-upgrade", 30)
         .unwrap()
@@ -28095,6 +29953,13 @@ fn automatic_disc_grouping_rebuilds_single_identity_catalog_without_resetting_pr
     store
         .complete_job(claim.id, &claim.claim_token, serde_json::json!({}))
         .unwrap();
+    // Automatic grouping never merges entries said to be separate.
+    service.reconcile_automatic_album_groups().unwrap();
+    assert_eq!(automatic_group_live(&store, &items).len(), 2);
+    separate(collector_app::MetadataAuthorityChange::ClearKeepSeparate {
+        item_ids: vec![items[1].id],
+    });
+    assert!(proposed(items[0].id));
     service.reconcile_automatic_album_groups().unwrap();
     let album = automatic_group_live(&store, &items);
     assert_eq!(album.len(), 1);
@@ -28309,70 +30174,6 @@ fn automatic_disc_grouping_does_not_restore_explicit_choices_cleared_by_inventor
 }
 
 #[test]
-fn album_attention_is_paginated_authorized_and_recomputed_after_reindex() {
-    let (_root, store, actor, service, collection) = setup();
-    let mut expected = Vec::new();
-    for title in ["Attention A", "Attention B", "Attention C"] {
-        let mut input = item(collection.id);
-        input.title = title.into();
-        expected.push(
-            save_inventory(&service, &actor, input, Revision(0))
-                .unwrap()
-                .id,
-        );
-    }
-    let query = BrowseQuery {
-        collection_id: Some(collection.id),
-        filter: BrowseFilter::AlbumPlaybackNeedsAttention,
-        limit: Some(1),
-        ..Default::default()
-    };
-    let mut cursor = None;
-    let mut found = Vec::new();
-    loop {
-        let page = service
-            .browse_presented(
-                &actor,
-                BrowseQuery {
-                    cursor,
-                    ..query.clone()
-                },
-            )
-            .unwrap();
-        found.extend(page.items.into_iter().map(|view| {
-            assert!(matches!(
-                view.album_playback,
-                Some(collector_app::AlbumPlaybackReadiness::NeedsAttention { .. })
-            ));
-            view.id
-        }));
-        cursor = page.next_cursor;
-        if cursor.is_none() {
-            break;
-        }
-    }
-    assert_eq!(found, expected);
-    let outsider = Principal {
-        user_id: UserId::new(),
-        administrator: false,
-        device_id: None,
-    };
-    assert!(matches!(
-        service.browse_presented(&outsider, query.clone()),
-        Err(Error::Forbidden)
-    ));
-    assert!(matches!(
-        service.item_presented(&outsider, expected[0]),
-        Err(Error::Forbidden)
-    ));
-    store.reindex().unwrap();
-    assert_eq!(
-        service.browse_presented(&actor, query).unwrap().items[0].id,
-        expected[0]
-    );
-}
-
-#[test]
 fn album_playback_uses_available_discs_while_release_media_remain_missing() {
     let (_root, store, actor, service, collection) = setup();
     let (items, release) =
@@ -28430,20 +30231,25 @@ fn cd_album_plays_from_originals_and_stays_ready_with_opus_only_tracks() {
     let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
     let attention_query = BrowseQuery {
         collection_id: Some(collection.id),
-        filter: BrowseFilter::AlbumPlaybackNeedsAttention,
         ..Default::default()
+    };
+    let row_ready = |service: &CollectionService| {
+        matches!(
+            service
+                .library_entries(&actor, attention_query.clone())
+                .unwrap()
+                .items
+                .iter()
+                .find(|entry| entry.id == album.id)
+                .unwrap()
+                .album_playback,
+            Some(collector_app::AlbumPlaybackReadiness::Ready)
+        )
     };
     rebuild_library_summaries(&service);
     // The CD originals play through live conversion before any saved copy
-    // exists, so the album is neither flagged nor missing from Playable.
-    assert_eq!(
-        service
-            .library_entries(&actor, attention_query.clone())
-            .unwrap()
-            .items
-            .len(),
-        0
-    );
+    // exists, so the album's row is ready and not missing from Playable.
+    assert!(row_ready(&service));
     assert!(
         service
             .library_entries(
@@ -28508,15 +30314,7 @@ fn cd_album_plays_from_originals_and_stays_ready_with_opus_only_tracks() {
                 .iter()
                 .any(|entry| entry.id == album.id)
         );
-        assert_eq!(
-            service
-                .library_entries(&actor, attention_query.clone())
-                .unwrap()
-                .items
-                .iter()
-                .any(|entry| entry.id == album.id),
-            !ready
-        );
+        assert_eq!(row_ready(&service), ready);
     }
     let snapshot = service
         .album_playback_snapshot(&actor, album.id, None)
@@ -28563,14 +30361,7 @@ fn cd_album_plays_from_originals_and_stays_ready_with_opus_only_tracks() {
             .album_playback,
         Some(collector_app::AlbumPlaybackReadiness::Ready)
     );
-    assert!(
-        !service
-            .library_entries(&actor, attention_query)
-            .unwrap()
-            .items
-            .iter()
-            .any(|entry| entry.id == album.id)
-    );
+    assert!(row_ready(&service));
 }
 
 #[test]
@@ -29353,6 +31144,7 @@ fn accurate_rip_member_pages_skip_exclusions_before_pagination() {
         None,
         1,
         BulkMemberFilter::All,
+        None,
     )
     .unwrap()
     .items
@@ -29698,6 +31490,10 @@ fn automatic_and_one_click_cd_checks_confirm_only_matching_audio_and_recover() {
                         level: None,
                         needs_attention: false,
                         setup_system: None,
+                        intake_id: None,
+                        include_polish: false,
+                        module: None,
+                        item_id: None,
                         cursor: None,
                         limit: Some(200),
                     },
@@ -29988,7 +31784,7 @@ fn library_row_cache_reuses_compact_rows_and_fences_edits_roles_restart_and_rein
         })
         .unwrap();
     let sources = store
-        .library_entry_sources(actor.user_id, query.clone(), &namespace, "en", None)
+        .library_entry_sources(actor.user_id, query.clone(), &namespace, "en", None, false)
         .unwrap();
     assert!(sources.items.iter().all(|source| source.cached.is_some()));
     let before = sources
@@ -30013,7 +31809,7 @@ fn library_row_cache_reuses_compact_rows_and_fences_edits_roles_restart_and_rein
         )
         .unwrap();
     let sources = store
-        .library_entry_sources(actor.user_id, query.clone(), &namespace, "en", None)
+        .library_entry_sources(actor.user_id, query.clone(), &namespace, "en", None, false)
         .unwrap();
     assert!(
         sources
@@ -30112,16 +31908,24 @@ fn library_row_cache_reuses_compact_rows_and_fences_edits_roles_restart_and_rein
     service.library_entries(&actor, query.clone()).unwrap();
     assert!(
         store
-            .library_entry_sources(actor.user_id, query.clone(), &namespace, "ja", None)
+            .library_entry_sources(actor.user_id, query.clone(), &namespace, "ja", None, false)
             .unwrap()
             .items
             .iter()
             .all(|source| source.cached.is_some())
     );
-    AccessPort::set_grant(&*store, collection.id, viewer_id, Revision(1), None).unwrap();
+    AccessPort::set_grant(
+        &*store,
+        UserId::new(),
+        collection.id,
+        viewer_id,
+        Revision(1),
+        None,
+    )
+    .unwrap();
     assert!(matches!(
         service.library_entries(&viewer, query.clone()),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     drop(db);
     drop(service);
@@ -30131,7 +31935,7 @@ fn library_row_cache_reuses_compact_rows_and_fences_edits_roles_restart_and_rein
     let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
     assert!(
         store
-            .library_entry_sources(actor.user_id, query.clone(), &namespace, "ja", None)
+            .library_entry_sources(actor.user_id, query.clone(), &namespace, "ja", None, false)
             .unwrap()
             .items
             .iter()
@@ -30150,7 +31954,7 @@ fn library_row_cache_reuses_compact_rows_and_fences_edits_roles_restart_and_rein
     store.reindex().unwrap();
     assert!(
         store
-            .library_entry_sources(actor.user_id, query.clone(), &namespace, "ja", None)
+            .library_entry_sources(actor.user_id, query.clone(), &namespace, "ja", None, false)
             .unwrap()
             .items
             .iter()
@@ -30455,16 +32259,153 @@ fn digital_source_override_is_independent_validated_revision_fenced_and_reindexe
     assert_eq!(unchanged.display.subtitle, review.display.subtitle);
 }
 
+/// Albums named only by their own files: typing a name over them (one album,
+/// or the same artist on several the way "Edit selected" does) is the
+/// answer, not a new question. Entries saved with the old question lose it
+/// on the next start.
+#[test]
+fn typed_names_over_the_files_own_tags_do_not_ask() {
+    use collector_app::{MetadataAuthorityChange, UpdateMetadataAuthorityCommand};
+    let (root, store, actor, service, collection) = setup();
+    let bytes = include_bytes!("fixtures/digital-matching/01.flac");
+    let albums = (0..3)
+        .map(|_| {
+            admit_digital_test_package(&service, &actor, collection.id, &["01.flac"], &[bytes])
+                .summary
+                .target_item_id
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let conflict = |service: &CollectionService, item| {
+        service
+            .metadata_review(&actor, item)
+            .unwrap()
+            .review_reasons
+            .iter()
+            .any(|reason| reason.code == collector_app::review_reasons::MANUAL_CONFLICT)
+    };
+    let listed_conflicts = |service: &CollectionService| {
+        let mut query = review_query(collection.id);
+        query.include_polish = true;
+        service
+            .metadata_care(&actor, query)
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|row| {
+                row.reasons
+                    .iter()
+                    .any(|reason| reason.code == collector_app::review_reasons::MANUAL_CONFLICT)
+            })
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+    };
+    let edit = |item, title: Option<&str>, artist: Option<&str>| {
+        let review = service.metadata_review(&actor, item).unwrap();
+        // The only name proposed comes from the files themselves.
+        assert_eq!(
+            review
+                .display
+                .candidate
+                .as_ref()
+                .map(|c| c.provider.0.as_str()),
+            Some(collector_modules::music::FILE_TAGS_PROVIDER_ID)
+        );
+        service
+            .update_metadata_authority(
+                &actor,
+                item,
+                UpdateMetadataAuthorityCommand {
+                    expected_revision: review.revision,
+                    change: MetadataAuthorityChange::SetAlbumOverrides {
+                        title: title.map(Into::into),
+                        artist: artist.map(Into::into),
+                        digital_source: None,
+                    },
+                },
+                &command(),
+            )
+            .unwrap();
+    };
+    // "Edit selected": one artist across two albums.
+    for item in &albums[..2] {
+        edit(*item, None, Some("Typed artist"));
+    }
+    // One album edited on its own, title and artist.
+    edit(albums[2], Some("Typed album"), Some("Other artist"));
+    for item in &albums {
+        assert!(!conflict(&service, *item));
+        let typed = service.metadata_review(&actor, *item).unwrap();
+        assert!(
+            typed
+                .authority
+                .field_overrides
+                .iter()
+                .any(|field| field.field == collector_core::MetadataField::Subtitle),
+            "the typed artist is kept"
+        );
+    }
+    assert_eq!(listed_conflicts(&service), Vec::<ItemId>::new());
+
+    // A catalog saved while the old rule held still lists the question.
+    let reopen = || {
+        let store =
+            Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
+        let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+        (store, service)
+    };
+    drop(service);
+    drop(store);
+    // One start seals the catalog, so the next one reuses it as saved.
+    drop(reopen());
+    let catalog = rusqlite::Connection::open(root.path().join("state/catalog.sqlite")).unwrap();
+    catalog
+        .execute(
+            "UPDATE metadata_health SET reasons=?,needs_attention=1 WHERE item_id=?",
+            rusqlite::params![
+                serde_json::to_string(&[collector_app::review_reasons::MANUAL_CONFLICT]).unwrap(),
+                albums[0].to_string()
+            ],
+        )
+        .unwrap();
+    // Sealed as it was saved, so the next start reuses it rather than
+    // building every row again.
+    catalog
+        .execute(
+            "UPDATE catalog_checkpoint SET epoch=(SELECT epoch FROM catalog_index_state)",
+            [],
+        )
+        .unwrap();
+    drop(catalog);
+    let (store, service) = reopen();
+    assert!(store.catalog_reused_at_startup());
+    assert_eq!(listed_conflicts(&service), vec![albums[0]]);
+    drop(service);
+    drop(store);
+    // The once-per-catalog pass for the new rule works every saved reason
+    // out again.
+    let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
+    private
+        .execute(
+            "DELETE FROM settings WHERE key LIKE 'metadata_health_reasons_v5%'",
+            [],
+        )
+        .unwrap();
+    drop(private);
+    let (_store, service) = reopen();
+    assert_eq!(listed_conflicts(&service), Vec::<ItemId>::new());
+    assert!(!conflict(&service, albums[0]));
+}
+
 #[test]
 fn digital_album_matching_uses_real_audio_and_applies_reviewed_tracks_without_rewriting_masters() {
     digital_matching_full_workflow(false, false, DigitalDiscoveryScenario::Normal);
 }
 #[test]
 fn wav_completion_matching_uses_original_pcm_and_retains_retry_apply_workflow() {
-    if std::env::var_os("COLLECTOR_TEST_FLAC").is_none() {
-        return;
+    if encoders::flac().is_some() {
+        digital_matching_full_workflow(true, false, DigitalDiscoveryScenario::Normal);
     }
-    digital_matching_full_workflow(true, false, DigitalDiscoveryScenario::Normal);
 }
 #[test]
 fn digital_album_partial_recognition_accepts_only_complete_reviewed_assignments() {
@@ -30497,7 +32438,8 @@ fn digital_matching_full_workflow(wav: bool, manual: bool, scenario: DigitalDisc
     let flac = include_bytes!("fixtures/digital-matching/01.flac");
     let decoded;
     let (first_name, first_bytes) = if wav {
-        let output = std::process::Command::new("flac")
+        let flac = encoders::flac().expect("only called when flac is present");
+        let output = std::process::Command::new(flac)
             .args(["--decode", "--stdout", "--silent"])
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -31215,13 +33157,13 @@ fn archive_loss_after_encoding_retains_master_and_durable_request_for_restart() 
 #[test]
 fn wav_digital_originals_prepare_native_flac_without_reencoding_mp3_or_flac() {
     use collector_app::MusicTrackAvailabilityState;
-    if std::env::var_os("COLLECTOR_TEST_FLAC").is_none() {
+    let Some(flac) = encoders::flac() else {
         return;
-    }
+    };
     let (_root, store, actor, service, collection) = setup();
     let tool = collector_providers::ConfiguredEncoder::probe(
         collector_providers::EncoderKind::Flac,
-        "flac",
+        &flac,
     )
     .unwrap();
     let service = service.with_audio_converter(Arc::new(
@@ -31569,13 +33511,13 @@ fn wav_preparation_cancellation_and_changed_source_never_publish_success() {
 
 #[test]
 fn wav_completion_tagged_original_artwork_native_flac_and_portable_export() {
-    if std::env::var_os("COLLECTOR_TEST_FLAC").is_none() {
+    let Some(flac) = encoders::flac() else {
         return;
-    }
+    };
     let (_root, store, actor, service, collection) = setup();
     let tool = collector_providers::ConfiguredEncoder::probe(
         collector_providers::EncoderKind::Flac,
-        "flac",
+        &flac,
     )
     .unwrap();
     let service = service.with_audio_converter(Arc::new(
@@ -31996,8 +33938,9 @@ fn retry_skipped_identification_uses_saved_wavs_and_disc_assignments() {
     store
         .save_import(skipped.clone(), skipped.view.revision)
         .unwrap();
+    // Files saved without reading can have their tracks read later.
     assert!(
-        !service
+        service
             .ingest_detail(&actor, id)
             .unwrap()
             .steps
@@ -32080,14 +34023,14 @@ fn retry_skipped_identification_uses_saved_wavs_and_disc_assignments() {
 #[test]
 fn preserved_file_analysis_retry_rejects_changed_archived_bytes() {
     preserved_file_analysis_retry(true, false);
-    if std::env::var_os("COLLECTOR_TEST_FLAC").is_some() {
+    if encoders::flac().is_some() {
         preserved_file_analysis_retry(true, true);
     }
 }
 
 #[test]
 fn preserved_file_analysis_retry_resumes_requested_wav_preparation() {
-    if std::env::var_os("COLLECTOR_TEST_FLAC").is_some() {
+    if encoders::flac().is_some() {
         preserved_file_analysis_retry(false, true);
     }
 }
@@ -32106,7 +34049,7 @@ fn preserved_file_analysis_retry(corrupt: bool, prepare: bool) {
     let converter = prepare.then(|| {
         let tool = collector_providers::ConfiguredEncoder::probe(
             collector_providers::EncoderKind::Flac,
-            "flac",
+            encoders::flac().expect("only called when flac is present"),
         )
         .unwrap();
         Arc::new(collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap())
@@ -32236,6 +34179,15 @@ fn preserved_file_analysis_retry(corrupt: bool, prepare: bool) {
         let intent = store.guided_ingest_intent(id).unwrap().unwrap();
         assert!(intent.preparation_error.is_some());
         assert!(intent.preparation_batch_id.is_none());
+        // The summary says the extra format failed, not that it was made.
+        assert_eq!(
+            service
+                .ingest_detail(&actor, id)
+                .unwrap()
+                .summary
+                .preparation,
+            Some(collector_app::IngestStepState::Failed)
+        );
     }
     let retry = command();
     for _ in 0..2 {
@@ -32306,6 +34258,15 @@ fn preserved_file_analysis_retry(corrupt: bool, prepare: bool) {
     );
     let after = store.capture(capture.id).unwrap();
     assert_eq!(after.representations.len(), if prepare { 2 } else { 1 });
+    // Made only once the copy exists; nothing said when none was asked for.
+    assert_eq!(
+        service
+            .ingest_detail(&actor, id)
+            .unwrap()
+            .summary
+            .preparation,
+        prepare.then_some(collector_app::IngestStepState::Succeeded)
+    );
     assert_eq!(
         serde_json::to_value(&after.representations[0].files).unwrap(),
         serde_json::to_value(&representation.files).unwrap()
@@ -32847,6 +34808,136 @@ fn float_wav_import_keeps_playback_coordinates_when_an_alternate_fails() {
     );
 }
 
+fn float_wav(samples: &[f32]) -> Vec<u8> {
+    let data = (samples.len() * 4) as u32;
+    let mut float = b"RIFF".to_vec();
+    float.extend((36 + data).to_le_bytes());
+    float.extend(b"WAVEfmt \x10\0\0\0\x03\0\x01\0");
+    float.extend(48_000u32.to_le_bytes());
+    float.extend(192_000u32.to_le_bytes());
+    float.extend(b"\x04\0\x20\0data");
+    float.extend(data.to_le_bytes());
+    for sample in samples {
+        float.extend(sample.to_le_bytes());
+    }
+    float
+}
+
+/// A folder whose album is all 32-bit float WAV (an MP3 copy beside it left
+/// out), imported with FLAC asked for: FLAC can't hold float samples, so the
+/// folder is imported with its originals only, and the import says why
+/// instead of reporting a failure.
+#[test]
+fn importing_an_all_float_wav_album_with_flac_says_why_there_is_no_flac() {
+    let (_root, store, actor, service, collection) = setup();
+    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
+    let tracks = [float_wav(&[-0.5, 0.25, 1.25]), float_wav(&[0.5, -0.25])];
+    let mp3 = include_bytes!("fixtures/digital-audio/02.mp3").as_slice();
+    let names = [
+        "WAV/01 Song 1.wav",
+        "WAV/02 Song 2.wav",
+        "MP3/01 Song 1.mp3",
+    ];
+    let bytes: [&[u8]; 3] = [&tracks[0], &tracks[1], mp3];
+    let plan = service
+        .plan_ingest(
+            &actor,
+            PlanIngestCommand {
+                collection_id: collection.id,
+                packages: vec![IngestPackageSelection {
+                    album_tracks: Some(
+                        names[..2]
+                            .iter()
+                            .enumerate()
+                            .map(|(index, name)| {
+                                collector_modules::music::files::MusicImportTrack {
+                                    file_name: (*name).into(),
+                                    disc_position: None,
+                                    display_position: Some(index as u16 + 1),
+                                }
+                            })
+                            .collect(),
+                    ),
+                    purchase: None,
+                    source: ImportSourceSummary {
+                        kind: ImportSourceKind::Browser,
+                        label: None,
+                        package_name: "Mixed Formats".into(),
+                    },
+                    anchor_file_index: None,
+                    files: names
+                        .iter()
+                        .zip(bytes)
+                        .map(|(name, data)| UploadFile {
+                            name: (*name).into(),
+                            bytes: ByteLength(data.len() as u64),
+                            sha256: None,
+                            visibility: Default::default(),
+                        })
+                        .collect(),
+                }],
+            },
+        )
+        .unwrap();
+    let import = service
+        .start_ingest(
+            &actor,
+            StartIngestCommand {
+                purchase: None,
+                clean_reimport: None,
+                plan,
+                analysis: collector_app::IngestAnalysisPolicy::Automatic,
+                enrichment: IngestEnrichmentPolicy::None,
+                prepare_music: true,
+                audio_preparation: None,
+                destination: None,
+            },
+            &command(),
+        )
+        .unwrap()
+        .imports[0]
+        .import_id;
+    for (index, data) in bytes.iter().enumerate() {
+        service
+            .stage_provisional_import_chunk(&actor, import, index, 0, data)
+            .unwrap();
+    }
+    for _ in 0..30 {
+        service.resume_guided_ingests().unwrap();
+        if !service.run_next_job("all-float").unwrap() {
+            break;
+        }
+    }
+    service.resume_guided_ingests().unwrap();
+    let detail = service.ingest_detail(&actor, import).unwrap();
+    let step = detail
+        .steps
+        .iter()
+        .find(|step| step.step == "preparation")
+        .unwrap()
+        .clone();
+    assert_ne!(
+        step.state,
+        collector_app::IngestStepState::Failed,
+        "{step:?}"
+    );
+    assert!(
+        step.message
+            .as_deref()
+            .is_some_and(|message| message.contains("float") && message.contains("FLAC")),
+        "{step:?}"
+    );
+    assert_eq!(
+        detail.summary.outcome,
+        collector_app::IngestStepState::Succeeded,
+        "{detail:?}"
+    );
+    // The originals are all kept.
+    let item = store.item(detail.summary.target_item_id.unwrap()).unwrap();
+    assert_eq!(item.captures.len(), 1);
+    assert_eq!(item.captures[0].representations[0].files.len(), 3);
+}
+
 #[test]
 fn preparing_flac_after_import_leaves_float_wav_tracks_to_live_playback() {
     let (root, _store, actor, service, collection) = setup();
@@ -32956,9 +35047,41 @@ fn preparing_flac_after_import_leaves_float_wav_tracks_to_live_playback() {
         collector_app::IngestStepState::Succeeded
     );
 
+    // A batch saved before the float WAV reason was reworded keeps the old
+    // text; the import still reads as succeeded, and shows today's words.
+    let db = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
+    let rewritten = db
+        .execute(
+            "UPDATE processing_jobs SET frozen_input=replace(frozen_input,?1,?2)
+             WHERE job_id IN (SELECT id FROM jobs WHERE kind='music_derivative_batch')
+               AND instr(frozen_input,?1)>0",
+            [
+                "This is a 32-bit float WAV, and FLAC stores only whole-number samples, so it gets no FLAC extra format. It plays with High Bandwidth or Low Bandwidth, and an Opus extra format can be made.",
+                "Choose live FLAC or Opus, or prepare a saved Opus copy of this float WAV.",
+            ],
+        )
+        .unwrap();
+    assert_eq!(rewritten, 1);
+    let detail = service.ingest_detail(&actor, import).unwrap();
+    let step = preparation(&detail);
+    assert_eq!(
+        step.state,
+        collector_app::IngestStepState::Succeeded,
+        "{step:?}"
+    );
+    assert!(
+        step.message
+            .as_deref()
+            .unwrap()
+            .contains("1 32-bit float WAV track")
+    );
+    assert_eq!(
+        detail.summary.outcome,
+        collector_app::IngestStepState::Succeeded
+    );
+
     // An import saved before this rule kept the float track as its failure.
     // Retrying the step clears it.
-    let db = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
     db.execute(
         "UPDATE guided_ingest_intents SET preparation_error=?1 WHERE import_id=?2",
         [
@@ -33289,7 +35412,8 @@ fn automatic_cover_falls_back_to_another_release_of_the_same_album() {
     assert!(
         !review
             .review_reasons
-            .contains(&collector_app::MetadataReviewReason::MissingArtwork)
+            .iter()
+            .any(|reason| reason.code == collector_app::review_reasons::MISSING_ARTWORK)
     );
     let requests = artwork.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 3, "{requests:?}");
@@ -33345,6 +35469,7 @@ fn a_finished_inbox_copy_is_not_reported_failed_or_repeated_after_a_lost_claim()
                     collection: None,
                     status: Some(status),
                     intake: None,
+                    ..Default::default()
                 },
                 None,
                 50,
@@ -33437,6 +35562,28 @@ fn saved_formats_list_their_origin_and_can_be_removed_without_touching_originals
     assert_eq!(page.totals.len(), 1);
     assert_eq!(page.totals[0].albums, 1);
     assert_eq!(page.totals[0].bytes, flac.bytes);
+    // The Files tab asks for one entry: that entry only, totals included.
+    let one = service
+        .saved_formats(
+            &actor,
+            collector_app::SavedFormatsQuery {
+                item_id: Some(album.id),
+                ..query.clone()
+            },
+        )
+        .unwrap();
+    assert_eq!(one.items.len(), 1);
+    assert_eq!(one.totals[0].bytes, flac.bytes);
+    let other = service
+        .saved_formats(
+            &actor,
+            collector_app::SavedFormatsQuery {
+                item_id: Some(collector_core::ItemId::new()),
+                ..query.clone()
+            },
+        )
+        .unwrap();
+    assert!(other.items.is_empty() && other.totals.is_empty());
     let stranger = Principal {
         user_id: store
             .create_user("formats-stranger", "a long stranger password", false)
@@ -33446,7 +35593,7 @@ fn saved_formats_list_their_origin_and_can_be_removed_without_touching_originals
     };
     assert!(matches!(
         service.saved_formats(&stranger, query.clone()),
-        Err(Error::Forbidden)
+        Err(Error::NotFound)
     ));
     let target = &flac.captures[0];
     let before = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
@@ -33633,7 +35780,7 @@ fn import_identified_game(
 
 #[test]
 fn review_lists_blocked_entries_first_across_pages() {
-    let (_root, _store, actor, service, _collection) = setup();
+    let (root, _store, actor, service, _collection) = setup();
     let collection = service
         .create_collection(
             &test_authentication(&actor),
@@ -33672,6 +35819,10 @@ fn review_lists_blocked_entries_first_across_pages() {
         reason: None,
         level: None,
         setup_system: None,
+        intake_id: None,
+        include_polish: false,
+        module: None,
+        item_id: None,
         cursor,
         limit: Some(1),
     };
@@ -33680,13 +35831,15 @@ fn review_lists_blocked_entries_first_across_pages() {
     assert!(
         first.items[0]
             .reasons
-            .contains(&collector_app::MetadataReviewReason::NeedsMainFile)
+            .iter()
+            .any(|reason| reason.code == collector_modules::games::NEEDS_MAIN_FILE)
     );
     let second = service
         .metadata_care(&actor, query(first.next_cursor.clone()))
         .unwrap();
     assert_eq!(second.items[0].id, decision);
     assert!(second.next_cursor.is_none());
+    let revision = service.preparation_revision().unwrap();
     // A CD that is recognized but has no catalog waits on setup, grouped by
     // the catalogs that could settle it.
     let waiting = import_identified_game(
@@ -33696,12 +35849,45 @@ fn review_lists_blocked_entries_first_across_pages() {
         "Middle",
         &[("Middle/game.cue", cue), ("Middle/disc.bin", &[0_u8; 2352])],
     );
-    let counts = service.review_counts(&actor, Some(collection.id)).unwrap();
+    let counts = service
+        .review_counts(&actor, review_counts_query(collection.id, None))
+        .unwrap();
     assert_eq!(counts.setup, 1, "{counts:?}");
     assert_eq!(counts.setup_systems.len(), 1);
     assert_eq!(counts.setup_systems[0].key, "ps1,saturn,segacd");
     assert_eq!(counts.setup_systems[0].systems.len(), 3);
     assert_eq!(counts.setup_systems[0].entries, 1);
+    // A cursor resumes after its sort key, so a change to the library
+    // between pages (here, the import above) does not end it.
+    assert_ne!(revision, service.preparation_revision().unwrap());
+    let resumed = service
+        .metadata_care(&actor, query(first.next_cursor.clone()))
+        .unwrap();
+    assert_eq!(resumed.items[0].id, decision);
+    // Narrowed to one entry, the list says whether that entry is in it
+    // under the same filters.
+    let only = |item, search: &str| {
+        service
+            .metadata_care(
+                &actor,
+                collector_app::MetadataCareQuery {
+                    item_id: Some(item),
+                    search: search.into(),
+                    ..query(None)
+                },
+            )
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(only(decision, ""), vec![decision]);
+    assert_eq!(only(blocked, ""), vec![blocked]);
+    assert!(
+        only(decision, "Zeta").is_empty(),
+        "the other filters still apply"
+    );
     let listed = service
         .metadata_care(
             &actor,
@@ -33718,6 +35904,87 @@ fn review_lists_blocked_entries_first_across_pages() {
         listed.items.iter().map(|i| i.id).collect::<Vec<_>>(),
         vec![waiting]
     );
+    // Filtering Needs you by that catalog shows the entry waiting for it,
+    // and the count is exactly that row.
+    let shown = service
+        .metadata_care(
+            &actor,
+            collector_app::MetadataCareQuery {
+                setup_system: Some("ps1,saturn,segacd".into()),
+                limit: Some(10),
+                ..query(None)
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        shown.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+        vec![waiting]
+    );
+    let filtered = service
+        .review_counts(
+            &actor,
+            collector_app::ReviewCountsQuery {
+                setup_system: Some("ps1,saturn,segacd".into()),
+                ..review_counts_query(collection.id, None)
+            },
+        )
+        .unwrap();
+    assert_eq!(filtered.needs_you, 1, "{filtered:?}");
+    assert_eq!(filtered.needs_you_imports, 0);
+    // With nice-to-haves shown, the order puts an entry waiting for setup
+    // (a game catalog) before every entry flagged as only a nice-to-have, so
+    // it never sits under or splits the "Nice-to-haves" heading. No game
+    // reason is a nice-to-have today, so the saved flags are set directly:
+    // "Middle" waits and also has a nice-to-have; "Alpha", which sorts
+    // before it by name, has only a nice-to-have.
+    let catalog = rusqlite::Connection::open(root.path().join("state/catalog.sqlite")).unwrap();
+    catalog
+        .execute(
+            "UPDATE metadata_health SET polish=1 WHERE item_id=?",
+            [waiting.to_string()],
+        )
+        .unwrap();
+    catalog
+        .execute(
+            "UPDATE metadata_health SET polish=1,needs_attention=0,blocked=0 WHERE item_id=?",
+            [decision.to_string()],
+        )
+        .unwrap();
+    drop(catalog);
+    let mut rows = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = service
+            .metadata_care(
+                &actor,
+                collector_app::MetadataCareQuery {
+                    include_polish: true,
+                    limit: Some(1),
+                    ..query(cursor)
+                },
+            )
+            .unwrap();
+        rows.extend(page.items);
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let order = rows
+        .iter()
+        .map(|row| {
+            (
+                row.title.clone(),
+                row.reasons.iter().map(|r| r.level).collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let at = |id| {
+        rows.iter()
+            .position(|row| row.id == id)
+            .unwrap_or_else(|| panic!("{order:?}"))
+    };
+    assert!(at(waiting) < at(decision), "{order:?}");
 }
 
 #[test]
@@ -33770,4 +36037,4035 @@ fn album_groups_are_suggested_from_package_names_for_music_only() {
             .groups
             .is_empty()
     );
+}
+
+/// Whether a permanent deletion of this entry is saved, part way.
+fn deletion_saved(root: &tempfile::TempDir, item: ItemId) -> bool {
+    rusqlite::Connection::open(root.path().join("state/private.sqlite"))
+        .unwrap()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM item_purge_runs WHERE item_id=?)",
+            [item.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// Runs queued work and guided import steps until nothing is left, then
+/// builds every pending library summary.
+fn drain_imports_and_library(service: &CollectionService) {
+    for _ in 0..400 {
+        service.resume_guided_ingests().unwrap();
+        if !service.run_next_job("review-reasons").unwrap() {
+            break;
+        }
+    }
+    service.resume_guided_ingests().unwrap();
+    while service.rebuild_next_library_entry().unwrap() {}
+}
+
+/// A folder to import: its name and its files with their bytes.
+type Folder<'a> = (&'a str, &'a [(&'a str, &'a [u8])]);
+
+/// Import folders through a batch import: as one album group (the importer's
+/// own "these look like discs of one album" suggestion) or each separately.
+fn import_folders(
+    service: &CollectionService,
+    store: &Store,
+    actor: &Principal,
+    collection: CollectionId,
+    folders: &[Folder<'_>],
+    grouped: bool,
+) -> (JobId, Vec<ItemId>, Vec<ImportId>) {
+    import_folders_titled(service, store, actor, collection, folders, grouped, None)
+}
+
+fn import_folders_titled(
+    service: &CollectionService,
+    store: &Store,
+    actor: &Principal,
+    collection: CollectionId,
+    folders: &[Folder<'_>],
+    grouped: bool,
+    title: Option<&str>,
+) -> (JobId, Vec<ItemId>, Vec<ImportId>) {
+    use collector_app::{
+        AppendIntake, CreateIntake, IntakeDestination, IntakePackage, StartIntake,
+    };
+    let session = service
+        .create_intake(
+            actor,
+            CreateIntake {
+                collection_id: collection,
+                expected_packages: folders.len() as u32,
+                expected_files: folders.iter().map(|(_, files)| files.len() as u32).sum(),
+                automatic_metadata: false,
+                analysis: Default::default(),
+                prepare_music: false,
+                audio_preparation: None,
+                reviewed_opus_import: None,
+            },
+            &command(),
+        )
+        .unwrap();
+    let packages = folders
+        .iter()
+        .map(|(name, files)| IntakePackage {
+            package: IngestPackageSelection {
+                album_tracks: None,
+                purchase: None,
+                source: ImportSourceSummary {
+                    kind: ImportSourceKind::Browser,
+                    label: None,
+                    package_name: (*name).into(),
+                },
+                files: files
+                    .iter()
+                    .map(|(file, bytes)| UploadFile {
+                        visibility: Default::default(),
+                        name: (*file).into(),
+                        bytes: ByteLength(bytes.len() as u64),
+                        sha256: None,
+                    })
+                    .collect(),
+                anchor_file_index: None,
+            },
+            destination: if grouped {
+                IntakeDestination::AlbumGroup {
+                    key: "night songs".into(),
+                    title: title.map(String::from),
+                    copy_key: "Copy 1".into(),
+                }
+            } else {
+                IntakeDestination::Separate
+            },
+        })
+        .collect::<Vec<_>>();
+    let session = service
+        .append_intake_with_preflight(
+            actor,
+            session.id,
+            AppendIntake {
+                expected_revision: session.revision,
+                packages,
+            },
+            &command(),
+            |_| Ok(()),
+        )
+        .unwrap();
+    service
+        .start_intake(
+            actor,
+            session.id,
+            StartIntake {
+                expected_revision: session.revision,
+            },
+            &command(),
+        )
+        .unwrap();
+    assert!(service.run_next_job("bulk-intake-admission").unwrap());
+    service.resume_guided_ingests().unwrap();
+    let members = service.intake_members(actor, session.id, None, 64).unwrap();
+    let imports = members
+        .items
+        .iter()
+        .map(|member| member.import_id.unwrap())
+        .collect::<Vec<_>>();
+    for (import, (_, files)) in imports.iter().zip(folders) {
+        for (index, (_, bytes)) in files.iter().enumerate() {
+            service
+                .stage_provisional_import_chunk(actor, *import, index, 0, bytes)
+                .unwrap();
+        }
+    }
+    drain_imports_and_library(service);
+    let mut items = imports
+        .iter()
+        .map(|import| {
+            store
+                .guided_ingest_intent(*import)
+                .unwrap()
+                .unwrap()
+                .target_item_id
+        })
+        .collect::<Vec<_>>();
+    items.dedup();
+    (session.id, items, imports)
+}
+
+const WAV: &[u8] = include_bytes!("fixtures/digital-audio/03.wav");
+
+fn review_counts_query(
+    collection: CollectionId,
+    intake: Option<JobId>,
+) -> collector_app::ReviewCountsQuery {
+    collector_app::ReviewCountsQuery {
+        collection_id: Some(collection),
+        intake_id: intake,
+        ..Default::default()
+    }
+}
+
+fn review_query(collection: CollectionId) -> collector_app::MetadataCareQuery {
+    collector_app::MetadataCareQuery {
+        collection_id: Some(collection),
+        search: String::new(),
+        reason: None,
+        level: None,
+        needs_attention: true,
+        setup_system: None,
+        intake_id: None,
+        include_polish: false,
+        module: None,
+        item_id: None,
+        cursor: None,
+        limit: None,
+    }
+}
+
+/// The Review row of an entry and its own review say the same things.
+fn assert_views_agree(
+    service: &CollectionService,
+    actor: &Principal,
+    collection: CollectionId,
+    item: ItemId,
+) {
+    let row = service
+        .metadata_care(
+            actor,
+            collector_app::MetadataCareQuery {
+                needs_attention: false,
+                ..review_query(collection)
+            },
+        )
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|row| row.id == item)
+        .expect("the entry is listed");
+    let own = service.metadata_review(actor, item).unwrap().review_reasons;
+    let words = |reasons: &[collector_app::ReviewReasonView]| {
+        reasons
+            .iter()
+            .map(|reason| {
+                (
+                    reason.code,
+                    reason.sentence.clone(),
+                    reason.ways_out.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(words(&row.reasons), words(&own), "row and entry disagree");
+    // Review's reason filter finds the entry under each reason it carries,
+    // and under no other reason its type offers.
+    for option in service
+        .review_reason_options(actor, Some(collection))
+        .unwrap()
+        .into_iter()
+        .flat_map(|group| group.reasons)
+    {
+        let listed = service
+            .metadata_care(
+                actor,
+                collector_app::MetadataCareQuery {
+                    needs_attention: false,
+                    reason: Some(option.code),
+                    ..review_query(collection)
+                },
+            )
+            .unwrap()
+            .items
+            .iter()
+            .any(|row| row.id == item);
+        assert_eq!(
+            listed,
+            own.iter().any(|reason| reason.code == option.code),
+            "the {:?} filter disagrees with the entry",
+            option.code
+        );
+    }
+}
+
+#[test]
+fn grouped_disc_folders_without_disc_tags_play_as_one_album() {
+    let (_root, store, actor, service, collection) = setup();
+    // Disc 2 is listed first: the numbers come from the folder names.
+    let (intake, items, imports) = import_folders(
+        &service,
+        &store,
+        &actor,
+        collection.id,
+        &[
+            ("Night Songs (Disc 2)", &[("01 - Track 1.wav", WAV)]),
+            ("Night Songs (Disc 1)", &[("01 - Track 1.wav", WAV)]),
+        ],
+        true,
+    );
+    assert_eq!(items.len(), 1, "one album");
+    let item = items[0];
+    let snapshot = service.album_playback_snapshot(&actor, item, None).unwrap();
+    assert_eq!(snapshot.tracks.len(), 2, "the album plays as a whole");
+    assert_eq!(
+        snapshot.tracks[0].source_representation_id,
+        store
+            .import_record(imports[1])
+            .unwrap()
+            .view
+            .representation_id,
+        "disc 1 plays first"
+    );
+    let review = service.metadata_review(&actor, item).unwrap();
+    assert!(
+        !review.review_reasons.iter().any(|reason| matches!(
+            reason.code,
+            collector_app::review_reasons::DISCS_NEED_NUMBERS
+                | collector_app::review_reasons::ALBUM_PLAYBACK
+        )),
+        "{:?}",
+        review.review_reasons
+    );
+    assert_views_agree(&service, &actor, collection.id, item);
+    // One entry in the batch summary, Done recently and counts.
+    let summary = service.intake_review_summary(&actor, intake).unwrap();
+    assert!(summary.finished, "{summary:?}");
+    assert_eq!(summary.folders, 2);
+    assert_eq!(summary.groups.added_count, 1, "{summary:?}");
+    let done = service
+        .review_done(
+            &actor,
+            collector_app::ReviewDoneQuery {
+                collection_id: Some(collection.id),
+                intake_id: Some(intake),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(done.items.len(), 1);
+    assert_eq!(done.items[0].id, item);
+    assert_eq!(done.items[0].imports, 2);
+    let counts = service
+        .review_counts(&actor, review_counts_query(collection.id, Some(intake)))
+        .unwrap();
+    assert_eq!(counts.working, 0);
+    assert_eq!(counts.done_recently, 1);
+    assert_eq!(counts.needs_you, 0);
+    // The switch's count is exactly the rows it adds.
+    let with_polish = service
+        .metadata_care(
+            &actor,
+            collector_app::MetadataCareQuery {
+                include_polish: true,
+                module: None,
+                intake_id: Some(intake),
+                ..review_query(collection.id)
+            },
+        )
+        .unwrap()
+        .items
+        .len() as u64;
+    assert_eq!(with_polish, counts.needs_you_with_polish);
+    assert_eq!(
+        counts.needs_you_with_polish,
+        counts.needs_you + counts.nice_to_haves
+    );
+}
+
+/// While an import of the album still works, the album's own sentence about
+/// playing as a whole is left out when a reason already says the same thing:
+/// here, the discs that need numbers.
+#[test]
+fn a_working_import_does_not_repeat_the_disc_numbers_reason_as_a_note() {
+    let (root, store, actor, service, collection) = setup();
+    let (_intake, items, _imports) = import_folders(
+        &service,
+        &store,
+        &actor,
+        collection.id,
+        &[
+            ("Night Songs CD1", &[("01 - Track 1.wav", WAV)]),
+            ("Night Songs (CD1)", &[("01 - Track 1.wav", WAV)]),
+        ],
+        true,
+    );
+    let item = items[0];
+    // As if one of the album's imports were still working.
+    let changed = rusqlite::Connection::open(root.path().join("state/private.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE guided_ingest_intents SET settled=0 WHERE target_item_id=?1",
+            [item.to_string()],
+        )
+        .unwrap();
+    assert!(changed > 0);
+    let review = service.metadata_review(&actor, item).unwrap();
+    assert!(review.track_reasons_pending, "an import still works");
+    assert!(
+        review
+            .review_reasons
+            .iter()
+            .any(|reason| reason.code == collector_app::review_reasons::DISCS_NEED_NUMBERS),
+        "the reason is shown"
+    );
+    assert_eq!(review.album_playback_note, None, "not said twice");
+}
+
+#[test]
+fn ambiguous_disc_folders_ask_for_numbers_with_a_form() {
+    let (_root, store, actor, service, collection) = setup();
+    // Two folders that both say "CD1": guessing could put both on one disc.
+    let (intake, items, imports) = import_folders(
+        &service,
+        &store,
+        &actor,
+        collection.id,
+        &[
+            ("Night Songs CD1", &[("01 - Track 1.wav", WAV)]),
+            ("Night Songs (CD1)", &[("01 - Track 1.wav", WAV)]),
+        ],
+        true,
+    );
+    let item = items[0];
+    let listed = service
+        .metadata_care(
+            &actor,
+            collector_app::MetadataCareQuery {
+                reason: Some(collector_app::review_reasons::DISCS_NEED_NUMBERS),
+                intake_id: Some(intake),
+                ..review_query(collection.id)
+            },
+        )
+        .unwrap();
+    assert_eq!(listed.items.len(), 1, "listed under its reason");
+    let review = service.metadata_review(&actor, item).unwrap();
+    let reason = review
+        .review_reasons
+        .iter()
+        .find(|reason| reason.code == collector_app::review_reasons::DISCS_NEED_NUMBERS)
+        .expect("the album asks for disc numbers")
+        .clone();
+    assert_eq!(reason.level, collector_app::ReviewLevel::Blocked);
+    assert_eq!(
+        reason.ways_out[0].action,
+        collector_modules::review::actions::NUMBER_DISCS
+    );
+    // The form lists each import, with nothing guessed for either.
+    let discs = reason.discs.clone().expect("the form's imports");
+    assert_eq!(discs.len(), 2);
+    assert!(
+        discs
+            .iter()
+            .all(|disc| disc.suggested_disc_position.is_none())
+    );
+    assert!(
+        discs
+            .iter()
+            .all(|disc| disc.folder.is_some() && disc.tracks == 1)
+    );
+    assert_views_agree(&service, &actor, collection.id, item);
+    // The batch summary on Add and Review's lists agree: the album that needs
+    // you is counted there only, never also as added (Done recently).
+    let summary = service.intake_review_summary(&actor, intake).unwrap();
+    assert_eq!(summary.groups.needs_you, vec![item], "{summary:?}");
+    assert_eq!(summary.groups.added_count, 0, "{summary:?}");
+    let done = service
+        .review_done(
+            &actor,
+            collector_app::ReviewDoneQuery {
+                collection_id: Some(collection.id),
+                intake_id: Some(intake),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(done.items.is_empty(), "not also listed as added");
+    let counts = service
+        .review_counts(&actor, review_counts_query(collection.id, Some(intake)))
+        .unwrap();
+    assert_eq!(
+        (counts.needs_you, counts.done_recently),
+        (
+            summary.groups.needs_you_count + summary.groups.needs_you_imports_count,
+            summary.groups.added_count
+        )
+    );
+    // Blocked entries sort first.
+    let sources = imports
+        .iter()
+        .map(|import| store.import_record(*import).unwrap().view.representation_id)
+        .collect::<Vec<_>>();
+    let number = |source, disc| {
+        let revision = service.metadata_review(&actor, item).unwrap().revision;
+        service.update_metadata_authority(
+            &actor,
+            item,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: revision,
+                change: MetadataAuthorityChange::NumberDiscs {
+                    discs: vec![collector_app::DiscNumber {
+                        source_representation_id: source,
+                        disc_position: disc,
+                    }],
+                },
+            },
+            &command(),
+        )
+    };
+    // Automatic numbering can't decide; it says so instead of guessing.
+    let revision = service.metadata_review(&actor, item).unwrap().revision;
+    assert!(
+        service
+            .update_metadata_authority(
+                &actor,
+                item,
+                UpdateMetadataAuthorityCommand {
+                    expected_revision: revision,
+                    change: MetadataAuthorityChange::NumberDiscs { discs: vec![] },
+                },
+                &command(),
+            )
+            .is_err()
+    );
+    number(sources[1], 1).unwrap();
+    number(sources[0], 2).unwrap();
+    drain_imports_and_library(&service);
+    let snapshot = service.album_playback_snapshot(&actor, item, None).unwrap();
+    assert_eq!(snapshot.tracks.len(), 2);
+    assert_eq!(snapshot.tracks[0].source_representation_id, sources[1]);
+    assert!(
+        !service
+            .metadata_review(&actor, item)
+            .unwrap()
+            .review_reasons
+            .iter()
+            .any(|reason| reason.code == collector_app::review_reasons::DISCS_NEED_NUMBERS)
+    );
+}
+
+#[test]
+fn folders_without_playable_audio_get_a_truthful_reason_on_their_entry() {
+    use collector_app::{IngestListFilter, IngestListStatus, IngestStepState};
+    use collector_modules::review::actions;
+    let (_root, store, actor, service, collection) = setup();
+    let (_, items, imports) = import_folders(
+        &service,
+        &store,
+        &actor,
+        collection.id,
+        &[
+            ("Not Music", &[("readme.txt", b"liner notes")]),
+            ("M4A album", &[("01.m4a", b"m4a"), ("02.m4a", b"m4a")]),
+            ("Lone image", &[("disc.bin", b"raw")]),
+        ],
+        false,
+    );
+    assert_eq!(items.len(), 3);
+    let expected = [
+        (
+            collector_modules::music::NO_AUDIO,
+            "No audio found in this folder (1 text file). The files are saved.",
+        ),
+        (
+            collector_modules::music::UNSUPPORTED_AUDIO,
+            "These audio files can't be played yet (2 M4A files). The files are saved.",
+        ),
+        (
+            collector_modules::music::CD_IMAGE_WITHOUT_SHEET,
+            "This CD image has no .cue or .toc file saying where its tracks are, so it can't be read (1 BIN file). The files are saved.",
+        ),
+    ];
+    for ((item, import), (code, sentence)) in items.iter().zip(&imports).zip(expected) {
+        let detail = service.ingest_detail(&actor, *import).unwrap();
+        assert!(
+            !detail
+                .steps
+                .iter()
+                .any(|step| step.state == IngestStepState::Failed),
+            "{:?}",
+            detail.steps
+        );
+        let review = service.metadata_review(&actor, *item).unwrap();
+        assert_eq!(
+            review.review_reasons.len(),
+            1,
+            "{:?}",
+            review.review_reasons
+        );
+        let reason = &review.review_reasons[0];
+        assert_eq!(reason.code, code);
+        assert_eq!(reason.sentence, sentence);
+        assert_eq!(
+            reason
+                .ways_out
+                .iter()
+                .map(|way| way.action)
+                .collect::<Vec<_>>(),
+            [actions::KEEP_FILES_ONLY, actions::DELETE]
+        );
+        assert_views_agree(&service, &actor, collection.id, *item);
+        let presented = service.item_presented(&actor, *item).unwrap();
+        assert!(presented.files_only.is_some(), "files only is a plain fact");
+        assert!(presented.album_playback.is_none(), "no playback warning");
+    }
+    // One list: entries carry the reasons; no import row repeats them.
+    assert!(
+        service
+            .ingest_page(
+                &actor,
+                IngestListFilter {
+                    collection: Some(collection.id),
+                    status: Some(IngestListStatus::Attention),
+                    intake: None,
+                    ..Default::default()
+                },
+                None,
+                50,
+            )
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    // "Keep as files only" leaves Needs you.
+    let item = items[0];
+    let review = service.metadata_review(&actor, item).unwrap();
+    service
+        .update_metadata_authority(
+            &actor,
+            item,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: review.revision,
+                change: MetadataAuthorityChange::AcceptReview {
+                    reason: review.review_reasons[0].code,
+                    state: review.review_state.clone(),
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    assert!(
+        service
+            .metadata_review(&actor, item)
+            .unwrap()
+            .review_reasons
+            .is_empty()
+    );
+    let counts = service
+        .review_counts(&actor, review_counts_query(collection.id, None))
+        .unwrap();
+    assert_eq!(counts.needs_you, 2, "{counts:?}");
+    // Done recently pages one entry at a time without repeats.
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = service
+            .review_done(
+                &actor,
+                collector_app::ReviewDoneQuery {
+                    collection_id: Some(collection.id),
+                    cursor,
+                    limit: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        seen.extend(page.items.iter().map(|entry| entry.id));
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen, vec![item], "only the entry that needs nothing");
+}
+
+/// The states the Library or an entry flags are reasons on that entry, read
+/// from the classification table; superseded failures are not; and the
+/// Library marks exactly the rows Review lists under Needs you for a
+/// curator, and none for a viewer.
+#[test]
+fn warning_states_follow_the_classification_table() {
+    use collector_app::review_states::{Class, State, classify};
+    let (_root, store, actor, service, collection) = setup();
+    let entry = |title: &str| {
+        let mut inventory = item(collection.id);
+        inventory.title = title.into();
+        save_inventory(&service, &actor, inventory, Revision(0))
+            .unwrap()
+            .id
+    };
+    let run = |item: ItemId, kind: &str, fail: bool| {
+        let id = JobId::new();
+        store
+            .enqueue_job(JobSpec {
+                id,
+                user_id: actor.user_id,
+                collection_id: Some(collection.id),
+                item_id: Some(item),
+                kind: kind.into(),
+                phase: "queued".into(),
+                total_units: 1,
+                request: serde_json::json!({}),
+                frozen_input: None,
+            })
+            .unwrap();
+        let claim = store.claim_job("warning-states", 30).unwrap().unwrap();
+        assert_eq!(claim.id, id);
+        if fail {
+            store
+                .fail_job(claim.id, &claim.claim_token, "the network went away")
+                .unwrap();
+        } else {
+            store
+                .complete_job(claim.id, &claim.claim_token, serde_json::json!({}))
+                .unwrap();
+        }
+    };
+    let lookup = entry("Failed lookup");
+    run(lookup, "metadata_resolution", true);
+    let check = entry("Failed check");
+    run(check, "accuraterip_check", true);
+    let matching = entry("Failed matching");
+    run(matching, "digital_album_matching", true);
+    let replaced = entry("Failed, then fixed");
+    run(replaced, "accuraterip_check", true);
+    std::thread::sleep(Duration::from_millis(1100));
+    run(replaced, "accuraterip_check", false);
+    let failed = State::Job {
+        state: JobState::Failed,
+        superseded: false,
+    };
+    let superseded = State::Job {
+        state: JobState::Failed,
+        superseded: true,
+    };
+    assert_eq!(
+        classify(failed),
+        Class::NeedsPerson(collector_app::review_reasons::WORK_FAILED)
+    );
+    assert!(matches!(classify(superseded), Class::Fact(_)));
+    for (item, expected) in [
+        (lookup, collector_app::review_reasons::LOOKUP_FAILED),
+        (check, collector_app::review_reasons::WORK_FAILED),
+        (matching, collector_app::review_reasons::WORK_FAILED),
+    ] {
+        let review = service.metadata_review(&actor, item).unwrap();
+        let reason = review
+            .review_reasons
+            .iter()
+            .find(|reason| reason.code == expected)
+            .unwrap_or_else(|| panic!("{expected:?} missing: {:?}", review.review_reasons));
+        // Raw error text is a detail, never the sentence.
+        assert!(
+            !reason.sentence.contains("the network went away"),
+            "{}",
+            reason.sentence
+        );
+        assert_eq!(reason.detail.as_deref(), Some("the network went away"));
+        assert_eq!(
+            reason.ways_out[0].action,
+            collector_modules::review::actions::RETRY
+        );
+        assert!(reason.job_id.is_some());
+        assert_views_agree(&service, &actor, collection.id, item);
+    }
+    assert!(
+        !service
+            .metadata_review(&actor, replaced)
+            .unwrap()
+            .review_reasons
+            .iter()
+            .any(|reason| reason.code == collector_app::review_reasons::WORK_FAILED),
+        "a superseded failure is not a reason"
+    );
+    // The Library marks exactly the rows Review lists under Needs you.
+    let library = |principal: &Principal| {
+        service
+            .library_entries_for_listener(
+                principal,
+                BrowseQuery {
+                    limit: Some(200),
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|row| row.needs_you.is_some())
+            .map(|row| row.id)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let review = service
+        .metadata_care(&actor, review_query(collection.id))
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|row| row.id)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(review.contains(&lookup) && review.contains(&check) && !review.contains(&replaced));
+    assert_eq!(library(&actor), review);
+    // A viewer never sees curators' reasons on Library rows.
+    let viewer_id = store
+        .create_user("attention-viewer", "a long viewer password", false)
+        .unwrap();
+    store.grant(collection.id, viewer_id, Role::Viewer).unwrap();
+    let viewer = Principal {
+        user_id: viewer_id,
+        administrator: false,
+        device_id: None,
+    };
+    assert!(library(&viewer).is_empty());
+    // A collection is only offered the reasons its type uses.
+    let options = service
+        .review_reason_options(&actor, Some(collection.id))
+        .unwrap()
+        .into_iter()
+        .flat_map(|group| group.reasons)
+        .map(|option| option.code)
+        .collect::<Vec<_>>();
+    assert!(options.contains(&collector_app::review_reasons::DISCS_NEED_NUMBERS));
+    assert!(!options.contains(&collector_modules::games::NO_CATALOG));
+}
+
+/// Times Review counts and the first Needs you page over 3,000 entries.
+/// Run with `--ignored --nocapture`; prints the numbers.
+#[test]
+#[ignore]
+fn review_counts_and_listing_scale() {
+    let (_root, _store, actor, service, collection) = setup();
+    for index in 0..3000 {
+        let mut inventory = item(collection.id);
+        inventory.title = format!("Entry {index:04}");
+        save_inventory(&service, &actor, inventory, Revision(0)).unwrap();
+    }
+    let started = std::time::Instant::now();
+    for _ in 0..10 {
+        service
+            .review_counts(&actor, review_counts_query(collection.id, None))
+            .unwrap();
+    }
+    let counts = started.elapsed() / 10;
+    let started = std::time::Instant::now();
+    for _ in 0..10 {
+        service
+            .metadata_care(
+                &actor,
+                collector_app::MetadataCareQuery {
+                    needs_attention: false,
+                    level: Some(collector_app::ReviewLevel::Polish),
+                    limit: Some(50),
+                    ..review_query(collection.id)
+                },
+            )
+            .unwrap();
+    }
+    let page = started.elapsed() / 10;
+    println!("review counts: {counts:?}; first page of 50: {page:?}");
+}
+
+fn typed_title(store: &Store, collection: CollectionId, item: ItemId) -> Option<String> {
+    store
+        .metadata_authority(collection, item)
+        .unwrap()
+        .and_then(|record| {
+            record
+                .authority
+                .field_overrides
+                .into_iter()
+                .find(|field| field.field == MetadataField::Title)
+                .map(|field| field.value)
+        })
+}
+
+#[test]
+fn a_title_the_importer_suggested_is_not_a_typed_name_but_one_the_person_typed_is() {
+    let (_root, store, actor, service, collection) = setup();
+    let folders: [Folder<'_>; 2] = [
+        ("Night Songs (Disc 1)", &[("01 - Track 1.wav", WAV)]),
+        ("Night Songs (Disc 2)", &[("01 - Track 1.wav", WAV)]),
+    ];
+    // The importer's own suggestion names the group "Night Songs".
+    let (_, suggested, _) = import_folders_titled(
+        &service,
+        &store,
+        &actor,
+        collection.id,
+        &folders,
+        true,
+        Some("Night Songs"),
+    );
+    assert_eq!(typed_title(&store, collection.id, suggested[0]), None);
+    assert_eq!(store.item(suggested[0]).unwrap().title, "Night Songs");
+    // A title the person typed stays theirs.
+    let (root2, store2, actor2, service2, collection2) = setup();
+    let (_, typed, _) = import_folders_titled(
+        &service2,
+        &store2,
+        &actor2,
+        collection2.id,
+        &folders,
+        true,
+        Some("My night songs"),
+    );
+    assert_eq!(
+        typed_title(&store2, collection2.id, typed[0]).as_deref(),
+        Some("My night songs")
+    );
+    drop(root2);
+
+    // An entry made before the fix: the intake recorded the suggested title
+    // as typed and the entry carries it as a typed name. Proven to come from
+    // the suggestion, it is released; a different typed name is left alone.
+    let mut private =
+        rusqlite::Connection::open(_root.path().join("state/private.sqlite")).unwrap();
+    private
+        .execute(
+            "UPDATE guided_ingest_intents SET bulk_context=json_remove(json_set(bulk_context,'$.manual_title','Night Songs'),'$.title_release_checked') WHERE target_item_id=?",
+            [suggested[0].to_string()],
+        )
+        .unwrap();
+    let set = |service: &CollectionService,
+               store: &Store,
+               collection: CollectionId,
+               item,
+               value: &str| {
+        let revision = store
+            .metadata_authority(collection, item)
+            .unwrap()
+            .map_or(Revision(0), |record| record.revision);
+        service
+            .update_metadata_authority(
+                &actor,
+                item,
+                UpdateMetadataAuthorityCommand {
+                    expected_revision: revision,
+                    change: MetadataAuthorityChange::SetFieldOverride {
+                        field: MetadataField::Title,
+                        value: value.into(),
+                        language: None,
+                    },
+                },
+                &command(),
+            )
+            .unwrap();
+    };
+    set(&service, &store, collection.id, suggested[0], "Night Songs");
+    let pass = service.release_suggested_album_titles().unwrap();
+    assert_eq!((pass.released, pass.failed.len()), (1, 0));
+    assert_eq!(typed_title(&store, collection.id, suggested[0]), None);
+    // The person types the same name back by hand: the release ran once, so
+    // later passes leave their title alone.
+    set(&service, &store, collection.id, suggested[0], "Night Songs");
+    for _ in 0..2 {
+        let pass = service.release_suggested_album_titles().unwrap();
+        assert_eq!((pass.released, pass.failed.len()), (0, 0));
+    }
+    assert_eq!(
+        typed_title(&store, collection.id, suggested[0]).as_deref(),
+        Some("Night Songs")
+    );
+    drop(private.transaction().unwrap());
+}
+
+#[test]
+fn releasing_suggested_titles_goes_on_past_an_entry_that_fails() {
+    let (root, store, actor, service, collection) = setup();
+    let first: [Folder<'_>; 2] = [
+        ("Night Songs (Disc 1)", &[("01 - Track 1.wav", WAV)]),
+        ("Night Songs (Disc 2)", &[("01 - Track 1.wav", WAV)]),
+    ];
+    let second: [Folder<'_>; 2] = [
+        ("Day Songs (Disc 1)", &[("01 - Track 1.wav", WAV)]),
+        ("Day Songs (Disc 2)", &[("01 - Track 1.wav", WAV)]),
+    ];
+    let (broken_batch, broken, _) = import_folders_titled(
+        &service,
+        &store,
+        &actor,
+        collection.id,
+        &first,
+        true,
+        Some("Night Songs"),
+    );
+    let (_, kept, _) = import_folders_titled(
+        &service,
+        &store,
+        &actor,
+        collection.id,
+        &second,
+        true,
+        Some("Day Songs"),
+    );
+    // Both entries were made before the fix: the suggestion saved as typed.
+    let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
+    let make_legacy = |item: ItemId, title: &str| {
+        private
+            .execute(
+                "UPDATE guided_ingest_intents SET bulk_context=json_remove(json_set(bulk_context,'$.manual_title',?1),'$.title_release_checked') WHERE target_item_id=?2",
+                rusqlite::params![title, item.to_string()],
+            )
+            .unwrap();
+    };
+    make_legacy(broken[0], "Night Songs");
+    make_legacy(kept[0], "Day Songs");
+    let set = |item: ItemId, value: &str| {
+        let revision = store
+            .metadata_authority(collection.id, item)
+            .unwrap()
+            .map_or(Revision(0), |record| record.revision);
+        service
+            .update_metadata_authority(
+                &actor,
+                item,
+                UpdateMetadataAuthorityCommand {
+                    expected_revision: revision,
+                    change: MetadataAuthorityChange::SetFieldOverride {
+                        field: MetadataField::Title,
+                        value: value.into(),
+                        language: None,
+                    },
+                },
+                &command(),
+            )
+            .unwrap();
+    };
+    set(broken[0], "Night Songs");
+    set(kept[0], "Day Songs");
+    // The first batch's folder list can't be read: that entry fails, and the
+    // other is still released in the same pass.
+    let saved: String = private
+        .query_row(
+            "SELECT record FROM intake_members WHERE intake_id=? AND position=0",
+            [broken_batch.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    private
+        .execute(
+            "UPDATE intake_members SET record='not json' WHERE intake_id=? AND position=0",
+            [broken_batch.to_string()],
+        )
+        .unwrap();
+    let pass = service.release_suggested_album_titles().unwrap();
+    assert_eq!(pass.released, 1);
+    assert_eq!(
+        pass.failed
+            .iter()
+            .map(|(item, _)| *item)
+            .collect::<Vec<_>>(),
+        vec![broken[0]]
+    );
+    assert_eq!(typed_title(&store, collection.id, kept[0]), None);
+    assert_eq!(
+        typed_title(&store, collection.id, broken[0]).as_deref(),
+        Some("Night Songs")
+    );
+    // Once it can be read, the failed entry is released on a later pass.
+    private
+        .execute(
+            "UPDATE intake_members SET record=? WHERE intake_id=? AND position=0",
+            rusqlite::params![saved, broken_batch.to_string()],
+        )
+        .unwrap();
+    let pass = service.release_suggested_album_titles().unwrap();
+    assert_eq!((pass.released, pass.failed.len()), (1, 0));
+    assert_eq!(typed_title(&store, collection.id, broken[0]), None);
+
+    // A pass cut short after the release but before its mark, then the
+    // person types the name back: the release's key is already used, so
+    // the title stays and the pass reports no failure.
+    make_legacy(kept[0], "Day Songs");
+    set(kept[0], "Day Songs");
+    let pass = service.release_suggested_album_titles().unwrap();
+    assert_eq!((pass.released, pass.failed.len()), (0, 0));
+    assert_eq!(
+        typed_title(&store, collection.id, kept[0]).as_deref(),
+        Some("Day Songs")
+    );
+
+    // The importer then loses every role in the collection: the check is
+    // settled with the title left, not retried on every pass. (The earlier
+    // release's key is forgotten, so the pass gets as far as the access
+    // check.)
+    make_legacy(kept[0], "Day Songs");
+    private
+        .execute(
+            "DELETE FROM command_receipts WHERE idempotency_key=?",
+            [format!("release-suggested-title-{}", kept[0])],
+        )
+        .unwrap();
+    private
+        .execute(
+            "DELETE FROM grants WHERE user_id=? AND collection_id=?",
+            [actor.user_id.to_string(), collection.id.to_string()],
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let pass = service.release_suggested_album_titles().unwrap();
+        assert_eq!((pass.released, pass.failed.len()), (0, 0));
+    }
+    let checked: bool = private
+        .query_row(
+            "SELECT json_extract(bulk_context,'$.title_release_checked') IS NOT NULL FROM guided_ingest_intents WHERE target_item_id=?",
+            [kept[0].to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(checked, "the check is marked done");
+    assert_eq!(
+        typed_title(&store, collection.id, kept[0]).as_deref(),
+        Some("Day Songs")
+    );
+}
+
+/// The startup pass covers every entry of a catalog written before the
+/// reason rules changed, without reading files, and resumes if stopped.
+#[test]
+fn the_startup_pass_gives_every_existing_entry_its_reasons() {
+    let (root, store, actor, service, collection) = setup();
+    let (_, items, _) = import_folders(
+        &service,
+        &store,
+        &actor,
+        collection.id,
+        &[
+            ("Not Music", &[("readme.txt", b"liner notes")]),
+            ("Cover Only", &[("cover.jpg", b"img")]),
+        ],
+        false,
+    );
+    drop(service);
+    drop(store);
+    // The old catalog: no saved facts, and no entry has saved reasons.
+    let catalog = rusqlite::Connection::open(root.path().join("state/catalog.sqlite")).unwrap();
+    catalog
+        .execute_batch("DELETE FROM metadata_health; DROP TABLE IF EXISTS review_derived;")
+        .unwrap();
+    drop(catalog);
+    let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
+    private
+        .execute(
+            "DELETE FROM settings WHERE key LIKE 'metadata_health_reasons_v5%'",
+            [],
+        )
+        .unwrap();
+    // Pretend a previous run stopped after the first entry.
+    let mut ids = items.clone();
+    ids.sort();
+    private
+        .execute(
+            "INSERT INTO settings(key,value) VALUES('metadata_health_reasons_v5_after',?)",
+            [ids[0].to_string()],
+        )
+        .unwrap();
+    drop(private);
+    let store =
+        Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
+    let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+    let listed = service
+        .metadata_care(&actor, review_query(collection.id))
+        .unwrap()
+        .items;
+    // The resumed pass reached the entries after the saved point; a full
+    // pass on the next start reaches the rest.
+    assert!(listed.iter().any(|row| row.id == ids[1]), "{listed:?}");
+    drop(service);
+    drop(store);
+    let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
+    private
+        .execute(
+            "DELETE FROM settings WHERE key LIKE 'metadata_health_reasons_v5%'",
+            [],
+        )
+        .unwrap();
+    drop(private);
+    let store =
+        Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
+    let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
+    let listed = service
+        .metadata_care(&actor, review_query(collection.id))
+        .unwrap()
+        .items;
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    for row in listed {
+        assert_eq!(row.reasons.len(), 1);
+        assert!(
+            row.reasons[0]
+                .sentence
+                .starts_with("No audio found in this folder (1 "),
+            "{}",
+            row.reasons[0].sentence
+        );
+    }
+}
+
+/// A CD whose tracks don't fit the chosen release is a reason on its entry
+/// once its tracks are read, in the list and on the entry alike.
+#[test]
+fn a_disc_that_does_not_fit_the_release_is_a_reason() {
+    use collector_modules::review::actions;
+    let (_root, store, actor, service, collection) = setup();
+    let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0]);
+    // The chosen release lists a third track this CD doesn't have.
+    let mut release = boxed_release(&[&[]], "1");
+    release.media[0]
+        .tracks
+        .push(collector_modules::music::MusicBrainzTrackObservation {
+            position: 3,
+            title: "A track this disc doesn't have".into(),
+            length_ms: None,
+        });
+    choose_release(&service, &actor, item, &release);
+    assert_eq!(
+        service.music_album_coverage(&actor, item).unwrap().sources[0].match_state,
+        collector_app::MusicDiscMatchState::TrackLayoutMismatch
+    );
+    let reason = reason_on(
+        &service,
+        &actor,
+        item,
+        collector_modules::music::DISC_MATCH_ISSUE,
+    )
+    .expect("the disc match problem is a reason");
+    assert_eq!(reason.level, collector_app::ReviewLevel::Decision);
+    assert_eq!(ways(&reason), [actions::CHOOSE_MATCH, actions::EDIT_TRACKS]);
+    assert_views_agree(&service, &actor, collection.id, item);
+    // "Choose the release": a version whose disc fits.
+    choose_release(
+        &service,
+        &actor,
+        item,
+        &boxed_release(&[&[&discs[0].1]], "2"),
+    );
+    assert!(
+        reason_on(
+            &service,
+            &actor,
+            item,
+            collector_modules::music::DISC_MATCH_ISSUE
+        )
+        .is_none()
+    );
+}
+
+/// A saved file that no longer matches what was imported is a blocked
+/// reason with "Check again"; once a check passes again it is gone.
+#[test]
+fn integrity_mismatch_is_a_blocked_reason_until_a_check_passes() {
+    use collector_modules::review::actions;
+    let (root, _store, actor, service, collection) = setup();
+    let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
+    let upload = service
+        .create_upload(
+            &actor,
+            saved.id,
+            saved.revision,
+            vec![UploadFile {
+                visibility: Default::default(),
+                name: "changes-on-disk.bin".into(),
+                bytes: ByteLength(4),
+                sha256: None,
+            }],
+            &command(),
+        )
+        .unwrap();
+    service
+        .upload_chunk(&actor, upload.id, 0, 0, b"data")
+        .unwrap();
+    service
+        .commit_upload(&actor, upload.id, &command())
+        .unwrap();
+    let paths = files_named(&root.path().join("archive"), "changes-on-disk.bin");
+    assert!(!paths.is_empty());
+    for path in &paths {
+        std::fs::write(path, b"bad!").unwrap();
+    }
+    service
+        .enqueue_integrity_verification(&actor, saved.id, &command())
+        .unwrap();
+    while service.run_next_job("integrity").unwrap() {}
+    let reason = service
+        .metadata_review(&actor, saved.id)
+        .unwrap()
+        .review_reasons
+        .into_iter()
+        .find(|reason| reason.code == collector_app::review_reasons::INTEGRITY_MISMATCH)
+        .expect("a failed integrity check is a reason");
+    assert_eq!(reason.level, collector_app::ReviewLevel::Blocked);
+    assert_eq!(
+        reason.sentence,
+        "A saved file no longer matches what was imported, so it may be damaged."
+    );
+    assert_eq!(
+        reason
+            .ways_out
+            .iter()
+            .map(|way| way.action)
+            .collect::<Vec<_>>(),
+        [actions::VERIFY_FILES, actions::OPEN_IMPORT]
+    );
+    assert_views_agree(&service, &actor, collection.id, saved.id);
+    // Check again once the file is right: the reason goes.
+    for path in &paths {
+        std::fs::write(path, b"data").unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(1100));
+    service
+        .enqueue_integrity_verification(&actor, saved.id, &command())
+        .unwrap();
+    while service.run_next_job("integrity").unwrap() {}
+    assert!(
+        !service
+            .metadata_review(&actor, saved.id)
+            .unwrap()
+            .review_reasons
+            .iter()
+            .any(|reason| reason.code == collector_app::review_reasons::INTEGRITY_MISMATCH)
+    );
+}
+
+/// An AccurateRip result that differs from other people's copies is a
+/// reason, saved in the same step as the result; "Accept as is" clears it.
+#[test]
+fn an_accuraterip_mismatch_is_a_reason_until_accepted() {
+    use collector_modules::review::actions;
+    let (_root, store, actor, base_service, collection) = setup();
+    let frames = 451_u64 * 588;
+    let pcm = [1_u8, 0, 0, 0].repeat(frames as usize);
+    // Everyone else's copy has a different checksum.
+    let checksum = ((2940_u64 + (frames - 2940)) * (frames - 5879) / 2) as u32 ^ 0x5555;
+    let mut dbar = vec![1];
+    for value in [451_u32, 903, 0x0200_0601] {
+        dbar.extend_from_slice(&value.to_le_bytes());
+    }
+    dbar.push(17);
+    dbar.extend_from_slice(&checksum.to_le_bytes());
+    dbar.extend_from_slice(&0_u32.to_le_bytes());
+    let provider = Arc::new(FixtureAccurateRipProvider {
+        bytes: dbar,
+        unavailable: Arc::new(AtomicBool::new(false)),
+        no_data: Arc::new(AtomicBool::new(false)),
+    });
+    let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()))
+        .with_streaming_provider(
+            ModuleId(ACCURATERIP_PROVIDER_ID.into()),
+            Arc::new(collector_app::BoundedProviderAdapter(provider)),
+        )
+        .unwrap()
+        .with_catalog_parser(
+            ModuleId(ACCURATERIP_PROVIDER_ID.into()),
+            Arc::new(
+                AccurateRipProvider::with_test_origin(
+                    "junk-collector-test/1",
+                    "http://127.0.0.1:1/",
+                    Duration::from_millis(50),
+                )
+                .unwrap(),
+            ),
+        )
+        .unwrap();
+    drop(base_service);
+    service
+        .update_cd_library_settings(
+            &actor,
+            collection.id,
+            collector_app::UpdateCdLibrarySettings {
+                opus_import: None,
+                expected_revision: Revision(0),
+                check_accuraterip_on_ingest: true,
+                maximum_offset: 0,
+            },
+            &command(),
+        )
+        .unwrap();
+    let cue = b"FILE \"disc.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n";
+    let plan = service
+        .plan_ingest(
+            &actor,
+            PlanIngestCommand {
+                collection_id: collection.id,
+                packages: vec![IngestPackageSelection {
+                    album_tracks: None,
+                    purchase: None,
+                    anchor_file_index: Some(0),
+                    source: ImportSourceSummary {
+                        kind: ImportSourceKind::Browser,
+                        label: None,
+                        package_name: "Mismatched CD".into(),
+                    },
+                    files: vec![
+                        UploadFile {
+                            visibility: Default::default(),
+                            name: "disc.cue".into(),
+                            bytes: ByteLength(cue.len() as u64),
+                            sha256: None,
+                        },
+                        UploadFile {
+                            visibility: Default::default(),
+                            name: "disc.bin".into(),
+                            bytes: ByteLength(pcm.len() as u64),
+                            sha256: None,
+                        },
+                    ],
+                }],
+            },
+        )
+        .unwrap();
+    let accepted = service
+        .start_ingest(
+            &actor,
+            StartIngestCommand {
+                purchase: None,
+                clean_reimport: None,
+                plan,
+                analysis: collector_app::IngestAnalysisPolicy::Automatic,
+                enrichment: IngestEnrichmentPolicy::None,
+                prepare_music: false,
+                audio_preparation: None,
+                destination: None,
+            },
+            &command(),
+        )
+        .unwrap();
+    let import = accepted.imports[0].import_id;
+    let item = accepted.imports[0].target_item_id.unwrap();
+    service
+        .stage_provisional_import_chunk(&actor, import, 0, 0, cue)
+        .unwrap();
+    service
+        .stage_provisional_import_chunk(&actor, import, 1, 0, &pcm)
+        .unwrap();
+    drain_imports_and_library(&service);
+    let review = service.metadata_review(&actor, item).unwrap();
+    let reason = review
+        .review_reasons
+        .iter()
+        .find(|reason| reason.code == collector_modules::music::AUDIO_CHECK_MISMATCH)
+        .unwrap_or_else(|| panic!("no mismatch reason: {:?}", review.review_reasons))
+        .clone();
+    assert_eq!(reason.level, collector_app::ReviewLevel::Decision);
+    assert_eq!(
+        reason.sentence,
+        "AccurateRip found that this rip differs from other people's copies."
+    );
+    assert_eq!(
+        reason
+            .ways_out
+            .iter()
+            .map(|way| way.action)
+            .collect::<Vec<_>>(),
+        [actions::CHECK_AGAIN, actions::ACCEPT_AS_IS]
+    );
+    assert_views_agree(&service, &actor, collection.id, item);
+    service
+        .update_metadata_authority(
+            &actor,
+            item,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: review.revision,
+                change: MetadataAuthorityChange::AcceptReview {
+                    reason: reason.code,
+                    state: review.review_state.clone(),
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    assert!(
+        !service
+            .metadata_review(&actor, item)
+            .unwrap()
+            .review_reasons
+            .iter()
+            .any(|reason| reason.code == collector_modules::music::AUDIO_CHECK_MISMATCH)
+    );
+    assert_views_agree(&service, &actor, collection.id, item);
+}
+
+/// A batch import waiting for a choice is a reason on its entry when the
+/// entry exists, and its own row (with the same reason) when it does not;
+/// making the choice clears it.
+#[test]
+fn a_waiting_import_is_a_reason_with_and_without_its_entry() {
+    use collector_app::{IngestListFilter, IngestListStatus};
+    let (_root, store, actor, service, collection) = setup();
+    let (_, items, imports) = import_folders(
+        &service,
+        &store,
+        &actor,
+        collection.id,
+        &[
+            ("Linked", &[("01 - Track 1.wav", WAV)]),
+            ("Unlinked", &[("01 - Track 1.wav", WAV)]),
+        ],
+        false,
+    );
+    let wait = |import: ImportId| {
+        let mut record = store.import_record(import).unwrap();
+        let revision = record.view.revision;
+        record.view.phase = ImportPhase::AwaitingReview;
+        record.view.review = None;
+        store.save_import(record, revision).unwrap();
+    };
+    // The linked import: its entry carries the reason.
+    wait(imports[0]);
+    let reason = service
+        .metadata_review(&actor, items[0])
+        .unwrap()
+        .review_reasons
+        .into_iter()
+        .find(|reason| reason.code == collector_app::review_reasons::IMPORT_WAITING)
+        .expect("a waiting import is a reason on its entry");
+    assert_eq!(
+        reason.sentence,
+        "The import of “Linked” is waiting for a choice."
+    );
+    assert_eq!(reason.import_id, Some(imports[0]));
+    assert_eq!(
+        reason.ways_out[0].action,
+        collector_modules::review::actions::OPEN_IMPORT
+    );
+    assert_views_agree(&service, &actor, collection.id, items[0]);
+    // An import that never became an entry: nothing of it is saved yet.
+    let unlinked = service
+        .start_ingest(
+            &actor,
+            StartIngestCommand {
+                purchase: None,
+                clean_reimport: None,
+                plan: service
+                    .plan_ingest(
+                        &actor,
+                        PlanIngestCommand {
+                            collection_id: collection.id,
+                            packages: vec![IngestPackageSelection {
+                                album_tracks: None,
+                                purchase: None,
+                                anchor_file_index: None,
+                                source: ImportSourceSummary {
+                                    kind: ImportSourceKind::Browser,
+                                    label: None,
+                                    package_name: "Unlinked".into(),
+                                },
+                                files: vec![UploadFile {
+                                    visibility: Default::default(),
+                                    name: "01 - Track 1.wav".into(),
+                                    bytes: ByteLength(WAV.len() as u64),
+                                    sha256: None,
+                                }],
+                            }],
+                        },
+                    )
+                    .unwrap(),
+                analysis: collector_app::IngestAnalysisPolicy::Automatic,
+                enrichment: IngestEnrichmentPolicy::None,
+                prepare_music: false,
+                audio_preparation: None,
+                destination: None,
+            },
+            &command(),
+        )
+        .unwrap()
+        .imports[0]
+        .import_id;
+    let imports = vec![imports[0], unlinked];
+    let attention = |status| {
+        service
+            .ingest_page(
+                &actor,
+                IngestListFilter {
+                    collection: Some(collection.id),
+                    status: Some(status),
+                    intake: None,
+                    ..Default::default()
+                },
+                None,
+                50,
+            )
+            .unwrap()
+            .items
+    };
+    wait(imports[1]);
+    // A guided import that is still working passes through this phase on
+    // its own (the server fills in the choice and queues the save), so it
+    // is working, not waiting for a person, on Review and on Activity.
+    let listed = |status| {
+        attention(status)
+            .iter()
+            .any(|row| row.import_id == imports[1])
+    };
+    assert!(!listed(IngestListStatus::Attention));
+    assert!(listed(IngestListStatus::Active));
+    assert!(
+        attention(IngestListStatus::Active)
+            .iter()
+            .find(|row| row.import_id == imports[1])
+            .unwrap()
+            .reasons
+            .is_empty(),
+        "a working import lists no reason"
+    );
+    let activity_status = || {
+        service
+            .work_history_entry(&actor, &collector_app::WorkTarget::Import(imports[1]))
+            .unwrap()
+            .status
+    };
+    assert_eq!(activity_status(), "active");
+    // Once it stopped working, the same state waits for a person.
+    let mut intent = store.guided_ingest_intent(imports[1]).unwrap().unwrap();
+    intent.settled = true;
+    store.save_guided_ingest_intent(intent).unwrap();
+    assert!(!listed(IngestListStatus::Active));
+    assert_eq!(activity_status(), "needs_input");
+    let rows = attention(IngestListStatus::Attention);
+    assert!(
+        rows.iter().all(|row| row.import_id != imports[0]),
+        "the linked import is not listed twice"
+    );
+    let lone = rows
+        .iter()
+        .find(|row| row.import_id == imports[1])
+        .expect("an import without its entry is listed alone");
+    assert_eq!(lone.reasons.len(), 1);
+    assert_eq!(
+        lone.reasons[0].code,
+        collector_app::review_reasons::IMPORT_WAITING
+    );
+    assert_eq!(
+        lone.reasons[0].sentence,
+        "The import of “Unlinked” is waiting for a choice."
+    );
+    let counts = service
+        .review_counts(&actor, review_counts_query(collection.id, None))
+        .unwrap();
+    assert!(counts.needs_you_imports >= 1, "{counts:?}");
+    // Review's search and reason filters narrow the import without an entry
+    // as they narrow entries: by its folder name and its own reason. Each
+    // count equals the rows listed under the same filter.
+    use collector_app::review_reasons as R;
+    for (search, reason, lone_listed) in [
+        ("", Some(R::IMPORT_WAITING), true),
+        ("unlinked", None, true),
+        ("Unlinked", Some(R::IMPORT_WAITING), true),
+        ("", Some(R::IMPORT_FAILED), false),
+        ("", Some(R::MISSING_ARTWORK), false),
+        ("no-such-folder", None, false),
+    ] {
+        let filter = collector_app::ReviewCountsQuery {
+            search: search.into(),
+            reason,
+            ..review_counts_query(collection.id, None)
+        };
+        let counts = service.review_counts(&actor, filter.clone()).unwrap();
+        let import_rows = service
+            .ingest_page(
+                &actor,
+                IngestListFilter {
+                    collection: Some(collection.id),
+                    status: Some(IngestListStatus::Attention),
+                    search: search.into(),
+                    reason,
+                    ..Default::default()
+                },
+                None,
+                50,
+            )
+            .unwrap()
+            .items;
+        assert_eq!(
+            import_rows.iter().any(|row| row.import_id == imports[1]),
+            lone_listed,
+            "{filter:?}"
+        );
+        assert_eq!(
+            counts.needs_you_imports,
+            import_rows.len() as u64,
+            "{filter:?}"
+        );
+        let entry_rows = service
+            .metadata_care(
+                &actor,
+                collector_app::MetadataCareQuery {
+                    search: filter.search.clone(),
+                    reason: filter.reason,
+                    ..review_query(collection.id)
+                },
+            )
+            .unwrap()
+            .items
+            .len() as u64;
+        assert_eq!(counts.needs_you_entries, entry_rows, "{filter:?}");
+        assert_eq!(
+            counts.needs_you,
+            entry_rows + import_rows.len() as u64,
+            "{filter:?}"
+        );
+    }
+    // A catalog wait is about entries only.
+    let counts = service
+        .review_counts(
+            &actor,
+            collector_app::ReviewCountsQuery {
+                setup_system: Some("gb".into()),
+                ..review_counts_query(collection.id, None)
+            },
+        )
+        .unwrap();
+    assert_eq!(counts.needs_you_imports, 0);
+    // With nice-to-haves shown, entries that need you come first, even when
+    // a nice-to-have sorts before them by name.
+    let mut polish = item(collection.id);
+    polish.title = "Aaa cover still missing".into();
+    polish.subtitle = "Example Band".into();
+    polish.wishlist = false;
+    polish.identity = IdentityState::Tentative;
+    let polish_id = polish.id;
+    service
+        .save_item(
+            &actor,
+            polish_id,
+            SaveItemCommand::from(polish),
+            Revision(0),
+            &command(),
+        )
+        .unwrap();
+    let rows = service
+        .metadata_care(
+            &actor,
+            collector_app::MetadataCareQuery {
+                include_polish: true,
+                ..review_query(collection.id)
+            },
+        )
+        .unwrap()
+        .items;
+    let nice_only = rows
+        .iter()
+        .map(|row| {
+            row.reasons
+                .iter()
+                .all(|reason| reason.level == collector_app::ReviewLevel::Polish)
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        nice_only.contains(&true) && nice_only.contains(&false),
+        "{nice_only:?}"
+    );
+    assert!(
+        nice_only.windows(2).all(|pair| !pair[0] || pair[1]),
+        "a nice-to-have came before an entry that needs you: {:?}",
+        rows.iter().map(|row| &row.title).collect::<Vec<_>>()
+    );
+    // Making the choice clears both.
+    for import in &imports {
+        let record = store.import_record(*import).unwrap();
+        let expected_item_revision = record
+            .view
+            .association
+            .item_id
+            .map(|item| store.item(item).unwrap().revision);
+        service
+            .review_provisional_import(
+                &actor,
+                *import,
+                ReviewImportCommand {
+                    expected_revision: record.view.revision,
+                    identity: ImportIdentityDecision::Unidentified,
+                    association: record.view.association,
+                    expected_item_revision,
+                },
+                &command(),
+            )
+            .unwrap();
+    }
+    assert!(
+        !service
+            .metadata_review(&actor, items[0])
+            .unwrap()
+            .review_reasons
+            .iter()
+            .any(|reason| reason.code == collector_app::review_reasons::IMPORT_WAITING)
+    );
+    assert!(
+        attention(IngestListStatus::Attention)
+            .iter()
+            .all(|row| row.import_id != imports[1])
+    );
+}
+
+/// A browser upload nothing has arrived for is a reason on its import row
+/// ("Resume upload" or "Discard"); sending the rest clears it.
+#[test]
+fn an_interrupted_upload_is_a_reason_until_the_files_arrive() {
+    use collector_app::{IngestListFilter, IngestListStatus};
+    use collector_modules::review::actions;
+    let (root, _store, actor, service, collection) = setup();
+    let plan = service
+        .plan_ingest(
+            &actor,
+            PlanIngestCommand {
+                collection_id: collection.id,
+                packages: vec![IngestPackageSelection {
+                    album_tracks: None,
+                    purchase: None,
+                    anchor_file_index: None,
+                    source: ImportSourceSummary {
+                        kind: ImportSourceKind::Browser,
+                        label: None,
+                        package_name: "Half sent".into(),
+                    },
+                    files: vec![
+                        UploadFile {
+                            visibility: Default::default(),
+                            name: "01.wav".into(),
+                            bytes: ByteLength(WAV.len() as u64),
+                            sha256: None,
+                        },
+                        UploadFile {
+                            visibility: Default::default(),
+                            name: "02.wav".into(),
+                            bytes: ByteLength(WAV.len() as u64),
+                            sha256: None,
+                        },
+                    ],
+                }],
+            },
+        )
+        .unwrap();
+    let import = service
+        .start_ingest(
+            &actor,
+            StartIngestCommand {
+                purchase: None,
+                clean_reimport: None,
+                plan,
+                analysis: collector_app::IngestAnalysisPolicy::Automatic,
+                enrichment: IngestEnrichmentPolicy::None,
+                prepare_music: false,
+                audio_preparation: None,
+                destination: None,
+            },
+            &command(),
+        )
+        .unwrap()
+        .imports[0]
+        .import_id;
+    service
+        .stage_provisional_import_chunk(&actor, import, 0, 0, WAV)
+        .unwrap();
+    let listed = || {
+        service
+            .ingest_page(
+                &actor,
+                IngestListFilter {
+                    collection: Some(collection.id),
+                    status: Some(IngestListStatus::Attention),
+                    intake: None,
+                    ..Default::default()
+                },
+                None,
+                50,
+            )
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|row| row.import_id == import)
+    };
+    assert!(listed().is_none(), "an upload still arriving needs nobody");
+    // The summary says it is arriving, not stopped, though it may be
+    // resumed; Activity calls it working by the same rule.
+    let summary = || service.ingest_detail(&actor, import).unwrap().summary;
+    let activity = || {
+        service
+            .work_history_entry(&actor, &collector_app::WorkTarget::Import(import))
+            .unwrap()
+            .status
+    };
+    assert!(!summary().upload_stopped);
+    assert!(summary().permissions.can_resume_upload);
+    assert_eq!(activity(), "active");
+    // An import made by hand follows the same rule on Activity: working
+    // while its upload arrives, needing the person once it stopped.
+    let manual = service
+        .create_provisional_import(
+            &actor,
+            CreateImportCommand {
+                collection_id: collection.id,
+                source: ImportSourceSummary {
+                    kind: ImportSourceKind::Browser,
+                    label: None,
+                    package_name: "Half sent by hand".into(),
+                },
+                files: vec![
+                    UploadFile {
+                        visibility: Default::default(),
+                        name: "01.wav".into(),
+                        bytes: ByteLength(WAV.len() as u64),
+                        sha256: None,
+                    },
+                    UploadFile {
+                        visibility: Default::default(),
+                        name: "02.wav".into(),
+                        bytes: ByteLength(WAV.len() as u64),
+                        sha256: None,
+                    },
+                ],
+                association: CaptureAssociation::default(),
+                expected_item_revision: None,
+            },
+            &command(),
+        )
+        .unwrap()
+        .id;
+    service
+        .stage_provisional_import_chunk(&actor, manual, 0, 0, WAV)
+        .unwrap();
+    let manual_activity = || {
+        service
+            .work_history_entry(&actor, &collector_app::WorkTarget::Import(manual))
+            .unwrap()
+            .status
+    };
+    assert_eq!(
+        manual_activity(),
+        "active",
+        "a manual upload still arriving"
+    );
+    // Ten minutes pass with nothing arriving.
+    let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
+    private
+        .execute(
+            "UPDATE imports SET updated_at=updated_at-601 WHERE id IN (?,?)",
+            [import.to_string(), manual.to_string()],
+        )
+        .unwrap();
+    assert_eq!(
+        manual_activity(),
+        "needs_input",
+        "a manual upload that stopped"
+    );
+    let row = listed().expect("an interrupted upload is listed");
+    assert!(summary().upload_stopped);
+    assert!(summary().permissions.can_resume_upload);
+    assert_eq!(activity(), "needs_input");
+    assert_eq!(row.reasons.len(), 1, "{:?}", row.reasons);
+    let reason = &row.reasons[0];
+    assert_eq!(
+        reason.code,
+        collector_app::review_reasons::UPLOAD_INTERRUPTED
+    );
+    assert_eq!(
+        reason.sentence,
+        "The upload of “Half sent” stopped before all files arrived. Choose the same files again to finish it."
+    );
+    assert_eq!(
+        reason
+            .ways_out
+            .iter()
+            .map(|way| way.action)
+            .collect::<Vec<_>>(),
+        [actions::RESUME_UPLOAD, actions::DISCARD_IMPORT]
+    );
+    // Resuming: the rest arrives, and the upload needs nobody.
+    service
+        .stage_provisional_import_chunk(&actor, import, 1, 0, WAV)
+        .unwrap();
+    drain_imports_and_library(&service);
+    assert!(listed().is_none());
+}
+
+/// One folder imported the guided way with the given analysis policy:
+/// returns the import and its entry.
+fn guided_folder_import(
+    service: &CollectionService,
+    actor: &Principal,
+    collection: CollectionId,
+    name: &str,
+    files: &[(&str, &[u8])],
+    (analysis, enrichment): (collector_app::IngestAnalysisPolicy, IngestEnrichmentPolicy),
+    destination: Option<collector_app::IngestDestination>,
+) -> (ImportId, ItemId) {
+    let plan = service
+        .plan_ingest(
+            actor,
+            PlanIngestCommand {
+                collection_id: collection,
+                packages: vec![IngestPackageSelection {
+                    album_tracks: None,
+                    purchase: None,
+                    anchor_file_index: None,
+                    source: ImportSourceSummary {
+                        kind: ImportSourceKind::Browser,
+                        label: None,
+                        package_name: name.into(),
+                    },
+                    files: files
+                        .iter()
+                        .map(|(name, bytes)| UploadFile {
+                            name: (*name).into(),
+                            bytes: ByteLength(bytes.len() as u64),
+                            sha256: None,
+                            visibility: None,
+                        })
+                        .collect(),
+                }],
+            },
+        )
+        .unwrap();
+    let id = service
+        .start_ingest(
+            actor,
+            StartIngestCommand {
+                purchase: None,
+                clean_reimport: None,
+                plan,
+                analysis,
+                enrichment,
+                prepare_music: false,
+                audio_preparation: None,
+                destination,
+            },
+            &command(),
+        )
+        .unwrap()
+        .imports[0]
+        .import_id;
+    for (index, (_, bytes)) in files.iter().enumerate() {
+        service
+            .stage_provisional_import_chunk(actor, id, index, 0, bytes)
+            .unwrap();
+    }
+    drain_imports_and_library(service);
+    let item = service
+        .ingest_detail(actor, id)
+        .unwrap()
+        .summary
+        .target_item_id
+        .expect("the import made its entry");
+    (id, item)
+}
+
+/// A games collection whose Game Boy catalog lists one game, "Known Game",
+/// whose only file holds the bytes `data`. A Game Gear catalog is available
+/// to load but not loaded.
+fn game_catalog_setup() -> (
+    tempfile::TempDir,
+    Arc<Store>,
+    Principal,
+    CollectionService,
+    Collection,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let dat_path = root.path().join("games.dat");
+    std::fs::write(
+        &dat_path,
+        r#"<datafile><header><name>Nintendo - Game Boy</name><version>1</version></header><game name="Known Game"><rom name="game.gb" size="4" sha1="a17c9aaa61e80a1bf71d0d850af4e5baa9800bbd"/></game></datafile>"#,
+    )
+    .unwrap();
+    let gg_path = root.path().join("gg.dat");
+    std::fs::write(
+        &gg_path,
+        r#"<datafile><header><name>Sega - Game Gear</name><version>1</version></header><game name="Known Game Gear Game"><rom name="thing.gg" size="4" sha1="76272dc4faf660733711f58c736830d27159fb55"/></game></datafile>"#,
+    )
+    .unwrap();
+    let store =
+        Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
+    let user = store
+        .create_user("game-owner", "a long test password", true)
+        .unwrap();
+    let actor = Principal {
+        user_id: user,
+        administrator: true,
+        device_id: None,
+    };
+    let provider = Arc::new(
+        LocalDatProvider::new(std::collections::BTreeMap::from([
+            (
+                "gb".into(),
+                LocalDatSource {
+                    path: dat_path,
+                    system: "gb".into(),
+                    catalog: "No-Intro".into(),
+                    byte_domain: "org.junk.game.raw-bytes".into(),
+                    byte_domain_version: 1,
+                },
+            ),
+            (
+                "gg".into(),
+                LocalDatSource {
+                    path: gg_path,
+                    system: "gg".into(),
+                    catalog: "No-Intro".into(),
+                    byte_domain: "org.junk.game.raw-bytes".into(),
+                    byte_domain_version: 1,
+                },
+            ),
+        ]))
+        .unwrap(),
+    );
+    let provider_id = ModuleId(LOCAL_DAT_PROVIDER_ID.into());
+    let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()))
+        .with_streaming_provider(provider_id.clone(), provider.clone())
+        .unwrap()
+        .with_catalog_parser(provider_id, provider)
+        .unwrap();
+    let collection = service
+        .create_collection(
+            &test_authentication(&actor),
+            CreateCollectionCommand {
+                name: "Games".into(),
+                module: ModuleId("org.junk.games".into()),
+            },
+            &command(),
+        )
+        .unwrap();
+    load_game_catalog(&service, &actor, collection.id, "gb");
+    (root, store, actor, service, collection)
+}
+
+fn load_game_catalog(
+    service: &CollectionService,
+    actor: &Principal,
+    collection: CollectionId,
+    source: &str,
+) {
+    let job = service
+        .import_catalog_snapshot(
+            actor,
+            ImportCatalogSnapshotCommand {
+                collection_id: collection,
+                provider: ModuleId(LOCAL_DAT_PROVIDER_ID.into()),
+                source: source.into(),
+            },
+            &command(),
+        )
+        .unwrap();
+    provider_drain(service);
+    service
+        .activate_catalog_snapshot(actor, collection, SnapshotId(job.0), &command())
+        .unwrap();
+}
+
+/// The entry's reason with this code, if it has one.
+fn reason_on(
+    service: &CollectionService,
+    actor: &Principal,
+    item: ItemId,
+    code: collector_modules::review::ReviewReason,
+) -> Option<collector_app::ReviewReasonView> {
+    service
+        .metadata_review(actor, item)
+        .unwrap()
+        .review_reasons
+        .into_iter()
+        .find(|reason| reason.code == code)
+}
+
+fn ways(reason: &collector_app::ReviewReasonView) -> Vec<collector_modules::review::ReviewAction> {
+    reason.ways_out.iter().map(|way| way.action).collect()
+}
+
+/// Library's album playback words for the entry and the issue behind them;
+/// Library and Review must say the same thing.
+fn library_playback_agrees(
+    service: &CollectionService,
+    actor: &Principal,
+    item: ItemId,
+    reason: &collector_app::ReviewReasonView,
+) -> collector_app::AlbumPlaybackIssue {
+    match service.item_presented(actor, item).unwrap().album_playback {
+        Some(collector_app::AlbumPlaybackReadiness::NeedsAttention {
+            issue, sentence, ..
+        }) => {
+            assert_eq!(sentence, reason.sentence, "Library and Review disagree");
+            issue
+        }
+        other => panic!("Library shows {other:?}"),
+    }
+}
+
+fn plays_as_a_whole(service: &CollectionService, actor: &Principal, item: ItemId) -> bool {
+    service.item_presented(actor, item).unwrap().album_playback
+        == Some(collector_app::AlbumPlaybackReadiness::Ready)
+}
+
+/// An entry the person made, with one CD import reviewed into it per
+/// variant; returns it with each CD's original and disc ID.
+fn cd_entry(
+    service: &CollectionService,
+    store: &Store,
+    actor: &Principal,
+    collection: CollectionId,
+    variants: &[u8],
+) -> (ItemId, Vec<(RepresentationId, String)>) {
+    let mut inventory = item(collection);
+    inventory.title = "Boxed set".into();
+    inventory.wishlist = false;
+    let saved = save_inventory(service, actor, inventory, Revision(0)).unwrap();
+    for variant in variants {
+        let revision = store.item(saved.id).unwrap().revision;
+        derivative_import_into(
+            service,
+            actor,
+            collection,
+            *variant,
+            6 + usize::from(*variant),
+            true,
+            Some((saved.id, revision)),
+        );
+    }
+    drain_imports_and_library(service);
+    let discs = service
+        .music_album_coverage(actor, saved.id)
+        .unwrap()
+        .sources
+        .into_iter()
+        .map(|source| {
+            (
+                source.source_representation_id,
+                source.recorded_disc_id.unwrap(),
+            )
+        })
+        .collect();
+    (saved.id, discs)
+}
+
+const BOXED_RELEASE: &str = "33333333-3333-4333-8333-333333333333";
+
+/// A release with one medium per entry, each listing the disc IDs given and
+/// two tracks, the same as each fixture CD.
+fn boxed_release(
+    media: &[&[&str]],
+    version: &str,
+) -> collector_modules::music::MusicBrainzReleaseObservation {
+    let media = media
+        .iter()
+        .enumerate()
+        .map(
+            |(index, ids)| collector_modules::music::MusicBrainzMediumObservation {
+                position: index as u16 + 1,
+                disc_ids: ids.iter().map(|id| (*id).into()).collect(),
+                tracks: [1, 2]
+                    .map(
+                        |position| collector_modules::music::MusicBrainzTrackObservation {
+                            position,
+                            title: format!("Track {position}"),
+                            length_ms: None,
+                        },
+                    )
+                    .into(),
+            },
+        )
+        .collect::<Vec<_>>();
+    collector_modules::music::MusicBrainzReleaseObservation {
+        release_id: BOXED_RELEASE.into(),
+        release_group_id: Some("44444444-4444-4444-8444-444444444444".into()),
+        title: format!("Boxed set {version}"),
+        disambiguation: None,
+        language: Some("en".into()),
+        script: None,
+        artist_credit: Some("Ensemble".into()),
+        artist_ids: vec![],
+        disc_ids: media
+            .iter()
+            .flat_map(|medium| medium.disc_ids.clone())
+            .collect(),
+        media,
+    }
+}
+
+/// A lookup finds the release and the person chooses it.
+fn choose_release(
+    service: &CollectionService,
+    actor: &Principal,
+    item: ItemId,
+    release: &collector_modules::music::MusicBrainzReleaseObservation,
+) {
+    let identity = MetadataCandidateIdentity {
+        provider: ModuleId(collector_modules::music::MUSICBRAINZ_PROVIDER_ID.into()),
+        provider_record_id: release.release_id.clone(),
+        provider_record_version: Some(Digest::sha256(&serde_json::to_vec(release).unwrap()).hex),
+    };
+    service
+        .refresh_metadata(
+            actor,
+            item,
+            RefreshMetadataCommand {
+                source_import: None,
+                expected_revision: service.metadata_view(actor, item).unwrap().revision,
+                observation: MetadataRefreshObservation {
+                    id: ObservationId::new(),
+                    outcome: MetadataRefreshOutcome::Candidates,
+                    candidates: vec![MetadataCandidateObservation {
+                        identity: identity.clone(),
+                        title: MetadataText {
+                            value: release.title.clone(),
+                            language: Some(LanguageTag::new("en").unwrap()),
+                        },
+                        subtitle: None,
+                        artwork: None,
+                        complete_identity: true,
+                        strength: MatchStrength::Identifier,
+                        provider_priority: 1,
+                        observation: RawJson::from_value(serde_json::to_value(release).unwrap()),
+                    }],
+                    raw_observation: RawJson::from_value(
+                        serde_json::json!({"fixture":"MusicBrainz lookup"}),
+                    ),
+                    observed_at: chrono::Utc::now(),
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    let record = service.metadata_view(actor, item).unwrap();
+    service
+        .update_metadata_authority(
+            actor,
+            item,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: record.revision,
+                change: MetadataAuthorityChange::SelectCandidate {
+                    candidate: identity,
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    drain_imports_and_library(service);
+}
+
+/// "Choose the disc": the person says which disc of the release each CD is.
+fn place_discs(
+    service: &CollectionService,
+    actor: &Principal,
+    item: ItemId,
+    discs: &[(RepresentationId, u16)],
+) {
+    let record = service.metadata_view(actor, item).unwrap();
+    service
+        .update_metadata_authority(
+            actor,
+            item,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: record.revision,
+                change: MetadataAuthorityChange::SetDomainOverrides {
+                    overrides: ModuleData {
+                        module: ModuleId("org.junk.music".into()),
+                        schema_version: 1,
+                        payload: RawJson::from_value(serde_json::json!({
+                            "disc_assignments": discs
+                                .iter()
+                                .map(|(source, medium)| serde_json::json!({
+                                    "source_representation_id": source,
+                                    "release_id": BOXED_RELEASE,
+                                    "medium_position": medium,
+                                }))
+                                .collect::<Vec<_>>()
+                        })),
+                    },
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    drain_imports_and_library(service);
+}
+
+/// Checks a disc-match reason on a one-CD entry, then places the disc as
+/// the way out and checks the reason is gone.
+fn disc_match_reason_clears_when_placed(
+    service: &CollectionService,
+    actor: &Principal,
+    collection: CollectionId,
+    item: ItemId,
+    source: RepresentationId,
+    expected: collector_app::MusicDiscMatchState,
+    medium: u16,
+) {
+    use collector_modules::review::actions;
+    assert_eq!(
+        service.music_album_coverage(actor, item).unwrap().sources[0].match_state,
+        expected
+    );
+    let reason = reason_on(
+        service,
+        actor,
+        item,
+        collector_modules::music::DISC_MATCH_ISSUE,
+    )
+    .unwrap_or_else(|| panic!("{expected:?} is a reason"));
+    assert_eq!(reason.level, collector_app::ReviewLevel::Decision);
+    assert_eq!(ways(&reason), [actions::CHOOSE_MATCH, actions::EDIT_TRACKS]);
+    assert_views_agree(service, actor, collection, item);
+    place_discs(service, actor, item, &[(source, medium)]);
+    assert_eq!(
+        service.music_album_coverage(actor, item).unwrap().sources[0].match_state,
+        collector_app::MusicDiscMatchState::CuratorAssigned
+    );
+    assert!(
+        reason_on(
+            service,
+            actor,
+            item,
+            collector_modules::music::DISC_MATCH_ISSUE
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn refreshing_a_chosen_release_that_now_lists_lengths_keeps_it_chosen_with_lengths() {
+    let (_root, store, actor, service, collection) = setup();
+    let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0]);
+    let (_, id) = &discs[0];
+    // Chosen from a snapshot saved before lengths were kept.
+    let old = boxed_release(&[&[id]], "1");
+    choose_release(&service, &actor, item, &old);
+    let chosen = service
+        .metadata_view(&actor, item)
+        .unwrap()
+        .authority
+        .selected_candidate
+        .unwrap();
+    // The same release read again, now with lengths.
+    let mut fresh = old.clone();
+    for medium in &mut fresh.media {
+        for track in &mut medium.tracks {
+            track.length_ms = Some(180_000 + u32::from(track.position));
+        }
+    }
+    let identity = MetadataCandidateIdentity {
+        provider: ModuleId(collector_modules::music::MUSICBRAINZ_PROVIDER_ID.into()),
+        provider_record_id: fresh.release_id.clone(),
+        provider_record_version: Some(Digest::sha256(&serde_json::to_vec(&fresh).unwrap()).hex),
+    };
+    service
+        .refresh_metadata(
+            &actor,
+            item,
+            RefreshMetadataCommand {
+                source_import: None,
+                expected_revision: service.metadata_view(&actor, item).unwrap().revision,
+                observation: MetadataRefreshObservation {
+                    id: ObservationId::new(),
+                    outcome: MetadataRefreshOutcome::Candidates,
+                    candidates: vec![MetadataCandidateObservation {
+                        identity: identity.clone(),
+                        title: MetadataText {
+                            value: fresh.title.clone(),
+                            language: Some(LanguageTag::new("en").unwrap()),
+                        },
+                        subtitle: None,
+                        artwork: None,
+                        complete_identity: true,
+                        strength: MatchStrength::Identifier,
+                        provider_priority: 1,
+                        observation: RawJson::from_value(serde_json::to_value(&fresh).unwrap()),
+                    }],
+                    raw_observation: RawJson::from_value(
+                        serde_json::json!({"fixture":"MusicBrainz refresh"}),
+                    ),
+                    observed_at: chrono::Utc::now(),
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    let view = service.metadata_view(&actor, item).unwrap();
+    assert_ne!(chosen, identity, "the fixture versions should differ");
+    assert_eq!(
+        view.authority.selected_candidate,
+        Some(identity.clone()),
+        "the choice stayed on the version without lengths"
+    );
+    let candidate = view
+        .candidates
+        .iter()
+        .find(|candidate| candidate.identity == identity)
+        .unwrap();
+    let release: collector_modules::music::MusicBrainzReleaseObservation =
+        candidate.observation.parse().unwrap();
+    assert_eq!(release.media[0].tracks[0].length_ms, Some(180_001));
+    // The older version is still stored.
+    assert!(
+        view.candidates
+            .iter()
+            .any(|candidate| candidate.identity == chosen)
+    );
+}
+
+#[test]
+fn a_release_that_changed_beyond_lengths_does_not_take_over_the_choice() {
+    let (_root, store, actor, service, collection) = setup();
+    let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0]);
+    let (_, id) = &discs[0];
+    let old = boxed_release(&[&[id]], "1");
+    choose_release(&service, &actor, item, &old);
+    let chosen = service
+        .metadata_view(&actor, item)
+        .unwrap()
+        .authority
+        .selected_candidate;
+    let mut fresh = boxed_release(&[&[id]], "2");
+    fresh.media[0].tracks[0].length_ms = Some(1000);
+    service
+        .refresh_metadata(
+            &actor,
+            item,
+            RefreshMetadataCommand {
+                source_import: None,
+                expected_revision: service.metadata_view(&actor, item).unwrap().revision,
+                observation: MetadataRefreshObservation {
+                    id: ObservationId::new(),
+                    outcome: MetadataRefreshOutcome::Candidates,
+                    candidates: vec![MetadataCandidateObservation {
+                        identity: MetadataCandidateIdentity {
+                            provider: ModuleId(
+                                collector_modules::music::MUSICBRAINZ_PROVIDER_ID.into(),
+                            ),
+                            provider_record_id: fresh.release_id.clone(),
+                            provider_record_version: Some("renamed".into()),
+                        },
+                        title: MetadataText {
+                            value: fresh.title.clone(),
+                            language: Some(LanguageTag::new("en").unwrap()),
+                        },
+                        subtitle: None,
+                        artwork: None,
+                        complete_identity: true,
+                        strength: MatchStrength::Identifier,
+                        provider_priority: 1,
+                        observation: RawJson::from_value(serde_json::to_value(&fresh).unwrap()),
+                    }],
+                    raw_observation: RawJson::from_value(
+                        serde_json::json!({"fixture":"MusicBrainz refresh"}),
+                    ),
+                    observed_at: chrono::Utc::now(),
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    assert_eq!(
+        service
+            .metadata_view(&actor, item)
+            .unwrap()
+            .authority
+            .selected_candidate,
+        chosen,
+        "a renamed release took over the person's choice"
+    );
+}
+
+#[test]
+fn a_disc_id_listed_on_two_discs_is_a_reason() {
+    let (_root, store, actor, service, collection) = setup();
+    let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0]);
+    let (source, id) = &discs[0];
+    choose_release(&service, &actor, item, &boxed_release(&[&[id], &[id]], "1"));
+    disc_match_reason_clears_when_placed(
+        &service,
+        &actor,
+        collection.id,
+        item,
+        *source,
+        collector_app::MusicDiscMatchState::AmbiguousDiscId,
+        1,
+    );
+}
+
+#[test]
+fn a_disc_placed_against_its_disc_id_is_a_reason() {
+    let (_root, store, actor, service, collection) = setup();
+    let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0]);
+    let (source, id) = &discs[0];
+    choose_release(&service, &actor, item, &boxed_release(&[&[id], &[]], "1"));
+    // The person puts the CD on disc 2, though its ID names disc 1.
+    place_discs(&service, &actor, item, &[(*source, 2)]);
+    disc_match_reason_clears_when_placed(
+        &service,
+        &actor,
+        collection.id,
+        item,
+        *source,
+        collector_app::MusicDiscMatchState::AssignmentConflictsWithDiscId,
+        1,
+    );
+}
+
+#[test]
+fn a_disc_placed_on_a_disc_the_release_lost_is_a_reason() {
+    let (_root, store, actor, service, collection) = setup();
+    let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0]);
+    let (source, _) = &discs[0];
+    // Neither disc lists this CD's ID, so the person places it on disc 2.
+    choose_release(&service, &actor, item, &boxed_release(&[&[], &[]], "1"));
+    place_discs(&service, &actor, item, &[(*source, 2)]);
+    assert_eq!(
+        service.music_album_coverage(&actor, item).unwrap().sources[0].match_state,
+        collector_app::MusicDiscMatchState::CuratorAssigned
+    );
+    // A newer version of the same release has one disc, and the person
+    // chooses it: the CD's disc is gone.
+    choose_release(&service, &actor, item, &boxed_release(&[&[]], "2"));
+    disc_match_reason_clears_when_placed(
+        &service,
+        &actor,
+        collection.id,
+        item,
+        *source,
+        collector_app::MusicDiscMatchState::NeedsAssignment,
+        1,
+    );
+}
+
+#[test]
+fn cds_not_placed_on_discs_of_the_release_are_a_reason() {
+    use collector_modules::review::{actions, reasons};
+    let (_root, store, actor, service, collection) = setup();
+    let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0, 1]);
+    let reason = reason_on(&service, &actor, item, reasons::CDS_NEED_PLACING)
+        .expect("two CDs on no disc are a reason");
+    assert_eq!(reason.level, collector_app::ReviewLevel::Blocked);
+    assert_eq!(ways(&reason), [actions::CHOOSE_MATCH, actions::EDIT_TRACKS]);
+    assert_eq!(
+        library_playback_agrees(&service, &actor, item, &reason),
+        collector_app::AlbumPlaybackIssue::CdDiscsUnplaced
+    );
+    assert_views_agree(&service, &actor, collection.id, item);
+    // "Choose the release": its discs list these CDs' IDs.
+    choose_release(
+        &service,
+        &actor,
+        item,
+        &boxed_release(&[&[&discs[0].1], &[&discs[1].1]], "1"),
+    );
+    assert!(reason_on(&service, &actor, item, reasons::CDS_NEED_PLACING).is_none());
+    assert!(plays_as_a_whole(&service, &actor, item));
+}
+
+#[test]
+fn copies_of_one_disc_share_its_number_and_one_is_chosen_to_play() {
+    use collector_app::{IngestAnalysisPolicy, IngestDestination};
+    use collector_modules::review::{actions, reasons};
+    let (_root, store, actor, service, collection) = setup();
+    // Two files are tagged disc 1 and a third has no tag; the later ones are
+    // added to the first's entry. They are three copies of one disc.
+    let policy = (
+        IngestAnalysisPolicy::Automatic,
+        IngestEnrichmentPolicy::None,
+    );
+    let (first_import, item) = guided_folder_import(
+        &service,
+        &actor,
+        collection.id,
+        "Disc one",
+        &[(
+            "01.flac",
+            include_bytes!("fixtures/digital-audio/01.flac").as_slice(),
+        )],
+        policy,
+        None,
+    );
+    let mut imports = vec![first_import];
+    for (name, file, bytes) in [
+        (
+            "Disc one again",
+            "01.flac",
+            include_bytes!("fixtures/digital-audio/disc-one-again.flac").as_slice(),
+        ),
+        ("Disc one, third copy", "01.wav", WAV),
+    ] {
+        let (import, added) = guided_folder_import(
+            &service,
+            &actor,
+            collection.id,
+            name,
+            &[(file, bytes)],
+            policy,
+            Some(IngestDestination {
+                item_id: item,
+                expected_revision: store.item(item).unwrap().revision,
+            }),
+        );
+        assert_eq!(added, item);
+        imports.push(import);
+    }
+    drain_imports_and_library(&service);
+    // Tags alone can't say whether these are copies or a set tagged alike.
+    let reason = reason_on(&service, &actor, item, reasons::DISCS_NEED_NUMBERS)
+        .expect("imports sharing a disc only by their tags ask for numbers");
+    assert_eq!(reason.level, collector_app::ReviewLevel::Blocked);
+    assert_eq!(ways(&reason), [actions::NUMBER_DISCS]);
+    assert_eq!(reason.discs.as_ref().map(Vec::len), Some(3));
+    assert_eq!(
+        library_playback_agrees(&service, &actor, item, &reason),
+        collector_app::AlbumPlaybackIssue::DiscsUnnumbered
+    );
+    assert_views_agree(&service, &actor, collection.id, item);
+    // "Number the discs": all three are disc 1.
+    let sources = imports
+        .iter()
+        .map(|import| store.import_record(*import).unwrap().view.representation_id)
+        .collect::<Vec<_>>();
+    let revision = service.metadata_review(&actor, item).unwrap().revision;
+    service
+        .update_metadata_authority(
+            &actor,
+            item,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: revision,
+                change: MetadataAuthorityChange::NumberDiscs {
+                    discs: sources
+                        .iter()
+                        .map(|source| collector_app::DiscNumber {
+                            source_representation_id: *source,
+                            disc_position: 1,
+                        })
+                        .collect(),
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    drain_imports_and_library(&service);
+    assert!(reason_on(&service, &actor, item, reasons::DISCS_NEED_NUMBERS).is_none());
+    // Now the album asks which copy plays, never playing disc 1 three times.
+    let reason = reason_on(&service, &actor, item, reasons::ALBUM_PLAYBACK)
+        .expect("copies of one disc ask which one plays");
+    assert_eq!(ways(&reason), [actions::EDIT_TRACKS]);
+    assert_eq!(
+        library_playback_agrees(&service, &actor, item, &reason),
+        collector_app::AlbumPlaybackIssue::AlternativeImports
+    );
+    assert_views_agree(&service, &actor, collection.id, item);
+    // "Choose what plays": the second and third copies are left out.
+    let revision = service.metadata_review(&actor, item).unwrap().revision;
+    let edits = sources
+        .iter()
+        .enumerate()
+        .map(|(index, source)| {
+            serde_json::json!({
+                "source_representation_id": source,
+                "track_position": 1,
+                "disc_position": 1,
+                "album_selected": if index == 0 { serde_json::Value::Null } else { false.into() },
+            })
+        })
+        .collect::<Vec<_>>();
+    service
+        .update_metadata_authority(
+            &actor,
+            item,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: revision,
+                change: MetadataAuthorityChange::SetDomainOverrides {
+                    overrides: ModuleData {
+                        module: ModuleId("org.junk.music".into()),
+                        schema_version: 1,
+                        payload: RawJson::from_value(serde_json::json!({"track_overrides": edits})),
+                    },
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    drain_imports_and_library(&service);
+    assert!(reason_on(&service, &actor, item, reasons::ALBUM_PLAYBACK).is_none());
+    assert!(reason_on(&service, &actor, item, reasons::DISCS_NEED_NUMBERS).is_none());
+    assert!(plays_as_a_whole(&service, &actor, item));
+    let whole = service.album_playback_snapshot(&actor, item, None).unwrap();
+    assert_eq!(whole.tracks.len(), 1);
+    assert_eq!(whole.tracks[0].source_representation_id, sources[0]);
+    // A copy left out still plays on its own.
+    let alone = service
+        .album_playback_snapshot(&actor, item, Some(sources[2]))
+        .unwrap();
+    assert_eq!(alone.tracks.len(), 1);
+    assert_eq!(alone.tracks[0].source_representation_id, sources[2]);
+}
+
+#[test]
+fn a_library_row_saved_with_the_old_duplicate_disc_issue_asks_for_disc_numbers_again() {
+    use collector_app::{IngestAnalysisPolicy, IngestDestination};
+    let (root, store, actor, service, collection) = setup();
+    // A two-disc set whose discs are both tagged disc 1.
+    let policy = (
+        IngestAnalysisPolicy::Automatic,
+        IngestEnrichmentPolicy::None,
+    );
+    let (_, item) = guided_folder_import(
+        &service,
+        &actor,
+        collection.id,
+        "Set disc A",
+        &[(
+            "01.flac",
+            include_bytes!("fixtures/digital-audio/01.flac").as_slice(),
+        )],
+        policy,
+        None,
+    );
+    guided_folder_import(
+        &service,
+        &actor,
+        collection.id,
+        "Set disc B",
+        &[(
+            "01.flac",
+            include_bytes!("fixtures/digital-audio/disc-one-again.flac").as_slice(),
+        )],
+        policy,
+        Some(IngestDestination {
+            item_id: item,
+            expected_revision: store.item(item).unwrap().revision,
+        }),
+    );
+    drain_imports_and_library(&service);
+    let query = BrowseQuery {
+        collection_id: Some(collection.id),
+        ..Default::default()
+    };
+    let issue = |service: &CollectionService| {
+        service
+            .library_entries(&actor, query.clone())
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|row| row.id == item)
+            .and_then(|row| row.album_playback)
+    };
+    assert!(matches!(
+        issue(&service),
+        Some(collector_app::AlbumPlaybackReadiness::NeedsAttention {
+            issue: collector_app::AlbumPlaybackIssue::DiscsUnnumbered,
+            ..
+        })
+    ));
+    // The cached row as an older release saved it.
+    drop(service);
+    drop(store);
+    let db = rusqlite::Connection::open(root.path().join("state/catalog.sqlite")).unwrap();
+    let changed = db
+        .execute(
+            "UPDATE library_entries SET record=replace(record,'\"discs_unnumbered\"','\"duplicate_disc_numbers\"') WHERE item_id=?",
+            [item.to_string()],
+        )
+        .unwrap();
+    assert!(changed > 0, "the cached row holds the issue");
+    drop(db);
+    let store =
+        Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
+    let service = CollectionService::new(
+        store.clone(),
+        Arc::new(collector_modules::Registry::builtins()),
+    );
+    // Startup marked it to be worked out again: until it is, the row shows
+    // no readiness at all, never a choice of which copy plays.
+    assert_eq!(issue(&service), None);
+    while service.rebuild_next_library_entry().unwrap() {}
+    assert!(matches!(
+        issue(&service),
+        Some(collector_app::AlbumPlaybackReadiness::NeedsAttention {
+            issue: collector_app::AlbumPlaybackIssue::DiscsUnnumbered,
+            ..
+        })
+    ));
+    // A later start finds nothing left to mark.
+    drop(service);
+    drop(store);
+    let db = rusqlite::Connection::open(root.path().join("state/catalog.sqlite")).unwrap();
+    let left: i64 = db
+        .query_row(
+            "SELECT count(*) FROM library_entries WHERE instr(record,'\"duplicate_disc_numbers\"')>0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn tracks_saved_without_reading_are_a_reason_until_read() {
+    use collector_modules::review::{actions, reasons};
+    let (_root, _store, actor, service, collection) = setup();
+    let (import, item) = guided_folder_import(
+        &service,
+        &actor,
+        collection.id,
+        "Kept only",
+        &[("01.wav", WAV)],
+        (
+            collector_app::IngestAnalysisPolicy::PreserveOnly,
+            IngestEnrichmentPolicy::None,
+        ),
+        None,
+    );
+    let reason = reason_on(&service, &actor, item, reasons::TRACKS_NOT_READ)
+        .expect("unread tracks are a reason");
+    assert_eq!(reason.level, collector_app::ReviewLevel::Blocked);
+    assert_eq!(ways(&reason), [actions::RETRY, actions::OPEN_IMPORT]);
+    assert_eq!(reason.import_id, Some(import));
+    assert_eq!(
+        library_playback_agrees(&service, &actor, item, &reason),
+        collector_app::AlbumPlaybackIssue::TracksNotRead
+    );
+    assert_views_agree(&service, &actor, collection.id, item);
+    // "Read the tracks".
+    service
+        .retry_ingest(
+            &actor,
+            import,
+            collector_app::RetryIngestCommand { job_id: None },
+            &command(),
+        )
+        .unwrap();
+    provider_drain(&service);
+    drain_imports_and_library(&service);
+    assert!(reason_on(&service, &actor, item, reasons::TRACKS_NOT_READ).is_none());
+    assert!(plays_as_a_whole(&service, &actor, item));
+}
+
+/// The entry's own review works out the track-reading reasons when read, so
+/// it is right before the background library build saves them: the strip
+/// shows the reason with its ways out at once, and drops it as soon as the
+/// tracks are read.
+#[test]
+fn an_entry_review_works_out_track_reasons_before_the_library_build() {
+    use collector_modules::review::{actions, reasons};
+    let (root, _store, actor, service, collection) = setup();
+    let (import, item) = guided_folder_import(
+        &service,
+        &actor,
+        collection.id,
+        "Kept only",
+        &[("01.wav", WAV)],
+        (
+            collector_app::IngestAnalysisPolicy::PreserveOnly,
+            IngestEnrichmentPolicy::None,
+        ),
+        None,
+    );
+    // As if the library build had not reached the entry yet.
+    rusqlite::Connection::open(root.path().join("state/catalog.sqlite"))
+        .unwrap()
+        .execute("DELETE FROM review_derived", [])
+        .unwrap();
+    let review = service.metadata_review(&actor, item).unwrap();
+    assert!(!review.track_reasons_pending);
+    // The reason says it, so the album's own sentence is not repeated.
+    assert_eq!(review.album_playback_note, None);
+    let reason = review
+        .review_reasons
+        .iter()
+        .find(|reason| reason.code == reasons::TRACKS_NOT_READ)
+        .expect("unread tracks are a reason before the build");
+    assert_eq!(ways(reason), [actions::RETRY, actions::OPEN_IMPORT]);
+    assert_eq!(reason.import_id, Some(import));
+    // The build saves the reason; reading the tracks makes that copy old.
+    while service.rebuild_next_library_entry().unwrap() {}
+    // Read the tracks, then look before the library build runs again.
+    service
+        .retry_ingest(
+            &actor,
+            import,
+            collector_app::RetryIngestCommand { job_id: None },
+            &command(),
+        )
+        .unwrap();
+    provider_drain(&service);
+    for _ in 0..400 {
+        service.resume_guided_ingests().unwrap();
+        if !service.run_next_job("review-reasons").unwrap() {
+            break;
+        }
+    }
+    service.resume_guided_ingests().unwrap();
+    let review = service.metadata_review(&actor, item).unwrap();
+    assert!(!review.track_reasons_pending);
+    assert_eq!(review.album_playback_note, None);
+    assert!(
+        review
+            .review_reasons
+            .iter()
+            .all(|reason| reason.code != reasons::TRACKS_NOT_READ)
+    );
+    assert!(plays_as_a_whole(&service, &actor, item));
+}
+
+/// Music naming: an album saved without reading has only its folder's name,
+/// so it is unidentified and asks for a name until one is typed.
+#[test]
+fn an_album_nothing_named_asks_for_a_name_until_one_is_typed() {
+    use collector_modules::review::{actions, reasons};
+    let (_root, _store, actor, service, collection) = setup();
+    let (_, item) = guided_folder_import(
+        &service,
+        &actor,
+        collection.id,
+        "Kept only",
+        &[("01.wav", WAV)],
+        (
+            collector_app::IngestAnalysisPolicy::PreserveOnly,
+            IngestEnrichmentPolicy::None,
+        ),
+        None,
+    );
+    assert_eq!(
+        service.item_presented(&actor, item).unwrap().identity,
+        IdentityState::Unidentified
+    );
+    let reason = reason_on(&service, &actor, item, reasons::MISSING_NAME).expect("no name");
+    assert_eq!(reason.level, collector_app::ReviewLevel::Decision);
+    assert_eq!(ways(&reason), [actions::SEARCH, actions::NAME_IT]);
+    assert_views_agree(&service, &actor, collection.id, item);
+    // "Type a name".
+    let record = service.metadata_view(&actor, item).unwrap();
+    service
+        .update_metadata_authority(
+            &actor,
+            item,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: record.revision,
+                change: MetadataAuthorityChange::SetFieldOverride {
+                    field: MetadataField::Title,
+                    value: "Night Songs".into(),
+                    language: None,
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    drain_imports_and_library(&service);
+    assert!(reason_on(&service, &actor, item, reasons::MISSING_NAME).is_none());
+}
+
+/// Game identity through guided imports: a catalog match is labelled as an
+/// automatic match and needs nobody; no match asks for a name or acceptance;
+/// a file of a system with no catalog waits for one, until it is loaded.
+#[test]
+fn game_identity_follows_the_catalog_and_its_reasons_clear() {
+    use collector_modules::review::{actions, reasons};
+    let (_root, _store, actor, service, collection) = game_catalog_setup();
+    let import = |name: &str, file: &str, bytes: &[u8]| {
+        guided_folder_import(
+            &service,
+            &actor,
+            collection.id,
+            name,
+            &[(file, bytes)],
+            (
+                collector_app::IngestAnalysisPolicy::Automatic,
+                IngestEnrichmentPolicy::Automatic,
+            ),
+            None,
+        )
+        .1
+    };
+    let identity = |item| service.item_presented(&actor, item).unwrap().identity;
+    let known = import("Known", "game.gb", b"data");
+    assert_eq!(
+        service.item_presented(&actor, known).unwrap().title,
+        "Known Game"
+    );
+    assert_eq!(identity(known), IdentityState::Tentative);
+    assert!(
+        service
+            .metadata_review(&actor, known)
+            .unwrap()
+            .review_reasons
+            .iter()
+            .all(|reason| reason.level == collector_app::ReviewLevel::Polish),
+        "a catalog match needs nobody"
+    );
+
+    // "Type a name" answers no match.
+    let named = import("Named", "named.gb", b"none");
+    assert!(reason_on(&service, &actor, named, reasons::NO_MATCH).is_some());
+    let record = service.metadata_view(&actor, named).unwrap();
+    service
+        .update_metadata_authority(
+            &actor,
+            named,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: record.revision,
+                change: MetadataAuthorityChange::SetFieldOverride {
+                    field: MetadataField::Title,
+                    value: "My homebrew game".into(),
+                    language: None,
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    drain_imports_and_library(&service);
+    assert!(reason_on(&service, &actor, named, reasons::NO_MATCH).is_none());
+    assert!(reason_on(&service, &actor, named, reasons::MISSING_NAME).is_none());
+
+    let unknown = import("Unknown", "other.gb", b"nope");
+    assert_eq!(identity(unknown), IdentityState::Unidentified);
+    let reason = reason_on(&service, &actor, unknown, reasons::NO_MATCH).expect("no match");
+    assert_eq!(reason.level, collector_app::ReviewLevel::Decision);
+    assert_eq!(ways(&reason), [actions::NAME_IT, actions::ACCEPT_AS_IS]);
+    assert_views_agree(&service, &actor, collection.id, unknown);
+    // "Accept as is".
+    let review = service.metadata_review(&actor, unknown).unwrap();
+    service
+        .update_metadata_authority(
+            &actor,
+            unknown,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: review.revision,
+                change: MetadataAuthorityChange::AcceptReview {
+                    reason: reasons::NO_MATCH,
+                    state: review.review_state.clone(),
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    drain_imports_and_library(&service);
+    assert!(reason_on(&service, &actor, unknown, reasons::NO_MATCH).is_none());
+
+    // A Game Boy catalog says nothing about a Game Gear file.
+    let game_gear = import("Game Gear", "thing.gg", b"nope");
+    let reason = reason_on(
+        &service,
+        &actor,
+        game_gear,
+        collector_modules::games::NO_CATALOG,
+    )
+    .expect("waits");
+    assert_eq!(reason.level, collector_app::ReviewLevel::Setup);
+    assert_eq!(ways(&reason), [collector_modules::games::GAME_CATALOGS]);
+    assert!(reason.sentence.contains("Game Gear"), "{}", reason.sentence);
+    assert_views_agree(&service, &actor, collection.id, game_gear);
+    // The entry itself names the system its files point to, as a
+    // detection: no catalog confirmed it, so `platform` stays unset.
+    let presented = service.item_presented(&actor, game_gear).unwrap();
+    assert!(
+        presented
+            .detected_system
+            .as_deref()
+            .is_some_and(|system| system.contains("Game Gear")),
+        "{:?}",
+        presented.detected_system
+    );
+    assert!(
+        !presented
+            .effective_metadata
+            .domain_fields
+            .contains_key("platform")
+    );
+    // Its import is named by where the files came from; a viewer is not
+    // told.
+    assert!(!presented.captures.is_empty());
+    assert!(
+        presented
+            .captures
+            .iter()
+            .all(|capture| capture.origin == Some(collector_app::CaptureSource::Upload))
+    );
+    let viewer_id = _store
+        .create_user("viewer", "another long password", false)
+        .unwrap();
+    _store
+        .grant(collection.id, viewer_id, Role::Viewer)
+        .unwrap();
+    let viewer = Principal {
+        user_id: viewer_id,
+        administrator: false,
+        device_id: None,
+    };
+    let seen = service.item_presented(&viewer, game_gear).unwrap();
+    assert!(seen.captures.iter().all(|capture| capture.origin.is_none()));
+    // "Game catalogs": load the Game Gear catalog, then check the file again.
+    load_game_catalog(&service, &actor, collection.id, "gg");
+    service
+        .identify_game_entry(&actor, game_gear, &command())
+        .unwrap();
+    provider_drain(&service);
+    drain_imports_and_library(&service);
+    assert!(
+        reason_on(
+            &service,
+            &actor,
+            game_gear,
+            collector_modules::games::NO_CATALOG
+        )
+        .is_none()
+    );
+    assert_eq!(identity(game_gear), IdentityState::Tentative);
+}
+
+/// A wishlist album, or a CD typed in by hand with only its physical copy,
+/// has nothing to play, and that needs nobody in Review. (Library's album
+/// playback filter still lists it, as before this change.)
+#[test]
+fn an_entry_with_no_imported_files_is_not_blocked() {
+    let (_root, _store, actor, service, collection) = setup();
+    for wishlist in [true, false] {
+        let mut inventory = item(collection.id);
+        inventory.title = "On the shelf".into();
+        inventory.wishlist = wishlist;
+        let saved = save_inventory(&service, &actor, inventory, Revision(0)).unwrap();
+        drain_imports_and_library(&service);
+        let review = service.metadata_review(&actor, saved.id).unwrap();
+        assert!(
+            review
+                .review_reasons
+                .iter()
+                .all(|reason| reason.level != collector_app::ReviewLevel::Blocked),
+            "{:?}",
+            review.review_reasons
+        );
+        assert_views_agree(&service, &actor, collection.id, saved.id);
+    }
+}
+
+/// A lookup that found nothing asks for a name; typing one, or accepting
+/// the entry as it is, settles it.
+#[test]
+fn a_lookup_that_found_nothing_is_settled_by_a_name_or_acceptance() {
+    use collector_modules::review::{actions, reasons};
+    let (_root, _store, actor, service, collection) = setup();
+    let found_nothing = |name: &str| {
+        let (_, item) = guided_folder_import(
+            &service,
+            &actor,
+            collection.id,
+            name,
+            &[("01.wav", WAV)],
+            (
+                collector_app::IngestAnalysisPolicy::Automatic,
+                IngestEnrichmentPolicy::None,
+            ),
+            None,
+        );
+        service
+            .refresh_metadata(
+                &actor,
+                item,
+                RefreshMetadataCommand {
+                    source_import: None,
+                    expected_revision: service.metadata_view(&actor, item).unwrap().revision,
+                    observation: MetadataRefreshObservation {
+                        id: ObservationId::new(),
+                        outcome: MetadataRefreshOutcome::NoMatch,
+                        candidates: vec![],
+                        raw_observation: RawJson::from_value(
+                            serde_json::json!({"fixture":"nothing found"}),
+                        ),
+                        observed_at: chrono::Utc::now(),
+                    },
+                },
+                &command(),
+            )
+            .unwrap();
+        drain_imports_and_library(&service);
+        let reason = reason_on(&service, &actor, item, reasons::NO_MATCH).expect("no match");
+        assert_eq!(reason.level, collector_app::ReviewLevel::Decision);
+        assert_eq!(
+            ways(&reason),
+            [actions::SEARCH, actions::NAME_IT, actions::ACCEPT_AS_IS]
+        );
+        assert_views_agree(&service, &actor, collection.id, item);
+        item
+    };
+    // "Type a name".
+    let named = found_nothing("Named by hand");
+    let record = service.metadata_view(&actor, named).unwrap();
+    service
+        .update_metadata_authority(
+            &actor,
+            named,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: record.revision,
+                change: MetadataAuthorityChange::SetFieldOverride {
+                    field: MetadataField::Title,
+                    value: "Night Songs".into(),
+                    language: None,
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    drain_imports_and_library(&service);
+    assert!(reason_on(&service, &actor, named, reasons::NO_MATCH).is_none());
+    assert_views_agree(&service, &actor, collection.id, named);
+    // "Accept as is", which another edit doesn't undo.
+    let accepted = found_nothing("Accepted");
+    let review = service.metadata_review(&actor, accepted).unwrap();
+    service
+        .update_metadata_authority(
+            &actor,
+            accepted,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: review.revision,
+                change: MetadataAuthorityChange::AcceptReview {
+                    reason: reasons::NO_MATCH,
+                    state: review.review_state.clone(),
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    drain_imports_and_library(&service);
+    assert!(reason_on(&service, &actor, accepted, reasons::NO_MATCH).is_none());
+    assert_views_agree(&service, &actor, collection.id, accepted);
+}
+
+/// The browser uploads a batch's folders one after another: a folder
+/// waiting its turn is not interrupted while another one is arriving.
+#[test]
+fn a_folder_waiting_its_turn_in_a_batch_upload_is_not_interrupted() {
+    use collector_app::{
+        AppendIntake, CreateIntake, IngestListFilter, IngestListStatus, IntakeDestination,
+        IntakePackage, StartIntake,
+    };
+    let (root, _store, actor, service, collection) = setup();
+    let folders = ["First folder", "Second folder"];
+    let session = service
+        .create_intake(
+            &actor,
+            CreateIntake {
+                collection_id: collection.id,
+                expected_packages: 2,
+                expected_files: 4,
+                automatic_metadata: false,
+                analysis: Default::default(),
+                prepare_music: false,
+                audio_preparation: None,
+                reviewed_opus_import: None,
+            },
+            &command(),
+        )
+        .unwrap();
+    let packages = folders
+        .iter()
+        .map(|name| IntakePackage {
+            package: IngestPackageSelection {
+                album_tracks: None,
+                purchase: None,
+                source: ImportSourceSummary {
+                    kind: ImportSourceKind::Browser,
+                    label: None,
+                    package_name: (*name).into(),
+                },
+                files: ["01.wav", "02.wav"]
+                    .map(|file| UploadFile {
+                        visibility: Default::default(),
+                        name: file.into(),
+                        bytes: ByteLength(WAV.len() as u64),
+                        sha256: None,
+                    })
+                    .into(),
+                anchor_file_index: None,
+            },
+            destination: IntakeDestination::Separate,
+        })
+        .collect::<Vec<_>>();
+    let session = service
+        .append_intake_with_preflight(
+            &actor,
+            session.id,
+            AppendIntake {
+                expected_revision: session.revision,
+                packages,
+            },
+            &command(),
+            |_| Ok(()),
+        )
+        .unwrap();
+    service
+        .start_intake(
+            &actor,
+            session.id,
+            StartIntake {
+                expected_revision: session.revision,
+            },
+            &command(),
+        )
+        .unwrap();
+    assert!(service.run_next_job("bulk-intake-admission").unwrap());
+    service.resume_guided_ingests().unwrap();
+    let imports = service
+        .intake_members(&actor, session.id, None, 64)
+        .unwrap()
+        .items
+        .iter()
+        .map(|member| member.import_id.unwrap())
+        .collect::<Vec<_>>();
+    let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
+    let ten_minutes_pass = || {
+        private
+            .execute("UPDATE imports SET updated_at=updated_at-601", [])
+            .unwrap();
+    };
+    let interrupted = |import: ImportId| {
+        service
+            .ingest_page(
+                &actor,
+                IngestListFilter {
+                    collection: Some(collection.id),
+                    status: Some(IngestListStatus::Attention),
+                    intake: None,
+                    ..Default::default()
+                },
+                None,
+                50,
+            )
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|row| row.import_id == import)
+            .is_some_and(|row| {
+                row.reasons
+                    .iter()
+                    .any(|reason| reason.code == collector_app::review_reasons::UPLOAD_INTERRUPTED)
+            })
+    };
+    // A long upload: the first folder is still arriving after ten minutes.
+    ten_minutes_pass();
+    service
+        .stage_provisional_import_chunk(&actor, imports[0], 0, 0, WAV)
+        .unwrap();
+    assert!(!interrupted(imports[0]));
+    assert!(
+        !interrupted(imports[1]),
+        "waiting its turn, not interrupted"
+    );
+    // Then nothing arrives for ten minutes: both are interrupted.
+    ten_minutes_pass();
+    assert!(interrupted(imports[0]));
+    assert!(interrupted(imports[1]));
+}
+
+#[test]
+fn library_rows_mark_exactly_what_review_lists_under_needs_you() {
+    let (_root, store, actor, service, collection) = setup();
+    // A hand-entered (wishlist) album has nothing to play, so nothing about
+    // its playback can be wrong.
+    let entered = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
+    // Two copies of the same track: the album can't play as a whole until
+    // one is chosen, which Review lists under Needs you.
+    let flac: &[u8] = include_bytes!("fixtures/digital-audio/01.flac");
+    let blocked = admit_digital_test_package(
+        &service,
+        &actor,
+        collection.id,
+        &["01.flac", "alternate.flac"],
+        &[flac, flac],
+    )
+    .summary
+    .target_item_id
+    .unwrap();
+    rebuild_library_summaries(&service);
+    assert_eq!(
+        service
+            .item_presented(&actor, entered.id)
+            .unwrap()
+            .album_playback,
+        None
+    );
+    let query = BrowseQuery {
+        collection_id: Some(collection.id),
+        ..Default::default()
+    };
+    let rows = service
+        .library_entries_for_listener(&actor, query.clone(), true)
+        .unwrap()
+        .items;
+    assert_eq!(rows.len(), 2);
+    // A listener without curation (the browsing one) gets plain rows.
+    assert!(
+        service
+            .library_entries_for_listener(&actor, query.clone(), false)
+            .unwrap()
+            .items
+            .iter()
+            .all(|row| row.needs_you.is_none())
+    );
+    let entered_row = rows.iter().find(|row| row.id == entered.id).unwrap();
+    assert_eq!(entered_row.album_playback, None);
+    // The same rule and words as Review: a row is marked exactly when Review
+    // lists it, with Review's most urgent reason.
+    let review = service
+        .metadata_care(
+            &actor,
+            collector_app::MetadataCareQuery {
+                collection_id: Some(collection.id),
+                search: String::new(),
+                reason: None,
+                level: None,
+                needs_attention: true,
+                setup_system: None,
+                intake_id: None,
+                include_polish: false,
+                module: None,
+                item_id: None,
+                cursor: None,
+                limit: Some(200),
+            },
+        )
+        .unwrap()
+        .items;
+    for row in &rows {
+        let urgent = review
+            .iter()
+            .find(|entry| entry.id == row.id)
+            .map(|entry| {
+                entry
+                    .reasons
+                    .iter()
+                    .filter(|reason| {
+                        matches!(
+                            reason.level,
+                            collector_app::ReviewLevel::Blocked
+                                | collector_app::ReviewLevel::Decision
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            row.needs_you,
+            urgent.first().map(|first| collector_app::RowNeedsYou {
+                label: first.label.clone(),
+                sentence: first.sentence.clone(),
+                others: (urgent.len() - 1) as u16,
+            }),
+            "{}",
+            row.title
+        );
+    }
+    let marked = rows.iter().find(|row| row.id == blocked).unwrap();
+    assert!(
+        marked.needs_you.is_some(),
+        "an album that can't play is not marked"
+    );
+    // Viewers can't fix anything, and never see curation reasons.
+    let viewer_id = store
+        .create_user("needs-you-viewer", "another long test password", false)
+        .unwrap();
+    store.grant(collection.id, viewer_id, Role::Viewer).unwrap();
+    let viewer = Principal {
+        user_id: viewer_id,
+        administrator: false,
+        device_id: None,
+    };
+    rebuild_library_summaries(&service);
+    assert!(
+        service
+            .library_entries_for_listener(&viewer, query, true)
+            .unwrap()
+            .items
+            .iter()
+            .all(|row| row.needs_you.is_none())
+    );
+}
+
+/// A metadata save stopped at any step, then saved again in the same process,
+/// then reopened. The revision folder a failed save moved into place is kept,
+/// a later save that still expects the older revision gets an ordinary
+/// Conflict, and the next start neither refuses nor loses either save.
+#[test]
+fn metadata_save_stopped_at_each_step_then_saved_again_reopens() {
+    use collector_store::PublicationFaultPoint as Point;
+    for point in [
+        Point::Prepared,
+        Point::BytesStaged,
+        Point::PayloadPublished,
+        Point::RevisionCommitted,
+        Point::ProjectionApplied,
+        Point::Completed,
+    ] {
+        for save_again in [false, true] {
+            let (root, store, actor, service, collection) = setup();
+            let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
+            drop(service);
+            drop(store);
+            let faulted = Arc::new(
+                Store::open_with_publication_fault(
+                    root.path().join("archive"),
+                    root.path().join("state"),
+                    Arc::new(FailPublicationOnce {
+                        point,
+                        failed: AtomicBool::new(false),
+                    }),
+                )
+                .unwrap(),
+            );
+            let service = CollectionService::new(faulted.clone(), Arc::new(Registry::builtins()));
+            let change = |value: &str| UpdateMetadataAuthorityCommand {
+                expected_revision: Revision(0),
+                change: MetadataAuthorityChange::SetFieldOverride {
+                    field: MetadataField::Title,
+                    value: value.into(),
+                    language: None,
+                },
+            };
+            assert!(
+                service
+                    .update_metadata_authority(&actor, saved.id, change("First save"), &command())
+                    .is_err(),
+                "{point:?}"
+            );
+            // Faults from the revision move on leave that revision in place.
+            let first_in_place = !matches!(
+                point,
+                Point::Prepared | Point::BytesStaged | Point::PayloadPublished
+            );
+            let expected = first_in_place.then_some("First save");
+            if save_again {
+                let again = service.update_metadata_authority(
+                    &actor,
+                    saved.id,
+                    change("Second save"),
+                    &command(),
+                );
+                if first_in_place {
+                    assert!(
+                        matches!(again, Err(Error::Conflict)),
+                        "{point:?}: {again:?}"
+                    );
+                    // The failed save's revision is what the catalog shows now.
+                    let current =
+                        ProcessingPort::metadata_authority(&*faulted, collection.id, saved.id)
+                            .unwrap()
+                            .unwrap();
+                    assert_eq!(current.revision, Revision(1), "{point:?}");
+                    assert_eq!(current.authority.field_overrides[0].value, "First save");
+                } else {
+                    // A save whose revision never moved into place keeps an
+                    // unfinished journal, so metadata saves wait for the
+                    // restart that settles it.
+                    assert!(
+                        matches!(again, Err(Error::Unavailable(_))),
+                        "{point:?}: {again:?}"
+                    );
+                }
+            }
+            drop(service);
+            drop(faulted);
+            let reopened =
+                Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
+            let authority =
+                ProcessingPort::metadata_authority(&reopened, collection.id, saved.id).unwrap();
+            assert_eq!(
+                authority
+                    .as_ref()
+                    .map(|record| record.authority.field_overrides[0].value.as_str()),
+                expected,
+                "{point:?}, saved again: {save_again}"
+            );
+            assert!(
+                std::fs::read_dir(root.path().join("archive/.transactions"))
+                    .unwrap()
+                    .next()
+                    .is_none(),
+                "{point:?}: a publication journal was left after startup"
+            );
+            AdministrationPort::reindex(&reopened).unwrap();
+            // A save after the restart still works.
+            let service =
+                CollectionService::new(Arc::new(reopened), Arc::new(Registry::builtins()));
+            service
+                .update_metadata_authority(
+                    &actor,
+                    saved.id,
+                    UpdateMetadataAuthorityCommand {
+                        expected_revision: authority.map_or(Revision(0), |record| record.revision),
+                        change: MetadataAuthorityChange::SetFieldOverride {
+                            field: MetadataField::Title,
+                            value: "After restart".into(),
+                            language: None,
+                        },
+                    },
+                    &command(),
+                )
+                .unwrap();
+        }
+    }
+}
+
+/// A metadata save that failed after moving its revision into place must not
+/// block grouping that entry until a restart: grouping catches the catalog up
+/// first, so a proposal made before the catch-up gets an ordinary Conflict
+/// and a fresh one goes through.
+#[test]
+fn album_group_after_a_failed_metadata_save_needs_no_restart() {
+    use collector_app::{AlbumGroupChoices, ConfirmAlbumGroup, GroupEntry, PreviewAlbumGroup};
+    let (root, store, actor, service, collection) = setup();
+    let mut saved = Vec::new();
+    for position in [1, 2] {
+        let mut inventory = item(collection.id);
+        inventory.wishlist = false;
+        inventory.specimens.push(Specimen {
+            id: SpecimenId::new(),
+            label: format!("Copy {position}"),
+            condition: Condition::Good,
+            ownership: Ownership::Owned,
+            possession: Possession::Present,
+            components: vec![Component {
+                id: ComponentId::new(),
+                label: format!("Disc {position}"),
+                kind: ComponentKind::OpticalDisc,
+                position,
+                carrier: Some(Carrier {
+                    id: CarrierId::new(),
+                    kind: CarrierKind::OpticalDisc,
+                    label: String::new(),
+                }),
+                migration_provenance: None,
+            }],
+            acquisition: None,
+            private_notes: None,
+            loans: vec![],
+        });
+        saved.push(Catalog::save(&*store, inventory, Revision(0)).unwrap());
+    }
+    drop(service);
+    drop(store);
+    let faulted = Arc::new(
+        Store::open_with_publication_fault(
+            root.path().join("archive"),
+            root.path().join("state"),
+            Arc::new(FailPublicationOnce {
+                point: collector_store::PublicationFaultPoint::RevisionCommitted,
+                failed: AtomicBool::new(false),
+            }),
+        )
+        .unwrap(),
+    );
+    let service = CollectionService::new(faulted.clone(), Arc::new(Registry::builtins()));
+    let request = PreviewAlbumGroup {
+        destination: saved[0].id,
+        entries: saved
+            .iter()
+            .map(|entry| GroupEntry {
+                item_id: entry.id,
+                expected_revision: entry.revision,
+            })
+            .collect(),
+        choices: AlbumGroupChoices::default(),
+    };
+    let stale = service
+        .preview_album_group(&actor, request.clone())
+        .unwrap();
+    assert!(stale.can_confirm, "{:?}", stale.conflicts);
+    assert!(
+        service
+            .update_metadata_authority(
+                &actor,
+                saved[0].id,
+                UpdateMetadataAuthorityCommand {
+                    expected_revision: Revision(0),
+                    change: MetadataAuthorityChange::SetFieldOverride {
+                        field: MetadataField::Title,
+                        value: "Saved before the failure".into(),
+                        language: None,
+                    },
+                },
+                &command(),
+            )
+            .is_err()
+    );
+    assert!(matches!(
+        service.confirm_album_group(
+            &actor,
+            ConfirmAlbumGroup {
+                preview: request.clone(),
+                token: stale.token,
+            },
+            &command(),
+        ),
+        Err(Error::Conflict)
+    ));
+    let fresh = service
+        .preview_album_group(&actor, request.clone())
+        .unwrap();
+    // The fresh proposal sees the caught-up title, which now differs from
+    // the other entry's, so it asks which to keep.
+    assert!(!fresh.can_confirm);
+    let request = PreviewAlbumGroup {
+        choices: AlbumGroupChoices {
+            title_from: Some(saved[0].id),
+            subtitle_from: Some(saved[0].id),
+            ..Default::default()
+        },
+        ..request
+    };
+    let fresh = service
+        .preview_album_group(&actor, request.clone())
+        .unwrap();
+    assert!(fresh.can_confirm, "{:?}", fresh.conflicts);
+    service
+        .confirm_album_group(
+            &actor,
+            ConfirmAlbumGroup {
+                preview: request,
+                token: fresh.token,
+            },
+            &command(),
+        )
+        .unwrap();
+    drop(service);
+    drop(faulted);
+    let reopened = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
+    let authority = ProcessingPort::metadata_authority(&reopened, collection.id, saved[0].id)
+        .unwrap()
+        .unwrap();
+    assert!(authority.revision.0 >= 2);
+    assert!(
+        authority
+            .authority
+            .field_overrides
+            .iter()
+            .any(|value| value.value == "Saved before the failure")
+    );
+}
+
+/// Fails at each listed point once, in order: the first entry on the first
+/// save, the next on the save after it.
+struct FailInOrder(
+    std::sync::Mutex<std::collections::VecDeque<collector_store::PublicationFaultPoint>>,
+);
+
+impl collector_store::PublicationFaultInjector for FailInOrder {
+    fn check(&self, point: collector_store::PublicationFaultPoint) -> Result<()> {
+        let mut queue = self.0.lock().unwrap();
+        if queue.front() == Some(&point) {
+            queue.pop_front();
+            return Err(Error::Unavailable(format!(
+                "controlled publication failure at {point:?}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Every revision of one artwork shares its picture's path. A save whose
+/// picture was already in place uses it instead of moving its own copy.
+/// Stopping such a save at each step and reopening must keep the picture
+/// the earlier revision lists.
+#[test]
+fn artwork_picture_shared_by_two_revisions_survives_each_stop_and_reopen() {
+    use collector_store::PublicationFaultPoint as Point;
+    for second_fault in [
+        Point::Prepared,
+        Point::BytesStaged,
+        Point::PayloadPublished,
+        Point::RevisionCommitted,
+        Point::ProjectionApplied,
+        Point::Completed,
+    ] {
+        let (root, store, actor, service, collection) = setup();
+        let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
+        drop(service);
+        drop(store);
+        // The first fault leaves the artwork's revision 1 saved but its
+        // staged picture behind, so the next entry save that changes the
+        // artwork publishes that picture again.
+        let faults = std::collections::VecDeque::from([Point::Completed, second_fault]);
+        let faulted = Arc::new(
+            Store::open_with_publication_fault(
+                root.path().join("archive"),
+                root.path().join("state"),
+                Arc::new(FailInOrder(std::sync::Mutex::new(faults))),
+            )
+            .unwrap(),
+        );
+        let service = CollectionService::new(faulted.clone(), Arc::new(Registry::builtins()));
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(24, 24, image::Rgb([12, 34, 56]))
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+        let picture = encoded.into_inner();
+        let created = service.create_asset(
+            &actor,
+            CreateAssetCommand {
+                collection_id: collection.id,
+                subject: AssetSubject::Item { item_id: saved.id },
+                kind: AssetKind::Cover,
+                visibility: Visibility::Shared,
+                alt_text: "Shared cover".into(),
+            },
+            &picture,
+            &command(),
+        );
+        eprintln!("{second_fault:?}: create {:?}", created.as_ref().err());
+        let mut current = Catalog::item(&*faulted, saved.id).unwrap();
+        assert_eq!(current.assets.len(), 1, "{second_fault:?}");
+        eprintln!(
+            "{second_fault:?}: staging left {:?}",
+            std::fs::read_dir(root.path().join("state/asset-publication"))
+                .map(|dir| dir.count())
+                .ok()
+        );
+        current.assets[0].alt_text = "Changed with the entry".into();
+        let revision = current.revision;
+        let resaved = Catalog::save(&*faulted, current, revision);
+        eprintln!("{second_fault:?}: entry save {:?}", resaved.as_ref().err());
+        drop(service);
+        drop(faulted);
+        let reopened = Store::open(root.path().join("archive"), root.path().join("state"))
+            .unwrap_or_else(|error| panic!("{second_fault:?}: reopen refused: {error:?}"));
+        // Every artwork revision folder in the archive must have its picture.
+        let revisions = files_named(&root.path().join("archive/collections"), "record.v3.json")
+            .into_iter()
+            .filter(|path| path.components().any(|part| part.as_os_str() == "assets"))
+            .collect::<Vec<_>>();
+        assert!(!revisions.is_empty(), "{second_fault:?}");
+        for revision in revisions {
+            let payload = revision
+                .parent()
+                .and_then(Path::parent)
+                .and_then(Path::parent)
+                .unwrap()
+                .join("payload");
+            let original = std::fs::read_dir(&payload)
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "{second_fault:?}: {} lost its pictures: {error}",
+                        revision.display()
+                    )
+                })
+                .filter_map(|entry| entry.ok())
+                .find(|entry| entry.file_name().to_string_lossy().starts_with("original."))
+                .unwrap_or_else(|| {
+                    panic!("{second_fault:?}: {} lost its picture", revision.display())
+                });
+            assert_eq!(
+                std::fs::read(original.path()).unwrap(),
+                picture,
+                "{second_fault:?}"
+            );
+        }
+        AdministrationPort::reindex(&reopened).unwrap();
+    }
+}
+
+/// A journal the previous build left behind, in its format 1 shape: an
+/// artwork save that found the picture already in place, dropped its staged
+/// copy and stopped before its revision move. Format 1 had no record of that
+/// reuse. Startup must convert it, undo the save and keep the picture the
+/// saved revision lists. The same journal in format 2 without a reuse record
+/// (as if the steps had run out of order) must keep the picture too.
+#[test]
+fn an_unfinished_artwork_save_from_the_previous_build_keeps_its_shared_picture() {
+    for schema_version in [1, 2] {
+        let (root, store, actor, service, collection) = setup();
+        let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(24, 24, image::Rgb([12, 34, 56]))
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+        let picture = encoded.into_inner();
+        service
+            .create_asset(
+                &actor,
+                CreateAssetCommand {
+                    collection_id: collection.id,
+                    subject: AssetSubject::Item { item_id: saved.id },
+                    kind: AssetKind::Cover,
+                    visibility: Visibility::Shared,
+                    alt_text: "Shared cover".into(),
+                },
+                &picture,
+                &command(),
+            )
+            .unwrap();
+        drop(service);
+        drop(store);
+        let archive = root.path().join("archive");
+        let revision_one = files_named(&archive.join("collections"), "record.v3.json")
+            .into_iter()
+            .find(|path| path.components().any(|part| part.as_os_str() == "assets"))
+            .unwrap();
+        let asset_dir = revision_one
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let asset_id = asset_dir.file_name().unwrap().to_str().unwrap().to_owned();
+        let picture_path = asset_dir.join("payload/original.png");
+        assert_eq!(std::fs::read(&picture_path).unwrap(), picture);
+        let relative = |path: &Path| {
+            path.strip_prefix(&archive)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+
+        let transaction = TransactionId::new();
+        let stage = archive.join(".staging").join(transaction.to_string());
+        std::fs::create_dir_all(&stage).unwrap();
+        // The staged picture is gone: the previous build dropped it on reuse.
+        let (record, manifest) = (
+            b"revision 2 record".as_slice(),
+            b"revision 2 manifest".as_slice(),
+        );
+        std::fs::write(stage.join("record.v3.json"), record).unwrap();
+        std::fs::write(stage.join("manifest.v3.toml"), manifest).unwrap();
+        let revision_two = asset_dir.join("revisions").join(format!("{:020}", 2));
+        let journal = serde_json::json!({
+            "schema_version": schema_version,
+            "transaction_id": transaction.to_string(),
+            "entity_type": "asset",
+            "entity_id": asset_id,
+            "collection_id": collection.id.to_string(),
+            "expected_revision": 1,
+            "target_revision": 2,
+            "phase": "payload_published",
+            "artifacts": [
+                {
+                    "kind": "payload",
+                    "staged_path": format!(".staging/{transaction}/payloads/0"),
+                    "published_path": relative(&picture_path),
+                    "sha256": Digest::sha256(&picture).hex,
+                },
+                {
+                    "kind": "revision",
+                    "staged_path": format!(".staging/{transaction}/record.v3.json"),
+                    "published_path": relative(&revision_two.join("record.v3.json")),
+                    "sha256": Digest::sha256(record).hex,
+                },
+                {
+                    "kind": "revision",
+                    "staged_path": format!(".staging/{transaction}/manifest.v3.toml"),
+                    "published_path": relative(&revision_two.join("manifest.v3.toml")),
+                    "sha256": Digest::sha256(manifest).hex,
+                },
+            ],
+        });
+        std::fs::write(
+            archive
+                .join(".transactions")
+                .join(format!("{transaction}.json")),
+            serde_json::to_vec_pretty(&journal).unwrap(),
+        )
+        .unwrap();
+
+        let reopened = Store::open(&archive, root.path().join("state"))
+            .unwrap_or_else(|error| panic!("format {schema_version}: reopen refused: {error:?}"));
+        assert_eq!(
+            std::fs::read(&picture_path).unwrap(),
+            picture,
+            "format {schema_version}"
+        );
+        assert!(!stage.exists(), "format {schema_version}");
+        assert!(
+            std::fs::read_dir(archive.join(".transactions"))
+                .unwrap()
+                .next()
+                .is_none(),
+            "format {schema_version}"
+        );
+        AdministrationPort::reindex(&reopened).unwrap();
+    }
 }

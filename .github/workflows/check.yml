@@ -28,12 +28,13 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+        # GitHub sets CI already; stated here because encoder tests rely on it
+        # to fail, rather than skip, when flac or ffmpeg is missing.
         env:
-          COLLECTOR_TEST_FLAC: /usr/bin/flac
-          COLLECTOR_TEST_FFMPEG: '1'
+          CI: 'true'
       - run: npm --prefix web ci
       - run: npm --prefix web run check
-      - run: npm --prefix web run test:unit
+      - run: npm --prefix web run test:models
       - name: Web build matches committed web/dist
         run: |
           npm --prefix web run build

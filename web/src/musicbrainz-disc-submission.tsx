@@ -38,7 +38,7 @@ export default function MusicBrainzDiscSubmission({itemId,releaseId,refreshKey,s
  if(!sources.length)return null;
  return <div className="metadata-disc-submissions">
   {sources.map((source,index)=><div key={source.source_representation_id}>
-   {sources.length>1&&<small>{source.medium_position?`Disc ${source.medium_position}`:`Original ${index+1}`} · {source.track_count} tracks · {source.file_label}</small>}
+   {sources.length>1&&<small>{source.medium_position?`Disc ${source.medium_position}`:`Import ${index+1}`} · {source.track_count} tracks · {source.file_label}</small>}
    <a className="musicbrainz-submit" href={`https://musicbrainz.org/cdtoc/attach?${new URLSearchParams({toc:source.musicbrainz_submission_toc!,'filter-release.query':releaseId})}`} target="_blank" rel="noopener noreferrer">Submit Disc ID to MusicBrainz</a>
   </div>)}
   <small>Confirm on MusicBrainz, then refresh this release.</small>

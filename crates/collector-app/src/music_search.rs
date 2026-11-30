@@ -194,7 +194,14 @@ impl CollectionService {
         let targets = match self.resolve_music_targets(actor, item, None, None, true) {
             Ok(targets) => targets,
             Err(Error::Invalid(reason) | Error::Unavailable(reason)) => {
-                return Ok(AlbumPlaybackReadiness::NeedsAttention { reason });
+                let issue = crate::album_playback_issue(&reason);
+                let sentence =
+                    crate::review_states::playback_sentence(&item.domain.module.0, issue, &reason);
+                return Ok(AlbumPlaybackReadiness::NeedsAttention {
+                    reason,
+                    issue,
+                    sentence,
+                });
             }
             Err(error) => return Err(error),
         };
@@ -221,7 +228,13 @@ impl CollectionService {
             AlbumPlaybackReadiness::Ready
         } else {
             AlbumPlaybackReadiness::NeedsAttention {
-                reason: "Some tracks can't be played from their original files.".into(),
+                reason: crate::ALBUM_TRACKS_UNPLAYABLE.into(),
+                issue: collector_api_types::AlbumPlaybackIssue::TracksUnplayable,
+                sentence: crate::review_states::playback_sentence(
+                    &item.domain.module.0,
+                    collector_api_types::AlbumPlaybackIssue::TracksUnplayable,
+                    crate::ALBUM_TRACKS_UNPLAYABLE,
+                ),
             }
         })
     }

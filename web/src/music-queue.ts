@@ -4,6 +4,17 @@ import {setPlaybackPreferenceUser,type PlaybackFormat} from './playback-preferen
 // Personal browser activity: immutable coordinates, never paths or media bytes.
 export type QueuedTrack={id:string;itemId:string;collectionId:string;album:string;artist?:string;title:string;position:number;representationId:string;fileIndex:number;mediaType:string;artwork?:string;original?:boolean;sourceId?:string;sourcePosition?:number;seconds?:number;opusBitrate?:number;liveOnly?:boolean};
 export const MAX_MUSIC_QUEUE=5000;
+// What every Play, Add to queue and Play next says about the limit, worded
+// from MAX_MUSIC_QUEUE so the sentences never drift from it.
+const queueLimit=`${MAX_MUSIC_QUEUE.toLocaleString('en')} tracks`;
+export const queueTooLong=`The queue holds up to ${queueLimit}. Play a smaller selection.`;
+// What adding `count` tracks says when `added` of them fit. `title` names a
+// single track or file. Nothing added is an error, not a success.
+export function queuedMessage(count:number,added:number,title?:string):{error:boolean;text:string}{
+ if(!added)return {error:true,text:`Your queue is full (${queueLimit}). Remove tracks to add more.`};
+ if(added<count)return {error:false,text:`Added ${added} of ${count} tracks. The queue is full (${queueLimit}).`};
+ return {error:false,text:title&&count===1?`Added “${title}” to your queue.`:`Added ${added} ${added===1?'track':'tracks'} to your queue.`};
+}
 type Queue={tracks:QueuedTrack[];current:string|null;playRequest?:string};
 const empty:Queue={tracks:[],current:null};
 let owner:string|undefined;
@@ -21,6 +32,23 @@ export function setMusicQueueUser(user?:string){
 }
 export function useMusicQueue(){return useSyncExternalStore(listener=>{listeners.add(listener);return()=>{listeners.delete(listener);};},()=>state);}
 export function addMusicTracks(tracks:Omit<QueuedTrack,'id'>[]){if(!owner)return 0;const additions=tracks.slice(0,MAX_MUSIC_QUEUE-state.tracks.length).map(track=>({...track,id:crypto.randomUUID()}));publish({tracks:[...state.tracks,...additions],current:state.current||additions[0]?.id||null});return additions.length;}
+// Puts tracks straight after the current one, so they play next without
+// replacing the queue. An empty queue just receives them, like adding.
+// Several picks made while the same track plays keep the order they were
+// picked in: each goes after the previous pick, not in front of it.
+let nextRun:{current:string;last:string}|undefined;
+export function playNextMusicTracks(tracks:Omit<QueuedTrack,'id'>[]){
+ if(!owner)return 0;
+ const additions=tracks.slice(0,MAX_MUSIC_QUEUE-state.tracks.length).map(track=>({...track,id:crypto.randomUUID()}));
+ if(!additions.length)return 0;
+ const current=state.tracks.findIndex(t=>t.id===state.current);
+ const previous=nextRun&&nextRun.current===state.current?state.tracks.findIndex(t=>t.id===nextRun!.last):-1;
+ const at=current<0?state.tracks.length:previous>current?previous+1:current+1;
+ const selected=state.current||additions[0].id;
+ publish({tracks:[...state.tracks.slice(0,at),...additions,...state.tracks.slice(at)],current:selected});
+ nextRun={current:selected,last:additions.at(-1)!.id};
+ return additions.length;
+}
 export function selectMusicTrack(id:string){if(state.tracks.some(t=>t.id===id))publish({...state,current:id});}
 export function removeMusicTrack(id:string){const index=state.tracks.findIndex(t=>t.id===id);const tracks=state.tracks.filter(t=>t.id!==id);publish({tracks,current:state.current===id?tracks[index]?.id||tracks[index-1]?.id||null:state.current});}
 export function reorderMusicTrack(id:string,delta:number){const tracks=[...state.tracks];const index=tracks.findIndex(t=>t.id===id);const next=index+delta;if(index<0||next<0||next>=tracks.length)return;[tracks[index],tracks[next]]=[tracks[next],tracks[index]];publish({...state,tracks});}

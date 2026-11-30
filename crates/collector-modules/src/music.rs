@@ -6,8 +6,10 @@ pub mod catalog;
 pub mod digital_matching;
 mod discovery;
 pub mod files;
+mod review;
 use catalog::{DbarOutcome, DbarSnapshotObservation, ParsedDbarSnapshot};
 pub use digital_matching::*;
+pub use review::*;
 use std::io::{Read, SeekFrom};
 
 use collector_core::{
@@ -1862,6 +1864,9 @@ pub fn detect_package(inventory: &PackageInventory) -> ModuleResult<AudioPackage
 pub struct Music;
 
 impl CollectionModule for Music {
+    fn review(&self) -> Option<&'static dyn crate::review::ReviewCatalog> {
+        Some(&review::MusicReview)
+    }
     fn scan_inputs(
         &self,
         operation: &CapabilityId,
@@ -1925,7 +1930,7 @@ impl CollectionModule for Music {
             serde_json::to_value(kind).map_err(|e| ModuleError::Invalid(e.to_string()))?;
         if value.get("package_kind").is_some_and(|v| v != &kind_value) {
             plan.blockers
-                .push("Package layout does not match the selected anchor.".into());
+                .push("The files don't match the chosen CUE or TOC file.".into());
         }
         if operation.as_str() != "org.junk.music.import-analysis" {
             value["package_kind"] = kind_value;
@@ -2048,13 +2053,15 @@ impl CollectionModule for Music {
         if anchor_file_index.is_some() && selected.is_empty() {
             issue(
                 IngestBlockerKind::MissingAnchor,
-                "The selected CD anchor is not part of this package. Preview the package again."
-                    .into(),
+                "The chosen CUE or TOC file is not in this folder. Check the folder again.".into(),
             );
             return ImportReadiness { anchors, blockers };
         }
         match selected.as_slice() {
-            [] => issue(IngestBlockerKind::MissingAnchor, "CD analysis needs a .cue or redumper .toc file. The files can still be imported without it.".into()),
+            [] => match review::missing_audio(&names.iter().map(|name| name.as_str()).collect::<Vec<_>>()) {
+                Some((reason, files)) => issue(IngestBlockerKind::UnsupportedPackage, review::import_note(reason, &files)),
+                None => issue(IngestBlockerKind::MissingAnchor, "CD analysis needs a .cue or redumper .toc file. The files can still be imported without it.".into()),
+            },
             [(index, AudioPackageKind::Redumper)] => {
                 let base = &names[*index].as_str()[..names[*index].as_str().len()-4];
                 for extension in ["scram", "state", "subcode"] {
@@ -2064,7 +2071,7 @@ impl CollectionModule for Music {
             }
             [(_, AudioPackageKind::Cue)] if names.len()==1 => issue(IngestBlockerKind::MissingCompanion, "The CUE has no companion data file. Add its referenced files or preserve without analysis.".into()),
             [_] => {},
-            _ => issue(IngestBlockerKind::AmbiguousAnchors, "Multiple CD anchors: choose the CUE or Redumper TOC to analyze. The whole package will be preserved either way.".into()),
+            _ => issue(IngestBlockerKind::AmbiguousAnchors, "Several CD descriptions: choose the CUE or Redumper TOC to analyze. All the files are saved either way.".into()),
         }
         ImportReadiness { anchors, blockers }
     }

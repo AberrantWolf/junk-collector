@@ -28,6 +28,8 @@ impl Store {
         // A restore can win the race against the periodic recovery sweep after
         // a crash between tombstone publication and private work settlement.
         if !removed {
+            // Restoring wins over a permanent deletion that hasn't started.
+            self.cancel_saved_purge(id)?;
             self.settle_removed_item_work(id)?;
         }
         if removed {

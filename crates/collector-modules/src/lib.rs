@@ -7,6 +7,7 @@ pub mod import_discovery;
 pub mod scan_inputs;
 
 pub mod disc_audio;
+pub mod review;
 
 use collector_core::*;
 use serde::{Deserialize, Serialize};
@@ -77,6 +78,19 @@ pub fn metadata_terms(module: &str) -> MetadataTerms {
         subtitle: subtitle.into(),
     }
 }
+/// What people call the source of a match, for the Identity tab. A
+/// provider this server doesn't know is named by its id.
+pub fn metadata_provider_label(provider: &str) -> String {
+    match provider {
+        music::FILE_TAGS_PROVIDER_ID => "Imported tags",
+        music::MUSICBRAINZ_PROVIDER_ID => "MusicBrainz",
+        music::COVER_ART_ARCHIVE_PROVIDER_ID => "Cover Art Archive",
+        games::LOCAL_DAT_PROVIDER_ID => "Game catalog",
+        other => other,
+    }
+    .into()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ModuleDescriptor {
     pub id: ModuleId,
@@ -475,11 +489,17 @@ pub trait CollectionModule: Send + Sync {
         _names: &[PackageFileName],
         _anchor_file_index: Option<usize>,
     ) -> ImportReadiness {
-        ImportReadiness { anchors: vec![], blockers: vec![IngestBlocker { kind: IngestBlockerKind::UnsupportedPackage, message: "This module does not provide automatic import analysis; preservation is available.".into(), blocks_analysis: true, blocks_preservation: false }] }
+        ImportReadiness { anchors: vec![], blockers: vec![IngestBlocker { kind: IngestBlockerKind::UnsupportedPackage, message: "This collection type can't analyze imports automatically; the original files are still saved.".into(), blocks_analysis: true, blocks_preservation: false }] }
     }
 
     fn migration_policy(&self, _from: u32) -> MigrationPolicy {
         MigrationPolicy::Additive
+    }
+
+    /// What this type says about review: its reasons, their words and its
+    /// ways out. Types without one get the shared reasons only.
+    fn review(&self) -> Option<&'static dyn review::ReviewCatalog> {
+        None
     }
 
     fn descriptor(&self) -> ModuleDescriptor;
@@ -847,6 +867,17 @@ impl Registry {
         self.modules
             .get(module.0.as_str())
             .is_some_and(|owner| owner.descriptor().supports_listening)
+    }
+    /// Each registered type's review catalog.
+    pub fn review_catalogs(&self) -> Vec<(ModuleId, &'static dyn review::ReviewCatalog)> {
+        self.modules
+            .values()
+            .filter_map(|module| {
+                module
+                    .review()
+                    .map(|catalog| (module.descriptor().id, catalog))
+            })
+            .collect()
     }
     pub fn descriptors(&self) -> Vec<ModuleDescriptor> {
         self.modules

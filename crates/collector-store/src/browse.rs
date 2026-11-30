@@ -216,7 +216,7 @@ fn query_parts(
     let limit = query.limit.unwrap_or(50).clamp(1, 200) as usize;
     let search = query.search.as_deref().unwrap_or("").trim();
     let revision = cache
-        .map(|_| crate::library::cursor_revision(db, query.filter))
+        .map(|_| crate::library::cursor_revision(db))
         .transpose()?;
     let scope = Digest::sha256(
         &serde_json::to_vec(&(
@@ -262,7 +262,6 @@ fn query_parts(
         BrowseSort::Platform => "b.platform_key",
     };
     // These filters select committed records, never inspect source payloads.
-    // Attention is deliberately requester-scoped: it cannot reveal private jobs.
     let filter = match query.filter {
         BrowseFilter::All => "1",
         BrowseFilter::Wishlist => {
@@ -284,17 +283,6 @@ fn query_parts(
                 "basic.playable=1"
             } else {
                 PLAYABLE
-            }
-        }
-        BrowseFilter::NeedsAttention => {
-            "(EXISTS(SELECT 1 FROM private.jobs j WHERE j.item_id=i.id AND j.user_id=?1 AND j.state='failed') OR EXISTS(SELECT 1 FROM private.imports p WHERE p.item_id=i.id AND p.user_id=?1 AND p.phase='awaiting_review'))"
-        }
-        // The application evaluates the shared album resolver over these candidates.
-        BrowseFilter::AlbumPlaybackNeedsAttention => {
-            if cache.is_some() {
-                "json_extract(basic.record,'$.module')='org.junk.music'"
-            } else {
-                "json_extract(i.record,'$.domain.module')='org.junk.music'"
             }
         }
         BrowseFilter::Removed => "1",

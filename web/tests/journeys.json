@@ -17,7 +17,6 @@
     "timeout": 600000
   },
   "browse": "browse",
-  "audio-checks": "audio-check-status",
   "accuraterip-snapshots": "accuraterip-snapshots",
   "cd-library": "cd-library",
   "actions": "action-menu",

@@ -1,6 +1,10 @@
 import {useEffect} from '@collector/runtime';
 
-export type ScrollTarget={scroll:number;focus?:string};
+// Where to put the page back to. `restoring` is true when Back, Forward or a
+// reload is putting a page back as it was; it is false when a new place was
+// asked for (a link or a button), so a page may then bring a named row into
+// view instead.
+export type ScrollTarget={scroll:number;focus?:string;restoring?:boolean};
 export type BrowseRestore={current:ScrollTarget|null};
 
 export function useBrowseScrollRestore(restore:BrowseRestore, ready:boolean, revision:number, focusRow:boolean){

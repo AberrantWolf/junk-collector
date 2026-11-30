@@ -5,7 +5,9 @@ import type {components} from './generated/api';
 type Summary=components['schemas']['CollectionListSummary'];
 type ListPage={items:Summary[];next_cursor:string|null};
 type Pending={stage:'create';name:string;kind:Summary['kind'];key:string}|{stage:'append';list:Summary;key:string};
-type Props={userId:string;collectionId:string;itemId:string;label:string;kind?:Summary['kind'];source?:string;track?:number;onClose:()=>void;onOpen:(id:string)=>void;onSessionExpired:()=>void};
+// `itemIds`: several whole entries added in one change (Library ticks);
+// otherwise `itemId`, or one of its sources or tracks.
+type Props={userId:string;collectionId:string;itemId:string;itemIds?:string[];label:string;kind?:Summary['kind'];source?:string;track?:number;onClose:()=>void;onOpen:(id:string)=>void;onSessionExpired:()=>void};
 
 function restorePending(storageKey:string,collectionId:string):Pending|undefined{
  try{
@@ -18,9 +20,13 @@ function restorePending(storageKey:string,collectionId:string):Pending|undefined
  }catch{/* A malformed or unavailable browser draft does not authorize a command. */}
 }
 
-export default function CollectionListChooser({userId,collectionId,itemId,label,kind,source,track,onClose,onOpen,onSessionExpired}:Props){
+// A short, stable name for a set of entries, for the browser draft's key.
+function entriesKey(ids:string[]){let hash=5381;for(const char of ids.join(','))hash=(hash*33+char.charCodeAt(0))>>>0;return `${ids.length}x${hash.toString(36)}`;}
+
+export default function CollectionListChooser({userId,collectionId,itemId,itemIds,label,kind,source,track,onClose,onOpen,onSessionExpired}:Props){
  const targetKind=kind||(source?'music_tracks':'items');
- const storageKey=`collector.list-addition.v1.${userId}/${collectionId}/${itemId}/${source||'album'}/${track||'disc'}/${targetKind}`;
+ const several=!!itemIds&&itemIds.length>1;
+ const storageKey=`collector.list-addition.v1.${userId}/${collectionId}/${several?entriesKey(itemIds!):itemId}/${source||'album'}/${track||'disc'}/${targetKind}`;
  const [pending,setPending]=useState<Pending|undefined>(()=>restorePending(storageKey,collectionId));
  const [selected,setSelected]=useState<Summary|undefined>(()=>pending?.stage==='append'?pending.list:undefined);
  const [rows,setRows]=useState<Summary[]>([]);
@@ -92,7 +98,7 @@ export default function CollectionListChooser({userId,collectionId,itemId,label,
     remember(submission);
    }
    const {list,key}=submission;
-   return api<Summary>(`/collections/${collectionId}/lists/${list.id}`,{method:'PUT',signal:attempt.signal,headers:{'Idempotency-Key':key},body:JSON.stringify({expected_revision:list.revision,change:{action:'append',item_id:itemId,source_representation_id:source||null,track_position:track||null}})});
+   return api<Summary>(`/collections/${collectionId}/lists/${list.id}`,{method:'PUT',signal:attempt.signal,headers:{'Idempotency-Key':key},body:JSON.stringify({expected_revision:list.revision,change:several?{action:'append_entries',item_ids:itemIds}:{action:'append',item_id:itemId,source_representation_id:source||null,track_position:track||null}})});
   },{
    success:updated=>{
     remember();setName('');setSelected(updated);
@@ -113,7 +119,7 @@ export default function CollectionListChooser({userId,collectionId,itemId,label,
   <button className="close" aria-label="Close" onClick={dialog.dismiss}>×</button>
   <h2 id="list-chooser-title">Add to list</h2>
   <label>Find a list<input type="search" value={search} onChange={e=>setSearch(e.target.value)} maxLength={256}/></label>
-  <label>Destination list<select value={selected?.id||''} disabled={busy||!!pending} onChange={e=>{setSelected(rows.find(row=>row.id===e.target.value));setNotice('');}}>
+  <label>Destination list<select aria-label="Destination list" value={selected?.id||''} disabled={busy||!!pending} onChange={e=>{setSelected(rows.find(row=>row.id===e.target.value));setNotice('');}}>
    <option value="">Create a new list</option>
    {options.filter(row=>row.kind===targetKind&&(row.can_edit||row.id===selected?.id)).map(row=><option key={row.id} value={row.id}>{row.name} ({row.entry_count})</option>)}
   </select></label>

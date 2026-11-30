@@ -7,15 +7,26 @@ export {React as default,useState,useEffect,useRef,useId};
 export class ApiRequestError extends Error{
  readonly status:number;
  readonly code:string;
- constructor(status:number,code:string,message:string){super(message);this.name='ApiRequestError';this.status=status;this.code=code;}
+ // What the app was doing, for logs and tests. Never shown to a person:
+ // the message alone is what the server said.
+ readonly operation?:string;
+ constructor(status:number,code:string,message:string,operation?:string){super(message);this.name='ApiRequestError';this.status=status;this.code=code;this.operation=operation;}
 }
 
 export function isApiRequestError(error:unknown):error is ApiRequestError{
  return error instanceof ApiRequestError;
 }
 
-export function requestErrorMessage(error:unknown,forbiddenMessage?:string):string{
+// `forbiddenMessage` is the caller's own sentence for a refusal.
+// `notFoundMessage` is for "not found". Someone who lost their role in a
+// collection gets that answer, the same as for something deleted, so the
+// server can't reveal which ids exist. Callers whose sentence is about lost
+// access pass it for both. A sentence about needing a role is never used
+// for "not found": then the page says plainly that the thing is gone.
+export const goneMessage='It isn’t there any more. It may have been deleted; reload to see what is there now.';
+export function requestErrorMessage(error:unknown,forbiddenMessage?:string,notFoundMessage?:string):string{
  if(isApiRequestError(error)&&error.code==='forbidden'&&forbiddenMessage)return forbiddenMessage;
+ if(isApiRequestError(error)&&error.code==='not_found'&&(notFoundMessage||forbiddenMessage))return notFoundMessage??goneMessage;
  if(error instanceof Error)return error.message;
  return 'The request could not be completed.';
 }
@@ -29,6 +40,17 @@ export function setApiIdentity(value?:AuthenticationIdentity){
 }
 export function setRecentAuthenticationHandler(handler?:AuthenticationHandler){authentication?.cancel();authentication=handler?new AuthenticationCoordinator(handler):undefined;}
 export type ApiRequestInit=RequestInit&{authenticationPolicy?:'retry'|'review';operation?:string};
+// Asks the person to sign in again through the shared "Confirm it is you"
+// prompt, for a step the server refuses without a recent sign-in and that
+// api() does not retry by itself (requests under /auth/). Resolves once they
+// have; rejects if they cancel or another account signs in.
+export async function confirmRecentSignIn(signal?:AbortSignal){
+ const submitted=identity?{...identity}:undefined;
+ if(!authentication||!submitted)throw new Error('Sign in again, then try once more.');
+ await authentication.wait(submitted,signal);
+ signal?.throwIfAborted();
+ if(identity?.user_id!==submitted.user_id)throw new Error('Account changed. Nothing was changed.');
+}
 
 export async function api<T=unknown>(path:string,init:ApiRequestInit={}):Promise<T>{
  // Snapshot mutable request containers before any asynchronous continuation.
@@ -43,7 +65,7 @@ export async function api<T=unknown>(path:string,init:ApiRequestInit={}):Promise
 
 async function performRequest<T>(path:string,init:ApiRequestInit,retried:boolean,submittedIdentity?:AuthenticationIdentity,busyRetries=0):Promise<T>{
  init.signal?.throwIfAborted();
- if(submittedIdentity&&identity?.user_id!==submittedIdentity.user_id)throw new Error('Account changed. Reopen this task before continuing.');
+ if(submittedIdentity&&identity?.user_id!==submittedIdentity.user_id)throw new Error('Account changed. Open this again before continuing.');
  const method=(init.method||'GET').toUpperCase();
  const needsCommandKey=!['GET','HEAD','OPTIONS'].includes(method)&&!path.startsWith('/auth/')&&!/^\/uploads\/[^/]+\/files\//.test(path);
  const headers=new Headers(init.headers);
@@ -71,17 +93,22 @@ async function performRequest<T>(path:string,init:ApiRequestInit,retried:boolean
    if(init.body instanceof ReadableStream)throw new Error('Sign-in interrupted this upload. Start it again.');
    return performRequest<T>(path,{...request,authenticationPolicy,operation},true,submittedIdentity);
   }
-  throw new ApiRequestError(response.status,code,operation?`${operation}: ${message}`:message);
+  throw new ApiRequestError(response.status,code,message,operation);
  }
  const result=response.status===204?undefined as T:await response.json() as T;init.signal?.throwIfAborted();
- if(submittedIdentity&&identity?.user_id!==submittedIdentity.user_id)throw new Error('Account changed. Reopen this task before continuing.');
+ if(submittedIdentity&&identity?.user_id!==submittedIdentity.user_id)throw new Error('Account changed. Open this again before continuing.');
  return result;
 }
 
-export {useMusicQueue,addMusicTracks,startMusicTracks} from './music-queue';
+export {useMusicQueue,addMusicTracks,playNextMusicTracks,startMusicTracks,audioMediaType,queuedMessage,queueTooLong} from './music-queue';
 export type {QueuedTrack} from './music-queue';
 
 export {OperationScope} from './operation-scope';
+// Browser uploads that outlive the page that started them.
+export {startUpload,updateUpload,finishUpload,failUpload,dismissUpload,runningUploads,uploadsRunning,subscribeUploads,type UploadState} from './uploads';
+// The one collection type registry; lazily loaded files read it from here.
+export {collectionType,collectionTypeOf,knownCollectionTypes,typeIdsWhere,typeName,registerTypeComponents,registerFallbackComponents,setTypeDescriptors,typeLabel,knownSorts,knownFilters,searchPlaceholder} from './collection-types';
+export type {CollectionTypeParts,EntryPartProps,CollectionSettingsProps,CollectionSettingsSection,SettingsRequirement,Choice,Noun,LibrarySort,LibraryFilter} from './collection-types';
 export {useOperationScope} from './use-operation-scope';
 
 export {registerPasskey} from './passkeys';

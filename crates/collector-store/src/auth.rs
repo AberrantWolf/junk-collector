@@ -93,6 +93,7 @@ impl collector_app::LocalOwnershipRecoveryPort for Store {
                 username: username.into(),
                 role: Role::Owner,
                 revision: Revision(current.ok_or(Error::Conflict)?.1),
+                only_owner: only_owner(&tx, collection, user, Role::Owner)?,
             });
         }
         let grant = self
@@ -1007,6 +1008,85 @@ impl Store {
         Ok(result)
     }
 
+    pub fn enabled_administrators(&self) -> Result<u64> {
+        let db = lock(&self.db)?;
+        db.query_row(
+            "SELECT COUNT(*) FROM private.users WHERE enabled=1 AND administrator=1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(storage)
+    }
+
+    /// An administrator sets someone else's password. Every browser session
+    /// and app of that account is signed out in the same transaction, so
+    /// whoever knew the old password loses access with it.
+    pub fn reset_password(
+        &self,
+        by: UserId,
+        user: UserId,
+        expected: Revision,
+        password: &str,
+    ) -> Result<AccountView> {
+        if !(12..=1024).contains(&password.len()) {
+            return Err(Error::Invalid("password must be 12–1024 bytes".into()));
+        }
+        let hash = Argon2::default()
+            .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
+            .map_err(storage)?
+            .to_string();
+        let now = self.clock.now().timestamp();
+        let mut db = lock(&self.db)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        let current: Option<(String, String, bool, bool, u64)> = tx
+            .query_row(
+                "SELECT username,display_name,administrator,enabled,revision FROM private.users WHERE id=?",
+                [user.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .optional()
+            .map_err(storage)?;
+        let (username, display_name, administrator, enabled, revision) =
+            current.ok_or(Error::NotFound)?;
+        if revision != expected.0 {
+            return Err(Error::Conflict);
+        }
+        let next = Revision(expected.0 + 1);
+        tx.execute(
+            "UPDATE private.users SET password_hash=?,revision=? WHERE id=? AND revision=?",
+            params![hash, next.0, user.to_string(), expected.0],
+        )
+        .map_err(storage)?;
+        apply_credential_effects(
+            &tx,
+            user,
+            now,
+            collector_app::security::credential_effects(
+                collector_app::security::CredentialChange::AdministratorReset,
+            ),
+        )?;
+        insert_security_audit(
+            &tx,
+            Some(user),
+            "password_reset_by_administrator",
+            serde_json::json!({"signed_out_everywhere":true,"by":by.to_string()}),
+            now,
+        )?;
+        let result = AccountView {
+            id: user,
+            username,
+            display_name,
+            administrator,
+            enabled,
+            revision: next,
+        };
+        self.record_command(&tx, &result)?;
+        tx.commit().map_err(storage)?;
+        Ok(result)
+    }
+
     pub fn reassign_default(&self, user: UserId) -> Result<()> {
         let mut db = lock(&self.db)?;
         let tx = db
@@ -1582,6 +1662,55 @@ impl Store {
         Ok(codes)
     }
 
+    pub fn recovery_codes_record(
+        &self,
+        user: UserId,
+    ) -> Result<collector_app::RecoveryCodesRecord> {
+        let db = self.read_db()?;
+        let current: Option<(String, i64)> = db
+            .query_row(
+                "SELECT id,created_at FROM private.recovery_batches WHERE user_id=? AND invalidated_at IS NULL ORDER BY created_at DESC,rowid DESC LIMIT 1",
+                [user.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(storage)?;
+        let unused: u32 = match &current {
+            Some((batch, _)) => db
+                .query_row(
+                    "SELECT COUNT(*) FROM private.recovery_codes WHERE batch_id=? AND consumed_at IS NULL",
+                    [batch],
+                    |row| row.get(0),
+                )
+                .map_err(storage)?,
+            None => 0,
+        };
+        let (ever_made, dismissed): (bool, bool) = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM private.recovery_batches WHERE user_id=?1), EXISTS(SELECT 1 FROM private.recovery_prompts WHERE user_id=?1)",
+                [user.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(storage)?;
+        Ok(collector_app::RecoveryCodesRecord {
+            unused,
+            made_at: current.and_then(|(_, at)| chrono::DateTime::from_timestamp(at, 0)),
+            ever_made,
+            dismissed,
+        })
+    }
+
+    pub fn dismiss_recovery_prompt(&self, user: UserId) -> Result<()> {
+        let now = self.clock.now().timestamp();
+        let db = lock(&self.db)?;
+        db.execute(
+            "INSERT OR IGNORE INTO private.recovery_prompts(user_id,answered_at) VALUES(?,?)",
+            params![user.to_string(), now],
+        )
+        .map_err(storage)?;
+        Ok(())
+    }
+
     pub fn consume_recovery_code(
         &self,
         username: &str,
@@ -1693,7 +1822,7 @@ impl Store {
     }
 }
 
-fn insert_security_audit(
+pub(crate) fn insert_security_audit(
     tx: &rusqlite::Transaction<'_>,
     user: Option<UserId>,
     event: &str,

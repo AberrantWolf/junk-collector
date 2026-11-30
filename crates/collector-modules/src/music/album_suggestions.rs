@@ -57,6 +57,19 @@ pub fn suggest_album_groups(names: &[&str]) -> Vec<AlbumGroupSuggestion> {
         .collect()
 }
 
+/// The disc number a folder's name gives, such as 2 for "Album (Disc 2)",
+/// "Album CD2" or a bare "Disc 2".
+pub fn package_disc_number(name: &str) -> Option<u16> {
+    split_disc(name).map(|(_, disc)| disc).or_else(|| {
+        let last = name
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or(name);
+        super::discovery::disc_number(last.trim())
+    })
+}
+
 /// Split a trailing disc marker off a package name.
 fn split_disc(name: &str) -> Option<(String, u16)> {
     let name = name.trim_end_matches('/');

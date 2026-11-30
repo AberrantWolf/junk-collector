@@ -20,7 +20,15 @@ impl ArchiveExportInventory {
             || path.strip_prefix("archive/").is_some_and(|local| {
                 !matches!(
                     local.split('/').next(),
-                    Some(".writer.lock" | ".staging" | ".transactions" | ".restore-in-progress")
+                    Some(
+                        ".writer.lock"
+                            | ".staging"
+                            | ".transactions"
+                            | ".restore-in-progress"
+                            // Folders a permanent deletion moved aside; an
+                            // export must never bring them back.
+                            | ".purge"
+                    )
                 )
             })
     }

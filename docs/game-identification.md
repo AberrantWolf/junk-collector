@@ -5,10 +5,11 @@
 1. Download DAT files from [DAT-o-MATIC](https://datomatic.no-intro.org/) (see the
    [No-Intro download guide](https://wiki.no-intro.org/index.php?title=Database_Navigation_Guide))
    or [Redump](https://redump.info/downloads). Collector never downloads catalogs itself.
-2. In **Administration → Game catalogs**, upload the DAT files or ZIPs, review the
+2. Choose the game collection in the sidebar, then in **Settings → This collection →
+   Game catalogs** (server administrators), upload the DAT files or ZIPs, review the
    detected documents, import them and activate the saved catalogs.
 3. Activation queues identification of existing games in the collection. New guided
-   imports use the same service, and **Identify game** in an entry's **Review** panel runs it again for one item.
+   imports use the same service, and **Identify game** on an entry's **Identity** tab runs it again for one entry.
 
 No system string or normalization profile has to be entered. A game imported without
 an active catalog keeps its originals and reports that no catalog match was
@@ -17,7 +18,7 @@ waiting for a game catalog, grouped by system, since each system is a separate
 catalog download. A header that names its system (iNES, N64, Mega Drive, GBA)
 settles the group; a raw CD track could be PlayStation, Saturn or Sega CD, so
 those wait on any of the three. Game collections do not show the music-only
-import and preparation controls.
+import and extra format controls.
 
 Review reasons for games, from the latest identification:
 
@@ -60,8 +61,8 @@ automatic title or system.
   and nested archives are rejected.
 - Uploading requires server administration plus write access to the Games
   collection. The route only exists on management listeners.
-- An accepted upload survives browser closure and restart; Administration resumes
-  showing its progress. Repeating the same upload returns the same job; different
+- An accepted upload survives browser closure and restart; Settings → This
+  collection → Game catalogs resumes showing its progress. Repeating the same upload returns the same job; different
   bytes under the same request conflict.
 - Malformed input fails the job and saves no catalog.
 

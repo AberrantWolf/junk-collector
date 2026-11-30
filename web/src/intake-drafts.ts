@@ -22,3 +22,10 @@ export async function saveDraft(key:string,value:unknown):Promise<void>{
   tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error||new Error('The import draft could not be saved.'));
  });
 }
+// Every saved value whose key starts with `prefix`.
+export async function listDrafts<T>(prefix:string):Promise<T[]>{
+ const db=await open();return new Promise((resolve,reject)=>{
+  const request=db.transaction('drafts','readonly').objectStore('drafts').getAll(IDBKeyRange.bound(prefix,prefix+'￿'));
+  request.onsuccess=()=>resolve(request.result as T[]);request.onerror=()=>reject(request.error);
+ });
+}

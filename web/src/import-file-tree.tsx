@@ -305,13 +305,15 @@ function Branch(props:BranchProps){
 
 const defaultOrder:readonly string[]=[];
 
-export default function ImportFileTree({layout,reviewed,manualGroups=defaultOrder,...props}:{
+export default function ImportFileTree({layout,reviewed,manualGroups=defaultOrder,defaultOpen=false,...props}:{
  layout:S['MusicImportLayout'];
  reviewed:boolean;
  manualGroups?:readonly string[];
+ // Open from the start when the folder waits on a playback choice.
+ defaultOpen?:boolean;
 }&TreeProps){
  const {files,tracks,disabled,onTracks}=props;
- const [open,setOpen]=useState(false);
+ const [open,setOpen]=useState(defaultOpen);
  const orderedTree=React.useMemo(()=>open?tree(files,manualGroups):undefined,[files,open,manualGroups]);
  const audioOrder=orderedTree?.audioOrder;
  const lastSelectedPosition=tracks.reduce((last,track)=>Math.max(last,audioOrder?.get(track.file_name)??-1),-1);
@@ -344,7 +346,7 @@ export default function ImportFileTree({layout,reviewed,manualGroups=defaultOrde
   const guesses=new Map(layout.tracks.map(track=>[track.file_name,track.disc_position]));
   onTracks(files.filter(file=>audioFormat(file.name)===format).map(file=>selected.get(file.name)??{file_name:file.name,disc_position:guesses.get(file.name)??pathDisc(file.name)}));
  }
- return <details onToggle={event=>setOpen(event.currentTarget.open)}><summary>Files and album playback · {tracks.length} tracks {reviewed?'selected':'suggested'}{layout.needs_attention&&!reviewed?' · Needs attention':''}</summary>
+ return <details open={open} onToggle={event=>setOpen(event.currentTarget.open)}><summary>Files and album playback · {tracks.length} tracks {reviewed?'chosen':'suggested'}{layout.needs_attention&&!reviewed?' · needs you':''}</summary>
   {open&&<><p>All {files.length} files are kept. Check the tracks to play. Move them or enter track numbers to change the order.</p>
    {layout.notices.map(notice=><p key={notice} className="notice">{notice}</p>)}
    <div className="import-format-actions" role="group" aria-label="Choose playback format">{formats.length>1&&formats.map(format=><button key={format} disabled={disabled} onClick={()=>selectFormat(format)}>Select {format.toUpperCase()}</button>)}{layout.needs_attention&&!reviewed&&<button disabled={disabled||!tracks.length} onClick={()=>onTracks(tracks)}>Confirm playback selection</button>}</div>

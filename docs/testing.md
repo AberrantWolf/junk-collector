@@ -13,30 +13,37 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 npm --prefix web ci
 npm --prefix web run check                                  # TypeScript
-npm --prefix web run test:unit                              # screen rules in plain Node, no browser (about 2 s)
+npm --prefix web run test:models                            # screen rules in plain Node, no browser
 npm --prefix web run build && git diff --exit-code -- web/dist
 ```
 
 The server embeds `web/dist`, so commit the rebuilt assets with any web change.
-`web/build.mjs` records a fingerprint of `web/src` in `web/dist/source-digest`.
-Building `collector-server` recomputes it: if `web/src` changed and
-`web/node_modules` is installed, the build rebuilds `web/dist` itself (well under a
-second); otherwise it stops with the command to run. So a server built from a
-checkout always serves the screens in that checkout. Set
+`web/build.mjs` records a fingerprint of `web/src` (and the build scripts) in
+`web/dist/source-digest`. Building `collector-server` recomputes it: if `web/src`
+changed and `web/node_modules` is installed, the build rebuilds `web/dist` itself
+(well under a second); otherwise it stops with the command to run. So a server
+built from a checkout always serves the screens in that checkout. Set
 `COLLECTOR_SKIP_WEB_BUILD=1` to get the refusal instead of the automatic rebuild.
 
-## Web unit tests
+## Model tests
 
 Rules a screen uses to decide what to show or send live in plain `web/src/*.ts`
-modules and are tested in Node, with no browser or server:
+modules and are tested in Node, with no browser and no server:
 
 ```sh
-npm --prefix web run test:unit                               # all of them, about 2 s
-npm --prefix web run test:unit:watch                         # rerun on save
-node --test --test-name-pattern='shared link' 'web/tests/unit/**/*.test.mjs'
+npm --prefix web run test:models                  # all of them
+npm --prefix web run test:models -- queue         # only those whose file name contains "queue"
+npm --prefix web run test:models:watch            # rerun on save
 ```
 
-Each test loads its module through `web/tests/support/load-source.mjs`, which
+`test:models` finds them by file name: every file directly in `web/tests/` whose
+name ends in `-model.mjs` (the rule lives in `web/tests/support/model-tests.mjs`).
+To add one, create a file with that ending; no list needs editing. Each runs in
+its own process, and the run fails if any test fails or none are found. Don't use
+that ending for anything else in `web/tests/`, and don't list model tests in
+`journeys.json` (the journey runner refuses them).
+
+A test can load its module through `web/tests/support/load-source.mjs`, which
 refuses a module that pulls in React, a `.tsx` component or `src/runtime.ts`. When a
 rule lives inside a component, move it into a `.ts` module and test it there. A
 browser journey then needs only one case showing the screen uses the rule.
@@ -49,8 +56,21 @@ brew install opus-tools flac ffmpeg                  # macOS
 sudo apt-get install -y opus-tools flac ffmpeg       # Debian or Ubuntu
 ```
 
-Some Rust tests use real encoders when
-`COLLECTOR_TEST_FLAC=/usr/bin/flac` and `COLLECTOR_TEST_FFMPEG=1` are set.
+Some Rust tests run real `flac` and `ffmpeg`. They find them on `PATH`, so a plain
+`cargo test --workspace` runs them wherever the tools are installed. To use a
+particular copy, set `COLLECTOR_TEST_FLAC` or `COLLECTOR_TEST_FFMPEG` to its path.
+
+When a tool is missing, what happens depends on `CI`:
+
+- With `CI` set (CI sets it), the test fails, so CI can't pass without the tools.
+- Without it, the test skips the part that needs the tool and prints
+  `SKIPPED: <test> needs flac, ...` in the `cargo test` output. The test still
+  reports `ok`, so look for those lines; a run that prints none ran everything.
+
+Every Rust test that runs a real encoder finds it through one shared file,
+[`test-support/encoders.rs`](../test-support/encoders.rs). Each crate's tests
+include it with `#[path]`. A new test that needs a real tool should use it too,
+and must not return early on its own when the tool is missing.
 
 Documentation-only changes need only the architecture check (it validates relative
 links in `README.md`, `AGENTS.md` and `docs/`).
@@ -72,7 +92,8 @@ npm --prefix web run test:scale          # optional 3,000-entry workload
 node web/tests/harness-check.mjs         # harness process/teardown checks, no browser
 ```
 
-Journey names are listed in `web/tests/journeys.json`. An entry is either a script name
+Journey names are listed in `web/tests/journeys.json`; `node web/tests/run-suite.mjs
+--list` prints the ones `npm test` would run. An entry is either a script name
 or `{"script", "env", "timeout", "suite"}`: `env` picks one scenario inside a longer
 script (for example `auto-grouping` runs only the automatic album grouping part of
 `intake-review.mjs`), and `"suite": false` leaves it out of a plain `npm test`.

@@ -20,24 +20,19 @@ biggest wins first.
 
 Done:
 
-- Phase 0: `web/tests/support/load-source.mjs`, `web/tests/unit/*.test.mjs` on
-  `node:test`, and `npm --prefix web run test:unit` in CI (it also runs
+- Phase 0: `web/tests/support/load-source.mjs` and model tests on `node:test`.
+  Model tests are the `web/tests/*-model.mjs` files that
+  `npm --prefix web run test:models` runs in CI (it also runs
   `harness-check.mjs`). First tests for `browse-location.ts` (split out of
-  `browse-navigation.ts`), `import-file-order.ts`, `review-reasons.ts` and
-  `playback-preference.ts`. `intake-drafts.ts` is only IndexedDB plumbing and has
-  no rule worth a unit test.
-- Phase 1 items 1 to 6: `album-copies.ts`, `entry-removal.ts`,
-  `review-list.ts` (now also the list requests, Reason filter, polling, tab
-  labels, import states, "Next entry" and "all matching" ticks),
-  `metadata-candidates.ts`, `intake-plan.ts` and `check-results.ts`, with unit
-  tests. The "is this a digital purchase" test now has one home
-  (`isDigitalPackage`). Not moved: `lookupFeedback` (spread across several
+  `browse-navigation.ts`), `import-file-order.ts` and `playback-preference.ts`.
+  `intake-drafts.ts` is only IndexedDB plumbing and has no rule worth a test.
+- Phase 1 items 1 to 6: `entry-removal.ts`, `metadata-candidates.ts` (the
+  lookup the match panel resumes), `intake-plan.ts` (request batches and
+  album-folder detection) and `check-results.ts`, with model tests. Album copy
+  and format choices live in `track-edits.ts`, the Review list rules in
+  `review-list.ts`, and the match list keeps the match in use on top; each has
+  its own model test. Not moved: `lookupFeedback` (spread across several
   commands) and `discFromPath`, which waits on the disc-folder decision below.
-  Searching the match list now keeps the match in use pinned above the
-  results, without counting it as one (it used to disappear when it didn't fit
-  the search). `digital-purchases.mjs` keeps one copy
-  switch and "Use every copy"; its copy-count and format-choice assertions moved to
-  the unit tests. The removal notice wording stays in the two screens.
 - Phase 3 registry without snapshots: `journeys.json` entries can carry
   environment settings, so `auto-grouping`, `grouping-ambiguity` and
   `ingest-progress` are named journeys. The first two run in the default suite.
@@ -125,7 +120,7 @@ What this shows:
 | Layer | Runs | Checks | Typical time |
 | --- | --- | --- | --- |
 | Rust tests (`cargo test`, mainly `crates/collector-store/tests/archive.rs`) | Real application services and store, no HTTP | Policy, storage, recovery and evidence rules | no server process or browser |
-| Web unit tests (new `web/tests/unit/`) | Plain Node, sources bundled by esbuild | Screen decision rules: which choices are offered, labels, request bodies, retry and ordering rules | under 5 s for the whole layer |
+| Web model tests (`web/tests/*-model.mjs`) | Plain Node, sources bundled by esbuild | Screen decision rules: which choices are offered, labels, request bodies, retry and ordering rules | under 5 s for the whole layer |
 | Scenario journeys (split from today's long journeys) | Real server started from prepared data, real browser | One user task end to end, plus the real screen at desktop and mobile widths | 10–40 s each |
 | Release journeys (kept whole) | Real server built from scratch, real browser, real Chrome where needed | The full flows listed under [what stays end to end](#what-stays-end-to-end) | 5–150 s each, as today |
 
@@ -135,28 +130,27 @@ that only a browser can show), not every branch of it.
 
 ## Phase 0: a home for fast web tests
 
-Three plain Node tests exist today (`web/tests/presentation-labels.mjs`,
-`music-queue.mjs`, `work-context.mjs`). Each one bundles a source file with esbuild,
-imports the bundle and asserts on it. They are listed in `journeys.json` like
-browser journeys, the default `npm test` skips them, and CI did not run them
-until this plan's first commit added `npm --prefix web run test:models`.
+Plain Node model tests exist today (`web/tests/*-model.mjs`, for example
+`presentation-labels-model.mjs`, `music-queue-model.mjs`, `work-context-model.mjs`).
+Each one bundles a source file with esbuild, imports the bundle and asserts on it.
+`npm --prefix web run test:models` finds them by file name and runs them; they
+are not listed in `journeys.json`, and the browser journey runner refuses them.
 
 Steps:
 
 1. Add `web/tests/support/load-source.mjs`, which bundles one `web/src/*.ts` file
    for Node and returns its exports. It is the shared form of the `load()` helper
-   in `work-context.mjs`. It asks esbuild for the list of files that went into the
+   in `work-context-model.mjs`. It asks esbuild for the list of files that went into the
    bundle and fails if that list includes `react`, `src/runtime.ts`,
    `@collector/runtime` or any `.tsx` file. That keeps the modules under test free
    of the DOM and the network, so a test can't quietly start depending on a
    browser.
-2. Move the three tests to `web/tests/unit/*.test.mjs` using Node's built-in test
-   runner (`node:test`). This gives named test cases, `--test-name-pattern` to run
-   one case, `--watch`, and files run in parallel. Keep their assertions as they
-   are.
-3. Add `npm --prefix web run test:unit` (`node --test tests/unit/`). Replace the
-   `test:models` step in CI with it, list it in [testing](../testing.md), and
-   remove `queue`, `context` and `labels` from `journeys.json`.
+2. Rewrite the model tests (keeping their `web/tests/*-model.mjs` names) to use
+   Node's built-in test runner (`node:test`). This gives named test cases,
+   `--test-name-pattern` to run one case, `--watch`, and files run in parallel.
+   Keep their assertions as they are.
+3. Have `web/tests/run-models.mjs` pass the files it finds to `node --test`, so
+   `npm --prefix web run test:models` keeps working and CI needs no change.
 4. Add unit tests for the existing `.ts` modules that have none, starting with the
    ones that change most: `browse-navigation.ts` (12 commits), `import-file-order.ts`,
    `intake-drafts.ts`, `review-reasons.ts` and `playback-preference.ts`.
@@ -284,14 +278,14 @@ The inline rules include:
 - How fast a list polls (2 s while rows are still updating, otherwise 10 s).
 - The tab labels with their counts.
 - Which reasons "Accept as is" may accept.
-- When "Group into one album" is enabled.
+- When "Group as one album" is enabled.
 - Which entry "Next entry" opens.
 - `ingestState`.
 - The checkbox state in "all matching except" mode.
 - When "Possibly the same album" opens on its own.
 
 Target `web/src/review-list.ts`. It already exists with `groupingAllowed`,
-`proposesGrouping` and `maxGroupedAlbums`, tested by `web/tests/review-list.mjs`;
+`proposesGrouping` and `maxGroupedAlbums`, tested by `web/tests/review-list-model.mjs`;
 the rest moves in beside them:
 
 ```ts
@@ -316,8 +310,8 @@ Phase 0.
 
 Unit tests check:
 
-- Each tab sends the filters it claims: "Polish" asks for polish level only, and
-  "Needs you" asks for `needs_attention=true`.
+- Each tab's count is the rows its list shows; Needs you counts nice-to-haves
+  only while the switch shows them.
 - The Reason filter never offers a reason the tab can't show.
 - Lookup-failed, needs-main-file, no-catalog and grouping-proposal reasons are
   never auto-accepted.
@@ -406,7 +400,7 @@ them. Move `resultLabel`, and the rule for which operations are available, to
 - A CRC32-only match never reads as cryptographic identity.
 - An unknown result kind falls back to neutral text.
 
-This follows the pattern of `presentation-labels.mjs`.
+This follows the pattern of `presentation-labels-model.mjs`.
 
 ### 7. Smaller moves
 
@@ -671,7 +665,7 @@ Each step can land alone, and later steps don't need all of the earlier ones.
 
 | Order | Step | Effort | Expected saving | Main risk |
 | --- | --- | --- | --- | --- |
-| 1 | Phase 0: `load-source.mjs`, `node:test`, `test:unit` in CI | half a day | none directly; the base for the rest | low |
+| 1 | Phase 0: `load-source.mjs`, `node:test`, model tests in CI | half a day | none directly; the base for the rest | low |
 | 2 | Phase 1 items 1 and 2 (album copies, removal) | 1–2 days | checking these rules: 77–86 s journey → under 1 s | changed behaviour in the move; mitigated by moving code verbatim |
 | 3 | Phase 3 registry with no snapshots: the hidden `AUTO_GROUPING_ONLY`, `GROUPING_AMBIGUITY` and `INGEST_PROGRESS_ONLY` runs become named scenarios | half a day | no time saved, but these runs become visible to the suite and CI | the grouping run fails today and must be fixed first |
 | 4 | Phase 4 ports and concurrency | 1 day | full suite 12.5 min → about 4–5 min | contention flakiness |
@@ -718,7 +712,7 @@ separate change.
     (`discFromPath`) and a unit test.
 - **Fixed: "Possibly the same album" opened on its own only when the entry was
   in the loaded list.** It now decides from the entry's own review reasons.
-- **Fixed: the "Group into one album" button allowed more than 32 entries.** It
+- **Fixed: the "Group as one album" button allowed more than 32 entries.** It
   now applies the same limit as the grouping panel and says why when it can't.
 - **Fixed: one disc of a grouped album could fail its artwork step.** Discs of
   one album resolve metadata in parallel jobs that save to the same entry. When

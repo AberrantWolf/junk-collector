@@ -432,6 +432,97 @@ pub struct CollectionBindingRevision {
     pub provenance: String,
 }
 
+/// A later display name for a collection. The collection's id, folder and
+/// contents stay the same; only the name people see changes. It is stored as
+/// its own revision beside the creation manifest, which is never rewritten.
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CollectionNameRevision {
+    pub collection_id: CollectionId,
+    pub revision: Revision,
+    pub name: String,
+    pub renamed_at: DateTime<Utc>,
+}
+
+impl CollectionNameRevision {
+    pub fn validate(&self) -> Result<()> {
+        if self.revision.0 < 2 {
+            return Err(Error::Invalid("invalid collection name revision".into()));
+        }
+        if validate_collection_name(&self.name)? != self.name {
+            return Err(Error::Invalid(
+                "a stored collection name has surrounding spaces".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The same text written with composed or decomposed accents looks
+/// identical on screen. This puts a name in one composed form (Unicode NFC)
+/// and trims surrounding spaces; otherwise the name is kept as typed.
+pub fn normalize_collection_name(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    // Joiners stay: some scripts and emoji need them.
+    name.nfc().collect::<String>().trim().to_owned()
+}
+
+/// Characters that change which way text runs, which can make a name read
+/// as something else.
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// A name as it looks: normalized, without zero-width or direction
+/// characters. Shown where a person must type the name, and compared.
+pub fn visible_collection_name(name: &str) -> String {
+    normalize_collection_name(name)
+        .chars()
+        .filter(|c| {
+            !is_bidi_control(*c)
+                && !matches!(
+                    c,
+                    '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'
+                )
+        })
+        .collect()
+}
+
+/// Check a collection name a person typed and return the form to store.
+pub fn validate_collection_name(name: &str) -> Result<String> {
+    let name = normalize_collection_name(name);
+    if collection_name_key(&name).is_empty() {
+        return Err(Error::Invalid("Enter a name for the collection.".into()));
+    }
+    if name.len() > 256 {
+        return Err(Error::Invalid(
+            "That name is too long. Use a shorter one.".into(),
+        ));
+    }
+    if name.chars().any(is_bidi_control) {
+        return Err(Error::Invalid(
+            "A collection name can't contain characters that change the direction of text.".into(),
+        ));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(Error::Invalid(
+            "A collection name can't contain line breaks or other control characters.".into(),
+        ));
+    }
+    Ok(name)
+}
+
+/// Two collection names that differ only in letter case, spacing, accent
+/// encoding or invisible characters look the same to a person, so they
+/// compare equal here.
+pub fn collection_name_key(name: &str) -> String {
+    visible_collection_name(name)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 impl CollectionBindingRevision {
     pub fn validate(&self) -> Result<()> {
         if self.revision.0 < 2 || self.provenance.trim().is_empty() {
@@ -778,7 +869,51 @@ pub enum Ownership {
     Owned,
     Borrowed,
     Unknown,
-    Disposed { date: NaiveDate, reason: String },
+    Disposed {
+        date: NaiveDate,
+        reason: String,
+        /// How the copy was held just before it was recorded as gone, so the
+        /// record can be undone exactly. Disposals recorded before this was
+        /// kept have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<HoldingBefore>,
+    },
+}
+/// Ownership of a copy that is not gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ActiveOwnership {
+    Owned,
+    Borrowed,
+    Unknown,
+}
+impl From<ActiveOwnership> for Ownership {
+    fn from(value: ActiveOwnership) -> Self {
+        match value {
+            ActiveOwnership::Owned => Self::Owned,
+            ActiveOwnership::Borrowed => Self::Borrowed,
+            ActiveOwnership::Unknown => Self::Unknown,
+        }
+    }
+}
+impl Ownership {
+    /// The ownership of a copy that is not gone; `None` when it is gone.
+    pub fn active(&self) -> Option<ActiveOwnership> {
+        match self {
+            Self::Owned => Some(ActiveOwnership::Owned),
+            Self::Borrowed => Some(ActiveOwnership::Borrowed),
+            Self::Unknown => Some(ActiveOwnership::Unknown),
+            Self::Disposed { .. } => None,
+        }
+    }
+}
+/// A copy's ownership and whereabouts as they were before it was recorded
+/// as gone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HoldingBefore {
+    pub ownership: ActiveOwnership,
+    pub possession: Possession,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1512,8 +1647,6 @@ pub enum BrowseFilter {
     Wishlist,
     FilesAttached,
     Playable,
-    NeedsAttention,
-    AlbumPlaybackNeedsAttention,
     Removed,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema)]
@@ -1561,6 +1694,10 @@ pub enum Error {
     Invalid(String),
     #[error("not found")]
     NotFound,
+    /// A username, typed by someone allowed to give access by name, that
+    /// names no enabled account.
+    #[error("no account has that username")]
+    UnknownAccount,
     #[error("authentication required")]
     Unauthenticated,
     #[error("permission denied")]
@@ -1600,6 +1737,10 @@ pub enum Error {
     ArchiveCheckOverdue,
     #[error("{0}")]
     Unavailable(String),
+    /// Work is running that must finish or be cancelled first. The message
+    /// says what is running.
+    #[error("{0}")]
+    Busy(String),
     #[error("storage failure: {0}")]
     Storage(String),
     #[error("prepared media is missing, unreadable, or differs from its recorded bytes")]

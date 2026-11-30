@@ -55,22 +55,65 @@ impl CollectionService {
     /// covers, metadata, evidence, import records and history. This can't be
     /// undone. Entries that were part of a combined album are refused; they
     /// can only stay removed.
+    ///
+    /// A retry after the entry's rows are gone finishes the deletion, or, when
+    /// it is already finished, looks for anything it left behind, removes
+    /// that and answers success. With no entry left to check access against,
+    /// the deletion's own record decides: the person who asked for it may
+    /// retry, and so may anyone who can curate its collection now. Anyone
+    /// else is told it was not found, as for any entry that doesn't exist,
+    /// so they don't learn it existed.
     pub fn purge_item(
         &self,
         actor: &Principal,
         id: ItemId,
         expected: Revision,
     ) -> Result<ItemPurgeResult> {
-        let item = self.reader.item(id)?;
+        let item = match self.reader.item(id) {
+            Err(Error::NotFound) => {
+                let saved = self
+                    .reader
+                    .entry_deletion_access(id)?
+                    .ok_or(Error::NotFound)?;
+                let curator = self
+                    .reader
+                    .role(actor.user_id, saved.collection_id)
+                    .is_ok_and(|role| role.allows(Action::Curate));
+                if saved.requested_by != Some(actor.user_id) && !curator {
+                    return Err(Error::NotFound);
+                }
+                // Finishing or cleaning up still changes the collection, so
+                // a read-only one refuses it, whoever asks.
+                self.collection_content_writable(saved.collection_id)?;
+                return self.writer.purge_removed_item(id, expected, actor.user_id);
+            }
+            other => other?,
+        };
         self.authorize(actor, item.collection_id, Action::Curate)?;
         self.content_write_eligibility(actor, item.collection_id)?;
-        let freed_bytes = self.writer.purge_removed_item(id, expected)?;
-        Ok(ItemPurgeResult { freed_bytes })
+        self.writer.purge_removed_item(id, expected, actor.user_id)
+    }
+
+    /// Entries whose permanent deletion is saved but not settled, for
+    /// example because a clean-up step after the point of no return failed.
+    /// The server retries them in the background so they finish without a
+    /// restart.
+    pub fn unfinished_entry_deletions(&self) -> Result<Vec<ItemId>> {
+        self.writer.unfinished_entry_deletions()
+    }
+    /// Settle one, as startup would. Returns whether it is settled.
+    pub fn finish_entry_deletion(&self, id: ItemId) -> Result<bool> {
+        self.writer.finish_entry_deletion(id)
     }
 
     /// Permanently delete chosen originals of an entry, keeping the entry. Used
     /// when a disc was given away, or imported twice by mistake. This can't be
     /// undone; combines that included these files can no longer be undone.
+    ///
+    /// A retry once those files are gone finishes the deletion, or, when it
+    /// is already finished, removes anything it left behind and answers
+    /// success. As for a whole entry, the person who asked may retry it even
+    /// without the role to delete files now; anyone else needs that role.
     pub fn purge_item_files(
         &self,
         actor: &Principal,
@@ -78,15 +121,32 @@ impl CollectionService {
         command: PurgeItemFiles,
     ) -> Result<ItemPurgeResult> {
         let item = self.reader.item(id)?;
-        self.authorize(actor, item.collection_id, Action::Curate)?;
-        self.content_write_eligibility(actor, item.collection_id)?;
-        let freed_bytes = self.writer.purge_item_files(
+        let allowed = self
+            .authorize(actor, item.collection_id, Action::Curate)
+            .and_then(|_| self.content_write_eligibility(actor, item.collection_id));
+        // Someone let through only because they asked for the earlier
+        // deletion: the store then only finishes or cleans up after it, and
+        // refuses if any of these originals is still on the entry.
+        let retry_only = allowed.is_err();
+        if let Err(error) = allowed {
+            let asked = self
+                .reader
+                .file_deletion_access(id, &command.captures)?
+                .is_some_and(|saved| saved.requested_by == Some(actor.user_id));
+            if !asked {
+                return Err(error);
+            }
+            // A read-only collection refuses it, whoever asks.
+            self.collection_content_writable(item.collection_id)?;
+        }
+        self.writer.purge_item_files(
             id,
             command.expected_revision,
             &command.captures,
             command.remove_copies,
-        )?;
-        Ok(ItemPurgeResult { freed_bytes })
+            actor.user_id,
+            retry_only,
+        )
     }
 }
 
@@ -104,8 +164,24 @@ pub struct PurgeItemFiles {
 /// What a permanent deletion did.
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ItemPurgeResult {
-    /// Disk space given back by deleting the entry's files.
+    /// Disk space given back so far by deleting the entry's files.
     pub freed_bytes: u64,
+    /// The deletion happened, but a clean-up step after it failed: removing
+    /// the deleted files from disk, or saving the entry that stays. The
+    /// server keeps retrying it in the background, and a retry or the next
+    /// start also finishes it, so `freed_bytes` may not count everything
+    /// yet.
+    pub cleanup_pending: bool,
+}
+
+/// What an access check needs for a deletion whose entry's rows are gone,
+/// whether it is still being cleaned up or finished.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryDeletionAccess {
+    pub collection_id: CollectionId,
+    /// Absent for deletions saved or finished before the requester was
+    /// recorded.
+    pub requested_by: Option<UserId>,
 }
 
 /// Evaluate replacement scope and authority resets from writer-locked facts.

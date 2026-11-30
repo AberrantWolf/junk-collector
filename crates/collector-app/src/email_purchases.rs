@@ -36,6 +36,8 @@ pub struct PurchaseSuggestion {
     pub owner: UserId,
     pub collection_id: CollectionId,
     pub purchase: PurchaseOrder,
+    /// The advice saved with the receipt when it was found. Older receipts
+    /// keep older wording, so screens show their own sentence instead.
     pub reason: String,
     pub dismissed: bool,
     #[serde(default)]
@@ -457,7 +459,7 @@ impl CollectionService {
     fn mail_inbox_port(&self) -> Result<&dyn PurchaseInboxPort> {
         self.purchase_inbox
             .as_deref()
-            .ok_or_else(|| Error::Unavailable("Email intake unavailable".into()))
+            .ok_or_else(|| Error::Unavailable("Email receipts are unavailable".into()))
     }
     pub fn with_mail_intake(
         mut self,
@@ -470,12 +472,12 @@ impl CollectionService {
     }
     fn mail_ports(&self) -> Result<(&dyn PurchaseInboxPort, &dyn MailProviderPort)> {
         Ok((
-            self.purchase_inbox.as_deref().ok_or_else(|| {
-                Error::Unavailable("Email purchase intake is not configured".into())
-            })?,
-            self.mail_provider.as_deref().ok_or_else(|| {
-                Error::Unavailable("Email purchase intake is not configured".into())
-            })?,
+            self.purchase_inbox
+                .as_deref()
+                .ok_or_else(|| Error::Unavailable("Email receipts are not set up".into()))?,
+            self.mail_provider
+                .as_deref()
+                .ok_or_else(|| Error::Unavailable("Email receipts are not set up".into()))?,
         ))
     }
     pub fn mail_profiles(&self, actor: &Principal) -> Result<Vec<MailProfile>> {
@@ -602,7 +604,7 @@ impl CollectionService {
             || command.purchase.title.starts_with("Unparsed receipt")
         {
             return Err(Error::Invalid(
-                "Review the original receipt and enter its item title and purchase status".into(),
+                "Check the original receipt and enter its title and purchase status".into(),
             ));
         }
 

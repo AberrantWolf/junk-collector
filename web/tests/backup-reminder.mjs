@@ -6,6 +6,7 @@ import {mkdtemp,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import {settingsSection} from './shell.mjs';
 import {randomBytes} from 'node:crypto';
 import {fixturePorts} from './support/runtime.mjs';
 const ports=await fixturePorts(3);
@@ -15,9 +16,9 @@ await writeFile(config,base);const cli=(args,input)=>spawnSync(binary,['--config
 let server,browser,page,logs='';
 async function start(){server=spawn(binary,['--config',config,'serve'],{stdio:['ignore','pipe','pipe']});server.stdout.on('data',v=>logs+=v);server.stderr.on('data',v=>logs+=v);for(let i=0;i<300;i++){if(server.exitCode!==null)throw Error(logs);try{if((await fetch(`http://127.0.0.1:${ports[0]}/healthz`)).ok)return;}catch{}await new Promise(r=>setTimeout(r,100));}throw Error('Server readiness timeout: '+logs);}
 async function stop(){await stopProcess(server);}
-const reminderState=()=>page.evaluate(async()=> (await(await fetch('/api/v1/admin/settings')).json()).backup_reminder);const shown=new Map();
+const reminderState=()=>page.evaluate(async()=> (await readCatalog('/api/v1/admin/settings')).backup_reminder);const shown=new Map();
 async function expectReminder(reminder,status,completed){await expect.poll(async()=>(await reminderState()).status).toBe(status);const message=reminder.getByRole('status');await expect(message).toBeVisible();shown.set(status,(await message.innerText()).trim());if(completed)await expect(reminder.locator('time')).toHaveAttribute('datetime',completed);else await expect(reminder.locator('time')).toHaveCount(0);}
-async function panel(){await page.goto(origin);await page.getByRole('button',{name:'Create collection',exact:true}).waitFor();const menu=page.getByRole('button',{name:'Menu',exact:true});if(await menu.isVisible())await menu.click();await page.getByRole('button',{name:'Administration',exact:true}).click();const admin=page.getByRole('dialog',{name:'Administration'});await admin.getByRole('button',{name:'Server settings',exact:true}).click();return admin.getByRole('region',{name:'Backup reminder',exact:true});}
+async function panel(){await page.goto(origin);await page.getByRole('button',{name:'Create collection',exact:true}).waitFor();const admin=await settingsSection(page,'Backups');return admin.getByRole('region',{name:'Backup reminder',exact:true});}
 try{
  await start();browser=await chromium.launch({headless:true});page=await browser.newPage({viewport:{width:1200,height:1000}});page.setDefaultTimeout(15000);const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await page.getByRole('button',{name:'Create collection',exact:true}).waitFor();

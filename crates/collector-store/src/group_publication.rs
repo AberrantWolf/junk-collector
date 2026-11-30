@@ -121,6 +121,10 @@ pub(crate) fn visible_revision(path: &Path) -> Result<bool> {
             ));
         }
         let member_path = archive.join(&member.path);
+        // Part of a saved deletion a rebuild leaves out.
+        if item_purge::hidden(&member_path) {
+            continue;
+        }
         if !fs::canonicalize(&member_path)
             .map_err(storage)?
             .starts_with(fs::canonicalize(archive.join(collection_prefix)).map_err(storage)?)
@@ -211,7 +215,7 @@ pub(crate) fn publish(
     manifest.validate()?;
     let bytes = serde_json::to_vec_pretty(&manifest).map_err(storage)?;
     if bytes.len() > 32 * 1024 * 1024 {
-        return Err(Error::Invalid("This group exceeds the 32 MiB metadata publication limit. Merge fewer entries at a time.".into()));
+        return Err(Error::Invalid("These entries have too many names and details to combine at once (over 32 MiB). Combine fewer entries at a time.".into()));
     }
     let digest = Digest::sha256(&bytes);
     let staged_commit = format!("{stage_path}/commit.json");
