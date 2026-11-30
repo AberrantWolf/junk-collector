@@ -885,6 +885,7 @@ impl CollectionService {
                 preparation_batch_id: None,
                 preparation_error: None,
                 preparation_skipped: false,
+                preparation_skipped_copies: None,
                 settled: false,
                 cancelled: false,
                 created_at: now,
@@ -1564,6 +1565,11 @@ impl CollectionService {
                 }
                 if intent.preparation_skipped {
                     self.remove_skipped_preparation_files(&intent, record.view.capture_id)?;
+                    // The removal settles its own record; keep this pass's
+                    // copy from writing an older one back.
+                    if let Some(current) = self.provisional_imports.guided_ingest_intent(id)? {
+                        intent.preparation_error = current.preparation_error;
+                    }
                 }
                 let current_item = self.reader.item(intent.target_item_id)?;
                 if current_item.domain.module.0 == "org.junk.music" {
@@ -2573,9 +2579,10 @@ impl CollectionService {
 
     /// Skip an import's failed optional step. Only making extra formats is
     /// optional today. Skipping stops the step's queued work and removes the
-    /// extra formats it made for this album (tracks that succeeded too) and
-    /// any partial output, unless another request still wants that track's
-    /// copy. Originals are never touched.
+    /// extra formats this step's own track jobs saved for the album (tracks
+    /// that succeeded too) and any partial output. A copy another request
+    /// wants, or that another request made with the same identity after a
+    /// track failed here, stays. Originals are never touched.
     pub fn skip_ingest_step(
         &self,
         actor: &Principal,
@@ -2583,7 +2590,7 @@ impl CollectionService {
         command: SkipIngestStepCommand,
         context: &CommandContext,
     ) -> Result<IngestDetail> {
-        self.provisional_import_for_write(actor, id)?;
+        let (record, _) = self.provisional_import_for_write(actor, id)?;
         if !optional_ingest_step(&command.step) {
             return Err(Error::Invalid("This step can't be skipped.".into()));
         }
@@ -2601,110 +2608,176 @@ impl CollectionService {
             {
                 return Err(Error::Conflict);
             }
+            let copies = self.copies_saved_by_step(&intent, record.view.capture_id)?;
+            self.execute_command(actor, context, "ingest.skip", &(id, &command), |effects| {
+                effects.skip_guided_preparation(id, actor.user_id, &copies)
+            })?;
         }
-        self.execute_command(actor, context, "ingest.skip", &(id, &command), |effects| {
-            effects.skip_guided_preparation(id, actor.user_id)
-        })?;
-        // Runs on a replayed request too, so a crash after the skip was
+        // Runs on a repeated request too, so a crash after the skip was
         // saved still removes the files.
         self.reconcile_guided_ingest(id)?;
         self.ingest_detail(actor, id)
     }
 
-    /// The extra formats a skipped step made, split into those to remove and
-    /// those something else still wants (a request for that one track, or
-    /// another album request), which stay.
-    fn skipped_preparation_outputs(
+    /// The copies this import's batch saved that it may remove now: its own
+    /// finished track jobs' copies, still listed on the import's originals,
+    /// that no other request wants.
+    fn copies_saved_by_step(
         &self,
         intent: &GuidedIngestIntent,
-        capture: CaptureId,
-    ) -> Result<(Vec<RepresentationId>, Vec<RepresentationId>)> {
+        capture_id: CaptureId,
+    ) -> Result<Vec<RepresentationId>> {
         let Some(batch) = intent.preparation_batch_id else {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(Vec::new());
         };
         let Some(FrozenJobInput::DerivativeBatch(frozen)) =
             self.jobs.frozen_job_input(batch, intent.user_id)?
         else {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(Vec::new());
         };
-        let (mut remove, mut keep) = (Vec::new(), Vec::new());
+        let capture = self.reader.capture(capture_id)?;
+        let mut copies = Vec::new();
         for member in &frozen.members {
+            // Copies that were ready before this step aren't its to remove.
             let crate::FrozenPreparationMember::Prepare { job_id, input, .. } = member else {
-                // Copies that existed before this step aren't its to remove.
                 continue;
             };
-            if input.capture_id != capture {
-                continue;
-            }
-            if self.jobs.preparation_job_wanted_elsewhere(*job_id, batch)? {
-                keep.push(input.representation_id);
-            } else {
-                remove.push(input.representation_id);
+            let copy = input.representation_id;
+            if input.capture_id == capture_id
+                && capture.representations.iter().any(|r| r.id == copy)
+                && self.jobs.preparation_copy_removable(batch, *job_id, copy)?
+            {
+                copies.push(copy);
             }
         }
-        Ok((remove, keep))
+        Ok(copies)
     }
 
-    /// Remove the extra formats a skipped step made from its import's
-    /// original files, then delete their files and any partial output left
-    /// beside them. Safe to repeat; a later pass finishes what a crash left.
+    /// Remove the copies a skipped step recorded from its import's original
+    /// files, then delete their files and any partial output left beside
+    /// them. Runs only while copies are recorded, so it happens once; a crash
+    /// part way is finished by a later pass. A failure is shown on the
+    /// skipped step and tried again; it never stops the import's other work.
     pub(crate) fn remove_skipped_preparation_files(
         &self,
         intent: &GuidedIngestIntent,
         capture_id: CaptureId,
     ) -> Result<()> {
-        let (remove, _) = self.skipped_preparation_outputs(intent, capture_id)?;
-        // Another writer may save the capture meanwhile; read it again then.
-        let mut attempts = 0;
-        loop {
-            let mut capture = self.reader.capture(capture_id)?;
-            let expected = capture.revision;
-            let before = capture.representations.len();
-            let mut kept = Vec::with_capacity(before);
-            for representation in std::mem::take(&mut capture.representations) {
-                let made_by_step = remove.contains(&representation.id)
-                    && representation.role != RepresentationRole::PreservationMaster
-                    && representation.source.is_some()
-                    && match self.processing.recipe(RecipeId(representation.id.0)) {
-                        Ok(_) => true,
-                        Err(Error::NotFound) => false,
-                        Err(error) => return Err(error),
-                    };
-                if !made_by_step {
-                    kept.push(representation);
+        let Some(recorded) = intent.preparation_skipped_copies.clone() else {
+            return Ok(());
+        };
+        let outcome = (|| -> Result<()> {
+            let batch = intent.preparation_batch_id.ok_or(Error::Conflict)?;
+            let Some(FrozenJobInput::DerivativeBatch(frozen)) =
+                self.jobs.frozen_job_input(batch, intent.user_id)?
+            else {
+                return Err(Error::Conflict);
+            };
+            // Ask again now: a request made since the skip keeps its copy.
+            let mut remove = Vec::new();
+            for member in &frozen.members {
+                if let crate::FrozenPreparationMember::Prepare { job_id, input, .. } = member
+                    && recorded.contains(&input.representation_id)
+                    && self.jobs.preparation_copy_removable(
+                        batch,
+                        *job_id,
+                        input.representation_id,
+                    )?
+                {
+                    remove.push(input.representation_id);
                 }
             }
-            if kept.len() == before {
-                break;
+            let mut attempts = 0;
+            loop {
+                let mut capture = self.reader.capture(capture_id)?;
+                let expected = capture.revision;
+                let before = capture.representations.len();
+                let mut kept = Vec::with_capacity(before);
+                for representation in std::mem::take(&mut capture.representations) {
+                    let made_by_step = remove.contains(&representation.id)
+                        && representation.role != RepresentationRole::PreservationMaster
+                        && representation.source.is_some()
+                        && match self.processing.recipe(RecipeId(representation.id.0)) {
+                            Ok(_) => true,
+                            Err(Error::NotFound) => false,
+                            Err(error) => return Err(error),
+                        };
+                    if !made_by_step {
+                        kept.push(representation);
+                    }
+                }
+                if kept.len() == before {
+                    break;
+                }
+                capture.representations = kept;
+                match self.writer.save_capture(capture, expected) {
+                    Ok(_) => break,
+                    Err(Error::Conflict) if attempts < 3 => attempts += 1,
+                    Err(error) => return Err(error),
+                }
             }
-            capture.representations = kept;
-            match self.writer.save_capture(capture, expected) {
-                Ok(_) => break,
-                Err(Error::Conflict) if attempts < 3 => attempts += 1,
-                Err(error) => return Err(error),
-            }
+            // Files of copies no longer listed, and partial output a stopped
+            // conversion left in the archive. Conversion scratch lives in
+            // temporary files deleted when the conversion ends, and at
+            // startup after a crash.
+            self.processing.discard_unlisted_derivatives(capture_id)?;
+            Ok(())
+        })();
+        match outcome {
+            Ok(()) => self
+                .provisional_imports
+                .settle_skipped_preparation_removal(intent.import_id, None),
+            Err(error @ (Error::CatalogBusy | Error::ArchiveCheckOverdue)) => Err(error),
+            Err(error) => self.provisional_imports.settle_skipped_preparation_removal(
+                intent.import_id,
+                Some(
+                    format!(
+                        "Removing this step's extra formats didn't finish ({error}). It is tried again shortly; the originals are kept."
+                    )
+                    .chars()
+                    .take(512)
+                    .collect(),
+                ),
+            ),
         }
-        // Files of copies no longer listed, and partial output a stopped
-        // conversion left in the archive. Conversion scratch lives in
-        // temporary files that are deleted when the conversion ends, and at
-        // startup after a crash.
-        self.processing.discard_unlisted_derivatives(capture_id)?;
-        Ok(())
     }
 
-    /// What a skipped extra-format step says: whether any copies it made
-    /// stayed because something else still wants them.
+    /// What a skipped extra-format step says: that its copies are being
+    /// removed, why removing them failed, or whether any copies this step
+    /// planned stayed because something else wants them.
     fn skipped_preparation_note(
         &self,
         intent: &GuidedIngestIntent,
         capture_id: CaptureId,
     ) -> Result<String> {
-        let (_, keep) = self.skipped_preparation_outputs(intent, capture_id)?;
-        let capture = self.reader.capture(capture_id)?;
-        let kept = capture
+        if let Some(error) = &intent.preparation_error {
+            return Ok(error.clone());
+        }
+        if intent.preparation_skipped_copies.is_some() {
+            return Ok("Removing the extra formats this step made…".into());
+        }
+        let planned = match intent.preparation_batch_id {
+            Some(batch) => match self.jobs.frozen_job_input(batch, intent.user_id)? {
+                Some(FrozenJobInput::DerivativeBatch(frozen)) => frozen
+                    .members
+                    .iter()
+                    .filter_map(|member| match member {
+                        crate::FrozenPreparationMember::Prepare { input, .. } => {
+                            Some(input.representation_id)
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        let kept = self
+            .reader
+            .capture(capture_id)?
             .representations
             .iter()
-            .filter(|representation| keep.contains(&representation.id))
+            .filter(|representation| planned.contains(&representation.id))
             .count();
         Ok(if kept == 0 {
             "Its extra formats were removed; the originals are kept and play as they are.".into()
@@ -2721,11 +2794,18 @@ impl CollectionService {
         })
     }
 
-    /// Read each saved extra-format failure again under today's rules. A
-    /// failure saved by an older version can name tracks it no longer counts
-    /// (32-bit float WAVs that can't have FLAC copies), and it would
-    /// otherwise stay failed forever.
+    /// Read each saved extra-format failure again under today's rules, once
+    /// per process start. A failure saved by an older version can name
+    /// tracks it no longer counts (32-bit float WAVs that can't have FLAC
+    /// copies), and it would otherwise stay failed forever. One import that
+    /// can't be read keeps its saved text and doesn't stop the others.
     fn refresh_guided_preparation_failures(&self) -> Result<()> {
+        if self
+            .preparation_failures_checked
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Ok(());
+        }
         let mut after = None;
         loop {
             let ids = self
@@ -2736,25 +2816,27 @@ impl CollectionService {
             }
             after = ids.last().copied();
             for id in ids {
-                let Some(mut intent) = self.provisional_imports.guided_ingest_intent(id)? else {
-                    continue;
-                };
-                let Some(batch) = intent.preparation_batch_id else {
-                    continue;
-                };
-                // A batch this person can no longer read keeps its saved text.
-                let Ok((true, error, _)) =
-                    self.guided_music_preparation_outcome(intent.user_id, batch)
-                else {
-                    continue;
-                };
-                if error != intent.preparation_error {
-                    intent.preparation_error = error;
-                    intent.updated_at = self.authentication.now();
-                    self.provisional_imports.save_guided_ingest_intent(intent)?;
-                }
+                let _ = self.refresh_guided_preparation_failure(id);
             }
         }
+    }
+
+    fn refresh_guided_preparation_failure(&self, id: ImportId) -> Result<()> {
+        let Some(intent) = self.provisional_imports.guided_ingest_intent(id)? else {
+            return Ok(());
+        };
+        let (Some(batch), Some(saved)) = (intent.preparation_batch_id, intent.preparation_error)
+        else {
+            return Ok(());
+        };
+        let (true, error, _) = self.guided_music_preparation_outcome(intent.user_id, batch)? else {
+            return Ok(());
+        };
+        if error.as_deref() != Some(saved.as_str()) {
+            self.provisional_imports
+                .replace_guided_preparation_error(id, &saved, error)?;
+        }
+        Ok(())
     }
 
     pub fn correct_ingest_association(

@@ -938,6 +938,11 @@ pub struct GuidedIngestIntent {
     /// made were removed, and the import no longer waits on this step.
     #[serde(default)]
     pub preparation_skipped: bool,
+    /// The extra formats this skipped step saved and still has to remove.
+    /// Recorded once, when the step is skipped; `None` once they are gone.
+    /// Saving the intent never writes it.
+    #[serde(default)]
+    pub preparation_skipped_copies: Option<Vec<RepresentationId>>,
     pub settled: bool,
     pub cancelled: bool,
     pub created_at: DateTime<Utc>,
@@ -1240,9 +1245,28 @@ pub trait ProvisionalImportPort: Send + Sync {
     fn save_guided_ingest_intent(&self, intent: GuidedIngestIntent) -> Result<()>;
     /// Mark an import's failed extra-format step skipped, in one write:
     /// forget its failure, cancel its batch's queued and running tracks that
-    /// no other request shares, and leave the import for the next pass to
-    /// remove the files that step made.
-    fn skip_guided_preparation(&self, id: ImportId, user: UserId) -> Result<()>;
+    /// no other request shares, and record the copies the step saved, which
+    /// the next pass removes once.
+    fn skip_guided_preparation(
+        &self,
+        id: ImportId,
+        user: UserId,
+        copies: &[RepresentationId],
+    ) -> Result<()>;
+    /// After the next pass tried to remove a skipped step's copies: with no
+    /// error they are gone and nothing is left to remove; with an error the
+    /// step says so and the next pass tries again.
+    fn settle_skipped_preparation_removal(&self, id: ImportId, error: Option<String>)
+    -> Result<()>;
+    /// Replace an import's saved extra-format failure, only while it still
+    /// reads `old` and the step isn't skipped, so it can't undo a skip or
+    /// overwrite a newer result.
+    fn replace_guided_preparation_error(
+        &self,
+        id: ImportId,
+        old: &str,
+        new: Option<String>,
+    ) -> Result<()>;
     /// Imports whose extra-format step has a batch and a saved failure,
     /// so a restart can read that failure again under today's rules.
     fn guided_preparation_failures(
@@ -1634,10 +1658,16 @@ pub trait JobPort: Send + Sync {
     ) -> Result<Vec<JobRecord>>;
     fn cancel_preparation_batch(&self, id: JobId, user: UserId) -> Result<()>;
     fn retry_preparation_batch(&self, id: JobId, user: UserId) -> Result<()>;
-    /// Whether something besides this batch still wants this track's extra
-    /// format: a request for that one track, or another album request
-    /// that hasn't been cancelled.
-    fn preparation_job_wanted_elsewhere(&self, job: JobId, batch: JobId) -> Result<bool>;
+    /// Whether a skipped batch may remove this copy: the batch's own track
+    /// job finished (so it saved the copy), and nothing else wants it — no
+    /// request for that one track, and no other live request of any person
+    /// that names the copy, whether it would make it or found it ready.
+    fn preparation_copy_removable(
+        &self,
+        batch: JobId,
+        job: JobId,
+        copy: RepresentationId,
+    ) -> Result<bool>;
 }
 
 pub trait AdministrationPort: Send + Sync {
@@ -2114,6 +2144,8 @@ pub struct CollectionService {
     reader: Arc<dyn CollectionReadPort>,
     writer: Arc<dyn CollectionWritePort>,
     guided_transitions: Arc<std::sync::Mutex<()>>,
+    /// Saved extra-format failures are read again once per process start.
+    preparation_failures_checked: Arc<std::sync::atomic::AtomicBool>,
     access: Arc<dyn AccessPort>,
     content: Arc<dyn ContentPort>,
     imports: Arc<dyn ImportPort>,
@@ -2961,6 +2993,7 @@ impl CollectionService {
             remote_media_grants: Arc::new(Default::default()),
             writer,
             guided_transitions: Arc::new(std::sync::Mutex::new(())),
+            preparation_failures_checked: Default::default(),
             access,
             content,
             imports,

@@ -9299,7 +9299,7 @@ fn files_under(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
 
 #[test]
 fn a_restart_reads_a_saved_extra_format_failure_again_under_todays_rules() {
-    let (root, _store, actor, service, collection) = setup();
+    let (root, old_store, actor, service, collection) = setup();
     disable_automatic_cd_checks(&service, &actor, collection.id);
     let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
     let id = start_two_track_prepared_import(&service, &actor, collection.id, "Album.cue");
@@ -9325,6 +9325,15 @@ fn a_restart_reads_a_saved_extra_format_failure_again_under_todays_rules() {
         )
         .unwrap();
     assert_eq!(state(&service), collector_app::IngestStepState::Failed);
+    // The re-check runs once per process start, not on every recovery pass.
+    service.resume_guided_ingests().unwrap();
+    assert_eq!(state(&service), collector_app::IngestStepState::Failed);
+    drop(service);
+    drop(old_store);
+    let store =
+        Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
+    let service = CollectionService::new(store, Arc::new(Registry::builtins()))
+        .with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
     service.resume_guided_ingests().unwrap();
     assert_eq!(state(&service), collector_app::IngestStepState::Succeeded);
 }
@@ -9521,6 +9530,99 @@ fn skipping_a_failed_extra_format_step_removes_what_it_made_and_keeps_originals(
         collector_app::IngestStepState::Skipped
     );
     assert_eq!(store.capture(capture_id).unwrap().representations.len(), 1);
+
+    // The removal happened once: copies made again from the album page
+    // afterwards, with the same identities, stay through later passes.
+    service
+        .prepare_music_album(
+            &actor,
+            skipped.summary.target_item_id.unwrap(),
+            PrepareMusicAlbum {
+                profile: collector_core::ConversionProfile::Flac,
+                source_representation_ids: vec![original.id],
+            },
+            &command(),
+        )
+        .unwrap();
+    while service.run_next_job("album-again").unwrap() {}
+    for _ in 0..2 {
+        service.resume_guided_ingests().unwrap();
+    }
+    assert_eq!(store.capture(capture_id).unwrap().representations.len(), 3);
+    assert_eq!(
+        preparation(&service.ingest_detail(&actor, id).unwrap()).state,
+        collector_app::IngestStepState::Skipped
+    );
+}
+
+#[test]
+fn skipping_keeps_copies_a_later_album_request_made_or_reused() {
+    let (_root, store, actor, service, collection) = setup();
+    disable_automatic_cd_checks(&service, &actor, collection.id);
+    let encoder = Arc::new(DerivativeFixtureEncoder::new());
+    let service = service.with_audio_converter(encoder.clone());
+    let id = start_two_track_prepared_import(&service, &actor, collection.id, "Later.cue");
+    for phase in [
+        "analysis",
+        "publication",
+        "album-admission",
+        "track-success",
+    ] {
+        assert!(service.run_next_job(phase).unwrap());
+    }
+    encoder.broken.store(true, Ordering::SeqCst);
+    assert!(service.run_next_job("track-failure").unwrap());
+    encoder.broken.store(false, Ordering::SeqCst);
+    service.resume_guided_ingests().unwrap();
+    let failed = service.ingest_detail(&actor, id).unwrap();
+    let capture_id = failed.summary.capture_id;
+    let original = store
+        .capture(capture_id)
+        .unwrap()
+        .representations
+        .into_iter()
+        .find(|r| r.role == RepresentationRole::PreservationMaster)
+        .unwrap();
+    // Before anyone skips, the album page asks for the same format: it
+    // reuses track 1's copy and makes track 2's, with the identity the
+    // failed track would have had.
+    service
+        .prepare_music_album(
+            &actor,
+            failed.summary.target_item_id.unwrap(),
+            PrepareMusicAlbum {
+                profile: collector_core::ConversionProfile::Flac,
+                source_representation_ids: vec![original.id],
+            },
+            &command(),
+        )
+        .unwrap();
+    while service.run_next_job("album-page").unwrap() {}
+    let made = store.capture(capture_id).unwrap().representations;
+    assert_eq!(made.len(), 3, "both tracks now have a copy");
+    let skipped = service
+        .skip_ingest_step(
+            &actor,
+            id,
+            collector_app::SkipIngestStepCommand {
+                step: "preparation".into(),
+            },
+            &command(),
+        )
+        .unwrap();
+    assert!(
+        skipped.steps.iter().any(|step| step.step == "preparation"
+            && step.state == collector_app::IngestStepState::Skipped)
+    );
+    for _ in 0..2 {
+        service.resume_guided_ingests().unwrap();
+    }
+    // Both copies belong to the album page's request now, so both stay.
+    let after = store.capture(capture_id).unwrap().representations;
+    assert_eq!(
+        after.iter().map(|r| r.id).collect::<Vec<_>>(),
+        made.iter().map(|r| r.id).collect::<Vec<_>>()
+    );
 }
 
 #[test]

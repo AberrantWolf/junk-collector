@@ -1266,9 +1266,9 @@ impl ProvisionalImportPort for Store {
     fn guided_ingest_intent(&self, id: ImportId) -> Result<Option<GuidedIngestIntent>> {
         lock(&self.db)?
             .query_row(
-                "SELECT user_id,plan_token,target_item_id,default_title,enrichment,enrichment_error,created_at,updated_at,settled,cancelled,prepare_music,preparation_batch_id,preparation_error,anchor_file_index,created_item,analysis,clean_reimport,bulk_context,purchase,cd_check_settings,cd_check_error,opus_bitrate_kbps,preparation_skipped FROM private.guided_ingest_intents WHERE import_id=?",
+                "SELECT user_id,plan_token,target_item_id,default_title,enrichment,enrichment_error,created_at,updated_at,settled,cancelled,prepare_music,preparation_batch_id,preparation_error,anchor_file_index,created_item,analysis,clean_reimport,bulk_context,purchase,cd_check_settings,cd_check_error,opus_bitrate_kbps,preparation_skipped,preparation_skipped_copies FROM private.guided_ingest_intents WHERE import_id=?",
                 [id.to_string()],
-                |row| Ok((row.get::<_, String>(0)?,row.get::<_, String>(1)?,row.get::<_, String>(2)?,row.get::<_, String>(3)?,row.get::<_, String>(4)?,row.get::<_, Option<String>>(5)?,row.get::<_, i64>(6)?,row.get::<_, i64>(7)?,row.get::<_, bool>(8)?,row.get::<_, bool>(9)?,row.get::<_, bool>(10)?,row.get::<_, Option<String>>(11)?,row.get::<_, Option<String>>(12)?,row.get::<_, Option<i64>>(13)?,row.get::<_, bool>(14)?,row.get::<_, String>(15)?,row.get::<_, Option<String>>(16)?,row.get::<_, Option<String>>(17)?,row.get::<_, Option<String>>(18)?,row.get::<_, Option<String>>(19)?,row.get::<_, Option<String>>(20)?,row.get::<_, Option<u16>>(21)?,row.get::<_, bool>(22)?)),
+                |row| Ok((row.get::<_, String>(0)?,row.get::<_, String>(1)?,row.get::<_, String>(2)?,row.get::<_, String>(3)?,row.get::<_, String>(4)?,row.get::<_, Option<String>>(5)?,row.get::<_, i64>(6)?,row.get::<_, i64>(7)?,row.get::<_, bool>(8)?,row.get::<_, bool>(9)?,row.get::<_, bool>(10)?,row.get::<_, Option<String>>(11)?,row.get::<_, Option<String>>(12)?,row.get::<_, Option<i64>>(13)?,row.get::<_, bool>(14)?,row.get::<_, String>(15)?,row.get::<_, Option<String>>(16)?,row.get::<_, Option<String>>(17)?,row.get::<_, Option<String>>(18)?,row.get::<_, Option<String>>(19)?,row.get::<_, Option<String>>(20)?,row.get::<_, Option<u16>>(21)?,row.get::<_, bool>(22)?,row.get::<_, Option<String>>(23)?)),
             )
             .optional()
             .map_err(storage)?
@@ -1297,6 +1297,7 @@ impl ProvisionalImportPort for Store {
                     preparation_batch_id: row.11.map(|value| value.parse().map_err(storage)).transpose()?,
                     preparation_error: row.12,
                     preparation_skipped: row.22,
+                    preparation_skipped_copies: row.23.map(|value| serde_json::from_str(&value).map_err(storage)).transpose()?,
                     settled: row.8,
                     cancelled: row.9,
                     created_at: chrono::DateTime::from_timestamp(row.6, 0).ok_or_else(|| Error::Storage("guided intent creation timestamp is invalid".into()))?,
@@ -1402,7 +1403,47 @@ impl ProvisionalImportPort for Store {
             .map_err(storage)
     }
 
-    fn skip_guided_preparation(&self, id: ImportId, user: UserId) -> Result<()> {
+    fn settle_skipped_preparation_removal(
+        &self,
+        id: ImportId,
+        error: Option<String>,
+    ) -> Result<()> {
+        let removed = error.is_none();
+        lock(&self.db)?
+            .execute(
+                "UPDATE private.guided_ingest_intents
+                 SET preparation_error=?,
+                     preparation_skipped_copies=CASE WHEN ? THEN NULL ELSE preparation_skipped_copies END,
+                     updated_at=?
+                 WHERE import_id=? AND preparation_skipped=1",
+                params![error, removed, self.clock.now().timestamp(), id.to_string()],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    fn replace_guided_preparation_error(
+        &self,
+        id: ImportId,
+        old: &str,
+        new: Option<String>,
+    ) -> Result<()> {
+        lock(&self.db)?
+            .execute(
+                "UPDATE private.guided_ingest_intents SET preparation_error=?,updated_at=?
+                 WHERE import_id=? AND preparation_error=? AND preparation_skipped=0 AND cancelled=0",
+                params![new, self.clock.now().timestamp(), id.to_string(), old],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    fn skip_guided_preparation(
+        &self,
+        id: ImportId,
+        user: UserId,
+        copies: &[RepresentationId],
+    ) -> Result<()> {
         let _publication_gate = lock(&self.job_publication_gate)?;
         let mut db = lock(&self.db)?;
         let tx = db
@@ -1422,9 +1463,9 @@ impl ProvisionalImportPort for Store {
         // Left unsettled so the next pass removes the files the step made.
         tx.execute(
             "UPDATE private.guided_ingest_intents
-             SET preparation_skipped=1,preparation_error=NULL,settled=0,updated_at=?
+             SET preparation_skipped=1,preparation_error=NULL,preparation_skipped_copies=?,settled=0,updated_at=?
              WHERE import_id=? AND user_id=?",
-            params![now, id.to_string(), user.to_string()],
+            params![serde_json::to_string(copies).map_err(storage)?, now, id.to_string(), user.to_string()],
         )
         .map_err(storage)?;
         if let Some(batch) = batch {
@@ -1462,7 +1503,7 @@ impl ProvisionalImportPort for Store {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
-        let changed = tx.execute("UPDATE private.guided_ingest_intents SET cd_check_error=?,enrichment_error=?,prepare_music=?,preparation_batch_id=?,preparation_error=?,preparation_skipped=?,updated_at=?,settled=CASE WHEN cancelled=1 THEN 1 ELSE ? END,cancelled=MAX(cancelled,?) WHERE import_id=? AND user_id=? AND plan_token=? AND target_item_id=?", params![intent.cd_check_error,intent.enrichment_error,intent.prepare_music,intent.preparation_batch_id.map(|id| id.to_string()),intent.preparation_error,intent.preparation_skipped,intent.updated_at.timestamp(),intent.settled,intent.cancelled,intent.import_id.to_string(),intent.user_id.to_string(),intent.plan_token,intent.target_item_id.to_string()]).map_err(storage)?;
+        let changed = tx.execute("UPDATE private.guided_ingest_intents SET cd_check_error=?,enrichment_error=?,prepare_music=?,preparation_batch_id=?,preparation_error=CASE WHEN preparation_skipped=1 AND ?6=0 THEN preparation_error ELSE ?5 END,preparation_skipped=MAX(preparation_skipped,?6),updated_at=?,settled=CASE WHEN cancelled=1 THEN 1 ELSE ? END,cancelled=MAX(cancelled,?) WHERE import_id=? AND user_id=? AND plan_token=? AND target_item_id=?", params![intent.cd_check_error,intent.enrichment_error,intent.prepare_music,intent.preparation_batch_id.map(|id| id.to_string()),intent.preparation_error,intent.preparation_skipped,intent.updated_at.timestamp(),intent.settled,intent.cancelled,intent.import_id.to_string(),intent.user_id.to_string(),intent.plan_token,intent.target_item_id.to_string()]).map_err(storage)?;
         if changed != 1 {
             return Err(Error::Conflict);
         }

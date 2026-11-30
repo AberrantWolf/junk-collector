@@ -2343,13 +2343,26 @@ impl JobPort for Store {
         self.retry_preparation_batch_record(id, user)
     }
 
-    fn preparation_job_wanted_elsewhere(&self, job: JobId, batch: JobId) -> Result<bool> {
+    fn preparation_copy_removable(
+        &self,
+        batch: JobId,
+        job: JobId,
+        copy: RepresentationId,
+    ) -> Result<bool> {
+        // Other live requests are found by the copy's id in their frozen
+        // input: album requests that would make it or found it ready, and
+        // track jobs of any person. Read once per skip, never while browsing.
         self.read_db()?
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM private.derivative_direct_requests WHERE job_id=?1)
-                   OR EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.jobs j ON j.id=m.batch_id
-                             WHERE m.job_id=?1 AND m.batch_id<>?2 AND j.cancellation_requested=0 AND j.state<>'cancelled')",
-                params![job.to_string(), batch.to_string()],
+                "SELECT EXISTS(SELECT 1 FROM private.jobs WHERE id=?1 AND state='completed')
+                   AND NOT EXISTS(SELECT 1 FROM private.derivative_direct_requests WHERE job_id=?1)
+                   AND NOT EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.jobs j ON j.id=m.batch_id
+                             WHERE m.job_id=?1 AND m.batch_id<>?2 AND j.cancellation_requested=0 AND j.state<>'cancelled')
+                   AND NOT EXISTS(SELECT 1 FROM private.jobs j JOIN private.processing_jobs p ON p.job_id=j.id
+                             WHERE j.id NOT IN (?1,?2) AND j.kind IN ('music_derivative_batch','music_derivative')
+                               AND j.cancellation_requested=0 AND j.state<>'cancelled'
+                               AND instr(p.frozen_input,?3)>0)",
+                params![job.to_string(), batch.to_string(), copy.to_string()],
                 |row| row.get(0),
             )
             .map_err(storage)
@@ -3287,6 +3300,7 @@ fn migrate_databases(db: &mut Connection) -> Result<()> {
         ("preparation_batch_id", "TEXT"),
         ("preparation_error", "TEXT"),
         ("preparation_skipped", "INTEGER NOT NULL DEFAULT 0"),
+        ("preparation_skipped_copies", "TEXT"),
         ("anchor_file_index", "INTEGER"),
         ("created_item", "INTEGER NOT NULL DEFAULT 1"),
         ("analysis", "TEXT NOT NULL DEFAULT 'automatic'"),
