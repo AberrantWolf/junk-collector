@@ -158,9 +158,13 @@ impl Fixture {
     }
 
     fn collection_path(&self) -> PathBuf {
+        // The store's own archive path, not the folder name the test opened:
+        // on Linux the store works through a handle to the opened folder
+        // (`/proc/self/fd/N/.`), and publishing strips that exact path off the
+        // front of this one.
         collection_path(
             &lock(&self.store.db).unwrap(),
-            &self.archive,
+            &self.store.archive,
             self.collection,
         )
         .unwrap()
