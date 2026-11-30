@@ -153,6 +153,11 @@ pub enum CollectionListChange {
         source_representation_id: Option<RepresentationId>,
         track_position: Option<u16>,
     },
+    /// Adds several whole entries, in this order, as one change: either all
+    /// of them are added or none are.
+    AppendEntries {
+        item_ids: Vec<ItemId>,
+    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -328,7 +333,38 @@ pub struct AlbumPlaybackSnapshot {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum AlbumPlaybackReadiness {
     Ready,
-    NeedsAttention { reason: String },
+    NeedsAttention {
+        reason: String,
+        /// What kind of problem it is, so Review offers the right way out
+        /// without reading the words.
+        #[serde(default)]
+        issue: AlbumPlaybackIssue,
+        /// The whole sentence to show, in the same words as the entry's
+        /// Review reason ("This album can't play as a whole yet: …").
+        #[serde(default)]
+        sentence: String,
+    },
+}
+
+/// Why an album can't play as a whole.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumPlaybackIssue {
+    /// Some imports have no disc number, or share one only by their tags or
+    /// folder names. Library records saved when shared disc numbers had
+    /// their own issue read as this; startup also rebuilds them.
+    #[serde(alias = "duplicate_disc_numbers")]
+    DiscsUnnumbered,
+    /// CD images can't be placed on discs until a release is chosen.
+    CdDiscsUnplaced,
+    /// Several imports offer the same disc; one must be chosen to play.
+    AlternativeImports,
+    /// The tracks have not been read yet.
+    TracksNotRead,
+    /// Some tracks can't play from their files. Library records saved
+    /// before issue codes existed read as this until they are rebuilt.
+    #[default]
+    TracksUnplayable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]

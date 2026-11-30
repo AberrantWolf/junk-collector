@@ -36,6 +36,17 @@ purchases, synchronized listening, PriceCharting exchange and an iOS app.
   (including media) and a portable full export/import. Automatic, cloud or
   off-site backups are not required; a backup-age reminder is optional.
 
+## Collections
+
+- A collection's owner, or a server administrator, can list the collections
+  they manage, rename one and delete one. Renaming changes only the name people
+  see; entries, lists, access and stored files stay as they are.
+- Deleting a collection is permanent and must be confirmed with its current name
+  and entry count. It is refused while imports or other work for it are
+  unfinished; the person deleting sees that work and can cancel it, whoever
+  started it.
+  Deleting the last collection leaves the server as usable as a fresh one.
+
 ## Import
 
 - Import from configured inbox folders or resumable browser uploads. Validate

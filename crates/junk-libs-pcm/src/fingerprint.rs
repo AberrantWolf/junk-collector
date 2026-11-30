@@ -91,16 +91,21 @@ mod tests {
     }
 }
 #[cfg(test)]
+#[path = "../../../test-support/encoders.rs"]
+mod test_encoders;
+#[cfg(test)]
 mod independent_vectors {
     use super::*;
+    use std::path::Path;
+
     #[test]
     fn independently_decoded_wav_matches_the_original_flac_fingerprint() {
-        if std::env::var_os("COLLECTOR_TEST_FLAC").is_none() {
+        let Some(flac) = super::test_encoders::flac() else {
             return;
-        }
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        };
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../collector-store/tests/fixtures/digital-matching/01.flac");
-        let output = std::process::Command::new("flac")
+        let output = std::process::Command::new(flac)
             .args(["--decode", "--stdout", "--silent"])
             .arg(path)
             .output()

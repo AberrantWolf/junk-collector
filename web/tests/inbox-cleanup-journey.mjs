@@ -1,4 +1,5 @@
-// Actual web opt-in, changed-source refusal, retry and preserved downloads.
+// Web opt-in from Settings → Storage, changed-source refusal shown on the
+// import's page, retry, and preserved downloads.
 import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -6,39 +7,55 @@ import {expect} from '@playwright/test';
 
 export async function inboxCleanupJourney(page,{importId,itemId,source,scratch,restartServer}){
  const original=await readFile(path.join(source,'.unknown'));
- const url=new URL(page.url());url.searchParams.set('work',`import:${importId}`);
- await page.goto(url.href);
- const cleanup=page.getByRole('region',{name:'Inbox source cleanup'});
- await cleanup.getByRole('button',{name:'Remove imported inbox files',exact:true}).waitFor();
- const remove=cleanup.getByRole('button',{name:'Remove imported inbox files',exact:true});
- const baseline=await page.evaluate(async id=>({detail:await(await fetch(`/api/v1/ingests/${id}`)).json(),work:await(await fetch('/api/v1/work/entry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'import',id})})).json()}),importId);
- await expect(remove).toBeDisabled();
+ // Removing the files is offered in Settings → Storage (and at the end of
+ // the import on Add); the import's own page says how it went.
+ const importPage=new URL(page.url());importPage.searchParams.set('work',`import:${importId}`);
+ const baseline=await page.evaluate(async id=>({detail:await readCatalog(`/api/v1/ingests/${id}`),work:await(await fetch('/api/v1/work/entry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'import',id})})).json()}),importId);
+ const storage=new URL(`/settings/storage?collection=${encodeURIComponent(baseline.detail.summary.collection_id)}`,page.url());
+ const offer=page.getByRole('region',{name:'Server folder files'});
+ const removeFrom=async()=>{
+  await page.goto(storage.href);
+  // Rows can share a folder name; the list shows them in the server's order.
+  const listed=await page.evaluate(async collection=>(await readCatalog(`/api/v1/ingests?collection_id=${collection}&status=inbox_files&limit=50`)).items.map(row=>row.import_id),baseline.detail.summary.collection_id);
+  assert.ok(listed.includes(importId),'the import is offered in Storage');
+  const row=offer.getByRole('listitem').nth(listed.indexOf(importId));
+  await expect(row).toContainText(baseline.detail.summary.package_name);
+  const remove=row.getByRole('button',{name:'Remove server folder files',exact:true});
+  await remove.waitFor();
+  await expect(remove).toBeDisabled();
+  await offer.getByRole('checkbox').check();
+  return remove;
+ };
+ const cleanup=page.getByRole('region',{name:'Server folder files'});
  assert.deepEqual(await readFile(path.join(source,'.unknown')),original);
  await writeFile(path.join(source,'.unknown'),Buffer.alloc(original.length,0x42));
- const confirm=cleanup.getByRole('checkbox');
- await confirm.check();await remove.click();
+ await (await removeFrom()).click();
+ await page.goto(importPage.href);
  await expect(cleanup.getByRole('alert')).toBeVisible({timeout:30000});
  assert.equal((await readFile(path.join(source,'.unknown')))[0],0x42);
- const detail=await page.evaluate(async id=>(await(await fetch(`/api/v1/ingests/${id}`)).json()),importId);
+ const detail=await page.evaluate(async id=>(await readCatalog(`/api/v1/ingests/${id}`)),importId);
  assert.equal(detail.inbox_cleanup.removed_bytes,0);
  assert.equal(detail.summary.outcome,baseline.detail.summary.outcome,'Optional cleanup failure changed the preserved import outcome');
+ // The import's page offers no removal of its own; it points to where it is.
+ await expect(cleanup.getByRole('link',{name:'Settings → Storage'})).toBeVisible();
+ await expect(cleanup.getByRole('checkbox')).toHaveCount(0);
  await writeFile(path.join(source,'.unknown'),original);
- await confirm.check();
+ const retry=await removeFrom();
  const response=page.waitForResponse(response=>response.url().endsWith(`/ingests/${importId}/inbox-cleanup`)&&response.request().method()==='POST');
- await cleanup.getByRole('button',{name:'Retry inbox cleanup',exact:true}).click();
+ await retry.click();
  const accepted=await response;assert.equal(accepted.status(),202);
  const receipt=accepted.request().headers()['idempotency-key'];
- const cleanupState=()=>page.evaluate(async id=>(await(await fetch(`/api/v1/ingests/${id}`)).json()).inbox_cleanup,importId);
+ await page.goto(importPage.href);
+ const cleanupState=()=>page.evaluate(async id=>(await readCatalog(`/api/v1/ingests/${id}`)).inbox_cleanup,importId);
  // Completed cleanup leaves a status and no further cleanup controls or errors.
  const expectCompleted=async()=>{await expect(cleanup.getByRole('status')).toBeVisible({timeout:30000});await expect(cleanup.getByRole('button')).toHaveCount(0,{timeout:30000});await expect(cleanup.getByRole('alert')).toHaveCount(0);assert.equal((await cleanupState()).completed,true);};
- await page.reload({waitUntil:'domcontentloaded'});
  await expect.poll(async()=>(await cleanupState())?.completed,{timeout:30000}).toBe(true);
  await expectCompleted();
  const recovery=path.join(path.dirname(source),`.collector-cleanup-${importId}`,'package');
  assert.equal(await readFile(path.join(recovery,'.DS_Store'),'utf8'),'housekeeping');
  await assert.rejects(readFile(path.join(recovery,'.unknown')),{code:'ENOENT'});
  await assert.rejects(readFile(path.join(source,'.unknown')),{code:'ENOENT'});
- const item=await page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}`)).json()),itemId);
+ const item=await page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}`)),itemId);
  const capture=item.captures.find(c=>c.id===detail.import.capture_id);
  const master=capture.representations.find(r=>r.id===detail.import.representation_id);
  const file=master.files.find(f=>f.name==='.unknown');

@@ -826,7 +826,7 @@ impl collector_app::ArtworkSourcePort for CoverArtArchiveProvider {
         }
         if response.status() != StatusCode::OK {
             return Err(Error::Unavailable(format!(
-                "Artwork preview returned HTTP {}",
+                "Cover preview returned HTTP {}",
                 response.status()
             )));
         }
@@ -849,7 +849,7 @@ impl collector_app::ArtworkSourcePort for CoverArtArchiveProvider {
                     Ok(())
                 }
             },
-            "Artwork preview",
+            "Cover preview",
         )?;
         Ok(collector_app::ArtworkPreview { bytes, media_type })
     }
@@ -1219,6 +1219,10 @@ fn normalize_musicbrainz_body_version(
                             .map(|t| collector_modules::music::MusicBrainzTrackObservation {
                                 position: t.position,
                                 title: t.title,
+                                // Schema 2 snapshots were saved without lengths.
+                                length_ms: (version >= 3)
+                                    .then(|| t.duration_ms.and_then(|ms| u32::try_from(ms).ok()))
+                                    .flatten(),
                             })
                             .collect(),
                     },
@@ -1313,6 +1317,7 @@ fn normalize_musicbrainz_release(release: MusicBrainzRelease) -> Result<RawJson>
                                 |title| collector_modules::music::MusicBrainzTrackObservation {
                                     position: track.position,
                                     title,
+                                    length_ms: None,
                                 },
                             )
                     })
@@ -1928,6 +1933,26 @@ fn acoustid_submission_ids(bytes: &[u8], count: usize) -> Option<Vec<u64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_lengths_are_read_only_from_snapshots_saved_with_them() {
+        let query = MusicBrainzQuery::ReleaseId {
+            release_id: "00000000-0000-4000-8000-000000000001".into(),
+            refresh: false,
+        };
+        let body = br#"{"id":"00000000-0000-4000-8000-000000000001","title":"Album","artist-credit":[],"media":[{"id":"00000000-0000-4000-8000-000000000006","position":1,"track-count":1,"discs":[],"tracks":[{"id":"00000000-0000-4000-8000-000000000003","position":1,"number":"1","title":"Track","artist-credit":[],"recording":{"id":"00000000-0000-4000-8000-000000000004","title":"Track","length":183000}}]}]}"#;
+        let track = |version| {
+            let releases = normalize_musicbrainz_body_version(&query, body, version).unwrap();
+            let release: MusicBrainzReleaseObservation = releases[0].parse().unwrap();
+            release.media[0].tracks[0].clone()
+        };
+        assert_eq!(track(3).length_ms, Some(183_000));
+        // A snapshot saved before lengths were kept reads exactly as it was
+        // saved, so the candidate versions worked out from it don't change.
+        assert_eq!(track(2).length_ms, None);
+        let saved = normalize_musicbrainz_body_version(&query, body, 2).unwrap();
+        assert!(!saved[0].get().contains("length_ms"));
+    }
 
     #[test]
     fn acoustid_submission_stops_when_preflight_denies_delivery() {

@@ -534,7 +534,9 @@ fn response_error(
         Some("job_cancelled") => Error::JobCancelled,
         Some("last_administrator") => Error::LastAdministrator,
         Some("last_owner") => Error::LastOwner,
+        Some("unknown_account") => Error::UnknownAccount,
         Some("default_reassignment_required") => Error::DefaultReassignmentRequired,
+        Some("busy") => Error::Busy(message.into()),
         _ => match status {
             reqwest::StatusCode::UNAUTHORIZED => Error::Unauthenticated,
             reqwest::StatusCode::FORBIDDEN => Error::Forbidden,

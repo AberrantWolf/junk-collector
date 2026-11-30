@@ -1,6 +1,8 @@
 use crate::disc_audio::{DiscAudioManifest, GAME_CD_AUDIO_OPERATION, TrackMetadataOverride};
 mod systems;
 pub use systems::*;
+mod review;
+pub use review::*;
 mod identification;
 use collector_core::PackageFileName;
 pub use identification::*;
@@ -311,6 +313,8 @@ pub struct DatCatalogFileObservation {
     pub md5: Option<String>,
 }
 
+/// Matches from DAT catalogs uploaded to this server.
+pub const LOCAL_DAT_PROVIDER_ID: &str = "org.junk.providers.local-dat";
 pub const LOCAL_DAT_METADATA_PROVIDER_PRIORITY: u16 = 10;
 
 /// Materialize descriptive DAT rows selected by a catalog match result.
@@ -920,6 +924,9 @@ pub fn hash_cue_package(
 pub struct Games;
 
 impl CollectionModule for Games {
+    fn review(&self) -> Option<&'static dyn crate::review::ReviewCatalog> {
+        Some(&review::GameReview)
+    }
     fn scan_inputs(
         &self,
         operation: &CapabilityId,
@@ -1007,7 +1014,7 @@ impl CollectionModule for Games {
                 .push("An iNES header requires at least 16 bytes.".into());
         }
         if inventory.files.is_empty() {
-            plan.blockers.push("The package has no files.".into());
+            plan.blockers.push("The folder has no files.".into());
         }
         Ok(plan)
     }
@@ -1604,8 +1611,9 @@ fn import_analysis(
             "No active DAT snapshot was selected; exact hashes were retained for later matching."
                 .into(),
         ),
-        (Some(_), None) => limitations
-            .push("The collection item has no explicit platform/system for DAT matching.".into()),
+        (Some(_), None) => {
+            limitations.push("This entry has no system chosen for catalog matching.".into())
+        }
     }
     let discovered_audio = crate::disc_audio::discover(host, access, inventory);
     host.checkpoint()?;
@@ -1652,7 +1660,7 @@ fn import_candidates(
         CatalogMatchResult::AmbiguousCompleteMatches { candidates } => (
             candidates,
             "exact but ambiguous catalog match",
-            Some("Multiple complete catalog matches require curator review.".into()),
+            Some("Several catalog entries match completely; choose one.".into()),
         ),
         CatalogMatchResult::PartialIdentification { candidates, .. } => (
             candidates,
@@ -1668,7 +1676,7 @@ fn import_candidates(
         CatalogMatchResult::NoMatch => {
             return Ok((
                 Vec::new(),
-                Some("No catalog row matched the complete analyzed package.".into()),
+                Some("No catalog entry matched these files.".into()),
             ));
         }
     };

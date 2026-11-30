@@ -27,10 +27,12 @@ reuse it. There is no plugin interface.
 
 ## Connecting
 
-An administrator connects their own Bridge from the **Connect your email** card in
-**Purchase inbox**, entering Bridge's local IMAP credentials (Proton login and 2FA
+An administrator connects their own Bridge from **Settings → This collection →
+Email receipts**, entering Bridge's local IMAP credentials (Proton login and 2FA
 happen in the Bridge terminal). Collector checks the certificate pin and read-only
-folder access, then saves the profile with scanning disabled. Operator-provisioned
+folder access, then saves the profile with scanning disabled. The same section
+chooses the folders to scan and turns scanning on for the collection chosen in the
+sidebar. Operator-provisioned
 profile files are also supported.
 
 The profile's owner enables scanning for one collection they can curate. Other users
@@ -76,7 +78,8 @@ and partial-refund cases need manual review. Unrecognized templates can be misse
 
 ## Reviewing
 
-Open **Purchase inbox** and select a collection. Every suggestion needs explicit review:
+Open **Add**, choose the collection and **Email receipts**. Every receipt needs explicit review:
+choose **Record purchase**, then
 correct title, platform, edition, format, order reference and status, then link an
 existing entry or create an unidentified Games entry (creating entries in other kinds
 of collection is not supported). Nothing else — physical copy, dump, catalog identity —
@@ -89,8 +92,16 @@ is created. Manual titles and metadata are not changed by linking.
 - Cancellation and refund notices can update a matching order; source dates prevent an
   older message overwriting a newer status. To update an accepted order from a later
   notice, link it to the existing entry and choose the order in **Order action**.
-- **Dismiss** suggestions you don't want; **Restore suggestion** brings one back.
-- **Reopen purchase review** (then **Confirm reopen purchase**) removes the accepted
+- After **Save purchase**, **Add files to it** opens **This computer** with that entry as
+  where the files go, so they pass through the same check as any import.
+- **Add its files** goes to the files first, for an album that is not in the collection
+  yet. A download's receipt fills in the store, date and order reference as the check's
+  purchase details. Once the import has made the entry, the receipt is recorded on it
+  by itself, once. The receipt travels with the saved check and the started import in
+  this browser, so a reload or restart does not lose it. If the import made no entry,
+  or several, the receipt stays in Email receipts for you to record.
+- **Dismiss receipt** for ones you don't want; **Bring back** returns one.
+- **Reopen receipt** (then **Confirm reopen**) removes the recorded
   purchase from the item and returns its receipts to review. Inventory, metadata and
   files are untouched; the earlier purchase stays in archive history.
 
@@ -107,7 +118,7 @@ suggestions and the enabled/paused state; use it again after a parser fix. A res
 fills missing fields on matching unaccepted suggestions; dismissals stay dismissed.
 
 `GET /api/v1/mail/setup` (administrators only) reports Bridge's sync phase, progress,
-time estimates and certificate fingerprint; Purchase inbox polls it every five seconds.
+time estimates and certificate fingerprint; the Email receipts section polls it every five seconds.
 Reports expire after twenty seconds; progress older than two minutes is shown as
 waiting, without an ETA. The container supervisor writes this sanitized status to
 `${PROTON_BRIDGE_STATUS}/status.json` (no account names or message IDs). A missing or

@@ -1,32 +1,48 @@
 use super::*;
 use collector_app::{WorkEntry, WorkHistoryAction, WorkHistoryCommand, WorkQuery, WorkTarget};
 
-const WORK: &str = r#"
+/// Activity's rows. A guided import's status uses the same conditions as
+/// Review's import lists (`import_status_condition`): stopped is `failed`,
+/// waiting for a choice or an interrupted upload is `needs_input`, still
+/// working is `active` and finished is `completed`, so the two screens never
+/// disagree. An import made by hand that is still receiving a browser upload is
+/// working; it needs the person only once the upload stopped, by the same
+/// rule. Other imports and tasks keep their own rules.
+static WORK: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        r#"
 WITH roots AS (
- SELECT 'import:'||i.id AS key, 'import' AS target_kind,i.id,user_id,i.collection_id,
- CASE WHEN i.phase='published' THEN json_extract(c.record,'$.association.item_id') ELSE i.item_id END AS item_id,
- i.package_name AS name,'import' AS kind,i.phase,i.created_at,i.updated_at,i.revision,
- EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=i.id) AS guided,
- (EXISTS(SELECT 1 FROM private.jobs j WHERE json_extract(j.request,'$.import_id')=i.id AND j.state IN ('queued','running','cancel_requested')) OR (i.phase IN ('analyzing','publishing','published') AND EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=i.id AND g.settled=0 AND g.cancelled=0))) AS active,
- EXISTS(SELECT 1 FROM private.jobs j JOIN private.scan_requests r ON r.job_id=j.id WHERE json_extract(j.request,'$.import_id')=i.id AND r.kind='direct' AND j.state IN ('queued','running','cancel_requested')) AS shared,
- CASE WHEN EXISTS(SELECT 1 FROM private.jobs j WHERE json_extract(j.request,'$.import_id')=i.id AND j.state IN ('queued','running','cancel_requested')) THEN 'active'
- WHEN i.phase='cancelled' THEN 'cancelled'
- WHEN EXISTS(SELECT 1 FROM private.jobs j WHERE json_extract(j.request,'$.import_id')=i.id AND j.state='failed' AND NOT (j.kind='import_staging' AND i.phase NOT IN ('staging','cancelled') AND NOT EXISTS(SELECT 1 FROM json_each(i.files) f WHERE json_extract(f.value,'$.received_bytes') IS NOT json_extract(f.value,'$.bytes') OR json_extract(f.value,'$.digest') IS NULL)) AND (j.kind<>'inbox_cleanup' OR EXISTS(SELECT 1 FROM private.inbox_cleanup latest WHERE latest.import_id=i.id AND latest.job_id=j.id))) OR EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=i.id AND (g.enrichment_error IS NOT NULL OR g.preparation_error IS NOT NULL OR g.cd_check_error IS NOT NULL)) THEN 'failed'
- WHEN i.phase IN ('staging','awaiting_review') OR (i.phase='analyzing' AND NOT EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=i.id AND g.settled=0 AND g.cancelled=0)) THEN 'needs_input'
- WHEN i.phase='published' AND NOT EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=i.id AND g.settled=0 AND g.cancelled=0) THEN 'completed' ELSE 'active' END AS status,
- coalesce((SELECT sum(json_extract(value,'$.received_bytes')) FROM json_each(i.files)),0) AS received_bytes,
+ SELECT 'import:'||imports.id AS key, 'import' AS target_kind,imports.id,imports.user_id,imports.collection_id,
+ CASE WHEN imports.phase='published' THEN json_extract(c.record,'$.association.item_id') ELSE imports.item_id END AS item_id,
+ imports.package_name AS name,'import' AS kind,imports.phase,imports.source_kind AS source,imports.created_at,imports.updated_at,imports.revision,
+ EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id) AS guided,
+ (EXISTS(SELECT 1 FROM private.jobs j WHERE json_extract(j.request,'$.import_id')=imports.id AND j.state IN ('queued','running','cancel_requested')) OR (imports.phase IN ('analyzing','publishing','published') AND EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=0 AND g.cancelled=0))) AS active,
+ EXISTS(SELECT 1 FROM private.jobs j JOIN private.scan_requests r ON r.job_id=j.id WHERE json_extract(j.request,'$.import_id')=imports.id AND r.kind='direct' AND j.state IN ('queued','running','cancel_requested')) AS shared,
+ CASE WHEN g.import_id IS NOT NULL AND (imports.phase='cancelled' OR g.cancelled=1) THEN 'cancelled'
+ WHEN g.import_id IS NOT NULL AND {needs} THEN 'failed'
+ WHEN g.import_id IS NOT NULL AND ({waiting} OR {interrupted}) THEN 'needs_input'
+ WHEN g.import_id IS NOT NULL AND g.settled=0 THEN 'active'
+ WHEN g.import_id IS NOT NULL AND imports.phase='published' THEN 'completed'
+ WHEN EXISTS(SELECT 1 FROM private.jobs j WHERE json_extract(j.request,'$.import_id')=imports.id AND j.state IN ('queued','running','cancel_requested')) THEN 'active'
+ WHEN imports.phase='cancelled' THEN 'cancelled'
+ WHEN EXISTS(SELECT 1 FROM private.jobs j WHERE json_extract(j.request,'$.import_id')=imports.id AND j.state='failed' AND NOT (j.kind='import_staging' AND imports.phase NOT IN ('staging','cancelled') AND NOT EXISTS(SELECT 1 FROM json_each(imports.files) f WHERE json_extract(f.value,'$.received_bytes') IS NOT json_extract(f.value,'$.bytes') OR json_extract(f.value,'$.digest') IS NULL)) AND (j.kind<>'inbox_cleanup' OR EXISTS(SELECT 1 FROM private.inbox_cleanup latest WHERE latest.import_id=imports.id AND latest.job_id=j.id))) OR EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND (g.enrichment_error IS NOT NULL OR g.preparation_error IS NOT NULL OR g.cd_check_error IS NOT NULL)) THEN 'failed'
+ WHEN imports.phase='awaiting_review' OR (imports.phase='staging' AND (imports.source_kind<>'browser' OR {interrupted})) OR (imports.phase='analyzing' AND NOT EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=0 AND g.cancelled=0)) THEN 'needs_input'
+ WHEN imports.phase='published' AND NOT EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=0 AND g.cancelled=0) THEN 'completed' ELSE 'active' END AS status,
+ coalesce((SELECT sum(json_extract(value,'$.received_bytes')) FROM json_each(imports.files)),0) AS received_bytes,
  coalesce(cl.reclaimed_bytes,0) AS reclaimed_bytes,coalesce(cl.pending_bytes,0) AS pending_bytes,cl.error AS cleanup_error,
- coalesce((SELECT group_concat(json_extract(value,'$.name'),' ') FROM json_each(i.files)),'') AS search_files
- FROM private.imports i LEFT JOIN captures c ON c.id=i.capture_id LEFT JOIN private.import_cleanup cl ON cl.import_id=i.id
+ coalesce((SELECT group_concat(json_extract(value,'$.name'),' ') FROM json_each(imports.files)),'') AS search_files
+ FROM private.imports imports LEFT JOIN private.guided_ingest_intents g ON g.import_id=imports.id LEFT JOIN captures c ON c.id=imports.capture_id LEFT JOIN private.import_cleanup cl ON cl.import_id=imports.id
  UNION ALL
  SELECT 'job:'||j.id,'job',j.id,j.user_id,j.collection_id,j.item_id,
- replace(j.kind,'_',' '),j.kind,j.phase,j.created_at,j.updated_at,NULL,0,
+ replace(j.kind,'_',' '),j.kind,j.phase,NULL,j.created_at,j.updated_at,NULL,0,
  j.state IN ('queued','running','cancel_requested'),
  (EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.jobs b ON b.id=m.batch_id WHERE m.job_id=j.id AND b.state IN ('queued','running','cancel_requested')) OR EXISTS(SELECT 1 FROM private.scan_requests sr WHERE sr.job_id=j.id AND sr.kind='import')),
  CASE WHEN j.state IN ('queued','running','cancel_requested') THEN 'active' ELSE j.state END,
  0,0,0,NULL,''
  FROM private.jobs j
- WHERE (NOT EXISTS(SELECT 1 FROM private.imports i WHERE i.id=json_extract(j.request,'$.import_id')) OR EXISTS(SELECT 1 FROM private.scan_requests sr WHERE sr.job_id=j.id AND sr.kind='direct'))
+ WHERE NOT EXISTS(SELECT 1 FROM private.purged_collections pc WHERE pc.collection_id=j.collection_id)
+ AND (j.item_id IS NULL OR NOT EXISTS(SELECT 1 FROM private.purged_items pi WHERE pi.item_id=j.item_id))
+ AND (NOT EXISTS(SELECT 1 FROM private.imports i WHERE i.id=json_extract(j.request,'$.import_id')) OR EXISTS(SELECT 1 FROM private.scan_requests sr WHERE sr.job_id=j.id AND sr.kind='direct'))
  AND (NOT EXISTS(SELECT 1 FROM private.digital_children d WHERE d.child=j.id) OR EXISTS(SELECT 1 FROM private.scan_requests sr WHERE sr.job_id=j.id AND sr.kind='direct'))
  AND (NOT EXISTS(SELECT 1 FROM private.preparation_members m WHERE m.job_id=j.id) OR EXISTS(SELECT 1 FROM private.derivative_direct_requests d WHERE d.job_id=j.id))
 ), work AS (
@@ -36,17 +52,22 @@ WITH roots AS (
  LEFT JOIN private.work_history h ON h.user_id=r.user_id AND h.target=r.key
 )
 SELECT json_object('target',json_object('kind',target_kind,'id',id),'collection_id',collection_id,'collection_name',collection_name,
- 'item_id',item_id,'item_title',item_title,'name',name,'kind',kind,'phase',phase,'status',status,'created_at',created_at,'updated_at',updated_at,
+ 'item_id',item_id,'item_title',item_title,'name',name,'kind',kind,'phase',phase,'source',source,'status',status,'created_at',created_at,'updated_at',updated_at,
  'archived',json(CASE WHEN archived THEN 'true' ELSE 'false' END),'clear_pending',json(CASE WHEN clear_pending THEN 'true' ELSE 'false' END),
  'clear_error',clear_error,'received_bytes',received_bytes,'reclaimed_bytes',reclaimed_bytes,'pending_bytes',pending_bytes,'cleanup_error',cleanup_error,
  'revision',revision,'guided',json(CASE WHEN guided THEN 'true' ELSE 'false' END),'active',json(CASE WHEN active OR status='active' THEN 'true' ELSE 'false' END),'shared',json(CASE WHEN shared THEN 'true' ELSE 'false' END))
 FROM work
-"#;
+"#,
+        needs = crate::provisional_imports::IMPORT_NEEDS_YOU,
+        waiting = crate::provisional_imports::IMPORT_WAITING_ROW,
+        interrupted = crate::provisional_imports::UPLOAD_INTERRUPTED_ROW,
+    )
+});
 
 fn read_entry(db: &Connection, user: UserId, target: &WorkTarget) -> Result<WorkEntry> {
     let value: String = db
         .query_row(
-            &format!("{WORK} WHERE user_id=? AND key=?"),
+            &format!("{} WHERE user_id=? AND key=?", WORK.as_str()),
             params![user.to_string(), target.key()],
             |r| r.get(0),
         )
@@ -85,7 +106,8 @@ impl Store {
             .transpose()
             .map_err(|_| Error::Invalid("Invalid work cursor".into()))?;
         let sql = format!(
-            "{WORK} WHERE user_id=?1 AND (collection_id IS NULL OR EXISTS (SELECT 1 FROM private.grants g WHERE g.user_id=?1 AND g.collection_id=work.collection_id AND g.role>=1)) AND (?2 IS NULL OR collection_id=?2) AND (?3 IS NULL OR item_id=?3) AND (?4=0 OR item_id IS NULL) AND (?5='' OR instr(lower(name||' '||coalesce(item_title,'')||' '||search_files),lower(?5))>0) AND (?6='' OR status=?6) AND archived=?7 AND (?8 IS NULL OR created_at>=?8) AND (?9 IS NULL OR created_at<=?9) AND (?10 IS NULL OR created_at<?10 OR (created_at=?10 AND key<?11)) ORDER BY created_at DESC,key DESC LIMIT ?12"
+            "{work} WHERE user_id=?1 AND (collection_id IS NULL OR EXISTS (SELECT 1 FROM private.grants g WHERE g.user_id=?1 AND g.collection_id=work.collection_id AND g.role>=1)) AND (?2 IS NULL OR collection_id=?2) AND (?3 IS NULL OR item_id=?3) AND (?4=0 OR item_id IS NULL) AND (?5='' OR instr(lower(name||' '||coalesce(item_title,'')||' '||search_files),lower(?5))>0) AND (?6='' OR status=?6) AND (?13 OR archived=?7) AND (?14='' OR kind=?14) AND (?8 IS NULL OR created_at>=?8) AND (?9 IS NULL OR created_at<=?9) AND (?10 IS NULL OR created_at<?10 OR (created_at=?10 AND key<?11)) ORDER BY created_at DESC,key DESC LIMIT ?12",
+            work = WORK.as_str()
         );
         let db = self.read_db()?;
         let mut statement = db.prepare(&sql).map_err(storage)?;
@@ -103,7 +125,9 @@ impl Store {
                     query.before,
                     cursor.as_ref().map(|v| v.0),
                     cursor.as_ref().map(|v| v.1.as_str()),
-                    u32::from(query.limit.unwrap_or(50)) + 1
+                    u32::from(query.limit.unwrap_or(50)) + 1,
+                    query.include_archived,
+                    query.kind
                 ],
                 |r| r.get::<_, String>(0),
             )

@@ -25,17 +25,18 @@ use collector_app::{
     AccountUpdate, AccountView, AcquireAccurateRipCommand, AcquireMetadataCommand,
     ActivateCatalogSnapshotCommand, ApplyMetadataSnapshotCommand, AuthenticatedPrincipal,
     CatalogSnapshotStatus, CollectionService, CommandContext, ComponentDetails,
-    CorrectIngestAssociationCommand, CreateAssetCommand, CreateCollectionCommand,
-    CreateImportCommand, DisposeSpecimenCommand, EnrollmentStart, EnrollmentView, GrantView,
-    ImportCatalogSnapshotCommand, ImportSourceKind, ImportSourceSummary, ImportView, IngestDetail,
-    IngestDiscardResult, IngestPlan, IngestSummary, JobView, MediaResource, MetadataArtworkOption,
-    MetadataCareQuery, MetadataPreferences, MetadataResolutionView, MetadataReviewView,
-    MusicAlbumCoverage, MusicAlbumPreparationPlan, MusicPreparationBatchView,
-    MusicTrackAvailability, NativeDeviceView, PasskeyView, PlanIngestCommand, PrepareMusicAlbum,
-    PrepareMusicTrack, PresentedAsset, PresentedCollection, PresentedEvidence, PresentedItem,
-    ProcessingSummary, PublishProviderArtworkCommand, ResolveMetadataCommand, RetryIngestCommand,
-    ReturnLoanCommand, ReviewImportCommand, SaveItemCommand, SaveItemEditCommand, SessionView,
-    SpecimenDetails, StartIngestCommand, StartLoanCommand, StartProcessingCommand,
+    CorrectIngestAssociationCommand, CorrectLoanCommand, CreateAssetCommand,
+    CreateCollectionCommand, CreateImportCommand, DisposeSpecimenCommand, EnrollmentStart,
+    EnrollmentView, GrantView, ImportCatalogSnapshotCommand, ImportSourceKind, ImportSourceSummary,
+    ImportView, IngestDetail, IngestDiscardResult, IngestPlan, IngestSummary, JobView,
+    MediaResource, MetadataArtworkOption, MetadataCareQuery, MetadataPreferences,
+    MetadataResolutionView, MetadataReviewView, MusicAlbumCoverage, MusicAlbumPreparationPlan,
+    MusicPreparationBatchView, MusicTrackAvailability, NativeDeviceView, PasskeyView,
+    PlanIngestCommand, PrepareMusicAlbum, PrepareMusicTrack, PresentedAsset, PresentedCollection,
+    PresentedEvidence, PresentedItem, ProcessingSummary, PublishProviderArtworkCommand,
+    RecoveryCodesStatus, ResolveMetadataCommand, RetryIngestCommand, ReturnLoanCommand,
+    ReviewImportCommand, SaveItemCommand, SaveItemEditCommand, SessionView, SpecimenDetails,
+    StartIngestCommand, StartLoanCommand, StartProcessingCommand, UndoDisposalCommand,
     UpdateAssetCommand, UpdateMetadataAuthorityCommand, UpdateMetadataPreferences,
 };
 use collector_client::Pairing;
@@ -83,6 +84,8 @@ pub struct AppState {
     pub allowed_origins: Arc<Vec<String>>,
     pub passkeys: passkeys::Configuration,
     pub rate_limits: Arc<RateLimits>,
+    /// What the configuration file sets, shown read-only to administrators.
+    pub file_settings: Arc<ServerFileSettings>,
     artwork_preview_slots: Arc<tokio::sync::Semaphore>,
     catalog_upload_slots: Arc<tokio::sync::Semaphore>,
     music_export_slots: Arc<tokio::sync::Semaphore>,
@@ -115,6 +118,7 @@ impl AppState {
             catalog_sources: Arc::new(Vec::new()),
             allowed_origins: Arc::new(vec![]),
             rate_limits: Arc::new(RateLimits::default()),
+            file_settings: Arc::default(),
             artwork_preview_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             catalog_upload_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             music_export_slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -125,13 +129,60 @@ impl AppState {
     }
 }
 
-pub struct JobRuntime(Vec<tokio::task::JoinHandle<()>>);
+pub struct JobRuntime {
+    workers: Vec<tokio::task::JoinHandle<()>>,
+    /// Asks blocking background work that checks it to stop early.
+    stopping: Arc<std::sync::atomic::AtomicBool>,
+}
 
 impl Drop for JobRuntime {
     fn drop(&mut self) {
-        for worker in &self.0 {
+        self.stopping
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        for worker in &self.workers {
             worker.abort();
         }
+    }
+}
+
+/// How often the worker looks for deleted collections' folders to remove. A
+/// new deletion is picked up within this; a failing one waits out its own
+/// retry delay in the store, so it never holds up another.
+const CLEANUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The longest wait between tries at a deletion whose clean-up keeps failing.
+const ENTRY_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// When each unfinished entry deletion is next tried, and how long it waited
+/// last. A newly seen one is tried at once; one that fails again waits twice
+/// as long each time, up to `ENTRY_RETRY_MAX`.
+#[derive(Default)]
+struct EntryRetries(HashMap<collector_core::ItemId, (std::time::Instant, std::time::Duration)>);
+
+impl EntryRetries {
+    /// Keep only `saved` and return those due at `now`, in `saved` order.
+    fn due(
+        &mut self,
+        saved: &[collector_core::ItemId],
+        now: std::time::Instant,
+    ) -> Vec<collector_core::ItemId> {
+        self.0.retain(|id, _| saved.contains(id));
+        saved
+            .iter()
+            .filter(|id| self.0.get(id).is_none_or(|(next, _)| *next <= now))
+            .copied()
+            .collect()
+    }
+
+    fn settled(&mut self, id: collector_core::ItemId) {
+        self.0.remove(&id);
+    }
+
+    fn failed(&mut self, id: collector_core::ItemId, now: std::time::Instant) {
+        let wait = self.0.get(&id).map_or(CLEANUP_INTERVAL, |(_, wait)| {
+            (*wait * 2).min(ENTRY_RETRY_MAX)
+        });
+        self.0.insert(id, (now + wait, wait));
     }
 }
 
@@ -165,6 +216,9 @@ pub fn start_job_workers(state: AppState) -> collector_core::Result<JobRuntime> 
                     state.service.reconcile_background_jobs()?;
                     recover_guided_inbox_staging(&state)?;
                     state.service.resume_bulk_intakes()?;
+                    // Never lets one entry, or this whole step, stop the
+                    // resume steps after it.
+                    release_suggested_album_titles(&state);
                     state.service.resume_bulk_library()?;
                     state.service.resume_guided_ingests()
                 })();
@@ -181,6 +235,83 @@ pub fn start_job_workers(state: AppState) -> collector_core::Result<JobRuntime> 
                 Err(error) => tracing::error!(%error, "workflow recovery panicked"),
             }
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    }));
+    // Removes the folders of deleted collections, a little at a time. It
+    // stops between files when the runtime shuts down and resumes later.
+    let cleanup = state.service.clone();
+    let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cleanup_stop = stopping.clone();
+    workers.push(tokio::spawn(async move {
+        let mut last_error = None::<String>;
+        loop {
+            let service = cleanup.clone();
+            let stop = cleanup_stop.clone();
+            let outcome = tokio::task::spawn_blocking(move || {
+                service.finish_collection_deletions(
+                    &|| stop.load(std::sync::atomic::Ordering::Relaxed),
+                    false,
+                )
+            })
+            .await;
+            match outcome {
+                Ok(Ok(_)) => last_error = None,
+                Ok(Err(error)) => {
+                    // Logged once per distinct error; the store logs each
+                    // collection's own failures the same way.
+                    let message = error.to_string();
+                    if last_error.as_deref() != Some(message.as_str()) {
+                        tracing::warn!(%error, "deleted collection cleanup failed; will retry");
+                    }
+                    last_error = Some(message);
+                }
+                Err(error) => tracing::error!(%error, "deleted collection cleanup panicked"),
+            }
+            tokio::time::sleep(CLEANUP_INTERVAL).await;
+        }
+    }));
+    // Finishes entry deletions whose clean-up failed after the point of no
+    // return, so they don't wait for a restart. Each settles under the
+    // archive writer, as a request would, so it never races one. It stops
+    // between deletions when the runtime shuts down.
+    let entries = state.service.clone();
+    let entry_stop = stopping.clone();
+    workers.push(tokio::spawn(async move {
+        let retries = Arc::new(std::sync::Mutex::new(EntryRetries::default()));
+        loop {
+            let service = entries.clone();
+            let stop = entry_stop.clone();
+            let retries = retries.clone();
+            let outcome = tokio::task::spawn_blocking(move || -> collector_core::Result<()> {
+                let poisoned = || collector_core::Error::Storage("retry state poisoned".into());
+                let saved = service.unfinished_entry_deletions()?;
+                let due = retries
+                    .lock()
+                    .map_err(|_| poisoned())?
+                    .due(&saved, std::time::Instant::now());
+                for id in due {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    let settled = service.finish_entry_deletion(id)?;
+                    let mut retries = retries.lock().map_err(|_| poisoned())?;
+                    if settled {
+                        retries.settled(id);
+                    } else {
+                        retries.failed(id, std::time::Instant::now());
+                    }
+                }
+                Ok(())
+            })
+            .await;
+            match outcome {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "finishing entry deletions failed; will retry")
+                }
+                Err(error) => tracing::error!(%error, "finishing entry deletions panicked"),
+            }
+            tokio::time::sleep(CLEANUP_INTERVAL).await;
         }
     }));
     let summaries = state.service.clone();
@@ -233,7 +364,7 @@ pub fn start_job_workers(state: AppState) -> collector_core::Result<JobRuntime> 
             }
         }));
     }
-    Ok(JobRuntime(workers))
+    Ok(JobRuntime { workers, stopping })
 }
 
 pub trait RateLimitClock: Send + Sync {
@@ -418,6 +549,11 @@ impl IntoResponse for ApiError {
         let (status, code, message) = match &self.0 {
             Error::Invalid(m) => (StatusCode::BAD_REQUEST, "invalid_request", m.clone()),
             Error::NotFound => (StatusCode::NOT_FOUND, "not_found", "Not found".into()),
+            Error::UnknownAccount => (
+                StatusCode::NOT_FOUND,
+                "unknown_account",
+                "No account has that username".into(),
+            ),
             Error::Unauthenticated => (
                 StatusCode::UNAUTHORIZED,
                 "unauthenticated",
@@ -427,7 +563,7 @@ impl IntoResponse for ApiError {
             Error::RecentAuthenticationRequired => (
                 StatusCode::FORBIDDEN,
                 "recent_authentication_required",
-                "Sign in again to change this setting".into(),
+                "For your safety, sign in again to do this".into(),
             ),
             Error::LastAdministrator => (
                 StatusCode::CONFLICT,
@@ -496,6 +632,7 @@ impl IntoResponse for ApiError {
                 self.0.to_string(),
             ),
             Error::Unavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, "unavailable", m.clone()),
+            Error::Busy(m) => (StatusCode::CONFLICT, "busy", m.clone()),
             Error::Storage(_) => {
                 tracing::error!(error=%self.0,"storage operation failed");
                 (
@@ -507,7 +644,7 @@ impl IntoResponse for ApiError {
             Error::PreparedMediaInvalid => (
                 StatusCode::CONFLICT,
                 "prepared_media_invalid",
-                "Prepared audio is damaged; the original is intact. Rebuild the prepared track."
+                "An extra format file is damaged; the original files are intact. Make the extra format again."
                     .into(),
             ),
         };
@@ -632,8 +769,17 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/", get(index))
         .route("/pair", get(index))
-        .route("/remote-media", get(index))
+        .route("/pair/", get(index))
         .route("/lists", get(index))
+        .route("/lists/", get(index))
+        // An entry's page and the Settings page; the app reads the rest of
+        // the path (tab, section) itself.
+        .route("/entry", get(index))
+        .route("/entry/", get(index))
+        .route("/entry/{*rest}", get(index))
+        .route("/settings", get(index))
+        .route("/settings/", get(index))
+        .route("/settings/{*rest}", get(index))
         .route("/app.js", get(app_js))
         .route("/playback-sw.js", get(local_playback::worker))
         .route("/app.css", get(app_css))
@@ -642,33 +788,33 @@ pub fn router(state: AppState) -> Router {
     if state.exposure.allows(state.ingress, Surface::Curation) {
         let (curation_api, _) = curation_api_router().split_for_parts();
         router = router
-            .route("/curate", get(index))
             .route("/purchase-inbox", get(index))
+            .route("/purchase-inbox/", get(index))
             .route("/curation.js", get(curation_js))
             .route("/library-care/metadata", get(index))
+            .route("/library-care/metadata/", get(index))
             .route("/review", get(index))
+            .route("/review/", get(index))
             .route("/library-metadata.js", get(library_metadata_js))
             .route("/imports", get(index))
+            .route("/imports/", get(index))
             .route("/library-care/music-preparation", get(index))
+            .route("/library-care/music-preparation/", get(index))
             .route("/activity", get(index))
+            .route("/activity/", get(index))
             .route("/library-preparation.js", get(library_preparation_js))
             .route("/library-activity.js", get(library_activity_js))
             .route("/library-imports.js", get(library_imports_js))
             .route("/purchase-inbox.js", get(purchase_inbox_js))
             .route("/collection-access.js", get(collection_access_js))
-            .route("/work-history.js", get(work_history_js))
             .merge(curation_api.route_layer(middleware::from_fn_with_state(
                 state.clone(),
                 authenticated_api,
             )));
     }
-    if state
-        .exposure
-        .allows(state.ingress, Surface::Administration)
-    {
+    if administration_reachable(&state) {
         let (administration_api, _) = administration_api_router().split_for_parts();
         router = router
-            .route("/admin", get(index))
             .route("/administration.js", get(administration_js))
             .merge(
                 administration_api.route_layer(middleware::from_fn_with_state(
@@ -704,7 +850,8 @@ fn client_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(pairing))
         .routes(routes!(revoke))
         .routes(routes!(sessions))
-        .routes(routes!(replace_recovery_codes))
+        .routes(routes!(recovery_codes_status, replace_recovery_codes))
+        .routes(routes!(dismiss_recovery_prompt))
         .routes(routes!(change_password))
         .routes(routes!(revoke_other_access))
         .routes(routes!(list_passkeys))
@@ -753,6 +900,11 @@ fn curation_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(create_collection_list))
         .routes(routes!(update_collection_list))
         .routes(routes!(collection_grants))
+        .routes(routes!(managed_collections))
+        .routes(routes!(rename_collection))
+        .routes(routes!(delete_collection))
+        .routes(routes!(collection_deletion_preview))
+        .routes(routes!(cancel_collection_work))
         .routes(routes!(
             get_collection_grant,
             set_collection_grant,
@@ -764,12 +916,14 @@ fn curation_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(purge_item))
         .routes(routes!(purge_item_files))
         .routes(routes!(create_specimen))
-        .routes(routes!(update_specimen))
+        .routes(routes!(update_specimen, delete_specimen))
         .routes(routes!(create_component))
         .routes(routes!(update_component, remove_component))
         .routes(routes!(start_loan))
         .routes(routes!(return_loan))
+        .routes(routes!(correct_loan))
         .routes(routes!(dispose_specimen))
+        .routes(routes!(undo_disposal))
         .routes(routes!(verify))
         .routes(routes!(start_processing_operation))
         .routes(routes!(processing_plan))
@@ -841,6 +995,9 @@ fn curation_api_router() -> OpenApiRouter<AppState> {
         )
         .routes(routes!(metadata_care))
         .routes(routes!(review_counts))
+        .routes(routes!(review_reasons))
+        .routes(routes!(review_done))
+        .routes(routes!(intake_review_summary))
         .routes(routes!(saved_formats))
         .routes(routes!(remove_saved_format))
         .routes(routes!(preparation_care))
@@ -873,6 +1030,9 @@ fn curation_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(publish_metadata_artwork))
         .routes(routes!(create_asset).layer(DefaultBodyLimit::max(20 * 1024 * 1024)))
         .routes(routes!(update_asset, tombstone_asset))
+        .routes(routes!(purge_asset))
+        .routes(routes!(hidden_attachments))
+        .routes(routes!(hidden_covers))
         .routes(routes!(chunk).layer(DefaultBodyLimit::max(8 * 1024 * 1024)))
         .routes(routes!(cover).layer(DefaultBodyLimit::max(20 * 1024 * 1024)))
 }
@@ -894,6 +1054,8 @@ fn administration_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(create_user))
         .routes(routes!(list_users))
         .routes(routes!(update_user))
+        .routes(routes!(reset_user_password))
+        .routes(routes!(account_access, change_account_access))
         .routes(routes!(reassign_default_user))
         .routes(routes!(create_collection))
         .routes(routes!(grant))
@@ -1205,9 +1367,7 @@ async fn features(State(state): State<AppState>) -> ApiResult<Json<FeaturesRespo
         },
         multi_user: state.multi_user,
         curation: state.exposure.allows(state.ingress, Surface::Curation),
-        administration: state
-            .exposure
-            .allows(state.ingress, Surface::Administration),
+        administration: administration_reachable(&state),
         passkeys: state.passkeys.get().is_some(),
         passkeys_unavailable_reason: state.passkeys.unavailable_reason(),
     }))
@@ -1457,6 +1617,27 @@ async fn replace_recovery_codes(
     Ok(Json(
         blocking(move || state.service.replace_recovery_codes(&actor)).await?,
     ))
+}
+
+#[utoipa::path(get, path = "/api/v1/security/recovery-codes", responses((status = 200, body = RecoveryCodesStatus), (status = 401)))]
+async fn recovery_codes_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<RecoveryCodesStatus>> {
+    let actor = authenticated(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || state.service.recovery_codes_status(&actor)).await?,
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/security/recovery-prompt/dismiss", responses((status = 204), (status = 401)))]
+async fn dismiss_recovery_prompt(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<StatusCode> {
+    let actor = authenticated(&state, &headers).await?;
+    blocking(move || state.service.dismiss_recovery_prompt(&actor)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(get, path = "/api/v1/security/passkeys", params(SecurityPageQuery), responses((status = 200, body = Page<PasskeyView>), (status = 401)))]
@@ -1825,10 +2006,15 @@ async fn library_entries(
     Query(refresh): Query<LibraryRefreshQuery>,
 ) -> ApiResult<Json<collector_app::LibraryPage>> {
     let actor = principal(&state, &headers).await?;
+    // Only a listener that serves curation (Review, the entry's fixes) says
+    // what needs a curator; the browsing listener shows plain rows.
+    let curation = state.exposure.allows(state.ingress, Surface::Curation);
     Ok(Json(
         blocking(
             move || match (refresh.row_ids, refresh.membership_revision) {
-                (None, None) => state.service.library_entries(&actor, query),
+                (None, None) => state
+                    .service
+                    .library_entries_for_listener(&actor, query, curation),
                 (Some(ids), Some(revision)) if ids.len() <= 50 * 37 => {
                     let ids = ids
                         .split(',')
@@ -1839,7 +2025,7 @@ async fn library_entries(
                         .collect::<collector_core::Result<Vec<ItemId>>>()?;
                     state
                         .service
-                        .refresh_library_rows(&actor, query, ids, &revision)
+                        .refresh_library_rows(&actor, query, ids, &revision, curation)
                 }
                 _ => Err(Error::Invalid(
                     "row IDs and membership revision are required together".into(),
@@ -1948,7 +2134,7 @@ async fn undo_album_group(
     ))
 }
 
-#[utoipa::path(get, path = "/api/v1/saved-formats", params(("collection_id" = Option<CollectionId>, Query), ("search" = Option<String>, Query), ("format" = Option<String>, Query, description = "flac or opus:<kbps>"), ("requested_by" = Option<String>, Query, description = "track, album, batch or import_setting"), ("partial_only" = Option<bool>, Query), ("several_opus" = Option<bool>, Query), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = collector_app::SavedFormatsPage), (status = 401), (status = 403)))]
+#[utoipa::path(get, path = "/api/v1/saved-formats", params(("collection_id" = Option<CollectionId>, Query), ("item_id" = Option<ItemId>, Query), ("search" = Option<String>, Query), ("format" = Option<String>, Query, description = "flac or opus:<kbps>"), ("requested_by" = Option<String>, Query, description = "track, album, batch or import_setting"), ("partial_only" = Option<bool>, Query), ("several_opus" = Option<bool>, Query), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = collector_app::SavedFormatsPage), (status = 401), (status = 403)))]
 async fn saved_formats(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1979,24 +2165,69 @@ async fn remove_saved_format(
     ))
 }
 
-#[derive(Deserialize)]
-struct ReviewCountsQuery {
-    collection_id: Option<CollectionId>,
-}
-
-#[utoipa::path(get, path = "/api/v1/review/counts", params(("collection_id" = Option<CollectionId>, Query)), responses((status = 200, body = collector_app::ReviewCounts), (status = 401), (status = 403)))]
+#[utoipa::path(get, path = "/api/v1/review/counts", params(collector_app::ReviewCountsQuery), responses((status = 200, body = collector_app::ReviewCounts), (status = 401), (status = 403), (status = 422)))]
 async fn review_counts(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(query): Query<ReviewCountsQuery>,
+    Query(query): Query<collector_app::ReviewCountsQuery>,
 ) -> ApiResult<Json<collector_app::ReviewCounts>> {
     let actor = principal(&state, &headers).await?;
     Ok(Json(
-        blocking(move || state.service.review_counts(&actor, query.collection_id)).await?,
+        blocking(move || state.service.review_counts(&actor, query)).await?,
     ))
 }
 
-#[utoipa::path(get, path = "/api/v1/library-care/metadata", params(("collection_id" = Option<CollectionId>, Query), ("search" = Option<String>, Query), ("reason" = Option<collector_app::MetadataReviewReason>, Query), ("level" = Option<String>, Query, description = "polish or setup"), ("needs_attention" = Option<bool>, Query), ("setup_system" = Option<String>, Query, description = "a review counts setup_systems key"), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<collector_app::MetadataCareEntry>), (status = 401), (status = 403)))]
+#[derive(Deserialize)]
+struct ReviewReasonsQuery {
+    collection_id: Option<CollectionId>,
+}
+
+/// The reasons a Review filter may offer, grouped by collection type: one
+/// collection's own type, or every type the person curates.
+#[utoipa::path(get, path = "/api/v1/review/reasons", params(("collection_id" = Option<CollectionId>, Query)), responses((status = 200, body = Vec<collector_app::ReviewReasonGroup>), (status = 401), (status = 403)))]
+async fn review_reasons(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ReviewReasonsQuery>,
+) -> ApiResult<Json<Vec<collector_app::ReviewReasonGroup>>> {
+    let actor = principal(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .review_reason_options(&actor, query.collection_id)
+        })
+        .await?,
+    ))
+}
+
+/// Entries whose imports finished recently and need nothing, newest first.
+#[utoipa::path(get, path = "/api/v1/review/done", params(collector_app::ReviewDoneQuery), responses((status = 200, body = Page<collector_app::ReviewDoneEntry>), (status = 401), (status = 403), (status = 422)))]
+async fn review_done(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<collector_app::ReviewDoneQuery>,
+) -> ApiResult<Json<Page<collector_app::ReviewDoneEntry>>> {
+    let actor = principal(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || state.service.review_done(&actor, query)).await?,
+    ))
+}
+
+/// What became of one batch import: added, needs you and still working.
+#[utoipa::path(get, path = "/api/v1/intakes/{id}/review-summary", params(("id" = JobId, Path)), responses((status = 200, body = collector_app::IntakeReviewSummary), (status = 401), (status = 403), (status = 404)))]
+async fn intake_review_summary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<JobId>,
+) -> ApiResult<Json<collector_app::IntakeReviewSummary>> {
+    let actor = principal(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || state.service.intake_review_summary(&actor, id)).await?,
+    ))
+}
+
+#[utoipa::path(get, path = "/api/v1/library-care/metadata", params(("collection_id" = Option<CollectionId>, Query), ("search" = Option<String>, Query), ("reason" = Option<collector_app::MetadataReviewReason>, Query), ("level" = Option<String>, Query, description = "polish or setup"), ("needs_attention" = Option<bool>, Query), ("setup_system" = Option<String>, Query, description = "a review counts setup_systems key"), ("intake_id" = Option<JobId>, Query, description = "only entries one batch import went into"), ("include_polish" = Option<bool>, Query, description = "with needs_attention, also entries with only nice-to-haves"), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<collector_app::MetadataCareEntry>), (status = 401), (status = 403)))]
 async fn metadata_care(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2238,7 +2469,7 @@ async fn metadata_artwork_preview(
         .artwork_preview_slots
         .acquire_owned()
         .await
-        .map_err(|_| Error::Unavailable("Artwork preview service stopped".into()))?;
+        .map_err(|_| Error::Unavailable("Cover previews stopped".into()))?;
     let preview = blocking(move || {
         // Keep the permit until the blocking read actually exits, even when the
         // HTTP future disconnects. Never release concurrency bounds prematurely.
@@ -2491,9 +2722,24 @@ struct ReturnLoan {
 
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+struct CorrectLoan {
+    expected_revision: Revision,
+    command: CorrectLoanCommand,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 struct DisposeSpecimen {
     expected_revision: Revision,
     command: DisposeSpecimenCommand,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+struct UndoDisposal {
+    expected_revision: Revision,
+    #[serde(default)]
+    command: UndoDisposalCommand,
 }
 
 #[utoipa::path(post, path = "/api/v1/items/{id}/specimens", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = SpecimenChange, responses((status = 200, body = PresentedItem), (status = 403), (status = 404), (status = 409), (status = 422)))]
@@ -2537,6 +2783,32 @@ async fn update_specimen(
                 specimen_id,
                 input.expected_revision,
                 input.details,
+                &context,
+            )?;
+            state.service.item_presented(&actor, saved.id)
+        })
+        .await?,
+    ))
+}
+
+/// Deletes a copy's record for good: its parts, loans and purchase details.
+/// Refused while it is lent, or while imported files or attachments belong
+/// to it.
+#[utoipa::path(delete, path = "/api/v1/items/{id}/specimens/{specimen_id}", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ExpectedRevision, ("Idempotency-Key" = String, Header)), responses((status = 200, body = PresentedItem), (status = 400), (status = 403), (status = 404), (status = 409)))]
+async fn delete_specimen(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, specimen_id)): Path<(ItemId, SpecimenId)>,
+    Query(query): Query<ExpectedRevision>,
+) -> ApiResult<Json<PresentedItem>> {
+    let actor = principal(&state, &headers).await?;
+    let context = command_context(&headers)?;
+    Ok(Json(
+        blocking(move || {
+            let saved = state.service.delete_specimen(
+                &actor,
+                (id, specimen_id),
+                query.expected_revision,
                 &context,
             )?;
             state.service.item_presented(&actor, saved.id)
@@ -2668,6 +2940,30 @@ async fn return_loan(
     ))
 }
 
+#[utoipa::path(post, path = "/api/v1/items/{id}/specimens/{specimen_id}/loans/{loan_id}/correct", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ("loan_id" = LoanId, Path), ("Idempotency-Key" = String, Header)), request_body = CorrectLoan, responses((status = 200, body = PresentedItem), (status = 400), (status = 403), (status = 404), (status = 409)))]
+async fn correct_loan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, specimen_id, loan_id)): Path<(ItemId, SpecimenId, LoanId)>,
+    Json(input): Json<CorrectLoan>,
+) -> ApiResult<Json<PresentedItem>> {
+    let actor = principal(&state, &headers).await?;
+    let context = command_context(&headers)?;
+    Ok(Json(
+        blocking(move || {
+            let saved = state.service.correct_loan(
+                &actor,
+                (id, specimen_id, loan_id),
+                input.expected_revision,
+                input.command,
+                &context,
+            )?;
+            state.service.item_presented(&actor, saved.id)
+        })
+        .await?,
+    ))
+}
+
 #[utoipa::path(post, path = "/api/v1/items/{id}/specimens/{specimen_id}/dispose", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ("Idempotency-Key" = String, Header)), request_body = DisposeSpecimen, responses((status = 200, body = PresentedItem), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn dispose_specimen(
     State(state): State<AppState>,
@@ -2683,6 +2979,30 @@ async fn dispose_specimen(
                 &actor,
                 id,
                 specimen_id,
+                input.expected_revision,
+                input.command,
+                &context,
+            )?;
+            state.service.item_presented(&actor, saved.id)
+        })
+        .await?,
+    ))
+}
+/// Undoes a record that a copy is gone, so it is held again as it was.
+#[utoipa::path(post, path = "/api/v1/items/{id}/specimens/{specimen_id}/dispose/undo", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ("Idempotency-Key" = String, Header)), request_body = UndoDisposal, responses((status = 200, body = PresentedItem), (status = 400), (status = 403), (status = 404), (status = 409)))]
+async fn undo_disposal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, specimen_id)): Path<(ItemId, SpecimenId)>,
+    Json(input): Json<UndoDisposal>,
+) -> ApiResult<Json<PresentedItem>> {
+    let actor = principal(&state, &headers).await?;
+    let context = command_context(&headers)?;
+    Ok(Json(
+        blocking(move || {
+            let saved = state.service.undo_disposal(
+                &actor,
+                (id, specimen_id),
                 input.expected_revision,
                 input.command,
                 &context,
@@ -2946,6 +3266,61 @@ async fn tombstone_asset(
         .await?,
     ))
 }
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+struct AssetPurgeCommand {
+    /// The attachment's version the person saw.
+    expected_revision: Revision,
+}
+
+/// Delete one attachment for good, with its stored files. Answers what was
+/// freed; asking again after it is done gives the same answer.
+#[utoipa::path(post, path = "/api/v1/collections/{collection}/assets/{asset}/purge", params(("collection" = CollectionId, Path), ("asset" = AssetId, Path)), request_body = AssetPurgeCommand, responses((status = 200, body = collector_app::AssetPurgeResult), (status = 403), (status = 404), (status = 409), (status = 422)))]
+async fn purge_asset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((collection, asset)): Path<(CollectionId, AssetId)>,
+    Json(input): Json<AssetPurgeCommand>,
+) -> ApiResult<Json<collector_app::AssetPurgeResult>> {
+    let actor = principal(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .purge_asset(&actor, collection, asset, input.expected_revision)
+        })
+        .await?,
+    ))
+}
+
+/// An entry's photos, scans and documents hidden with the older archive
+/// action, still taking space. Curators only.
+#[utoipa::path(get, path = "/api/v1/items/{id}/hidden-attachments", params(("id" = ItemId, Path)), responses((status = 200, body = Vec<collector_app::HiddenAttachment>), (status = 403), (status = 404)))]
+async fn hidden_attachments(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<ItemId>,
+) -> ApiResult<Json<Vec<collector_app::HiddenAttachment>>> {
+    let actor = principal(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || state.service.hidden_attachments(&actor, id)).await?,
+    ))
+}
+
+/// An entry's covers hidden with the older archive action, still taking
+/// space. Curators only.
+#[utoipa::path(get, path = "/api/v1/items/{id}/hidden-covers", params(("id" = ItemId, Path)), responses((status = 200, body = Vec<collector_app::HiddenAttachment>), (status = 403), (status = 404)))]
+async fn hidden_covers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<ItemId>,
+) -> ApiResult<Json<Vec<collector_app::HiddenAttachment>>> {
+    let actor = principal(&state, &headers).await?;
+    Ok(Json(
+        blocking(move || state.service.hidden_covers(&actor, id)).await?,
+    ))
+}
+
 #[utoipa::path(get, path = "/api/v1/items/{id}/representations/{representation}/{index}", params(("id" = ItemId, Path), ("representation" = RepresentationId, Path), ("index" = usize, Path)), responses((status = 200, content_type = "application/octet-stream"), (status = 206, content_type = "application/octet-stream"), (status = 403), (status = 404), (status = 416)))]
 async fn media(
     State(state): State<AppState>,
@@ -3261,6 +3636,43 @@ fn bearer_authentication(
         Ok(principal) => Ok(principal),
         Err(Error::Unauthenticated | Error::CredentialRevoked) => browser(),
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod entry_retry_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_deletion_left_unfinished_is_tried_soon_then_less_often() {
+        let (one, two) = (collector_core::ItemId::new(), collector_core::ItemId::new());
+        let start = Instant::now();
+        let mut retries = EntryRetries::default();
+        // Newly seen: tried at once.
+        assert_eq!(retries.due(&[one], start), vec![one]);
+        retries.failed(one, start);
+        assert!(retries.due(&[one], start).is_empty());
+        assert_eq!(retries.due(&[one], start + CLEANUP_INTERVAL), vec![one]);
+        // Each failure doubles the wait, up to the longest.
+        let mut now = start;
+        for _ in 0..20 {
+            retries.failed(one, now);
+            now += ENTRY_RETRY_MAX;
+        }
+        retries.failed(one, now);
+        assert!(
+            retries
+                .due(&[one], now + ENTRY_RETRY_MAX - Duration::from_secs(1))
+                .is_empty()
+        );
+        // Another deletion left meanwhile doesn't wait for it.
+        assert_eq!(retries.due(&[one, two], now), vec![two]);
+        // Once settled, or gone from the saved list, it is forgotten.
+        retries.settled(two);
+        assert_eq!(retries.due(&[two], now), vec![two]);
+        assert!(retries.due(&[], now).is_empty());
+        assert_eq!(retries.due(&[one], now), vec![one]);
     }
 }
 
@@ -3590,6 +4002,10 @@ async fn preparation_care(
         reason: None,
         level: None,
         setup_system: None,
+        intake_id: None,
+        include_polish: false,
+        module: None,
+        item_id: None,
         cursor: query.cursor,
         limit: query.limit,
     };
@@ -3643,13 +4059,27 @@ async fn start_library_preparation(
         .await?,
     ))
 }
-#[utoipa::path(get,path="/api/v1/bulk-library",params(("collection_id"=Option<CollectionId>,Query),("cursor"=Option<String>,Query),("limit"=Option<u16>,Query)),responses((status=200,body=Page<collector_app::BulkLibrarySummary>),(status=403)))]
+#[utoipa::path(get,path="/api/v1/bulk-library",params(("collection_id"=Option<CollectionId>,Query),("cursor"=Option<String>,Query),("limit"=Option<u16>,Query),("active"=Option<bool>,Query,description="Only batches still running, newest first; no cursor")),responses((status=200,body=Page<collector_app::BulkLibrarySummary>),(status=403)))]
 async fn bulk_library_page(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(query): Query<IntakePageQuery>,
+    Query(query): Query<BulkLibraryPageQuery>,
 ) -> ApiResult<Json<Page<collector_app::BulkLibrarySummary>>> {
     let actor = principal(&state, &headers).await?;
+    if query.active == Some(true) {
+        return Ok(Json(
+            blocking(move || {
+                state
+                    .service
+                    .active_bulk_libraries(&actor, query.collection_id, query.limit.unwrap_or(50))
+                    .map(|items| Page {
+                        items,
+                        next_cursor: None,
+                    })
+            })
+            .await?,
+        ));
+    }
     let after = query
         .cursor
         .map(|v| v.parse())
@@ -3747,6 +4177,13 @@ async fn retry_bulk_library(
     ))
 }
 
+#[derive(Deserialize)]
+struct BulkLibraryPageQuery {
+    collection_id: Option<CollectionId>,
+    cursor: Option<String>,
+    limit: Option<u16>,
+    active: Option<bool>,
+}
 #[derive(Deserialize)]
 struct IntakePageQuery {
     collection_id: Option<CollectionId>,
@@ -4036,11 +4473,15 @@ struct IngestPageQuery {
     collection_id: Option<CollectionId>,
     status: Option<collector_app::IngestListStatus>,
     intake_id: Option<JobId>,
+    #[serde(default)]
+    search: String,
+    reason: Option<collector_app::MetadataReviewReason>,
+    module: Option<ModuleId>,
     cursor: Option<String>,
     limit: Option<u16>,
 }
 
-#[utoipa::path(get, path = "/api/v1/ingests", params(("collection_id" = Option<CollectionId>, Query), ("status" = Option<String>, Query, description = "active, attention or added"), ("intake_id" = Option<JobId>, Query), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<IngestSummary>), (status = 403), (status = 422)))]
+#[utoipa::path(get, path = "/api/v1/ingests", params(("collection_id" = Option<CollectionId>, Query), ("status" = Option<String>, Query, description = "active, attention, added or inbox_files (finished imports whose server folder files are still there)"), ("intake_id" = Option<JobId>, Query), ("search" = Option<String>, Query, description = "with status=attention: words in the folder name"), ("reason" = Option<collector_app::MetadataReviewReason>, Query, description = "with status=attention: only imports with this Review reason"), ("module" = Option<ModuleId>, Query, description = "with status=attention: only imports into collections of this type"), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<IngestSummary>), (status = 403), (status = 422)))]
 async fn list_ingests(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -4052,6 +4493,21 @@ async fn list_ingests(
         .map(|value| value.parse())
         .transpose()
         .map_err(|_| Error::Invalid("invalid Import cursor".into()))?;
+    if query.status == Some(collector_app::IngestListStatus::InboxFiles) {
+        return Ok(Json(
+            blocking(move || {
+                state.service.inbox_files_page(
+                    &actor,
+                    query.collection_id,
+                    query.intake_id,
+                    cursor,
+                    query.limit.unwrap_or(50),
+                    |id, source| inbox_package_present(&state.inboxes, id, source),
+                )
+            })
+            .await?,
+        ));
+    }
     Ok(Json(
         blocking(move || {
             state.service.ingest_page(
@@ -4060,6 +4516,9 @@ async fn list_ingests(
                     collection: query.collection_id,
                     status: query.status,
                     intake: query.intake_id,
+                    search: query.search,
+                    reason: query.reason,
+                    module: query.module,
                 },
                 cursor,
                 query.limit.unwrap_or(50),
@@ -4094,6 +4553,9 @@ async fn cleanup_ingest_inbox(
         state
             .service
             .request_inbox_cleanup(&actor, id, command, &context, |source| {
+                if !inbox_package_present(&state.inboxes, id, source) {
+                    return Err(Error::Invalid(collector_app::INBOX_FILES_GONE.into()));
+                }
                 let (path, _) = resolve_inbox_package(&state, source)?;
                 path.into_os_string()
                     .into_string()
@@ -4507,6 +4969,27 @@ fn resolve_inbox_package(
     resolve_inbox_package_retaining(state, source, None)
 }
 
+/// Whether an import's folder or file is still in its server folder, either
+/// under its own name or in the recovery folder an interrupted removal left
+/// (asking again resumes that removal). Existence checks only, never a read
+/// of the contents. False when the server folder is no longer configured or
+/// the name could not be one of its direct children.
+fn inbox_package_present(
+    inboxes: &std::collections::BTreeMap<String, std::path::PathBuf>,
+    id: ImportId,
+    source: &ImportSourceSummary,
+) -> bool {
+    let Some(root) = source.label.as_ref().and_then(|label| inboxes.get(label)) else {
+        return false;
+    };
+    let name = source.package_name.as_str();
+    if name.is_empty() || name.contains(['/', '\\']) || matches!(name, "." | "..") {
+        return false;
+    }
+    std::fs::symlink_metadata(root.join(name)).is_ok()
+        || std::fs::symlink_metadata(root.join(format!(".collector-cleanup-{id}"))).is_ok()
+}
+
 fn resolve_inbox_package_retaining(
     state: &AppState,
     source: &ImportSourceSummary,
@@ -4545,6 +5028,19 @@ fn resolve_inbox_package_retaining(
     Ok((path, files))
 }
 
+/// The one-time release of importer-suggested album titles saved as typed.
+/// Failures are logged; the entries involved are looked at again next pass.
+fn release_suggested_album_titles(state: &AppState) {
+    match state.service.release_suggested_album_titles() {
+        Ok(outcome) => {
+            for (item, error) in outcome.failed {
+                tracing::warn!(%item, %error, "suggested album title release deferred");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "suggested album title release deferred"),
+    }
+}
+
 fn recover_guided_inbox_staging(state: &AppState) -> Result<()> {
     let mut after = None;
     loop {
@@ -4568,7 +5064,7 @@ fn recover_guided_inbox_staging(state: &AppState) -> Result<()> {
                 Err(error) => {
                     state.service.report_guided_staging_failure(
                         import.id,
-                        "Inbox source is missing; restore it or discard this import.",
+                        "The server folder is missing; put it back or discard this import.",
                     )?;
                     tracing::warn!(import_id=%import.id, %error, "guided inbox source is unavailable during recovery");
                     continue;
@@ -4592,7 +5088,7 @@ fn recover_guided_inbox_staging(state: &AppState) -> Result<()> {
             {
                 state.service.report_guided_staging_failure(
                     import.id,
-                    "Inbox files changed; restore them or discard and preview again.",
+                    "The server folder's files changed; put them back, or discard this import and check the folder again.",
                 )?;
                 tracing::warn!(import_id=%import.id, "guided inbox inventory changed before recovery");
                 continue;
@@ -5020,6 +5516,87 @@ async fn retry_job(
     let view = blocking(move || state.service.job(&actor, id)).await?;
     Ok((StatusCode::ACCEPTED, Json(view)).into_response())
 }
+/// What the server's configuration file sets, for the read-only "Server
+/// file settings" block in Settings. Built once at start from the file, so
+/// it shows what the running server uses; editing the file needs a restart.
+/// It never holds a secret: the AcoustID key and the MusicBrainz contact
+/// address are reported only as set or not set.
+#[derive(Clone, Debug, Default, serde::Serialize, utoipa::ToSchema)]
+pub struct ServerFileSettings {
+    /// The configuration file the server started from.
+    pub path: String,
+    pub archive: String,
+    pub state: String,
+    pub multi_user: bool,
+    pub listeners: Vec<ListenerSetting>,
+    pub allowed_origins: Vec<String>,
+    /// Addresses given to apps when they connect.
+    pub endpoints: Vec<String>,
+    /// Names put in the certificate when `setup` made it.
+    pub tls_names: Vec<String>,
+    pub authentication_origin: Option<String>,
+    pub exposure: Exposure,
+    /// The file's starting value; Settings → Network can override it.
+    pub remote_media_allowed: bool,
+    /// The separate HTTPS audio address, when one is set.
+    pub remote_media_address: Option<String>,
+    pub encoders: Vec<EncoderSetting>,
+    /// The file's worker limits; Settings → Performance can override them.
+    pub jobs: collector_app::JobSettings,
+    pub backup_reminder: Option<BackupReminderFileSetting>,
+    pub inboxes: Vec<InboxSetting>,
+    pub musicbrainz_contact_set: bool,
+    pub acoustid_key_set: bool,
+    /// Game catalog files named in `[dat_sources]`.
+    pub catalog_files: usize,
+}
+#[derive(Clone, Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct ListenerSetting {
+    /// The option's name in the file, such as `private_bind`.
+    pub option: String,
+    pub address: String,
+    /// What the listener serves. Private and public come from the listener
+    /// itself, never from the address a request came from.
+    pub access: ListenerAccess,
+}
+#[derive(Clone, Copy, Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ListenerAccess {
+    Private,
+    Public,
+    Playback,
+}
+#[derive(Clone, Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct EncoderSetting {
+    /// `flac`, `opus` or `ffmpeg`.
+    pub tool: String,
+    pub path: Option<String>,
+    pub state: EncoderState,
+    pub version: Option<String>,
+}
+#[derive(Clone, Copy, Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EncoderState {
+    /// Not in the file.
+    NotSet,
+    /// Checked at start and working.
+    Found,
+    /// In the file, but it did not run at start.
+    Unavailable,
+    /// Used as named, without a check at start.
+    NotChecked,
+}
+#[derive(Clone, Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct BackupReminderFileSetting {
+    pub after_days: u16,
+    pub externally_managed: bool,
+}
+#[derive(Clone, Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct InboxSetting {
+    pub name: String,
+    pub path: String,
+}
+
 #[derive(serde::Serialize, utoipa::ToSchema)]
 struct ServerSettingsView {
     default_user_id: UserId,
@@ -5027,8 +5604,13 @@ struct ServerSettingsView {
     exposure: Exposure,
     multi_user: bool,
     server_id: ServerId,
+    /// Which listener this request came in on: `Private` or `Public`.
     ingress: String,
     backup_reminder: Option<collector_app::BackupReminder>,
+    /// Enabled accounts that are server administrators. The last one can
+    /// be neither disabled nor demoted.
+    enabled_administrators: u64,
+    file: ServerFileSettings,
 }
 #[utoipa::path(get, path = "/api/v1/admin/settings", responses((status = 200, body = ServerSettingsView), (status = 403)))]
 async fn settings(
@@ -5037,6 +5619,11 @@ async fn settings(
 ) -> ApiResult<Json<ServerSettingsView>> {
     let actor = principal(&state, &headers).await?;
     let default_user_id = state.service.default_user_id(&actor)?;
+    let enabled_administrators = {
+        let service = state.service.clone();
+        let actor = actor.clone();
+        blocking(move || service.enabled_administrators(&actor)).await?
+    };
     let reminder = if let Some(settings) = &state.backup_reminder {
         let settings = settings.clone();
         let service = state.service.clone();
@@ -5054,6 +5641,8 @@ async fn settings(
         server_id: state.pairing.server_id,
         ingress: format!("{:?}", state.ingress),
         backup_reminder: reminder,
+        enabled_administrators,
+        file: state.file_settings.as_ref().clone(),
     }))
 }
 
@@ -5402,6 +5991,76 @@ async fn update_user(
     ))
 }
 
+/// Every collection one account has a role in, with that role.
+/// Server administrators only.
+#[utoipa::path(get, path = "/api/v1/admin/users/{id}/access", params(("id" = UserId, Path)), responses((status = 200, body = collector_app::AccountAccess), (status = 401), (status = 403), (status = 404)))]
+async fn account_access(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<UserId>,
+) -> ApiResult<Json<collector_app::AccountAccess>> {
+    let actor = principal(&state, &headers).await?;
+    let administration = administration_reachable(&state);
+    Ok(Json(
+        blocking(move || state.service.account_access(&actor, id, administration)).await?,
+    ))
+}
+
+/// Change or remove one account's role in one or more collections it
+/// already has access to. Every change is made, or none is: a refusal for
+/// one collection (`last_owner`, `revision_conflict`) changes nothing.
+#[utoipa::path(put, path = "/api/v1/admin/users/{id}/access", params(("id" = UserId, Path), ("Idempotency-Key" = String, Header)), request_body = collector_app::ChangeAccountAccess, responses((status = 200, body = collector_app::AccountAccess), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)))]
+async fn change_account_access(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<UserId>,
+    Json(input): Json<collector_app::ChangeAccountAccess>,
+) -> ApiResult<Json<collector_app::AccountAccess>> {
+    let actor = authenticated(&state, &headers).await?;
+    let context = command_context(&headers)?;
+    let administration = administration_reachable(&state);
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .change_account_access(&actor, id, input, administration, &context)
+        })
+        .await?,
+    ))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+struct PasswordReset {
+    expected_revision: Revision,
+    password: String,
+}
+
+/// An administrator sets another account's password. That account is
+/// signed out of every browser and app; its passkeys and recovery codes keep
+/// working. Your own password is changed under /security/password instead.
+#[utoipa::path(put, path = "/api/v1/admin/users/{id}/password", params(("id" = UserId, Path), ("Idempotency-Key" = String, Header)), request_body = PasswordReset, responses((status = 200, body = AccountView), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)))]
+async fn reset_user_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<UserId>,
+    Json(input): Json<PasswordReset>,
+) -> ApiResult<Json<AccountView>> {
+    let actor = authenticated(&state, &headers).await?;
+    let context = command_context(&headers)?;
+    Ok(Json(
+        blocking(move || {
+            state.service.reset_account_password(
+                &actor,
+                id,
+                input.expected_revision,
+                &input.password,
+                &context,
+            )
+        })
+        .await?,
+    ))
+}
+
 #[utoipa::path(put, path = "/api/v1/admin/default-user/{id}", params(("id" = UserId, Path), ("Idempotency-Key" = String, Header)), responses((status = 204), (status = 401), (status = 403), (status = 409)))]
 async fn reassign_default_user(
     State(state): State<AppState>,
@@ -5423,6 +6082,104 @@ async fn create_collection(
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || state.service.create_collection(&actor, input, &context)).await?,
+    ))
+}
+
+/// Whether administration pages and APIs are served on the listener this
+/// request arrived on. Administrators may also manage collections they hold
+/// no role in only there.
+fn administration_reachable(state: &AppState) -> bool {
+    state
+        .exposure
+        .allows(state.ingress, Surface::Administration)
+}
+
+#[utoipa::path(get, path = "/api/v1/managed-collections", responses((status = 200, body = collector_app::ManagedCollections), (status = 401)))]
+async fn managed_collections(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<collector_app::ManagedCollections>> {
+    let actor = principal(&state, &headers).await?;
+    let administration = administration_reachable(&state);
+    Ok(Json(
+        blocking(move || state.service.managed_collections(&actor, administration)).await?,
+    ))
+}
+
+#[utoipa::path(put, path = "/api/v1/collections/{id}/name", params(("id" = CollectionId, Path), ("Idempotency-Key" = String, Header)), request_body = collector_app::RenameCollectionCommand, responses((status = 200, body = collector_app::ManagedCollection), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)))]
+async fn rename_collection(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<CollectionId>,
+    Json(input): Json<collector_app::RenameCollectionCommand>,
+) -> ApiResult<Json<collector_app::ManagedCollection>> {
+    let actor = principal(&state, &headers).await?;
+    let context = command_context(&headers)?;
+    let administration = administration_reachable(&state);
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .rename_collection(&actor, id, input, administration, &context)
+        })
+        .await?,
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/collections/{id}/delete", params(("id" = CollectionId, Path)), request_body = collector_app::DeleteCollectionCommand, responses((status = 200, body = collector_app::CollectionDeletionResult), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)))]
+async fn delete_collection(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<CollectionId>,
+    Json(input): Json<collector_app::DeleteCollectionCommand>,
+) -> ApiResult<Json<collector_app::CollectionDeletionResult>> {
+    let actor = authenticated(&state, &headers).await?;
+    let administration = administration_reachable(&state);
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .delete_collection(&actor, id, input, administration)
+        })
+        .await?,
+    ))
+}
+
+#[utoipa::path(get, path = "/api/v1/collections/{id}/deletion", params(("id" = CollectionId, Path)), responses((status = 200, body = collector_app::CollectionDeletionPreview), (status = 401), (status = 403), (status = 404)))]
+async fn collection_deletion_preview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<CollectionId>,
+) -> ApiResult<Json<collector_app::CollectionDeletionPreview>> {
+    let actor = principal(&state, &headers).await?;
+    let administration = administration_reachable(&state);
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .collection_deletion_preview(&actor, id, administration)
+        })
+        .await?,
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/collections/{id}/work/cancel", params(("id" = CollectionId, Path), ("Idempotency-Key" = String, Header)), request_body = collector_app::CancelCollectionWorkCommand, responses((status = 200, body = collector_app::CollectionDeletionPreview), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)))]
+async fn cancel_collection_work(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<CollectionId>,
+    Json(input): Json<collector_app::CancelCollectionWorkCommand>,
+) -> ApiResult<Json<collector_app::CollectionDeletionPreview>> {
+    let actor = principal(&state, &headers).await?;
+    let context = command_context(&headers)?;
+    let administration = administration_reachable(&state);
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .cancel_collection_work(&actor, id, input, administration, &context)
+        })
+        .await?,
     ))
 }
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -5671,13 +6428,6 @@ async fn change_work_history(
     let context = command_context(&headers)?;
     blocking(move || state.service.change_work_history(&actor, command, &context)).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn work_history_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../../../web/dist/work-history.js"),
-    )
 }
 
 #[utoipa::path(post,path="/api/v1/work/jobs",request_body=WorkJobsQuery,responses((status=200,body=Page<WorkJobView>),(status=403),(status=404)))]
@@ -6025,5 +6775,71 @@ mod bearer_failure_tests {
         let result =
             bearer_authentication(Err(Error::Unauthenticated), || Err(Error::Unauthenticated));
         assert!(matches!(result, Err(Error::Unauthenticated)));
+    }
+}
+
+#[cfg(test)]
+mod server_folder_presence_tests {
+    use super::*;
+
+    // Storage lists an import's server folder files only while they are
+    // there, and removing files already gone says so instead of failing with
+    // a filesystem error.
+    #[test]
+    fn server_folder_files_count_as_present_only_while_they_exist() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("drop");
+        std::fs::create_dir_all(folder.join("Album")).unwrap();
+        std::fs::write(folder.join("single.flac"), b"x").unwrap();
+        let inboxes =
+            std::collections::BTreeMap::from([("Music drop".to_string(), folder.clone())]);
+        let id = ImportId::new();
+        let source = |label: &str, name: &str| ImportSourceSummary {
+            kind: ImportSourceKind::Inbox,
+            label: Some(label.into()),
+            package_name: name.into(),
+        };
+        assert!(inbox_package_present(
+            &inboxes,
+            id,
+            &source("Music drop", "Album")
+        ));
+        assert!(inbox_package_present(
+            &inboxes,
+            id,
+            &source("Music drop", "single.flac")
+        ));
+        // Removed by hand: gone.
+        std::fs::remove_dir_all(folder.join("Album")).unwrap();
+        assert!(!inbox_package_present(
+            &inboxes,
+            id,
+            &source("Music drop", "Album")
+        ));
+        // An interrupted removal left its recovery folder: still there.
+        std::fs::create_dir_all(folder.join(format!(".collector-cleanup-{id}/package"))).unwrap();
+        assert!(inbox_package_present(
+            &inboxes,
+            id,
+            &source("Music drop", "Album")
+        ));
+        assert!(!inbox_package_present(
+            &inboxes,
+            ImportId::new(),
+            &source("Music drop", "Album")
+        ));
+        // A server folder no longer configured, or a name outside it.
+        assert!(!inbox_package_present(
+            &inboxes,
+            id,
+            &source("Old drop", "single.flac")
+        ));
+        for name in ["", ".", "..", "../drop", "a/b"] {
+            assert!(!inbox_package_present(
+                &inboxes,
+                id,
+                &source("Music drop", name)
+            ));
+        }
     }
 }

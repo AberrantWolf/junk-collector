@@ -74,7 +74,7 @@ permissions and encrypted backups: anyone with the complete Bridge home has acce
 
 ## Connect
 
-Start Bridge and Collector. In **Purchase inbox**, the **Connect your email** card
+Start Bridge and Collector. In **Settings → This collection → Email receipts**, the **Connect your email** card
 shows Bridge status. Enter the local IMAP credentials and exact folder names and
 choose **Connect Bridge**. Collector pins the certificate and checks folders
 read-only before saving. New connections stay paused until you pick a collection

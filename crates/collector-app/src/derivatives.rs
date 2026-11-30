@@ -893,7 +893,9 @@ impl CollectionService {
             let manifest = self
                 .recorded_game_audio(capture.collection_id, command.representation_id)?
                 .ok_or_else(|| {
-                    Error::Invalid("Inspect this original's CD audio before preparation".into())
+                    Error::Invalid(
+                        "Check this import's CD audio before making an extra format.".into(),
+                    )
                 })?;
             if manifest.anchor_file_index != command.selection.anchor_file_index {
                 return Err(Error::Conflict);
@@ -1224,7 +1226,7 @@ impl CollectionService {
                             .files
                             .first()
                             .map(|file| file.name.clone())
-                            .unwrap_or_else(|| "Original package".into())
+                            .unwrap_or_else(|| "Original files".into())
                     },
                     file_count: source.files.len(),
                     recorded_disc_id: disc_id,
@@ -1340,7 +1342,7 @@ impl CollectionService {
         recorded_only: bool,
     ) -> Result<(Vec<MusicTrackAvailability>, bool)> {
         let item_id = item.id;
-        let role = self.reader.role(user_id, item.collection_id)?;
+        let role = self.visible_role(user_id, item.collection_id)?;
         if item.deleted {
             return Err(Error::NotFound);
         }
@@ -1578,13 +1580,13 @@ impl CollectionService {
                             MusicTrackAvailabilityState::Preparing
                         } else {
                             let reason = if recorded_only {
-                                "Prepared audio is not available. Open Collector to inspect preparation.".into()
+                                "No extra format is available here. Open Junk Collector to make one.".into()
                             } else if !source_readable {
-                                "The source layout or its music module is unavailable for preparation.".into()
+                                "These files' layout or their collection type is unavailable, so no extra format can be made.".into()
                             } else {
                                 match self.encoder_availability(&profile) {
                                     EncoderAvailability::Available { .. } => {
-                                        "This track has not been prepared in this format.".into()
+                                        "This track has no extra format of this kind yet.".into()
                                     }
                                     EncoderAvailability::Unavailable { reason } => reason,
                                 }
@@ -1681,7 +1683,9 @@ impl CollectionService {
             let audio = self
                 .recorded_game_audio(collection_id, source)?
                 .ok_or_else(|| {
-                    Error::Invalid("Inspect this original's CD audio before preparation".into())
+                    Error::Invalid(
+                        "Check this import's CD audio before making an extra format.".into(),
+                    )
                 })?;
             return Ok(collector_modules::music::AudioPackageSelection {
                 package_kind: collector_modules::music::AudioPackageKind::CueAudio,
@@ -2217,7 +2221,8 @@ impl CollectionService {
             && (track.audio.codec != "wav" || track.audio.bits_per_sample == Some(32))
         {
             return Err(Error::Invalid(
-                "Lossless FLAC preparation requires a 16- or 24-bit integer WAV original".into(),
+                "A FLAC extra format can only be made from a 16- or 24-bit integer WAV file."
+                    .into(),
             ));
         }
         Ok(Some(track))
@@ -2231,15 +2236,14 @@ pub(crate) fn file_conversion_frames(
     let frames = audio.decoded_frames.ok_or(Error::Conflict)?;
     match profile {
         ConversionProfile::Flac => Ok(frames),
-        ConversionProfile::Opus { .. } => {
-            junk_libs_pcm::opus_input::frames_at_input_rate(frames, audio.sample_rate).ok_or_else(
-                || {
-                    Error::Unavailable(
-                "The original's sample rate or duration is unsupported for Opus preparation."
-                    .into(),
+        ConversionProfile::Opus { .. } => junk_libs_pcm::opus_input::frames_at_input_rate(
+            frames,
+            audio.sample_rate,
+        )
+        .ok_or_else(|| {
+            Error::Unavailable(
+                "This file's sample rate or length can't be used for an Opus extra format.".into(),
             )
-                },
-            )
-        }
+        }),
     }
 }

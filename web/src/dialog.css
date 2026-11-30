@@ -1,4 +1,4 @@
-.modal > .close, .detail > .close {
+.modal > .close {
  position: sticky;
  top: 0;
  float: none;

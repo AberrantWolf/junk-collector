@@ -58,7 +58,7 @@ async function select(){
  throw new Error(WT?'No local playback address is available.':'This browser does not support secure local playback. Use a browser with WebTransport, or the Trash Amp app.');
 }
 async function ensureRoute(){if(route||descriptor&&(descriptor.remote_media_allowed||remoteBase)&&Date.now()-refreshed<30000)return;if(!selecting){const pending=select();selecting=pending;void pending.finally(()=>{if(selecting===pending)selecting=undefined;}).catch(()=>{});}return selecting;}
-async function install(){if(!('serviceWorker'in navigator))throw new Error('Local playback needs service worker support in a secure browser.');await navigator.serviceWorker.register('/playback-sw.js',{scope:'/',updateViaCache:'none'});await navigator.serviceWorker.ready;if(!navigator.serviceWorker.controller)await bounded(new Promise<void>(resolve=>navigator.serviceWorker.addEventListener('controllerchange',()=>resolve(),{once:true})),5000,'Reload Collector to finish enabling local playback.');}
+async function install(){if(!('serviceWorker'in navigator))throw new Error('Local playback needs service worker support in a secure browser.');await navigator.serviceWorker.register('/playback-sw.js',{scope:'/',updateViaCache:'none'});await navigator.serviceWorker.ready;if(!navigator.serviceWorker.controller)await bounded(new Promise<void>(resolve=>navigator.serviceWorker.addEventListener('controllerchange',()=>resolve(),{once:true})),5000,'Reload Junk Collector to finish enabling local playback.');}
 export async function prepareLocalPlayback(signal:AbortSignal){signal.throwIfAborted();await ensureRoute();signal.throwIfAborted();if(route){registration??=install().catch(error=>{registration=undefined;throw error;});await registration;}signal.throwIfAborted();return playbackRoute;}
 function targetFromPath(path:string):Target {const parts=/^\/api\/v1\/items\/([0-9a-f-]+)\/representations\/([0-9a-f-]+)\/(\d+)$/.exec(path);if(!parts)throw new Error('Invalid media target');return {item_id:parts[1],representation_id:parts[2],file_index:Number(parts[3])};}
 async function read(path:string,method:string,start?:number,end?:number,etag?:string,signal?:AbortSignal){
@@ -85,7 +85,8 @@ async function readOnce(path:string,method:string,start?:number,end?:number,etag
   const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
   const newline=bytes.indexOf(10);if(newline<0||newline>8192)throw new Error('Invalid media response');
   const reply=JSON.parse(new TextDecoder().decode(bytes.subarray(0,newline))) as {status:number;headers:Record<string,string>};
-  if(reply.status===401||reply.status===403){grants.delete(path);throw new ApiRequestError(reply.status,'media_access_denied','Access to this queued album is no longer available.');}
+  // A lost role answers 404, like a missing file: drop the grant either way.
+  if(reply.status===401||reply.status===403||reply.status===404){grants.delete(path);throw new ApiRequestError(reply.status,'media_access_denied','This album isn’t available any more.');}
   return {...reply,body:bytes.slice(newline+1).buffer};
  }finally{signal?.removeEventListener('abort',abort);void reader.cancel().catch(()=>{});reader.releaseLock();writer.releaseLock();}
 }
@@ -117,8 +118,6 @@ export async function playbackUrl(path:string,signal:AbortSignal,refresh=false){
  }
  signal.throwIfAborted();return grant.url;
 }
-
-export function remotePlaybackExpired(path:string){const grant=remoteGrants.get(path);return !!grant&&Date.parse(grant.expires_at)<=Date.now();}
 
 export function remotePlaybackActive(path:string){return !!remoteBase&&!route&&remoteGrants.has(path);}
 

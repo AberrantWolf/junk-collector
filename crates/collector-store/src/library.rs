@@ -119,10 +119,17 @@ pub(crate) fn install(connection: &Connection) -> Result<()> {
     }
     install_cursor_clocks(&tx)?;
     db.execute("DELETE FROM library_entries WHERE NOT EXISTS(SELECT 1 FROM library_track_entries t WHERE t.item_id=library_entries.item_id AND t.namespace=library_entries.namespace AND t.language=library_entries.language AND t.role=library_entries.role AND t.token=library_entries.token)", []).map_err(storage)?;
+    // Rows built when two imports on one disc number had their own playback
+    // issue ("duplicate_disc_numbers") are worked out again: such numbers
+    // nearly always came from tags, which now ask for disc numbers rather
+    // than which copy plays. A rebuilt row no longer holds the code, so this
+    // does nothing on later starts.
+    db.execute("UPDATE library_entry_versions SET token=hex(randomblob(16)) WHERE item_id IN (SELECT item_id FROM library_entries WHERE instr(record,'\"duplicate_disc_numbers\"')>0 UNION SELECT item_id FROM library_track_entries WHERE instr(record,'\"duplicate_disc_numbers\"')>0)", []).map_err(storage)?;
     tx.commit().map_err(storage)
 }
 
 fn install_cursor_clocks(db: &Connection) -> Result<()> {
+    drop_work_clock(db)?;
     for (schema, clock, tables) in [
         (
             "main",
@@ -138,11 +145,6 @@ fn install_cursor_clocks(db: &Connection) -> Result<()> {
             "library_cursor_clock",
             &["grants", "metadata_preferences", "users"][..],
         ),
-        (
-            "private",
-            "library_work_clock",
-            &["jobs", "imports", "guided_ingest_intents"][..],
-        ),
     ] {
         db.execute_batch(&format!(
             "CREATE TABLE IF NOT EXISTS {schema}.{clock}(token TEXT NOT NULL);
@@ -152,21 +154,9 @@ fn install_cursor_clocks(db: &Connection) -> Result<()> {
         .map_err(storage)?;
         for table in tables {
             for operation in ["INSERT", "UPDATE", "DELETE"] {
-                let when = match (*table, operation) {
-                    ("jobs", "UPDATE") => {
-                        "WHEN OLD.state IS NOT NEW.state OR OLD.item_id IS NOT NEW.item_id OR OLD.request IS NOT NEW.request"
-                    }
-                    ("imports", "UPDATE") => {
-                        "WHEN OLD.phase IS NOT NEW.phase OR OLD.item_id IS NOT NEW.item_id"
-                    }
-                    ("guided_ingest_intents", "UPDATE") => {
-                        "WHEN OLD.target_item_id IS NOT NEW.target_item_id OR OLD.settled IS NOT NEW.settled OR OLD.cancelled IS NOT NEW.cancelled OR OLD.enrichment_error IS NOT NEW.enrichment_error OR OLD.preparation_error IS NOT NEW.preparation_error"
-                    }
-                    _ => "",
-                };
                 db.execute_batch(&format!(
                     "CREATE TRIGGER IF NOT EXISTS {schema}.{clock}_{table}_{operation}
-                     AFTER {operation} ON {table} {when}
+                     AFTER {operation} ON {table}
                      BEGIN UPDATE {clock} SET token=hex(randomblob(16)); END;"
                 ))
                 .map_err(storage)?;
@@ -176,27 +166,43 @@ fn install_cursor_clocks(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn cursor_revision(db: &Connection, filter: BrowseFilter) -> Result<String> {
-    let sql = match filter {
-        BrowseFilter::AlbumPlaybackNeedsAttention => {
-            "SELECT a.token||b.token||w.token||p.token||q.token FROM main.library_cursor_clock a,private.library_cursor_clock b,private.library_work_clock w,main.library_clock p,private.library_clock q"
+/// Older servers kept `private.library_work_clock`, a random token bumped by
+/// nine triggers whenever a job, import or intent changed state, for Library
+/// filters that no longer exist. It holds no user data. Dropping it is safe to
+/// repeat, so a start that stops part way finishes on the next start.
+fn drop_work_clock(db: &Connection) -> Result<()> {
+    for table in ["jobs", "imports", "guided_ingest_intents"] {
+        for operation in ["INSERT", "UPDATE", "DELETE"] {
+            db.execute_batch(&format!(
+                "DROP TRIGGER IF EXISTS private.library_work_clock_{table}_{operation};"
+            ))
+            .map_err(storage)?;
         }
-        BrowseFilter::NeedsAttention => {
-            "SELECT a.token||b.token||w.token FROM main.library_cursor_clock a,private.library_cursor_clock b,private.library_work_clock w"
-        }
-        _ => {
-            "SELECT a.token||b.token FROM main.library_cursor_clock a,private.library_cursor_clock b"
-        }
-    };
-    db.query_row(sql, [], |r| r.get(0)).map_err(storage)
+    }
+    db.execute_batch("DROP TABLE IF EXISTS private.library_work_clock;")
+        .map_err(storage)
 }
 
-pub(crate) fn sources(page: Page<browse::BrowseRow>) -> Result<Page<LibraryEntrySource>> {
+pub(crate) fn cursor_revision(db: &Connection) -> Result<String> {
+    db.query_row(
+        "SELECT a.token||b.token FROM main.library_cursor_clock a,private.library_cursor_clock b",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(storage)
+}
+
+/// `needs_you`: the rows Review lists under Needs you for the reader.
+pub(crate) fn sources(
+    page: Page<browse::BrowseRow>,
+    needs_you: &mut std::collections::HashMap<ItemId, collector_app::RowNeedsYou>,
+) -> Result<Page<LibraryEntrySource>> {
     let items = page
         .items
         .into_iter()
         .map(|row| {
             Ok(LibraryEntrySource {
+                needs_you: needs_you.remove(&row.id),
                 id: row.id,
                 collection_id: row.collection_id,
                 role: row.role,
@@ -661,6 +667,10 @@ mod tests {
             level: None,
             needs_attention: true,
             setup_system: None,
+            intake_id: None,
+            include_polish: false,
+            module: None,
+            item_id: None,
             cursor: None,
             limit: Some(1),
         };
@@ -743,6 +753,10 @@ mod tests {
                     level: None,
                     needs_attention: true,
                     setup_system: None,
+                    intake_id: None,
+                    include_polish: false,
+                    module: None,
+                    item_id: None,
                     cursor: None,
                     limit: Some(50),
                 },
@@ -827,8 +841,6 @@ mod tests {
             BrowseFilter::Wishlist,
             BrowseFilter::FilesAttached,
             BrowseFilter::Playable,
-            BrowseFilter::NeedsAttention,
-            BrowseFilter::AlbumPlaybackNeedsAttention,
             BrowseFilter::Removed,
         ] {
             service
@@ -850,21 +862,6 @@ mod tests {
                 },
             )
             .unwrap();
-        let attention = service
-            .library_entries(
-                &actor,
-                BrowseQuery {
-                    filter: BrowseFilter::AlbumPlaybackNeedsAttention,
-                    ..query.clone()
-                },
-            )
-            .unwrap();
-        assert!(attention.items.is_empty());
-        assert_eq!(
-            attention.summary_state,
-            State::Pending,
-            "empty filtered pages lost pending work"
-        );
         allow_details(&store);
         drain(&service);
         deny_details(&store);
@@ -998,13 +995,14 @@ mod tests {
             user_id: UserId::new(),
             administrator: false,
         };
+        // No role in the collection: answered as for one that isn't there.
         assert!(matches!(
             service.library_summary(&denied, query.clone()),
-            Err(Error::Forbidden)
+            Err(Error::NotFound)
         ));
         assert!(matches!(
             service.library_track_summary(&denied, saved.id),
-            Err(Error::Forbidden)
+            Err(Error::NotFound)
         ));
         allow_details(&store);
         let mut changed = saved;
@@ -1260,6 +1258,10 @@ mod tests {
                 level: None,
                 needs_attention: false,
                 setup_system: None,
+                intake_id: None,
+                include_polish: false,
+                module: None,
+                item_id: None,
                 cursor: None,
                 limit: Some(50),
             },
@@ -1337,6 +1339,66 @@ mod tests {
     }
 
     #[test]
+    fn startup_drops_the_old_work_clock_and_keeps_the_other_cursor_clocks() {
+        let (root, store, _actor, service, saved) = fixture();
+        let work_clock = |db: &Connection| -> Vec<String> {
+            db.prepare("SELECT name FROM private.sqlite_master WHERE name LIKE 'library_work_clock%' UNION ALL SELECT name FROM main.sqlite_master WHERE name LIKE 'library_work_clock%'")
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        // A fresh database never creates it.
+        assert!(work_clock(&lock(&store.db).unwrap()).is_empty());
+        // Rebuild what older servers installed: the token table and its nine
+        // triggers on jobs, imports and intents.
+        {
+            let db = lock(&store.db).unwrap();
+            db.execute_batch(
+                "CREATE TABLE private.library_work_clock(token TEXT NOT NULL);
+                 INSERT INTO private.library_work_clock VALUES(hex(randomblob(16)));",
+            )
+            .unwrap();
+            for table in ["jobs", "imports", "guided_ingest_intents"] {
+                for operation in ["INSERT", "UPDATE", "DELETE"] {
+                    db.execute_batch(&format!(
+                        "CREATE TRIGGER private.library_work_clock_{table}_{operation}
+                         AFTER {operation} ON {table}
+                         BEGIN UPDATE library_work_clock SET token=hex(randomblob(16)); END;"
+                    ))
+                    .unwrap();
+                }
+            }
+            assert_eq!(work_clock(&db).len(), 10);
+        }
+        let preserved = serde_json::to_value(Catalog::item(&*store, saved.id).unwrap()).unwrap();
+        drop(service);
+        drop(store);
+        let open = || {
+            Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap())
+        };
+        let store = open();
+        assert!(work_clock(&lock(&store.db).unwrap()).is_empty());
+        assert_eq!(
+            serde_json::to_value(Catalog::item(&*store, saved.id).unwrap()).unwrap(),
+            preserved
+        );
+        // The other cursor clocks still move when what they watch changes.
+        let before = cursor_revision(&lock(&store.db).unwrap()).unwrap();
+        store
+            .create_user("listener", "another long test password", false)
+            .unwrap();
+        let after = cursor_revision(&lock(&store.db).unwrap()).unwrap();
+        assert_ne!(before, after, "a user change must move the cursor clock");
+        // Dropping again on the next start is harmless.
+        drop(store);
+        let store = open();
+        assert!(work_clock(&lock(&store.db).unwrap()).is_empty());
+        assert_eq!(cursor_revision(&lock(&store.db).unwrap()).unwrap(), after);
+    }
+
+    #[test]
     fn visible_rows_and_cursors_survive_summary_writes_but_fence_membership_changes() {
         let (_root, store, actor, service, first) = fixture();
         let second = Catalog::save(
@@ -1368,6 +1430,7 @@ mod tests {
                 query.clone(),
                 vec![first.id],
                 &old.membership_revision,
+                true,
             )
             .unwrap();
         assert_eq!(
@@ -1391,7 +1454,8 @@ mod tests {
                 &actor,
                 query.clone(),
                 vec![first.id],
-                &old.membership_revision
+                &old.membership_revision,
+                true
             ),
             Err(Error::Conflict)
         ));

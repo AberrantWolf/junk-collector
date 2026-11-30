@@ -206,7 +206,7 @@ impl BulkIntakePort for Store {
             for (position, raw) in records.iter().enumerate() {
                 if raw.len() > 12 * 1024 * 1024 {
                     return Err(Error::Invalid(
-                        "A package manifest exceeds 12 MiB. Shorten paths or split the package."
+                        "A folder's file list is over 12 MiB. Shorten its file names or split the folder."
                             .into(),
                     ));
                 }
@@ -280,6 +280,7 @@ impl BulkIntakePort for Store {
             discovery,
             packages: page(&db, id, "package", after, 64)?,
             unassigned_files: page(&db, id, "unassigned", unassigned_after, 1000)?,
+            flac_unavailable: None,
         })
     }
     fn create_intake(&self, record: PrivateIntake) -> Result<IntakeSession> {
@@ -373,7 +374,7 @@ impl BulkIntakePort for Store {
         mut packages: Vec<IntakePackageRecord>,
     ) -> Result<IntakeSession> {
         if packages.is_empty() {
-            return Err(Error::Invalid("Append at least one package.".into()));
+            return Err(Error::Invalid("Add at least one folder.".into()));
         }
         let mut db = lock(&self.db)?;
         let tx = db.transaction().map_err(storage)?;
@@ -405,12 +406,12 @@ impl BulkIntakePort for Store {
             || package_count > record.session.expected_packages
             || file_count > record.session.expected_files
         {
-            return Err(Error::Invalid("This intake exceeds 10,000 packages or 100,000 files. Create another intake for the remaining packages; this page was not added.".into()));
+            return Err(Error::Invalid("An import can have up to 10,000 folders and 100,000 files. Import the remaining folders separately; this page was not added.".into()));
         }
         for (offset, member) in packages.iter_mut().enumerate() {
             member.position = record.session.package_count + offset as u32;
             if serde_json::to_vec(&member).map_err(storage)?.len() > 12 * 1024 * 1024 {
-                return Err(Error::Invalid("This package manifest exceeds 12 MiB. Shorten path names or split the package.".into()));
+                return Err(Error::Invalid("This folder's file list is over 12 MiB. Shorten its file names or split the folder.".into()));
             }
             tx.execute(
                 "INSERT INTO private.intake_members VALUES(?,?,?,NULL,?)",
@@ -446,7 +447,7 @@ impl BulkIntakePort for Store {
         if record.session.package_count != record.session.expected_packages
             || record.session.file_count != record.session.expected_files
         {
-            return Err(Error::Invalid("The package manifest is incomplete. Resume saving the reviewed packages before starting this import.".into()));
+            return Err(Error::Invalid("The list of folders is incomplete. Finish saving the checked folders before starting this import.".into()));
         }
         let conflicting_group: Option<String> = tx.query_row(
             "SELECT json_extract(record,'$.destination.key') FROM private.intake_members WHERE intake_id=? AND json_extract(record,'$.destination.destination')='album_group' GROUP BY json_extract(record,'$.destination.key') HAVING count(DISTINCT coalesce(json_extract(record,'$.destination.title'),''))>1 LIMIT 1",
@@ -454,7 +455,7 @@ impl BulkIntakePort for Store {
         ).optional().map_err(storage)?;
         if let Some(group) = conflicting_group {
             return Err(Error::Invalid(format!(
-                "Album group {group} has conflicting titles. Use automatic titles for every package in that group, or give them the same manual title before starting."
+                "Album group {group} has different titles. Use the titles from the files for every folder in that group, or type the same title for all of them before starting."
             )));
         }
         record.session.state = IntakeState::Accepted;
@@ -728,7 +729,7 @@ impl Store {
             }
             if raw.len() > 12 * 1024 * 1024 {
                 return Err(Error::Storage(
-                    "Stored package manifest exceeds its 12 MiB limit.".into(),
+                    "A saved folder file list is over its 12 MiB limit.".into(),
                 ));
             }
             bytes += raw.len();

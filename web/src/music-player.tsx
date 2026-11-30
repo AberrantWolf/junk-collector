@@ -1,8 +1,8 @@
 import PlaybackFormatControl from './playback-format';
 import {getPlaybackPreference} from './playback-preference';
-import React,{useEffect,useRef,useState,ApiRequestError,isApiRequestError,requestErrorMessage} from './runtime';
+import React,{useEffect,useRef,useState,api,ApiRequestError,isApiRequestError,requestErrorMessage} from './runtime';
 import {useMusicQueue,selectMusicTrack,removeMusicTrack,reorderMusicTrack,clearMusicQueue,musicTrackUrl,streamTrackUrl,type QueuedTrack} from './music-queue';
-import {prepareLocalPlayback,checkPlaybackAccess,playbackUrl,remotePlaybackExpired,remotePlaybackActive,normalPlaybackAvailable} from './local-playback';
+import {prepareLocalPlayback,checkPlaybackAccess,playbackUrl,remotePlaybackActive,normalPlaybackAvailable} from './local-playback';
 import {useMusicMediaSession,clearMusicMediaSession} from './music-media-session';
 import {registerMediaSurface,claimMediaFocus,useMediaFocus,type MediaSurfaceProps} from './media-dock';
 const time=(n:number)=>`${Math.floor(n/60)}:${String(Math.floor(n%60)).padStart(2,'0')}`;
@@ -16,6 +16,23 @@ const dockIcons={
 };
 function DockIcon({name}:{name:keyof typeof dockIcons}){
  return <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d={dockIcons[name]}/></svg>;
+}
+
+// When a queued track's media is refused, its entry may have been removed.
+// A curator who removed it can still read the entry, marked removed, so the
+// player says it was removed rather than that access was lost. Undefined
+// when the entry is not removed or can't be read (then access really is
+// gone, or the file is missing).
+// A 404 can mean the album or its file is gone, or that access to its
+// collection was taken away (the server answers both alike), so one
+// sentence covers them, and 403 too.
+const unavailable='This album isn’t available any more.';
+
+async function removedMessage(track:QueuedTrack,status:number,signal?:AbortSignal):Promise<string|undefined>{
+ if(status===401)return undefined;
+ try{const item=await api<{deleted:boolean;title:string}>(`/items/${encodeURIComponent(track.itemId)}`,{signal});if(item.deleted)return `“${item.title||track.album}” was removed, so it stopped playing. Restore it to play it again.`;}
+ catch{/* Unreadable: the media request's own answer stands. */}
+ return undefined;
 }
 
 export default function MusicPlayer({onSessionExpired}:MediaSurfaceProps){
@@ -55,13 +72,16 @@ export default function MusicPlayer({onSessionExpired}:MediaSurfaceProps){
   try{const source=await playbackUrl(musicTrackUrl(track),controller.signal);const response=await fetch(source,{headers:{Range:'bytes=0-0'},credentials:new URL(source,location.href).origin===location.origin?'same-origin':'omit',redirect:'error',signal:controller.signal,cache:'no-store'});
    if(controller.signal.aborted||token!==generation.current||audio.current!==element||active.current!==track.id)return;
    if(response.status===409){const body:unknown=await response.json();if(controller.signal.aborted||token!==generation.current||audio.current!==element||active.current!==track.id)return;
-    if(body&&typeof body==='object'&&'error' in body){const detail=(body as {error?:{code?:string}}).error;if(detail?.code==='prepared_media_invalid'){setError('This prepared audio file is missing or damaged. The original is safe; a curator can prepare it again.');return;}}}
-   if([401,403,404].includes(response.status)){release();setError(response.status===404?'This audio file is missing or unavailable.':'You no longer have access to this album.');if(response.status===401)expired.current();}
+    if(body&&typeof body==='object'&&'error' in body){const detail=(body as {error?:{code?:string}}).error;if(detail?.code==='prepared_media_invalid'){setError('This extra format file is missing or damaged. The original files are safe; a curator can make it again.');return;}}}
+   if([401,403,404].includes(response.status)){const message=await removedMessage(track,response.status,controller.signal)??unavailable;if(controller.signal.aborted||token!==generation.current||active.current!==track.id)return;release();setError(message);if(response.status===401)expired.current();}
   }catch{ /* Keep the playback error when diagnosis is unavailable. */ }
  }
  // Revalidate independently of the album view: buffered media must stop on loss
  // of access even while browsing another collection. Transient outages can retry.
- useEffect(()=>{if(!current)return;const controller=new AbortController();let timer:ReturnType<typeof setTimeout>;
+ // Once a check has stopped the player (the entry was removed or access
+ // is gone), checking stops too; pressing Play starts it again.
+ const [checkRun,setCheckRun]=useState(0);const checkStopped=useRef(false);
+ useEffect(()=>{if(!current)return;checkStopped.current=false;const controller=new AbortController();let timer:ReturnType<typeof setTimeout>;let stopped=false;
  async function check(){
   const track=current!;
   const selected=streamCheck.current;
@@ -71,14 +91,15 @@ export default function MusicPlayer({onSessionExpired}:MediaSurfaceProps){
    if(path)await checkPlaybackAccess(path,controller.signal);
   }catch(e){
    if(controller.signal.aborted||token!==generation.current||selected!==streamCheck.current)return;
-   if(isApiRequestError(e)&&[401,403,404].includes(e.status)){release();setError('You no longer have access to this album.');if(e.status===401)expired.current();}
+   if(isApiRequestError(e)&&[401,403,404].includes(e.status)){const message=await removedMessage(track,e.status,controller.signal)??unavailable;if(controller.signal.aborted||token!==generation.current)return;stopped=true;checkStopped.current=true;release();setError(message);if(e.status===401)expired.current();}
    else setError(`Could not check music availability. ${requestErrorMessage(e)} Use Play to retry.`);
-  }finally{if(!controller.signal.aborted)timer=setTimeout(check,5000);}
+  }finally{if(!controller.signal.aborted&&!stopped)timer=setTimeout(check,5000);}
  }
- void check();return()=>{controller.abort();clearTimeout(timer);};},[current?.id]);
+ void check();return()=>{controller.abort();clearTimeout(timer);};},[current?.id,checkRun]);
  async function play(track:QueuedTrack,renew=false,seek?:number){
   clearTimeout(liveSeek.current);liveSeek.current=undefined;
   if(!renew)recoveredGrant.current=false;
+  if(checkStopped.current){checkStopped.current=false;setCheckRun(value=>value+1);}
   const element=audio.current;if(!element)return;request.current?.abort();diagnosis.current?.abort();const controller=new AbortController();request.current=controller;const token=++generation.current;
   claimMediaFocus('music');
   const changed=active.current!==track.id;active.current=track.id;selectMusicTrack(track.id);setError('');setState('Loading');
@@ -109,7 +130,7 @@ export default function MusicPlayer({onSessionExpired}:MediaSurfaceProps){
     const canPlaySaved=!track.liveOnly&&(requested==='original'?track.original:
      requested==='high_bandwidth'?['audio/flac','audio/mpeg'].includes(track.mediaType):
      track.opusBitrate===preference.bitrate);
-    if(!canPlaySaved)throw new Error('Live conversion isn’t available on this connection. Prepare this track first, or choose Original.');
+    if(!canPlaySaved)throw new Error('Live conversion isn’t available on this connection. Make an extra format for this album first, or choose Original.');
     await checkTrack(track,controller.signal,renew);
     if(!element.canPlayType(track.mediaType))throw new Error('This browser can’t play this format. Try another playback format or download the track.');
     url=await playbackUrl(musicTrackUrl(track),controller.signal);
@@ -125,7 +146,9 @@ export default function MusicPlayer({onSessionExpired}:MediaSurfaceProps){
    await element.play();
   }catch(e){
    if(controller.signal.aborted||token!==generation.current||audio.current!==element)return;
-   element.pause();if(element.error)loaded.current='';setState('Paused');setError(requestErrorMessage(e));if(isApiRequestError(e)&&e.status===401)expired.current();else if(element.error&&!streamCheck.current?.path)void diagnosePlaybackFailure(track,element,token);
+   element.pause();if(element.error)loaded.current='';setState('Paused');setError(requestErrorMessage(e));if(isApiRequestError(e)&&e.status===401)expired.current();
+   else if(isApiRequestError(e)&&[403,404].includes(e.status)){const message=await removedMessage(track,e.status,controller.signal);if(message&&!controller.signal.aborted&&token===generation.current)setError(message);}
+   else if(element.error&&!streamCheck.current?.path)void diagnosePlaybackFailure(track,element,token);
   }
  }
  useEffect(()=>{if(queue.playRequest&&queue.playRequest===current?.id)void play(current);},[queue.playRequest]);
@@ -148,7 +171,7 @@ export default function MusicPlayer({onSessionExpired}:MediaSurfaceProps){
  // hiding the bar never interrupts playback. With nothing playing, a saved
  // queue shows only a small Resume button.
  const resumeButton=!visible&&queue.tracks.length>0&&<div className="resume-queue" role="group" aria-label="Saved queue"><button onClick={()=>{const track=current??queue.tracks[0];if(track)void play(track);}}>Resume queue ({queue.tracks.length})</button><button onClick={()=>{setShown(true);setExpanded(true);}}>Show queue</button></div>;
- return <><section ref={dock} className="music-player music-dock" aria-label="Music player" hidden={!visible}>{audioElement}{visible&&<>  {expanded&&<section className="music-queue" aria-label="Currently playing list" onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();setExpanded(false);queueButton.current?.focus();}}}><header><div><h3>Currently playing</h3></div><button onClick={()=>{clearMusicQueue();setExpanded(false);queueButton.current?.focus();}}>Clear queue</button></header>{!queue.tracks.length?<p>Add tracks from an album’s info view.</p>:<ol>{queue.tracks.map((track,i)=><li key={track.id} aria-current={track.id===queue.current?'true':undefined}><button className="queue-track" onClick={()=>void play(track)}><strong>{track.position}. {track.title}</strong><small>{track.album}</small></button><div className="queue-actions"><button aria-label={`Move ${track.title} up`} disabled={i===0} onClick={()=>reorderMusicTrack(track.id,-1)}>↑</button><button aria-label={`Move ${track.title} down`} disabled={i===queue.tracks.length-1} onClick={()=>reorderMusicTrack(track.id,1)}>↓</button><button aria-label={`Remove ${track.title} from queue`} onClick={()=>{removeMusicTrack(track.id);requestAnimationFrame(()=>{const buttons=dock.current?.querySelectorAll<HTMLButtonElement>('.queue-track');(buttons?.[Math.min(i,(buttons?.length||1)-1)]||queueButton.current)?.focus();});}}>Remove</button></div></li>)}</ol>}</section>}
+ return <><section ref={dock} className="music-player music-dock" aria-label="Music player" hidden={!visible}>{audioElement}{visible&&<>  {expanded&&<section className="music-queue" aria-label="Currently playing list" onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();setExpanded(false);queueButton.current?.focus();}}}><header><div><h3>Currently playing</h3></div><button onClick={()=>{clearMusicQueue();setExpanded(false);queueButton.current?.focus();}}>Clear queue</button></header>{!queue.tracks.length?<p>Add tracks from an album in the Library.</p>:<ol>{queue.tracks.map((track,i)=><li key={track.id} aria-current={track.id===queue.current?'true':undefined}><button className="queue-track" onClick={()=>void play(track)}><strong>{track.position}. {track.title}</strong><small>{track.album}</small></button><div className="queue-actions"><button aria-label={`Move ${track.title} up`} disabled={i===0} onClick={()=>reorderMusicTrack(track.id,-1)}>↑</button><button aria-label={`Move ${track.title} down`} disabled={i===queue.tracks.length-1} onClick={()=>reorderMusicTrack(track.id,1)}>↓</button><button aria-label={`Remove ${track.title} from queue`} onClick={()=>{removeMusicTrack(track.id);requestAnimationFrame(()=>{const buttons=dock.current?.querySelectorAll<HTMLButtonElement>('.queue-track');(buttons?.[Math.min(i,(buttons?.length||1)-1)]||queueButton.current)?.focus();});}}>Remove</button></div></li>)}</ol>}</section>}
   <div className="dock-main">
    <div className="dock-track">
     {current?.artwork&&<img src={`/api/v1/collections/${current.collectionId}/assets/${current.artwork}/thumbnail`} alt=""/>}

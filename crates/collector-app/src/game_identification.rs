@@ -555,7 +555,7 @@ impl CollectionService {
                     self.catalog_uploads
                         .as_ref()
                         .ok_or_else(|| {
-                            Error::Unavailable("Catalog upload staging is unavailable".into())
+                            Error::Unavailable("Catalog uploads are unavailable right now".into())
                         })?
                         .as_ref(),
                     512 * 1024 * 1024 - batch.expanded_bytes.0,
@@ -572,7 +572,7 @@ impl CollectionService {
                 .ok_or(Error::Conflict)?;
             if batch.expanded_bytes.0 > 512 * 1024 * 1024 || batch.member_count > 128 {
                 return Err(Error::Invalid(
-                    "Expanded batch exceeds 512 MiB or 128 members".into(),
+                    "The unpacked files are over 512 MiB or more than 128 files".into(),
                 ));
             }
             for entry in &mut preview.entries {
@@ -609,7 +609,7 @@ impl CollectionService {
                 self.catalog_uploads
                     .as_ref()
                     .ok_or_else(|| {
-                        Error::Unavailable("Catalog upload staging is unavailable".into())
+                        Error::Unavailable("Catalog uploads are unavailable right now".into())
                     })?
                     .as_ref(),
                 512 * 1024 * 1024,

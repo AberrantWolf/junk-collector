@@ -449,8 +449,8 @@ async fn isolated_media_enforces_grants_exact_bytes_and_socket_revocation() {
         .unwrap();
     assert_eq!(
         denied.status(),
-        403,
-        "normal audio must retain collection authorization"
+        404,
+        "normal audio must retain collection authorization, answering as for a missing entry"
     );
     let routes = normal
         .oneshot(
@@ -508,7 +508,13 @@ async fn isolated_media_enforces_grants_exact_bytes_and_socket_revocation() {
             .is_err()
     );
     store
-        .set_grant(collection.id, other, Revision(0), Some(Role::Curator))
+        .set_grant(
+            UserId::new(),
+            collection.id,
+            other,
+            Revision(0),
+            Some(Role::Curator),
+        )
         .unwrap();
     let scoped = state
         .service
@@ -526,7 +532,13 @@ async fn isolated_media_enforces_grants_exact_bytes_and_socket_revocation() {
         .authorize_remote_media(&scoped.token, Some(origin), audience, nonce())
         .unwrap();
     store
-        .set_grant(collection.id, other, Revision(1), Some(Role::Viewer))
+        .set_grant(
+            UserId::new(),
+            collection.id,
+            other,
+            Revision(1),
+            Some(Role::Viewer),
+        )
         .unwrap();
     assert!(
         state
@@ -536,7 +548,7 @@ async fn isolated_media_enforces_grants_exact_bytes_and_socket_revocation() {
         "curator-only audio survived demotion"
     );
     store
-        .set_grant(collection.id, other, Revision(2), None)
+        .set_grant(UserId::new(), collection.id, other, Revision(2), None)
         .unwrap();
     assert!(
         state

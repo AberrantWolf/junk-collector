@@ -3,6 +3,7 @@ import {stopProcess} from './support/runtime.mjs';
 // HTTPS trust exceptions are scoped to this disposable self-signed test context;
 // this is not evidence of public-CA deployment or actual iPhone behavior.
 import assert from 'node:assert/strict';
+import {settingsSection} from './shell.mjs';
 import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import {spawn,spawnSync} from './support/runtime.mjs';
 import {createServer as netServer} from 'node:net';
@@ -10,6 +11,7 @@ import {createServer as tlsServer} from 'node:https';
 import {request as httpRequest} from 'node:http';
 import path from 'node:path';
 import {chromium,expect} from './support/browser.mjs';
+import {showAlbumFiles} from './support/check-step.mjs';
 async function port(){const server=netServer();await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const value=server.address().port;await new Promise(resolve=>server.close(resolve));return value;}
 const root=path.resolve(import.meta.dirname,'../..');const scratch=await mkdtemp('/tmp/jc-media-');
 const ports=await Promise.all([port(),port(),port(),port()]);const single=process.env.COLLECTOR_TEST_SINGLE_ORIGIN==='1';const upstream=`http://localhost:${ports[0]}`;const origin=single?`https://localhost:${ports[3]}`:upstream;const remote=`https://localhost:${ports[3]}/${single?'media/':''}`;
@@ -34,26 +36,25 @@ try{
  browser=await chromium.launch({mode:process.env.COLLECTOR_TEST_BROWSER||'chrome',headless:true});
  const context=await browser.newContext({ignoreHTTPSErrors:true});await context.addInitScript(()=>{window.mediaActions={};const session=navigator.mediaSession;const original=session.setActionHandler.bind(session);session.setActionHandler=(action,handler)=>{window.mediaActions[action]=handler;original(action,handler);};});const page=await context.newPage();page.setDefaultTimeout(20000);const errors=[];const api=url=>page.evaluate(async u=>(await fetch(u)).json(),url);page.on('pageerror',error=>errors.push(error.message));
  await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
- await page.getByRole('button',{name:'Create collection',exact:true}).click();const admin=page.getByRole('dialog',{name:'Administration'});await admin.getByLabel('Collection name').fill('Remote audio');await admin.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect.poll(async()=>(await api('/api/v1/collection-search?limit=50')).items.some(c=>c.name==='Remote audio')).toBe(true);await expect(admin.getByRole('alert')).toHaveCount(0);await admin.getByRole('button',{name:'Close administration'}).click();
- const collection=await page.evaluate(async()=>{const data=await(await fetch('/api/v1/collection-search?limit=50')).json();return data.items.find(c=>c.name==='Remote audio').id;});
- await page.goto(`${origin}/imports?collection=${collection}`);const imports=page.getByRole('region',{name:'Imports workspace'});
- await imports.getByLabel("Choose one package's files").setInputFiles(['01.flac','02.mp3','cover.png'].map(name=>path.join(root,'crates/collector-store/tests/fixtures/digital-audio',name)));
+ await page.getByRole('button',{name:'Create collection',exact:true}).click();const admin=page.locator('.settings-content');await admin.getByLabel('Collection name').fill('Remote audio');await admin.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.music');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect.poll(async()=>(await api('/api/v1/collection-search?limit=50')).items.some(c=>c.name==='Remote audio')).toBe(true);await expect(admin.getByRole('alert')).toHaveCount(0);await page.getByRole('button',{name:'Library',exact:true}).click();
+ const collection=await page.evaluate(async()=>{const data=await readCatalog('/api/v1/collection-search?limit=50');return data.items.find(c=>c.name==='Remote audio').id;});
+ await page.goto(`${origin}/imports?collection=${collection}`);const imports=page.getByRole('region',{name:'Add',exact:true});
+ await imports.getByLabel('Choose files',{exact:true}).setInputFiles(['01.flac','02.mp3','cover.png'].map(name=>path.join(root,'crates/collector-store/tests/fixtures/digital-audio',name)));
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeEnabled();
  // These two encodings contain distinct songs. Include both in the test album.
- await imports.locator('summary').filter({hasText:'Files and album playback'}).click();
+ await showAlbumFiles(imports);
  await imports.getByRole('checkbox',{name:'Use folder for album playback: All files',exact:true}).check();
  await imports.getByRole('button',{name:'Start import',exact:true}).click();
  await page.waitForURL(url=>url.searchParams.has('item'));const intake=new URL(page.url()).searchParams.get('item');let item;
  await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,intake);item=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:45000}).toBe('succeeded');
- await page.goto(`${origin}/?collection=${collection}&item=${item}`);await page.getByRole('region',{name:'Album tracks'}).waitFor();
+ await page.goto(`${origin}/entry/${item}?collection=${collection}`);await page.getByRole('region',{name:'Album tracks'}).waitFor();
  // The default uses authenticated control audio even with a separate endpoint configured.
  await page.evaluate(()=>{window.WebTransport=class {constructor(){throw Error('Normal playback must not probe private routes');}};document.querySelector('audio').loop=true;});
- await page.getByRole('region',{name:'Album tracks'}).getByRole('button',{name:'Play album',exact:true}).click();
+ await page.locator('.entry-actions').getByRole('button',{name:'Play',exact:true}).click();
  await page.waitForFunction(()=>{const a=document.querySelector('audio');return a&&!a.paused&&a.currentTime>.02&&a.currentSrc.includes('/representations/');});
  assert.equal(observed.filter(r=>r.path==='/read').length,0);
  await page.evaluate(()=>window.mediaActions.stop({action:'stop'}));
- await page.getByRole('button',{name:'Administration',exact:true}).click();
- await admin.getByRole('button',{name:'Server settings',exact:true}).click();
+ await settingsSection(page,'Network and certificate');
  const audioSettings=admin.getByRole('region',{name:'Audio connection',exact:true});
  const separate=audioSettings.getByRole('checkbox',{name:'Require a separate audio connection'});
  await expect(separate).not.toBeChecked();
@@ -65,8 +66,8 @@ try{
  await expect.poll(async()=>(await api('/api/v1/admin/audio-connection')).remote_media_allowed).toBe(false);await expect(audioSettings.getByRole('alert')).toHaveCount(0);
  await page.setViewportSize({width:1440,height:1000});
  if(process.env.COLLECTOR_SCREENSHOTS)await page.screenshot({path:path.join(process.env.COLLECTOR_SCREENSHOTS,'audio-connection-desktop.png')});
- await admin.getByRole('button',{name:'Close administration'}).click();
- await page.getByRole('button',{name:'Administration',exact:true}).click();await admin.getByRole('button',{name:'Server settings',exact:true}).click();await expect(separate).toBeChecked();await admin.getByRole('button',{name:'Close administration'}).click();
+ await page.getByRole('button',{name:'Library',exact:true}).click();
+ await settingsSection(page,'Network and certificate');await expect(separate).toBeChecked();await page.getByRole('button',{name:'Library',exact:true}).click();
  // Force the ordinary-HTTPS browser path; no WebTransport/worker is available.
  await page.evaluate(()=>{window.WebTransport=undefined;document.querySelector('audio').loop=true;});
  await page.getByRole('button',{name:/^Resume queue/}).click();
@@ -90,8 +91,8 @@ try{
  const duration=await page.locator('audio').evaluate(a=>a.duration);assert.ok(duration>0);await page.locator('audio').evaluate((a,d)=>{a.currentTime=d*.7;},duration);await page.waitForFunction(d=>document.querySelector('audio').currentTime>=d*.6,duration);await page.locator('audio').evaluate(a=>a.currentTime=.01);
  const track=await page.evaluate(()=>JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith('collector.music-queue.v1.')))).tracks[0]);
  const cookie=(await context.cookies()).map(c=>`${c.name}=${c.value}`).join('; ');assert.equal((await fetch(`${upstream}/api/v1/items/${track.itemId}/representations/${track.representationId}/${track.fileIndex}`,{headers:{cookie}})).status,503);
- await page.goto(origin+'/remote-media');const remoteTests=[];page.on('request',request=>{if(request.method()==='POST'&&new URL(request.url()).pathname==='/api/v1/playback/remote-test')remoteTests.push(JSON.parse(request.postData()).target);});const remoteTest=page.getByRole('region',{name:'Remote media test'});await remoteTest.getByRole('button',{name:'Test remote access',exact:true}).click();await expect(remoteTest.locator('ol li')).toHaveCount(3);await expect(remoteTest.getByRole('button',{name:'Test remote access',exact:true})).toBeEnabled();await expect(remoteTest.getByRole('alert')).toHaveCount(0);assert.equal(remoteTests.length,2);assert.equal(remoteTests[0],null);assert.equal(remoteTests[1]?.item_id,track.itemId);
- await page.goto(`${origin}/?collection=${collection}&item=${item}`);await page.getByRole('button',{name:/^Resume queue/}).waitFor();await page.evaluate(()=>{window.WebTransport=undefined;document.querySelector('audio').loop=true;});await page.getByRole('button',{name:/^Resume queue/}).click();await page.waitForFunction(()=>{const audio=document.querySelector('audio');return audio&&!audio.paused&&audio.currentTime>.02;});
+ await page.goto(origin+'/settings/playback');const remoteTests=[];page.on('request',request=>{if(request.method()==='POST'&&new URL(request.url()).pathname==='/api/v1/playback/remote-test')remoteTests.push(JSON.parse(request.postData()).target);});const remoteTest=page.getByRole('region',{name:'Remote media test'});await remoteTest.getByRole('button',{name:'Test remote access',exact:true}).click();await expect(remoteTest.locator('ol li')).toHaveCount(3);await expect(remoteTest.getByRole('button',{name:'Test remote access',exact:true})).toBeEnabled();await expect(remoteTest.getByRole('alert')).toHaveCount(0);assert.equal(remoteTests.length,2);assert.equal(remoteTests[0],null);assert.equal(remoteTests[1]?.item_id,track.itemId);
+ await page.goto(`${origin}/entry/${item}?collection=${collection}`);await page.getByRole('button',{name:/^Resume queue/}).waitFor();await page.evaluate(()=>{window.WebTransport=undefined;document.querySelector('audio').loop=true;});await page.getByRole('button',{name:/^Resume queue/}).click();await page.waitForFunction(()=>{const audio=document.querySelector('audio');return audio&&!audio.paused&&audio.currentTime>.02;});
  const detached=await page.locator('audio').elementHandle();assert.equal(await page.evaluate(async()=>(await fetch('/api/v1/auth/logout',{method:'POST'})).status),204);await page.getByRole('button',{name:'Sign in',exact:true}).waitFor();assert.deepEqual(await detached.evaluate(a=>({paused:a.paused,src:a.getAttribute('src')})),{paused:true,src:null});await detached.dispose();assert.equal(await page.evaluate(()=>navigator.mediaSession.metadata),null);assert.equal(await page.evaluate(()=>Object.values(window.mediaActions).every(handler=>handler===null)),true);
  assert.ok(observed.some(r=>r.path==='/read'));assert.ok(observed.every(r=>!r.cookie&&!r.authorization),'browser sent account credentials to media');if(!single)assert.ok(observed.every(r=>!r.incomingCookie),'cross-origin request carried a login cookie');if(rejectFirst)assert.ok(rejectedGrant,'lease-loss fixture was not exercised');assert.deepEqual(errors,[]);
  console.log(`Default signed-in audio, saved/reopened admin toggle with immediate route refresh and mobile/desktop layout, then remote HTTPS playback (${single?'one origin with a media path':'separate origins'}) passed in Chrome ${await browser.version()}: real separate media executable/Unix sockets, actual FLAC/MP3 playback/seeks, OS media metadata/artwork/actions and automatic track transition, control media refusal, live logout/source release, no browser credential forwarding, synthetic challenge and real early/late range test. Fixture TLS only; iPhone Safari/cellular remains unqualified.`);

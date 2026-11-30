@@ -53,9 +53,9 @@ try{
  const config=path.join(scratch,'collector.toml');await writeFile(config,`archive="${scratch}/archive"\nstate="${scratch}/state"\npublic_bind="127.0.0.1:${publicPort}"\nprivate_bind="127.0.0.1:${privatePort}"\nlan_bind="127.0.0.1:${lanPort}"\nlocal_playback_enabled=false\nmulti_user=true\nallowed_origins=["${origin}"]\n`);
  const setup=spawnSync(serverBinary,['--config',config,'setup','--username','owner'],{input:password,encoding:'utf8'});assert.equal(setup.status,0,setup.stderr);
  async function start(){server=spawn(serverBinary,['--config',config,'serve'],{stdio:['ignore','pipe','pipe'],env:{...process.env,COLLECTOR_MAIL_PROFILES:profiles,COLLECTOR_MAIL_SETUP_DIRECTORY:managed,COLLECTOR_BRIDGE_STATUS:status}});server.stderr.on('data',v=>logs+=v);await waitForServer(origin+'/healthz',server,{logs:()=>logs});}
- await start();browser=await chromium.launch();page=await browser.newPage({viewport:{width:1440,height:1000}});const errors=[];page.on('pageerror',e=>errors.push(e.message));const api=url=>page.evaluate(async u=>(await fetch(u)).json(),url);await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await page.getByLabel('Password',{exact:true}).waitFor({state:'detached'});
+ await start();browser=await chromium.launch();const context=await browser.newContext({viewport:{width:1440,height:1000}});page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));const api=url=>page.evaluate(async u=>(await fetch(u)).json(),url);await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await page.getByLabel('Password',{exact:true}).waitFor({state:'detached'});
  const ids=await page.evaluate(async()=>{const call=async(url,method='GET',body)=>{const r=await fetch('/api/v1'+url,{method,headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},...(body?{body:JSON.stringify(body)}:{})});if(!r.ok)throw Error(await r.text());return r.json();};const actor=await call('/me');const collection=await call('/admin/collections','POST',{name:'Receipt games',module:'org.junk.games'});return {owner:actor.user_id,collection:collection.id};});
- await page.goto(`${origin}/purchase-inbox?collection=${ids.collection}`);
+ await page.goto(`${origin}/settings/email?collection=${ids.collection}`);
  const submitted=[];page.on('request',r=>{if(r.url().endsWith('/api/v1/mail/setup')&&r.method()==='POST')submitted.push({key:r.headers()['idempotency-key'],body:r.postData()});});
  const connection=page.getByRole('region',{name:'Mail connection',exact:true});
  await connection.getByRole('progressbar',{name:'Bridge mailbox sync'}).waitFor();
@@ -158,7 +158,12 @@ for key,title,status in [('a','ゼルダ Collector Switch 2','preordered'),('b',
 db.commit()
 `,path.join(scratch,'state/private.sqlite'),ids.owner,ids.collection],{encoding:'utf8'});assert.equal(seed.status,0,seed.stderr);
  await writeFile(mailControls,JSON.stringify({password:'fixture-rotated-password',uidnext:201}));
- await start();await page.goto(`${origin}/purchase-inbox?collection=${ids.collection}`);await page.getByRole('region',{name:'Purchase review inbox'}).waitFor();
+ await start();await page.goto(`${origin}/settings/email?collection=${ids.collection}`);await connection.waitFor();
+ // The receipts wait on Add → Email receipts. The old Purchase inbox address leads there; Settings keeps only the connection.
+ await expect(page.getByRole('region',{name:'Receipts',exact:true})).toHaveCount(0);
+ const receipts=await context.newPage();receipts.on('pageerror',e=>errors.push(e.message));
+ await receipts.goto(`${origin}/purchase-inbox?collection=${ids.collection}`);await expect(receipts).toHaveURL(/\/imports\?(?=.*tab=receipts)(?=.*collection=)/);
+ await expect(receipts.getByRole('radio',{name:'Email receipts',exact:true})).toBeChecked();await receipts.getByRole('region',{name:'Receipts',exact:true}).waitFor();
  await connection.getByRole('alert').first().waitFor();
  assert.equal(await page.evaluate(async()=>(await (await fetch('/api/v1/mail/connections')).json())[0].failure.kind),'authentication');
  const beforeRepair=await page.evaluate(async()=>(await (await fetch('/api/v1/mail/connections')).json())[0]);
@@ -176,61 +181,72 @@ db.commit()
  await expect.poll(async()=>await page.evaluate(async()=>(await (await fetch('/api/v1/mail/connections')).json())[0].cursor)).toBe('');
  await stopProcess(server);server=undefined;await start();await page.reload();
  await expect.poll(async()=>await page.evaluate(async()=>(await (await fetch('/api/v1/mail/connections')).json())[0].progress?.some(p=>!p.caught_up&&p.available_through-p.scanned_through===100))).toBe(true);await connection.getByRole('region',{name:'Receipt history progress'}).waitFor();
- const unparsed=page.locator('article').filter({hasText:/Unparsed receipt/});await unparsed.locator('details > summary').click();await expect(unparsed.locator('details')).toHaveAttribute('open','');await expect(unparsed.locator('details')).toContainText('Synthetic unparsed purchase receipt');await unparsed.getByRole('button',{name:'Review suggestion',exact:true}).click();await unparsed.getByRole('button',{name:'Dismiss suggestion',exact:true}).click();await expect(unparsed).toHaveCount(0);
+ const unparsed=receipts.locator('article').filter({hasText:/Unparsed receipt/});await unparsed.locator('details > summary').click();await expect(unparsed.locator('details')).toHaveAttribute('open','');await expect(unparsed.locator('details')).toContainText('Synthetic unparsed purchase receipt');await unparsed.getByRole('button',{name:'Record purchase',exact:true}).click();await unparsed.getByRole('button',{name:'Dismiss receipt',exact:true}).click();await expect(unparsed).toHaveCount(0);
 
  await connection.getByRole('button',{name:'Edit scanned folders',exact:true}).click();await expect(connection.getByLabel('Mail folders, one per line',{exact:true})).toHaveValue('Folders/Receipts');await connection.getByRole('button',{name:'Cancel folder editing',exact:true}).click();
  await expect.poll(async()=>await readFile(mailCommands,'utf8'),{timeout:20000}).toContain('EXAMINE "Folders/Receipts"');
- const first=page.locator('article').filter({hasText:'preordered'});await first.getByRole('button',{name:'Review suggestion'}).click();await first.getByLabel('Receipt item title').fill('The Legend of Zelda');await first.getByRole('checkbox',{name:'This duplicate purchase is intentional'}).check();await first.getByRole('button',{name:'Accept collection update'}).click();await expect(first).toHaveCount(0);
- await page.getByLabel('Review status',{exact:true}).selectOption('accepted');await expect(page.locator('article')).toHaveCount(1);await page.getByLabel('Review status',{exact:true}).selectOption('pending');
- const cancel=page.locator('article').filter({hasText:'cancelled'});await cancel.getByRole('button',{name:'Review suggestion'}).click();await cancel.getByLabel('Find an existing entry').fill('The Legend of Zelda');await cancel.getByRole('button',{name:'The Legend of Zelda',exact:true}).click();await cancel.getByLabel('Order action').selectOption('a'.repeat(64));await expect(cancel.getByRole('checkbox',{name:'This duplicate purchase is intentional'})).toBeChecked();await cancel.getByRole('button',{name:'Accept collection update'}).click();await expect(cancel).toHaveCount(0);
- const unwanted=page.locator('article').filter({hasText:'Unwanted accessory'});await unwanted.getByRole('button',{name:'Review suggestion'}).click();await unwanted.getByRole('button',{name:'Dismiss suggestion'}).click();await expect(unwanted).toHaveCount(0);
- await page.getByLabel('Review status',{exact:true}).selectOption('all');await expect(page.locator('article')).toHaveCount(4);await page.reload();await page.getByLabel('Review status',{exact:true}).selectOption('all');await expect(page.locator('article')).toHaveCount(4);
+ const first=receipts.locator('article').filter({hasText:'preordered'});await first.getByRole('button',{name:'Record purchase',exact:true}).click();await first.getByLabel('Title on the receipt').fill('The Legend of Zelda');await first.getByRole('checkbox',{name:'This duplicate purchase is intentional'}).check();await first.getByRole('button',{name:'Save purchase',exact:true}).click();await expect(first).toHaveCount(0);
+ // Recording says what comes next: add the entry's files, which opens This computer with that entry as where they go.
+ const next=receipts.getByRole('status').filter({hasText:'Recorded on'});await expect(next).toContainText('The Legend of Zelda');
+ await next.getByRole('button',{name:'Add files to it',exact:true}).click();await expect(receipts).toHaveURL(/\/imports\?(?=.*attach=)(?=.*tab=computer)/);
+ await expect(receipts.getByRole('radio',{name:'This computer',exact:true})).toBeChecked();await expect(receipts.getByText('Adding files to')).toContainText('The Legend of Zelda');await expect(receipts.getByLabel('Choose folders',{exact:true})).toBeEnabled();
+ await expect(receipts.getByRole('radio',{name:'Email receipts',exact:true})).toHaveCount(0);
+ await receipts.goBack();await expect(receipts.getByRole('radio',{name:'Email receipts',exact:true})).toBeChecked();
+ // Add its files goes to the files first; the receipt stays waiting to be recorded.
+ const accessory=receipts.locator('article').filter({hasText:'Unwanted accessory'});await accessory.getByRole('button',{name:'Add its files',exact:true}).click();
+ await expect(receipts.getByRole('radio',{name:'This computer',exact:true})).toBeChecked();const note=receipts.getByRole('status').filter({hasText:'Choose the files for'});await expect(note).toContainText('Unwanted accessory');
+ await note.getByRole('button',{name:'Not for this receipt',exact:true}).click();await expect(note).toHaveCount(0);
+ await receipts.getByRole('radio',{name:'Email receipts',exact:true}).check();await expect(accessory).toHaveCount(1);
+ await receipts.getByLabel('Receipts to show',{exact:true}).selectOption('accepted');await expect(receipts.locator('article')).toHaveCount(1);await receipts.getByLabel('Receipts to show',{exact:true}).selectOption('pending');
+ const cancel=receipts.locator('article').filter({hasText:'cancelled'});await cancel.getByRole('button',{name:'Record purchase',exact:true}).click();await cancel.getByLabel('Find an existing entry').fill('The Legend of Zelda');await cancel.getByRole('button',{name:'The Legend of Zelda',exact:true}).click();await cancel.getByLabel('Order action').selectOption('a'.repeat(64));await expect(cancel.getByRole('checkbox',{name:'This duplicate purchase is intentional'})).toBeChecked();await cancel.getByRole('button',{name:'Save purchase',exact:true}).click();await expect(cancel).toHaveCount(0);
+ const unwanted=receipts.locator('article').filter({hasText:'Unwanted accessory'});await unwanted.getByRole('button',{name:'Record purchase',exact:true}).click();await unwanted.getByRole('button',{name:'Dismiss receipt',exact:true}).click();await expect(unwanted).toHaveCount(0);
+ await receipts.getByLabel('Receipts to show',{exact:true}).selectOption('all');await expect(receipts.locator('article')).toHaveCount(4);await receipts.reload();await receipts.getByLabel('Receipts to show',{exact:true}).selectOption('all');await expect(receipts.locator('article')).toHaveCount(4);
  const orders=await page.evaluate(async collection=>{const r=await fetch('/api/v1/library?collection_id='+collection);const items=(await r.json()).items;const detail=await (await fetch('/api/v1/items/'+items[0].id)).json();return {id:detail.id,items:items.length,title:detail.title,specimens:detail.specimens.length,captures:detail.captures.length,orders:detail.purchase_orders};},ids.collection);
  assert.equal(orders.items,1);assert.equal(orders.title,'The Legend of Zelda');assert.equal(orders.specimens,0);assert.equal(orders.captures,0);assert.equal(orders.orders.length,1);assert.equal(orders.orders[0].status,'cancelled');assert.equal(orders.orders[0].intentional_duplicate,true);
  // Restore an accidental dismissal, then explicitly reopen an accepted order for correction/reassignment.
- await page.getByLabel('Review status',{exact:true}).selectOption('dismissed');const dismissed=page.locator('article').filter({hasText:'Unwanted accessory'});await dismissed.getByRole('button',{name:'Restore suggestion',exact:true}).click();await expect(dismissed).toHaveCount(0);
- await page.getByLabel('Review status',{exact:true}).selectOption('pending');const restored=page.locator('article').filter({hasText:'Unwanted accessory'});await restored.getByRole('button',{name:'Review suggestion',exact:true}).click();await restored.getByRole('button',{name:'Dismiss suggestion',exact:true}).click();await expect(restored).toHaveCount(0);
- await page.getByLabel('Review status',{exact:true}).selectOption('accepted');await expect(page.locator('article')).toHaveCount(2);const accepted=page.locator('article').filter({hasText:'cancelled'});await accepted.getByRole('button',{name:'Reopen purchase review',exact:true}).click();await accepted.getByRole('button',{name:'Confirm reopen purchase',exact:true}).click();await expect(page.locator('article')).toHaveCount(0);
- await page.getByLabel('Review status',{exact:true}).selectOption('pending');const correction=page.locator('article').filter({hasText:'preordered'});await correction.getByRole('button',{name:'Review suggestion',exact:true}).click();await correction.getByLabel('Receipt item title').fill('Corrected Zelda');await correction.getByLabel('Platform',{exact:true}).fill('Corrected platform');await correction.getByRole('button',{name:'Accept collection update',exact:true}).click();await expect(correction).toHaveCount(0);
+ await receipts.getByLabel('Receipts to show',{exact:true}).selectOption('dismissed');const dismissed=receipts.locator('article').filter({hasText:'Unwanted accessory'});await dismissed.getByRole('button',{name:'Bring back',exact:true}).click();await expect(dismissed).toHaveCount(0);
+ await receipts.getByLabel('Receipts to show',{exact:true}).selectOption('pending');const restored=receipts.locator('article').filter({hasText:'Unwanted accessory'});await restored.getByRole('button',{name:'Record purchase',exact:true}).click();await restored.getByRole('button',{name:'Dismiss receipt',exact:true}).click();await expect(restored).toHaveCount(0);
+ await receipts.getByLabel('Receipts to show',{exact:true}).selectOption('accepted');await expect(receipts.locator('article')).toHaveCount(2);const accepted=receipts.locator('article').filter({hasText:'cancelled'});await accepted.getByRole('button',{name:'Reopen receipt',exact:true}).click();await accepted.getByRole('button',{name:'Confirm reopen',exact:true}).click();await expect(receipts.locator('article')).toHaveCount(0);
+ await receipts.getByLabel('Receipts to show',{exact:true}).selectOption('pending');const correction=receipts.locator('article').filter({hasText:'preordered'});await correction.getByRole('button',{name:'Record purchase',exact:true}).click();await correction.getByLabel('Title on the receipt').fill('Corrected Zelda');await correction.getByLabel('Platform',{exact:true}).fill('Corrected platform');await correction.getByRole('button',{name:'Save purchase',exact:true}).click();await expect(correction).toHaveCount(0);
  const reassigned=await page.evaluate(async id=>{const r=await fetch('/api/v1/items/'+id);if(!r.ok)throw Error(await r.text());const old=await r.json();return old.purchase_orders??[];},orders.id);assert.deepEqual(reassigned,[]);
- await page.reload();await page.getByLabel('Review status',{exact:true}).selectOption('accepted');await expect(page.locator('article')).toHaveCount(1);
- const screenshot=process.env.COLLECTOR_SCREENSHOTS;if(screenshot){await mkdir(screenshot,{recursive:true});await page.screenshot({path:path.join(screenshot,'purchase-inbox-desktop.png'),fullPage:true});}
- await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'mobile purchase inbox overflow');if(screenshot)await page.screenshot({path:path.join(screenshot,'purchase-inbox-mobile.png'),fullPage:true});
+ await receipts.reload();await receipts.getByLabel('Receipts to show',{exact:true}).selectOption('accepted');await expect(receipts.locator('article')).toHaveCount(1);
+ const screenshot=process.env.COLLECTOR_SCREENSHOTS;if(screenshot){await mkdir(screenshot,{recursive:true});await receipts.screenshot({path:path.join(screenshot,'purchase-inbox-desktop.png'),fullPage:true});}
+ await receipts.setViewportSize({width:390,height:844});assert.equal(await receipts.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'mobile purchase inbox overflow');if(screenshot)await receipts.screenshot({path:path.join(screenshot,'purchase-inbox-mobile.png'),fullPage:true});
  // Rescan through real IMAP, the embedded parser, private persistence and the review UI.
  await writeFile(mailControls,JSON.stringify({password:'fixture-rotated-password',uidnext:2,amazon_receipt:true}));
  async function rescanAmazon(){
   await connection.getByRole('button',{name:'Rescan configured folders',exact:true}).click();
   await expect.poll(async()=>await page.evaluate(async()=>(await (await fetch('/api/v1/mail/connections')).json())[0].cursor)).toBe('');
-  await stopProcess(server);server=undefined;await start();await page.reload();
+  await stopProcess(server);server=undefined;await start();await page.reload();await receipts.reload();
  }
  async function waitForInbox(content){
   await expect(async()=>{
-   await page.getByRole('button',{name:'Refresh inbox',exact:true}).click();
+   await receipts.getByRole('button',{name:'Refresh',exact:true}).click();
    await expect(content).toBeVisible({timeout:500});
   }).toPass({timeout:20000});
  }
  await rescanAmazon();
- const delivery=page.locator('article').filter({has:page.getByRole('heading',{name:'Fixture Delivery Adventure',exact:true})});
+ const delivery=receipts.locator('article').filter({has:receipts.getByRole('heading',{name:'Fixture Delivery Adventure',exact:true})});
  await waitForInbox(delivery);
  await expect(delivery.getByText(/123-1234567-1234567/)).toHaveCount(0);
  await writeFile(amazonReceipt,[...amazonHeaders,...recoveredAmazonBody].join('\r\n'));
  await rescanAmazon();
  await waitForInbox(delivery.getByText(/123-1234567-1234567/));
  const inboxItems=(await api(`/api/v1/collections/${ids.collection}/purchase-inbox?view=pending`)).items;const incompleteSuggestion=inboxItems.find(s=>s.issue==='incomplete_item_title');assert.ok(incompleteSuggestion,'incomplete Amazon item was not flagged');assert.equal(incompleteSuggestion.purchase.order_reference,'123-1234567-1234567');
- const incomplete=page.locator('article').filter({has:page.getByRole('heading',{name:incompleteSuggestion.purchase.title,exact:true})});
+ const incomplete=receipts.locator('article').filter({has:receipts.getByRole('heading',{name:incompleteSuggestion.purchase.title,exact:true})});
  await expect(incomplete.getByText(/123-1234567-1234567/)).toBeVisible();
- await incomplete.getByRole('button',{name:'Review suggestion',exact:true}).click();
- await expect(incomplete.getByRole('button',{name:'Accept collection update',exact:true})).toBeDisabled();
+ await incomplete.getByRole('button',{name:'Record purchase',exact:true}).click();
+ await expect(incomplete.getByRole('button',{name:'Save purchase',exact:true})).toBeDisabled();
  const deliverySuggestion=inboxItems.find(s=>s.purchase.title==='Fixture Delivery Adventure');assert.equal(deliverySuggestion.purchase.status,'out_for_delivery');assert.equal(deliverySuggestion.purchase.order_reference,'123-1234567-1234567');assert.equal(deliverySuggestion.issue??null,null);
  await expect(delivery.getByText(/123-1234567-1234567/)).toBeVisible();
- await delivery.getByRole('button',{name:'Review suggestion',exact:true}).click();
+ await delivery.getByRole('button',{name:'Record purchase',exact:true}).click();
  await expect(delivery.getByLabel('Status',{exact:true})).toHaveValue('out_for_delivery');
  await expect(delivery.getByLabel('Format',{exact:true})).toHaveValue('physical');
- assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'mobile delivery review overflow');
- if(screenshot)await page.screenshot({path:path.join(screenshot,'amazon-delivery-review-mobile.png'),fullPage:true});
- await delivery.getByRole('button',{name:'Accept collection update',exact:true}).click();
+ assert.equal(await receipts.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'mobile delivery review overflow');
+ if(screenshot)await receipts.screenshot({path:path.join(screenshot,'amazon-delivery-review-mobile.png'),fullPage:true});
+ await delivery.getByRole('button',{name:'Save purchase',exact:true}).click();
  await expect(delivery).toHaveCount(0);
- await page.getByLabel('Review status',{exact:true}).selectOption('accepted');
+ await receipts.getByLabel('Receipts to show',{exact:true}).selectOption('accepted');
  await expect(delivery).toHaveCount(1);await expect.poll(async()=>!!(await api(`/api/v1/collections/${ids.collection}/purchase-inbox?view=accepted`)).items.find(s=>s.id===deliverySuggestion.id)?.accepted_item).toBe(true);
  assert.equal(await page.evaluate(async()=>{const r=await fetch('/purchase-inbox.js');return r.status;}),200);
  // The public listener does not compose the inbox page, asset or APIs.

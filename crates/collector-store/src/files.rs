@@ -89,6 +89,24 @@ impl Store {
                 continue;
             }
             let mut upload = self.upload_record(id)?;
+            if !self.upload_entry_exists(&upload)? {
+                // The entry was deleted for good, so the upload can never
+                // finish; its scratch files go. An entry that is merely
+                // missing keeps its upload for inspection, and startup goes on.
+                if item_purge::was_purged(&*lock(&self.db)?, upload.item_id)? {
+                    tracing::info!(upload = %id, "removing the upload folder of a deleted entry");
+                    if let Err(error) = fs::remove_dir_all(&path)
+                        .map_err(storage)
+                        .and_then(|()| sync_directory(&self.state.join("uploads")))
+                    {
+                        // Tried again at the next start; never a reason not to start.
+                        tracing::warn!(upload = %id, %error, "could not remove the upload folder of a deleted entry");
+                    }
+                } else {
+                    tracing::warn!(upload = %id, item = %upload.item_id, "keeping an upload folder whose entry is not in the catalog");
+                }
+                continue;
+            }
             if self
                 .evidence(upload.item_id)?
                 .iter()
@@ -135,6 +153,15 @@ impl Store {
             }
         }
         Ok(())
+    }
+    fn upload_entry_exists(&self, upload: &Upload) -> Result<bool> {
+        lock(&self.db)?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM items WHERE id=?)",
+                [upload.item_id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(storage)
     }
     fn persist_upload(&self, upload: &Upload) -> Result<()> {
         let dir = self.upload_directory(upload.id);
@@ -884,6 +911,32 @@ impl Store {
             artifacts,
         )?;
         let journals = publication::PublicationJournalStore::new(&self.archive);
+        // The transaction id comes from the Job, so a retry in the same
+        // process finds the journal of an attempt that failed part-way. Its
+        // record bytes are the same as this attempt's. If that attempt got as
+        // far as moving its revision into place, finish it; otherwise undo it
+        // (its payload copies are provisional; the import keeps its sources)
+        // and start again. Startup does the same for a crash.
+        if journals.phase(transaction_id)?.is_some() {
+            let revision_destination = self.archive.join(&revision_relative);
+            if revision_destination.try_exists().map_err(storage)? {
+                if fs::read(revision_destination.join("record.v3.json")).map_err(storage)?
+                    != record_bytes
+                    || fs::read(revision_destination.join("manifest.v3.toml")).map_err(storage)?
+                        != manifest_bytes
+                {
+                    return Err(Error::Storage(
+                        "orphan Capture revision differs from retry".into(),
+                    ));
+                }
+                journals.advance(
+                    transaction_id,
+                    publication::PublicationPhase::RevisionCommitted,
+                )?;
+                return self.finish_capture_publication(transaction_id, capture);
+            }
+            journals.abort(transaction_id)?;
+        }
         journals.write_new(&journal)?;
         self.publication_fault
             .check(PublicationFaultPoint::Prepared)?;
@@ -912,6 +965,16 @@ impl Store {
                 {
                     return Err(Error::Storage("orphan package differs from retry".into()));
                 }
+            }
+            // Another publication already put these files here. Record that
+            // before the staged copies go, so undoing this one never removes
+            // files that publication may keep.
+            for artifact in journal
+                .artifacts
+                .iter()
+                .filter(|artifact| artifact.kind == publication::ArtifactKind::Payload)
+            {
+                journals.reuse_payload(transaction_id, &artifact.published_path)?;
             }
             fs::remove_dir_all(&payload_stage).map_err(storage)?;
         } else {
@@ -973,7 +1036,16 @@ impl Store {
         }
         self.publication_fault
             .check(PublicationFaultPoint::RevisionCommitted)?;
+        self.finish_capture_publication(transaction_id, capture)
+    }
 
+    /// Writes the catalog row for a committed Capture revision and closes its
+    /// journal.
+    fn finish_capture_publication(
+        &self,
+        transaction_id: TransactionId,
+        capture: Capture,
+    ) -> Result<Capture> {
         let mut db = lock(&self.db)?;
         let tx = db.transaction().map_err(storage)?;
         project_capture(&tx, &capture)?;
@@ -1347,6 +1419,10 @@ impl Store {
                 "asset subject is outside the selected collection".into(),
             ));
         }
+        {
+            let collection = collection_path(&*lock(&self.db)?, &self.archive, collection_id)?;
+            self.catch_up_asset_projection_under_writer(&collection, collection_id, asset_id)?;
+        }
         match self.asset_record_v3(asset_id) {
             Ok(mut current) => {
                 let ExistingAsset::Reuse { restore_archived } = existing else {
@@ -1462,7 +1538,7 @@ impl Store {
             return Err(Error::Invalid("alt text exceeds upload limit".into()));
         }
         let _writer = lock(&self.writer)?;
-        let current = self.asset_record_v3(asset_id)?;
+        let current = self.caught_up_asset_record_under_writer(asset_id)?;
         if current.deleted {
             return Err(Error::NotFound);
         }
@@ -1489,7 +1565,7 @@ impl Store {
         expected: Revision,
     ) -> Result<AssetState> {
         let _writer = lock(&self.writer)?;
-        let current = self.asset_record_v3(asset_id)?;
+        let current = self.caught_up_asset_record_under_writer(asset_id)?;
         if current.deleted {
             return Err(Error::NotFound);
         }
@@ -1509,7 +1585,19 @@ impl Store {
         self.publish_asset_state(record, &collection, false)
     }
 
-    fn asset_record_v3(&self, asset_id: AssetId) -> Result<archive_v3::AssetRecordV3> {
+    /// The artwork's catalog record, first brought up to a revision a failed
+    /// save left in the archive. The caller holds the archive writer.
+    fn caught_up_asset_record_under_writer(
+        &self,
+        asset_id: AssetId,
+    ) -> Result<archive_v3::AssetRecordV3> {
+        let current = self.asset_record_v3(asset_id)?;
+        let collection = collection_path(&*lock(&self.db)?, &self.archive, current.collection_id)?;
+        self.catch_up_asset_projection_under_writer(&collection, current.collection_id, asset_id)?;
+        self.asset_record_v3(asset_id)
+    }
+
+    pub(crate) fn asset_record_v3(&self, asset_id: AssetId) -> Result<archive_v3::AssetRecordV3> {
         let record: String = self
             .read_db()?
             .query_row(
@@ -1586,7 +1674,9 @@ impl Store {
         revision: Revision,
     ) -> Result<(PathBuf, String, Digest, String)> {
         let record = self.asset_record_v3(asset_id)?;
-        if record.deleted {
+        // A hidden picture's thumbnail is still readable here; the caller
+        // decides who may see it (curators deciding whether to delete it).
+        if record.deleted && !thumbnail {
             return Err(Error::NotFound);
         }
         if record.revision != revision {

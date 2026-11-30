@@ -820,6 +820,165 @@
         }
       }
     },
+    "/api/v1/admin/users/{id}/access": {
+      "get": {
+        "summary": "Every collection one account has a role in, with that role.\nServer administrators only.",
+        "operationId": "account_access",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UserId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountAccess"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        }
+      },
+      "put": {
+        "summary": "Change or remove one account's role in one or more collections it\nalready has access to. Every change is made, or none is: a refusal for\none collection (`last_owner`, `revision_conflict`) changes nothing.",
+        "operationId": "change_account_access",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UserId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeAccountAccess"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountAccess"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{id}/password": {
+      "put": {
+        "summary": "An administrator sets another account's password. That account is\nsigned out of every browser and app; its passkeys and recovery codes keep\nworking. Your own password is changed under /security/password instead.",
+        "operationId": "reset_user_password",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UserId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordReset"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
     "/api/v1/admin/workers": {
       "get": {
         "operationId": "worker_settings",
@@ -1257,6 +1416,15 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
+            }
+          },
+          {
+            "name": "active",
+            "in": "query",
+            "description": "Only batches still running, newest first; no cursor",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -2357,6 +2525,65 @@
         }
       }
     },
+    "/api/v1/collections/{collection}/assets/{asset}/purge": {
+      "post": {
+        "summary": "Delete one attachment for good, with its stored files. Answers what was\nfreed; asking again after it is done gives the same answer.",
+        "operationId": "purge_asset",
+        "parameters": [
+          {
+            "name": "collection",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          },
+          {
+            "name": "asset",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/AssetId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssetPurgeCommand"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetPurgeResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "422": {
+            "description": "Unprocessable Entity"
+          }
+        }
+      }
+    },
     "/api/v1/collections/{collection}/assets/{asset}/text-preview": {
       "get": {
         "operationId": "asset_text_preview",
@@ -2971,6 +3198,95 @@
         }
       }
     },
+    "/api/v1/collections/{id}/delete": {
+      "post": {
+        "operationId": "delete_collection",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteCollectionCommand"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionDeletionResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v1/collections/{id}/deletion": {
+      "get": {
+        "operationId": "collection_deletion_preview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionDeletionPreview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        }
+      }
+    },
     "/api/v1/collections/{id}/grants": {
       "get": {
         "operationId": "collection_grants",
@@ -3310,6 +3626,67 @@
         }
       }
     },
+    "/api/v1/collections/{id}/name": {
+      "put": {
+        "operationId": "rename_collection",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameCollectionCommand"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedCollection"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
     "/api/v1/collections/{id}/purchase-inbox": {
       "get": {
         "operationId": "purchase_inbox",
@@ -3352,6 +3729,67 @@
           },
           "403": {
             "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/collections/{id}/work/cancel": {
+      "post": {
+        "operationId": "cancel_collection_work",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelCollectionWorkCommand"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionDeletionPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
           }
         }
       }
@@ -3986,7 +4424,7 @@
           {
             "name": "status",
             "in": "query",
-            "description": "active, attention or added",
+            "description": "active, attention, added or inbox_files (finished imports whose server folder files are still there)",
             "required": false,
             "schema": {
               "type": "string"
@@ -3998,6 +4436,33 @@
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/JobId"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "with status=attention: words in the folder name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "description": "with status=attention: only imports with this Review reason",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ReviewReason"
+            }
+          },
+          {
+            "name": "module",
+            "in": "query",
+            "description": "with status=attention: only imports into collections of this type",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ModuleId"
             }
           },
           {
@@ -4855,6 +5320,43 @@
         }
       }
     },
+    "/api/v1/intakes/{id}/review-summary": {
+      "get": {
+        "summary": "What became of one batch import: added, needs you and still working.",
+        "operationId": "intake_review_summary",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/JobId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeReviewSummary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        }
+      }
+    },
     "/api/v1/intakes/{id}/start": {
       "post": {
         "operationId": "start_intake",
@@ -4936,8 +5438,6 @@
                 "wishlist",
                 "files_attached",
                 "playable",
-                "needs_attention",
-                "album_playback_needs_attention",
                 "removed"
               ]
             }
@@ -5614,6 +6114,80 @@
           },
           "422": {
             "description": "Unprocessable Entity"
+          }
+        }
+      }
+    },
+    "/api/v1/items/{id}/hidden-attachments": {
+      "get": {
+        "summary": "An entry's photos, scans and documents hidden with the older archive\naction, still taking space. Curators only.",
+        "operationId": "hidden_attachments",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HiddenAttachment"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        }
+      }
+    },
+    "/api/v1/items/{id}/hidden-covers": {
+      "get": {
+        "summary": "An entry's covers hidden with the older archive action, still taking\nspace. Curators only.",
+        "operationId": "hidden_covers",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HiddenAttachment"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
           }
         }
       }
@@ -6828,6 +7402,68 @@
             "description": "Unprocessable Entity"
           }
         }
+      },
+      "delete": {
+        "summary": "Deletes a copy's record for good: its parts, loans and purchase details.\nRefused while it is lent, or while imported files or attachments belong\nto it.",
+        "operationId": "delete_specimen",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          },
+          {
+            "name": "specimen_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpecimenId"
+            }
+          },
+          {
+            "name": "expected_revision",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Revision"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PresentedItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
       }
     },
     "/api/v1/items/{id}/specimens/{specimen_id}/components": {
@@ -7102,6 +7738,73 @@
         }
       }
     },
+    "/api/v1/items/{id}/specimens/{specimen_id}/dispose/undo": {
+      "post": {
+        "summary": "Undoes a record that a copy is gone, so it is held again as it was.",
+        "operationId": "undo_disposal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          },
+          {
+            "name": "specimen_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpecimenId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UndoDisposal"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PresentedItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
     "/api/v1/items/{id}/specimens/{specimen_id}/loans": {
       "post": {
         "operationId": "start_loan",
@@ -7164,6 +7867,80 @@
           },
           "422": {
             "description": "Unprocessable Entity"
+          }
+        }
+      }
+    },
+    "/api/v1/items/{id}/specimens/{specimen_id}/loans/{loan_id}/correct": {
+      "post": {
+        "operationId": "correct_loan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          },
+          {
+            "name": "specimen_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpecimenId"
+            }
+          },
+          {
+            "name": "loan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/LoanId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectLoan"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PresentedItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
           }
         }
       }
@@ -7888,8 +8665,6 @@
                 "wishlist",
                 "files_attached",
                 "playable",
-                "needs_attention",
-                "album_playback_needs_attention",
                 "removed"
               ]
             }
@@ -8010,7 +8785,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "$ref": "#/components/schemas/MetadataReviewReason"
+              "$ref": "#/components/schemas/ReviewReason"
             }
           },
           {
@@ -8037,6 +8812,24 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "intake_id",
+            "in": "query",
+            "description": "only entries one batch import went into",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/JobId"
+            }
+          },
+          {
+            "name": "include_polish",
+            "in": "query",
+            "description": "with needs_attention, also entries with only nice-to-haves",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -8206,8 +8999,6 @@
                 "wishlist",
                 "files_attached",
                 "playable",
-                "needs_attention",
-                "album_playback_needs_attention",
                 "removed"
               ]
             }
@@ -8515,6 +9306,26 @@
           },
           "503": {
             "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/managed-collections": {
+      "get": {
+        "operationId": "managed_collections",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedCollections"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
           }
         }
       }
@@ -9108,6 +9919,50 @@
             "schema": {
               "$ref": "#/components/schemas/CollectionId"
             }
+          },
+          {
+            "name": "intake_id",
+            "in": "query",
+            "description": "Only entries and imports of one batch import.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/JobId"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Words in the entry's name (or an entry-less import's folder name), as\nthe Needs you list matches them.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ReviewReason"
+            }
+          },
+          {
+            "name": "setup_system",
+            "in": "query",
+            "description": "Only entries waiting for this game catalog (a `SetupSystemCount` key).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "module",
+            "in": "query",
+            "description": "Only entries and imports of collections of this type.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ModuleId"
+            }
           }
         ],
         "responses": {
@@ -9117,6 +9972,110 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReviewCounts"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "422": {
+            "description": "Unprocessable Entity"
+          }
+        }
+      }
+    },
+    "/api/v1/review/done": {
+      "get": {
+        "summary": "Entries whose imports finished recently and need nothing, newest first.",
+        "operationId": "review_done",
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          },
+          {
+            "name": "intake_id",
+            "in": "query",
+            "description": "Only entries one batch import went into.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/JobId"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_ReviewDoneEntry"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "422": {
+            "description": "Unprocessable Entity"
+          }
+        }
+      }
+    },
+    "/api/v1/review/reasons": {
+      "get": {
+        "summary": "The reasons a Review filter may offer, grouped by collection type: one\ncollection's own type, or every type the person curates.",
+        "operationId": "review_reasons",
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReviewReasonGroup"
+                  }
                 }
               }
             }
@@ -9140,6 +10099,14 @@
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/CollectionId"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
             }
           },
           {
@@ -9443,6 +10410,24 @@
       }
     },
     "/api/v1/security/recovery-codes": {
+      "get": {
+        "operationId": "recovery_codes_status",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCodesStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      },
       "post": {
         "operationId": "replace_recovery_codes",
         "responses": {
@@ -9464,6 +10449,19 @@
           },
           "403": {
             "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/security/recovery-prompt/dismiss": {
+      "post": {
+        "operationId": "dismiss_recovery_prompt",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "description": "Unauthorized"
           }
         }
       }
@@ -9777,8 +10775,26 @@
             }
           },
           {
+            "name": "kind",
+            "in": "query",
+            "description": "Only entries of this kind (`import`, or a job kind such as\n`accuraterip_check`); empty for every kind.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "archived",
             "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "include_archived",
+            "in": "query",
+            "description": "List cleared and uncleared entries together; `archived` is then ignored.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -9988,6 +11004,51 @@
         },
         "additionalProperties": false
       },
+      "AccountAccess": {
+        "type": "object",
+        "required": [
+          "account",
+          "collections"
+        ],
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/AccountView"
+          },
+          "collections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountCollectionRole"
+            },
+            "description": "Sorted by collection name."
+          }
+        }
+      },
+      "AccountAccessChange": {
+        "type": "object",
+        "description": "A new role in one collection the person already has access to, or\n`role: null` to take that access away.",
+        "required": [
+          "collection_id",
+          "expected_revision"
+        ],
+        "properties": {
+          "collection_id": {
+            "$ref": "#/components/schemas/CollectionId"
+          },
+          "expected_revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "AccountChange": {
         "type": "object",
         "required": [
@@ -10008,6 +11069,43 @@
           },
           "expected_revision": {
             "$ref": "#/components/schemas/Revision"
+          }
+        }
+      },
+      "AccountCollectionRole": {
+        "type": "object",
+        "description": "One collection a person can reach, with their role in it.",
+        "required": [
+          "collection_id",
+          "name",
+          "role",
+          "revision",
+          "only_owner"
+        ],
+        "properties": {
+          "collection_id": {
+            "$ref": "#/components/schemas/CollectionId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "only_owner": {
+            "type": "boolean",
+            "description": "No other enabled account is an Owner of this collection, so the\nperson's role here can't be lowered or removed until it has one\n(the same rule as the collection's People settings)."
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision",
+            "description": "Send this back with a change, so a change someone made meanwhile is\nrefused instead of overwritten."
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "type_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The collection type's name, when the type is known to this server."
           }
         }
       },
@@ -10385,6 +11483,7 @@
       },
       "ActiveOwnership": {
         "type": "string",
+        "description": "Ownership of a copy that is not gone.",
         "enum": [
           "owned",
           "borrowed",
@@ -10610,6 +11709,17 @@
           }
         }
       },
+      "AlbumPlaybackIssue": {
+        "type": "string",
+        "description": "Why an album can't play as a whole.",
+        "enum": [
+          "discs_unnumbered",
+          "cd_discs_unplaced",
+          "alternative_imports",
+          "tracks_not_read",
+          "tracks_unplayable"
+        ]
+      },
       "AlbumPlaybackReadiness": {
         "oneOf": [
           {
@@ -10633,8 +11743,16 @@
               "status"
             ],
             "properties": {
+              "issue": {
+                "$ref": "#/components/schemas/AlbumPlaybackIssue",
+                "description": "What kind of problem it is, so Review offers the right way out\nwithout reading the words."
+              },
               "reason": {
                 "type": "string"
+              },
+              "sentence": {
+                "type": "string",
+                "description": "The whole sentence to show, in the same words as the entry's\nReview reason (\"This album can't play as a whole yet: …\")."
               },
               "status": {
                 "type": "string",
@@ -10825,6 +11943,39 @@
           "document",
           "other"
         ]
+      },
+      "AssetPurgeCommand": {
+        "type": "object",
+        "required": [
+          "expected_revision"
+        ],
+        "properties": {
+          "expected_revision": {
+            "$ref": "#/components/schemas/Revision",
+            "description": "The attachment's version the person saw."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AssetPurgeResult": {
+        "type": "object",
+        "description": "What deleting an attachment did.",
+        "required": [
+          "freed_bytes",
+          "cleanup_pending"
+        ],
+        "properties": {
+          "cleanup_pending": {
+            "type": "boolean",
+            "description": "The attachment is deleted, but some of its files couldn't be removed\nyet. Asking again, saving anything under the same id, or the next\nstart finishes it."
+          },
+          "freed_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Disk space given back by removing the attachment's stored files.",
+            "minimum": 0
+          }
+        }
       },
       "AssetSubject": {
         "oneOf": [
@@ -11033,6 +12184,23 @@
           },
           "status": {
             "$ref": "#/components/schemas/BackupReminderStatus"
+          }
+        }
+      },
+      "BackupReminderFileSetting": {
+        "type": "object",
+        "required": [
+          "after_days",
+          "externally_managed"
+        ],
+        "properties": {
+          "after_days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "externally_managed": {
+            "type": "boolean"
           }
         }
       },
@@ -11284,6 +12452,13 @@
           "can_start": {
             "type": "boolean"
           },
+          "collection_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionId"
+            },
+            "description": "The collections its entries belong to. Lists show a batch only while\nthe person can still curate one of them. Older batches get it from\ntheir entries when the server starts."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -11360,6 +12535,22 @@
         "type": "integer",
         "format": "int64",
         "minimum": 0
+      },
+      "CancelCollectionWorkCommand": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CollectionWorkKind"
+          }
+        },
+        "additionalProperties": false
       },
       "Capability": {
         "type": "object",
@@ -11499,6 +12690,72 @@
       "CaptureId": {
         "type": "string",
         "format": "uuid"
+      },
+      "CaptureSource": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A server folder, by the name it has in the server's settings.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "folder": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "server_folder"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Files sent from a browser.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "upload"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "\"Run this import again\": the saved originals of an earlier import,\nimported again with nothing uploaded. `first` is where those files\nfirst came from, when known.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "first": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/FirstImportSource"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "saved_originals"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Where an import's files came from, so the import can be named by its\nsource and date rather than by an id."
       },
       "Carrier": {
         "type": "object",
@@ -11984,6 +13241,20 @@
         },
         "additionalProperties": false
       },
+      "ChangeAccountAccess": {
+        "type": "object",
+        "required": [
+          "changes"
+        ],
+        "properties": {
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountAccessChange"
+            }
+          }
+        }
+      },
       "ChangePassword": {
         "type": "object",
         "required": [
@@ -12199,6 +13470,57 @@
           }
         }
       },
+      "CollectionBeingRemoved": {
+        "type": "object",
+        "description": "A deleted collection whose folder the server is still removing.",
+        "required": [
+          "collection_id",
+          "name",
+          "deleted_at"
+        ],
+        "properties": {
+          "collection_id": {
+            "$ref": "#/components/schemas/CollectionId"
+          },
+          "deleted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_tried_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the server last tried to remove the files."
+          },
+          "name": {
+            "type": "string"
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when the last attempt failed: what went wrong, in a sentence.\nThe server keeps trying."
+          },
+          "problem_details": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The error itself, for administrators only."
+          },
+          "problem_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the current problem began."
+          }
+        }
+      },
       "CollectionBinding": {
         "oneOf": [
           {
@@ -12235,6 +13557,166 @@
           }
         ],
         "description": "Durable collection ownership. `LegacyUnassigned` is a recovery/read state for\narchives created before collection ownership was recorded; typed creation\naccepts an assigned module separately and can never request this variant."
+      },
+      "CollectionBlocker": {
+        "type": "object",
+        "description": "Unfinished work, as the person deleting a collection sees it.",
+        "required": [
+          "kind",
+          "id",
+          "description",
+          "started_at",
+          "can_cancel"
+        ],
+        "properties": {
+          "can_cancel": {
+            "type": "boolean"
+          },
+          "cancel_unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it can't be cancelled from here, when `can_cancel` is false."
+          },
+          "description": {
+            "type": "string",
+            "description": "What it is, in a sentence."
+          },
+          "id": {
+            "type": "string",
+            "description": "Pass back with `kind` to cancel it."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CollectionWorkKind"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Username of the account that started it."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Folder or entry name. Left out for an administrator without a role\nin the collection."
+          }
+        }
+      },
+      "CollectionDeletionPreview": {
+        "type": "object",
+        "description": "Everything the delete confirmation needs.",
+        "required": [
+          "collection_id",
+          "name",
+          "entry_count",
+          "removed_entry_count",
+          "list_count",
+          "member_count",
+          "import_count",
+          "extra_format_count",
+          "attachment_count",
+          "blockers",
+          "summary"
+        ],
+        "properties": {
+          "attachment_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionBlocker"
+            },
+            "description": "Unfinished work; deletion is refused until this is empty."
+          },
+          "collection_id": {
+            "$ref": "#/components/schemas/CollectionId"
+          },
+          "entry_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The count to send back as `confirm_entry_count`.",
+            "minimum": 0
+          },
+          "extra_format_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "import_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "list_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "member_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "The name to type, exactly."
+          },
+          "notice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set by a cancel request when the work had already finished or stopped."
+          },
+          "removed_entry_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "summary": {
+            "type": "string",
+            "description": "What deleting removes, in a sentence built from the counts above."
+          }
+        }
+      },
+      "CollectionDeletionResult": {
+        "type": "object",
+        "description": "What a permanent deletion did.",
+        "required": [
+          "collection_id",
+          "name",
+          "deleted_entries",
+          "files_pending"
+        ],
+        "properties": {
+          "collection_id": {
+            "$ref": "#/components/schemas/CollectionId"
+          },
+          "deleted_entries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Entries deleted, including removed ones.",
+            "minimum": 0
+          },
+          "files_pending": {
+            "type": "boolean",
+            "description": "The collection is gone from every list and can't come back. Its\nfolder is still being removed in the background."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
       },
       "CollectionId": {
         "type": "string",
@@ -12355,6 +13837,28 @@
                 "minimum": 0
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Adds several whole entries, in this order, as one change: either all\nof them are added or none are.",
+            "required": [
+              "item_ids",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "append_entries"
+                ]
+              },
+              "item_ids": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ItemId"
+                }
+              }
+            }
           }
         ]
       },
@@ -12420,6 +13924,16 @@
             "$ref": "#/components/schemas/CollectionListSummary"
           }
         }
+      },
+      "CollectionWorkKind": {
+        "type": "string",
+        "description": "What kind of unfinished work blocks a deletion.",
+        "enum": [
+          "import",
+          "folder_import",
+          "batch",
+          "task"
+        ]
       },
       "CompleteEnrollment": {
         "type": "object",
@@ -12810,6 +14324,54 @@
         },
         "additionalProperties": false
       },
+      "CorrectLoan": {
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "$ref": "#/components/schemas/CorrectLoanCommand"
+          },
+          "expected_revision": {
+            "$ref": "#/components/schemas/Revision"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CorrectLoanCommand": {
+        "type": "object",
+        "description": "Corrects a recorded loan in place: who has it and its dates. A returned\nloan can be made current again (a return recorded by mistake) when the\ncopy has no other current loan; making a loan returned uses the return\ncommand, which also records where the copy is now.",
+        "required": [
+          "contact",
+          "lent_at"
+        ],
+        "properties": {
+          "contact": {
+            "type": "string"
+          },
+          "due_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "lent_at": {
+            "type": "string",
+            "format": "date"
+          },
+          "returned_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateCollectionCommand": {
         "type": "object",
         "description": "The module is required so new collections are never `LegacyUnassigned`.",
@@ -12953,6 +14515,27 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeleteCollectionCommand": {
+        "type": "object",
+        "description": "The caller repeats what they were shown, so a stale or mistaken request\ndeletes nothing.",
+        "required": [
+          "confirm_name",
+          "confirm_entry_count"
+        ],
+        "properties": {
+          "confirm_entry_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The `entry_count` the person was shown.",
+            "minimum": 0
+          },
+          "confirm_name": {
+            "type": "string",
+            "description": "The collection's current name, typed by the person."
           }
         },
         "additionalProperties": false
@@ -13224,6 +14807,78 @@
         },
         "additionalProperties": false
       },
+      "DiscChoice": {
+        "type": "object",
+        "description": "One import of an album that needs a disc number, for the \"Number the\ndiscs\" form: what is known and what is suggested.",
+        "required": [
+          "source_representation_id",
+          "tracks"
+        ],
+        "properties": {
+          "disc_position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The disc number it has now, if it has one nobody contradicts.",
+            "minimum": 0
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The import folder's name, when known."
+          },
+          "import_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ImportId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_representation_id": {
+            "$ref": "#/components/schemas/RepresentationId"
+          },
+          "suggested_disc_position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "A number the folder name or listing order suggests, to prefill.",
+            "minimum": 0
+          },
+          "tracks": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "DiscNumber": {
+        "type": "object",
+        "description": "One original's disc number in its album.",
+        "required": [
+          "source_representation_id",
+          "disc_position"
+        ],
+        "properties": {
+          "disc_position": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "source_representation_id": {
+            "$ref": "#/components/schemas/RepresentationId"
+          }
+        },
+        "additionalProperties": false
+      },
       "DiscardIngestCommand": {
         "type": "object",
         "required": [
@@ -13487,6 +15142,43 @@
           }
         }
       },
+      "EncoderSetting": {
+        "type": "object",
+        "required": [
+          "tool",
+          "state"
+        ],
+        "properties": {
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/EncoderState"
+          },
+          "tool": {
+            "type": "string",
+            "description": "`flac`, `opus` or `ffmpeg`."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "EncoderState": {
+        "type": "string",
+        "enum": [
+          "not_set",
+          "found",
+          "unavailable",
+          "not_checked"
+        ]
+      },
       "Endpoint": {
         "type": "object",
         "required": [
@@ -13723,6 +15415,45 @@
         },
         "additionalProperties": false
       },
+      "FirstImportSource": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "folder": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "server_folder"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "upload"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Where an import's files first came from, before any re-run."
+      },
       "FormatRequest": {
         "type": "string",
         "description": "Who asked for a saved (non-original) format.",
@@ -13850,7 +15581,7 @@
               "string",
               "null"
             ],
-            "description": "The standard system the file's own header names (an iNES or N64\nheader, or a Mega Drive or GBA header). Absent when the bytes alone\ndon't settle it, and on identifications recorded before this existed."
+            "description": "The standard system the file's own header names (an iNES or N64\nheader, or a Mega Drive or GBA header), or else the one its\nsystem-specific extension names (\".sfc\", \".gb\"). Absent when neither\nsettles it, and on identifications recorded before this existed."
           },
           "inspections": {
             "type": "array",
@@ -14191,6 +15922,10 @@
           "collection_id": {
             "$ref": "#/components/schemas/CollectionId"
           },
+          "only_owner": {
+            "type": "boolean",
+            "description": "This person is the collection's only enabled Owner, so the server\nrefuses to lower their role or remove their access until someone\nelse is an Owner. Older saved command answers lack it."
+          },
           "revision": {
             "$ref": "#/components/schemas/Revision"
           },
@@ -14278,6 +16013,42 @@
           "accurate_rip_v1",
           "accurate_rip_v2"
         ]
+      },
+      "HiddenAttachment": {
+        "type": "object",
+        "description": "An attachment hidden with the older archive action, and the space\ndeleting it now would free.",
+        "required": [
+          "asset",
+          "frees_bytes"
+        ],
+        "properties": {
+          "asset": {
+            "$ref": "#/components/schemas/PresentedAsset"
+          },
+          "frees_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Measured the same way the delete measures what it frees; files\nanother record still uses are not counted.",
+            "minimum": 0
+          }
+        }
+      },
+      "HoldingBefore": {
+        "type": "object",
+        "description": "A copy's ownership and whereabouts as they were before it was recorded\nas gone.",
+        "required": [
+          "ownership",
+          "possession"
+        ],
+        "properties": {
+          "ownership": {
+            "$ref": "#/components/schemas/ActiveOwnership"
+          },
+          "possession": {
+            "$ref": "#/components/schemas/Possession"
+          }
+        },
+        "additionalProperties": false
       },
       "IdentityResponse": {
         "type": "object",
@@ -14714,6 +16485,21 @@
           }
         }
       },
+      "InboxSetting": {
+        "type": "object",
+        "required": [
+          "name",
+          "path"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
       "InboxSourceView": {
         "type": "object",
         "required": [
@@ -15014,6 +16800,13 @@
           "collection_id": {
             "$ref": "#/components/schemas/CollectionId"
           },
+          "flac_unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why no folder can get a FLAC copy on this server (no FLAC encoder).\nSaid once for the whole import, and only worth showing when someone\nasks for FLAC; rows then carry no FLAC warning of their own."
+          },
           "opus_import": {
             "oneOf": [
               {
@@ -15210,6 +17003,8 @@
           "import_id",
           "collection_id",
           "package_name",
+          "source",
+          "upload_stopped",
           "file_count",
           "total_bytes",
           "capture_id",
@@ -15260,6 +17055,24 @@
           "phase": {
             "$ref": "#/components/schemas/ImportPhase"
           },
+          "preparation": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IngestStepState",
+                "description": "How the extra format asked for this import went: `succeeded` only once\nit was made, `failed` when it could not be, `active` while it is still\nto come, `cancelled` with the import, `skipped` when none can be made\nfor these files (`preparation_note` says why). None when none was\nasked for."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preparation_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why no extra format was made, in plain words, when that is not a\nfailure: the import kept its original files only."
+          },
           "preparation_profile": {
             "oneOf": [
               {
@@ -15272,6 +17085,17 @@
           },
           "prepare_music": {
             "type": "boolean"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewReasonView"
+            },
+            "description": "For an import that needs the user and never became an entry: its\nreasons, in the same words as reasons on entries. Empty otherwise\n(an entry's import is a reason on the entry)."
+          },
+          "source": {
+            "$ref": "#/components/schemas/ImportSourceKind",
+            "description": "Where the files come from: a browser upload or a server folder. The\ncopying step is named by it (\"Uploading files\" or copying from the\nserver folder)."
           },
           "target_item_id": {
             "oneOf": [
@@ -15289,6 +17113,10 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "upload_stopped": {
+            "type": "boolean",
+            "description": "A browser upload that stopped: still receiving files, and nothing\narrived for it (or another folder of its batch) for a while. False\nwhile the upload is still arriving. Activity's status and Review's\nlists read the same rule. Resuming is allowed either way\n(`permissions.can_resume_upload`)."
           },
           "work": {
             "type": "array",
@@ -15447,6 +17275,13 @@
           "discovery": {
             "$ref": "#/components/schemas/IntakeDiscovery"
           },
+          "flac_unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why no folder can get a FLAC copy on this server (no FLAC encoder),\nas on an import plan."
+          },
           "packages": {
             "$ref": "#/components/schemas/Page_IngestPlanPackage"
           },
@@ -15517,6 +17352,112 @@
           }
         },
         "additionalProperties": false
+      },
+      "IntakeReviewGroups": {
+        "type": "object",
+        "description": "Ids of one batch import's results, by where they stand now. Each list\nholds at most 200 ids; the counts are exact.",
+        "required": [
+          "added",
+          "added_count",
+          "needs_you",
+          "needs_you_count",
+          "needs_you_imports",
+          "needs_you_imports_count",
+          "working",
+          "working_count"
+        ],
+        "properties": {
+          "added": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ItemId"
+            },
+            "description": "Entries that finished and need nothing."
+          },
+          "added_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "needs_you": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ItemId"
+            },
+            "description": "Entries with a Blocked or Decision reason."
+          },
+          "needs_you_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "needs_you_imports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportId"
+            },
+            "description": "Imports that stopped before they became an entry."
+          },
+          "needs_you_imports_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "working": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportId"
+            },
+            "description": "Imports still working."
+          },
+          "working_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "IntakeReviewSummary": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/IntakeReviewGroups"
+          },
+          {
+            "type": "object",
+            "required": [
+              "intake_id",
+              "collection_id",
+              "finished",
+              "folders",
+              "not_started"
+            ],
+            "properties": {
+              "collection_id": {
+                "$ref": "#/components/schemas/CollectionId"
+              },
+              "finished": {
+                "type": "boolean",
+                "description": "True once nothing of the batch is still working."
+              },
+              "folders": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Folders the batch was asked to import.",
+                "minimum": 0
+              },
+              "intake_id": {
+                "$ref": "#/components/schemas/JobId"
+              },
+              "not_started": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Folders that could not start (for example, their destination changed).",
+                "minimum": 0
+              }
+            }
+          }
+        ],
+        "description": "What became of one batch import, for \"Import finished: 6 added, 1 needs\nyou\". The lists name the ids of each group; the `intake_id` filter on the\nReview list and counts shows the same groups in full."
       },
       "IntakeSession": {
         "type": "object",
@@ -15888,13 +17829,18 @@
         "type": "object",
         "description": "What a permanent deletion did.",
         "required": [
-          "freed_bytes"
+          "freed_bytes",
+          "cleanup_pending"
         ],
         "properties": {
+          "cleanup_pending": {
+            "type": "boolean",
+            "description": "The deletion happened, but a clean-up step after it failed: removing\nthe deleted files from disk, or saving the entry that stays. The\nserver keeps retrying it in the background, and a retry or the next\nstart also finishes it, so `freed_bytes` may not count everything\nyet."
+          },
           "freed_bytes": {
             "type": "integer",
             "format": "int64",
-            "description": "Disk space given back by deleting the entry's files.",
+            "description": "Disk space given back so far by deleting the entry's files.",
             "minimum": 0
           }
         }
@@ -16273,6 +18219,13 @@
           "digital_audio": {
             "type": "boolean"
           },
+          "files_only": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when the entry's files hold nothing to play: a short count of\nwhat they are (\"1 text file\"). A normal state (\"Files only\"), not a\nproblem; Review asks once, as \"No audio\"."
+          },
           "id": {
             "$ref": "#/components/schemas/ItemId"
           },
@@ -16290,6 +18243,17 @@
           },
           "module": {
             "$ref": "#/components/schemas/ModuleId"
+          },
+          "needs_you": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RowNeedsYou",
+                "description": "Set when Review lists this entry under Needs you: the Library row\nshows one small mark that says what and leads to the entry's problem\nstrip. Worked out on every read from recorded reasons and work state\n(never the files), and only for curators; absent for viewers and\nremoved entries."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "preparation": {
             "type": "array",
@@ -16573,6 +18537,35 @@
             }
           }
         ]
+      },
+      "ListenerAccess": {
+        "type": "string",
+        "enum": [
+          "private",
+          "public",
+          "playback"
+        ]
+      },
+      "ListenerSetting": {
+        "type": "object",
+        "required": [
+          "option",
+          "address",
+          "access"
+        ],
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/ListenerAccess",
+            "description": "What the listener serves. Private and public come from the listener\nitself, never from the address a request came from."
+          },
+          "address": {
+            "type": "string"
+          },
+          "option": {
+            "type": "string",
+            "description": "The option's name in the file, such as `private_bind`."
+          }
+        }
       },
       "Loan": {
         "type": "object",
@@ -16944,6 +18937,147 @@
           }
         }
       },
+      "ManagedCollection": {
+        "type": "object",
+        "description": "One collection as the Settings page shows it.",
+        "required": [
+          "id",
+          "revision",
+          "name",
+          "created_at",
+          "binding",
+          "entry_count",
+          "removed_entry_count",
+          "list_count",
+          "can_manage",
+          "can_rename",
+          "can_delete"
+        ],
+        "properties": {
+          "binding": {
+            "$ref": "#/components/schemas/CollectionBinding"
+          },
+          "blocking_work": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Pieces of unfinished work that block deleting it. Managers only.",
+            "minimum": 0
+          },
+          "can_delete": {
+            "type": "boolean",
+            "description": "A delete would be accepted now, given the right name and entry count\nand a recent sign-in: the caller may manage it and nothing is\nunfinished."
+          },
+          "can_manage": {
+            "type": "boolean",
+            "description": "The caller may rename and delete this collection (an Owner, or an\nadministrator where administration is reachable)."
+          },
+          "can_rename": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "delete_unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why deleting is not possible right now, when `can_delete` is false."
+          },
+          "entry_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Entries shown in the library.",
+            "minimum": 0
+          },
+          "id": {
+            "$ref": "#/components/schemas/CollectionId"
+          },
+          "list_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "member_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Accounts with any role in this collection. Only for people who may\nmanage it.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "removed_entry_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Removed entries, which deletion also deletes.",
+            "minimum": 0
+          },
+          "rename_unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why renaming is not possible, when `can_rename` is false."
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision",
+            "description": "Send this back as `expected_revision` when renaming."
+          },
+          "type_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The collection type's name for people, such as \"Music\". `None` when\nno type is assigned or its module is not installed."
+          },
+          "your_role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Role",
+                "description": "The caller's own role, or `None` for an administrator without one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ManagedCollections": {
+        "type": "object",
+        "required": [
+          "collections",
+          "being_removed",
+          "truncated"
+        ],
+        "properties": {
+          "being_removed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionBeingRemoved"
+            },
+            "description": "Collections the caller deleted (or, as an administrator where\nadministration is reachable, any) whose files are still being removed."
+          },
+          "collections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagedCollection"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "More collections exist than were listed."
+          }
+        }
+      },
       "MatchStrength": {
         "type": "string",
         "enum": [
@@ -17072,6 +19206,13 @@
                 "type": "null"
               }
             ]
+          },
+          "separate_entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ItemId"
+            },
+            "description": "Entries the curator said are separate albums, not discs or copies of\nthis one. Review stops proposing to group them; grouping by hand still\nworks."
           }
         },
         "additionalProperties": false
@@ -17272,7 +19413,7 @@
                 ]
               },
               "reason": {
-                "$ref": "#/components/schemas/MetadataReviewReason"
+                "$ref": "#/components/schemas/ReviewReason"
               },
               "state": {
                 "type": "string"
@@ -17293,7 +19434,72 @@
                 ]
               },
               "reason": {
-                "$ref": "#/components/schemas/MetadataReviewReason"
+                "$ref": "#/components/schemas/ReviewReason"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Record that these entries are separate albums, so \"Possibly one album\nwith another entry\" stops asking about them. They can still be\ngrouped by hand later.",
+            "required": [
+              "item_ids",
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "keep_separate"
+                ]
+              },
+              "item_ids": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ItemId"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Undo `KeepSeparate` for these entries.",
+            "required": [
+              "item_ids",
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "clear_keep_separate"
+                ]
+              },
+              "item_ids": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ItemId"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Give each original of a music album a disc number, so the album plays\nas a whole. An empty list numbers only what can be numbered without\nguessing (from tags or distinct folder names such as \"Disc 2\") and is\nrefused when anything would be left unnumbered.",
+            "required": [
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "number_discs"
+                ]
+              },
+              "discs": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DiscNumber"
+                }
               }
             }
           }
@@ -17414,6 +19620,7 @@
         "type": "object",
         "required": [
           "identity",
+          "provider_label",
           "title",
           "complete_identity",
           "strength",
@@ -17459,6 +19666,10 @@
                 "type": "null"
               }
             ]
+          },
+          "provider_label": {
+            "type": "string",
+            "description": "What people call the match's source, such as \"MusicBrainz\"."
           },
           "provider_priority": {
             "type": "integer",
@@ -17542,9 +19753,9 @@
           "reasons": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/MetadataReviewReason"
+              "$ref": "#/components/schemas/ReviewReasonView"
             },
-            "description": "Open review reasons, so a row can say what is wrong without a detail read."
+            "description": "Open review reasons with their words and ways out, most urgent first,\nso a row can say what is wrong and act without a detail read."
           },
           "subtitle": {
             "type": "string"
@@ -17576,6 +19787,32 @@
               "null"
             ]
           },
+          "include_polish": {
+            "type": "boolean",
+            "description": "With `needs_attention`, also list entries whose only reasons are\nnice-to-haves (Polish)."
+          },
+          "intake_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JobId",
+                "description": "Only entries that one batch import went into."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "item_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ItemId",
+                "description": "Only this entry, so a caller can ask whether one entry is in the\nlist under these filters (Review's queue does, when an entry is no\nlonger at its place)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "level": {
             "oneOf": [
               {
@@ -17595,13 +19832,24 @@
             "format": "int32",
             "minimum": 0
           },
+          "module": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ModuleId",
+                "description": "Only entries of collections of this type, so a reason shared by\nseveral types can be filtered for one of them."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "needs_attention": {
             "type": "boolean"
           },
           "reason": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/MetadataReviewReason"
+                "$ref": "#/components/schemas/ReviewReason"
               },
               {
                 "type": "null"
@@ -17965,25 +20213,6 @@
           }
         }
       },
-      "MetadataReviewReason": {
-        "type": "string",
-        "enum": [
-          "missing_name",
-          "missing_artwork",
-          "album_ambiguity",
-          "incomplete_provider_information",
-          "no_match",
-          "lookup_failed",
-          "manual_conflict",
-          "grouping_proposal",
-          "catalog_ambiguity",
-          "weak_catalog_match",
-          "unsupported_format",
-          "needs_main_file",
-          "no_catalog",
-          "partial_saved_format"
-        ]
-      },
       "MetadataReviewView": {
         "type": "object",
         "required": [
@@ -17996,6 +20225,7 @@
           "candidates",
           "review_reasons",
           "accepted_reasons",
+          "track_reasons_pending",
           "review_state",
           "preferred_language",
           "providers",
@@ -18003,15 +20233,24 @@
           "catalog_sources",
           "permissions",
           "terms",
-          "recognized_systems"
+          "recognized_systems",
+          "catalog_identification",
+          "provider_labels"
         ],
         "properties": {
           "accepted_reasons": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/MetadataReviewReason"
+              "$ref": "#/components/schemas/ReviewReasonView"
             },
             "description": "Reasons accepted as they are for the entry's current state."
+          },
+          "album_playback_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The album's own sentence when it can't play as a whole and no reason\nin `review_reasons` says so: its tracks can't be played, none were\nread and no import is left to read them, or they aren't known yet\n(`track_reasons_pending`). Shown once, with no way out."
           },
           "authority": {
             "$ref": "#/components/schemas/MetadataAuthority"
@@ -18021,6 +20260,10 @@
             "items": {
               "$ref": "#/components/schemas/MetadataCandidateView"
             }
+          },
+          "catalog_identification": {
+            "type": "boolean",
+            "description": "Whether the entry can be identified against the collection's game\ncatalogs (`POST /items/{id}/identify-game`)."
           },
           "catalog_sources": {
             "type": "array",
@@ -18033,6 +20276,15 @@
           },
           "display": {
             "$ref": "#/components/schemas/ResolvedMetadataDisplay"
+          },
+          "domain_schema_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The schema version a `set_domain_overrides` change must carry: the\nentry's module's current one. Absent when the module isn't installed.",
+            "minimum": 0
           },
           "identification": {
             "oneOf": [
@@ -18069,6 +20321,16 @@
               }
             ]
           },
+          "provider_labels": {
+            "type": "object",
+            "description": "What people call each provider the page may name (the matches'\nsources, and the source of the name and fields shown), by provider id.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "providers": {
             "type": "array",
             "items": {
@@ -18082,13 +20344,15 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/StandardGameSystem"
-            }
+            },
+            "description": "Systems a person may choose for the entry. Empty for a type that has\nno system."
           },
           "review_reasons": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/MetadataReviewReason"
-            }
+              "$ref": "#/components/schemas/ReviewReasonView"
+            },
+            "description": "Open reasons with their words and ways out, most urgent first: the\nsame list the Review row of this entry shows."
           },
           "review_state": {
             "type": "string",
@@ -18099,6 +20363,10 @@
           },
           "terms": {
             "$ref": "#/components/schemas/MetadataTerms"
+          },
+          "track_reasons_pending": {
+            "type": "boolean",
+            "description": "True while an import of the entry still works, so the reasons known\nonce its tracks are read can't be worked out yet. Read again until\nit is false."
           }
         }
       },
@@ -18182,6 +20450,15 @@
           "title"
         ],
         "properties": {
+          "length_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The length the provider lists, when it lists one.",
+            "minimum": 0
+          },
           "position": {
             "type": "integer",
             "format": "int32",
@@ -18514,7 +20791,8 @@
           "default_selected",
           "already_available",
           "preparing",
-          "eligible"
+          "eligible",
+          "unavailable"
         ],
         "properties": {
           "already_available": {
@@ -18545,6 +20823,33 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "unavailable": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MusicAlbumUnavailableTracks"
+            },
+            "description": "Tracks from this source that can never be made in the format, grouped\nby the reason (for example a 32-bit float WAV can't become FLAC\nwithout changing it)."
+          }
+        }
+      },
+      "MusicAlbumUnavailableTracks": {
+        "type": "object",
+        "required": [
+          "reason",
+          "track_positions"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "track_positions": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
           }
         }
       },
@@ -19491,6 +21796,17 @@
               "state"
             ],
             "properties": {
+              "before": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/HoldingBefore",
+                    "description": "How the copy was held just before it was recorded as gone, so the\nrecord can be undone exactly. Disposals recorded before this was\nkept have none."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "date": {
                 "type": "string",
                 "format": "date"
@@ -19733,6 +22049,13 @@
                 "can_start": {
                   "type": "boolean"
                 },
+                "collection_ids": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CollectionId"
+                  },
+                  "description": "The collections its entries belong to. Lists show a batch only while\nthe person can still curate one of them. Older batches get it from\ntheir entries when the server starts."
+                },
                 "created_at": {
                   "type": "string",
                   "format": "date-time"
@@ -19925,6 +22248,10 @@
                 "collection_id": {
                   "$ref": "#/components/schemas/CollectionId"
                 },
+                "only_owner": {
+                  "type": "boolean",
+                  "description": "This person is the collection's only enabled Owner, so the server\nrefuses to lower their role or remove their access until someone\nelse is an Owner. Older saved command answers lack it."
+                },
                 "revision": {
                   "$ref": "#/components/schemas/Revision"
                 },
@@ -20076,6 +22403,8 @@
                 "import_id",
                 "collection_id",
                 "package_name",
+                "source",
+                "upload_stopped",
                 "file_count",
                 "total_bytes",
                 "capture_id",
@@ -20126,6 +22455,24 @@
                 "phase": {
                   "$ref": "#/components/schemas/ImportPhase"
                 },
+                "preparation": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/IngestStepState",
+                      "description": "How the extra format asked for this import went: `succeeded` only once\nit was made, `failed` when it could not be, `active` while it is still\nto come, `cancelled` with the import, `skipped` when none can be made\nfor these files (`preparation_note` says why). None when none was\nasked for."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "preparation_note": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why no extra format was made, in plain words, when that is not a\nfailure: the import kept its original files only."
+                },
                 "preparation_profile": {
                   "oneOf": [
                     {
@@ -20138,6 +22485,17 @@
                 },
                 "prepare_music": {
                   "type": "boolean"
+                },
+                "reasons": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReviewReasonView"
+                  },
+                  "description": "For an import that needs the user and never became an entry: its\nreasons, in the same words as reasons on entries. Empty otherwise\n(an entry's import is a reason on the entry)."
+                },
+                "source": {
+                  "$ref": "#/components/schemas/ImportSourceKind",
+                  "description": "Where the files come from: a browser upload or a server folder. The\ncopying step is named by it (\"Uploading files\" or copying from the\nserver folder)."
                 },
                 "target_item_id": {
                   "oneOf": [
@@ -20155,6 +22513,10 @@
                 "updated_at": {
                   "type": "string",
                   "format": "date-time"
+                },
+                "upload_stopped": {
+                  "type": "boolean",
+                  "description": "A browser upload that stopped: still receiving files, and nothing\narrived for it (or another folder of its batch) for a while. False\nwhile the upload is still arriving. Activity's status and Review's\nlists read the same rule. Resuming is allowed either way\n(`permissions.can_resume_upload`)."
                 },
                 "work": {
                   "type": "array",
@@ -20560,9 +22922,9 @@
                 "reasons": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/MetadataReviewReason"
+                    "$ref": "#/components/schemas/ReviewReasonView"
                   },
-                  "description": "Open review reasons, so a row can say what is wrong without a detail read."
+                  "description": "Open review reasons with their words and ways out, most urgent first,\nso a row can say what is wrong and act without a detail read."
                 },
                 "subtitle": {
                   "type": "string"
@@ -20787,6 +23149,7 @@
               "required": [
                 "import_in_progress",
                 "supports_listening",
+                "album_downloads",
                 "digital_audio",
                 "workflow_generation",
                 "id",
@@ -20820,6 +23183,10 @@
                     "$ref": "#/components/schemas/PresentedAudioCheck"
                   }
                 },
+                "album_downloads": {
+                  "type": "boolean",
+                  "description": "Whether a track's FLAC extra format downloads with the album's\nnames and cover written in (`/items/{id}/music-exports/...`).\nOtherwise the download is the plain file."
+                },
                 "album_playback": {
                   "oneOf": [
                     {
@@ -20829,6 +23196,13 @@
                       "type": "null"
                     }
                   ]
+                },
+                "album_playback_ways_out": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReviewWayOut"
+                  },
+                  "description": "When the album can't play as a whole: the ways out of the Review\nreason that says so, best first for this entry, so a refused Play\nleads with the fix that applies now. The entry's problem strip shows\nall of them. Empty when it plays, or when the\ntype has no such reason. Kept beside `album_playback` because that\nis also saved in library rows, which don't need it."
                 },
                 "assets": {
                   "type": "array",
@@ -20851,6 +23225,13 @@
                 "deleted": {
                   "type": "boolean"
                 },
+                "detected_system": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "A game's system as its files suggest (their header or a\nsystem-specific extension), such as \"Nintendo - Super Nintendo\nEntertainment System\". Only when the files point to one system. It\nis a detection, not a catalog match: the confirmed system is the\nmetadata's `platform` field."
+                },
                 "digital_audio": {
                   "type": "boolean"
                 },
@@ -20862,6 +23243,13 @@
                 },
                 "effective_permissions": {
                   "$ref": "#/components/schemas/EffectivePermissions"
+                },
+                "files_only": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Set when the entry's files hold nothing to play: a short count of\nwhat they are (\"1 text file\"). A normal state (\"Files only\"), not a\nproblem; Review asks once, as \"No audio\"."
                 },
                 "id": {
                   "$ref": "#/components/schemas/ItemId"
@@ -20935,7 +23323,8 @@
                 "reimport_import_id": {
                   "oneOf": [
                     {
-                      "$ref": "#/components/schemas/ImportId"
+                      "$ref": "#/components/schemas/ImportId",
+                      "description": "The viewer's own replacement of this entry's files that is still under\nway (not swapped in yet and not cancelled)."
                     },
                     {
                       "type": "null"
@@ -21191,6 +23580,73 @@
           }
         }
       },
+      "Page_ReviewDoneEntry": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One entry under Done recently. A grouped two-disc album is one row.",
+              "required": [
+                "id",
+                "collection_id",
+                "module",
+                "title",
+                "subtitle",
+                "imports",
+                "finished_at"
+              ],
+              "properties": {
+                "artwork": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/LibraryArtwork"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "collection_id": {
+                  "$ref": "#/components/schemas/CollectionId"
+                },
+                "finished_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "id": {
+                  "$ref": "#/components/schemas/ItemId"
+                },
+                "imports": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "How many finished imports went into it.",
+                  "minimum": 0
+                },
+                "module": {
+                  "$ref": "#/components/schemas/ModuleId"
+                },
+                "subtitle": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "Page_SessionView": {
         "type": "object",
         "required": [
@@ -21384,11 +23840,33 @@
                 "shared": {
                   "type": "boolean"
                 },
+                "source": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ImportSourceKind",
+                      "description": "For an import: where its files come from, which names its copying\nstep. None for a task."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "status": {
                   "type": "string"
                 },
                 "target": {
                   "$ref": "#/components/schemas/WorkTarget"
+                },
+                "task": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/IngestWork",
+                      "description": "For an import that is still working: the task it is on (running\nbefore waiting before queued, as the import's own summary orders\nthem), which names its step and whether it is waiting its turn. None\notherwise."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "updated_at": {
                   "type": "integer",
@@ -21491,6 +23969,21 @@
           },
           "revision": {
             "$ref": "#/components/schemas/Revision"
+          }
+        }
+      },
+      "PasswordReset": {
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "password"
+        ],
+        "properties": {
+          "expected_revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "password": {
+            "type": "string"
           }
         }
       },
@@ -21851,6 +24344,17 @@
           "id": {
             "$ref": "#/components/schemas/CaptureId"
           },
+          "origin": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CaptureSource",
+                "description": "Where the files came from. Absent for viewers, and for files that\narrived without an import record."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "purchase": {
             "oneOf": [
               {
@@ -22015,6 +24519,7 @@
         "required": [
           "import_in_progress",
           "supports_listening",
+          "album_downloads",
           "digital_audio",
           "workflow_generation",
           "id",
@@ -22048,6 +24553,10 @@
               "$ref": "#/components/schemas/PresentedAudioCheck"
             }
           },
+          "album_downloads": {
+            "type": "boolean",
+            "description": "Whether a track's FLAC extra format downloads with the album's\nnames and cover written in (`/items/{id}/music-exports/...`).\nOtherwise the download is the plain file."
+          },
           "album_playback": {
             "oneOf": [
               {
@@ -22057,6 +24566,13 @@
                 "type": "null"
               }
             ]
+          },
+          "album_playback_ways_out": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewWayOut"
+            },
+            "description": "When the album can't play as a whole: the ways out of the Review\nreason that says so, best first for this entry, so a refused Play\nleads with the fix that applies now. The entry's problem strip shows\nall of them. Empty when it plays, or when the\ntype has no such reason. Kept beside `album_playback` because that\nis also saved in library rows, which don't need it."
           },
           "assets": {
             "type": "array",
@@ -22079,6 +24595,13 @@
           "deleted": {
             "type": "boolean"
           },
+          "detected_system": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A game's system as its files suggest (their header or a\nsystem-specific extension), such as \"Nintendo - Super Nintendo\nEntertainment System\". Only when the files point to one system. It\nis a detection, not a catalog match: the confirmed system is the\nmetadata's `platform` field."
+          },
           "digital_audio": {
             "type": "boolean"
           },
@@ -22090,6 +24613,13 @@
           },
           "effective_permissions": {
             "$ref": "#/components/schemas/EffectivePermissions"
+          },
+          "files_only": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when the entry's files hold nothing to play: a short count of\nwhat they are (\"1 text file\"). A normal state (\"Files only\"), not a\nproblem; Review asks once, as \"No audio\"."
           },
           "id": {
             "$ref": "#/components/schemas/ItemId"
@@ -22163,7 +24693,8 @@
           "reimport_import_id": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/ImportId"
+                "$ref": "#/components/schemas/ImportId",
+                "description": "The viewer's own replacement of this entry's files that is still under\nway (not swapped in yet and not cancelled)."
               },
               {
                 "type": "null"
@@ -22708,7 +25239,8 @@
             "$ref": "#/components/schemas/PurchaseOrder"
           },
           "reason": {
-            "type": "string"
+            "type": "string",
+            "description": "The advice saved with the receipt when it was found. Older receipts\nkeep older wording, so screens show their own sentence instead."
           },
           "revision": {
             "$ref": "#/components/schemas/Revision"
@@ -22770,6 +25302,39 @@
           },
           "username": {
             "type": "string"
+          }
+        }
+      },
+      "RecoveryCodesStatus": {
+        "type": "object",
+        "description": "What a person's recovery codes look like now, without the codes themselves:\nthey are shown once, when made, and never again.",
+        "required": [
+          "unused",
+          "ever_made",
+          "ask"
+        ],
+        "properties": {
+          "ask": {
+            "type": "boolean",
+            "description": "True until the person has either made codes or said not now, so the\napp asks them once."
+          },
+          "ever_made": {
+            "type": "boolean",
+            "description": "True once the person has made codes at least once, even if that set\nhas since been used or cancelled."
+          },
+          "made_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the current set was made; absent when there is none."
+          },
+          "unused": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Codes from the current set that have not been used.",
+            "minimum": 0
           }
         }
       },
@@ -22897,6 +25462,22 @@
           },
           "profile": {
             "$ref": "#/components/schemas/ConversionProfile"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RenameCollectionCommand": {
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "name"
+        ],
+        "properties": {
+          "expected_revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "name": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -23183,25 +25764,81 @@
           "unknown"
         ]
       },
+      "ReviewAction": {
+        "type": "string",
+        "enum": [
+          "accept_as_is",
+          "add_cover",
+          "check_again",
+          "choose_main_file",
+          "choose_match",
+          "delete",
+          "discard_import",
+          "edit_tracks",
+          "extra_formats",
+          "game_catalogs",
+          "group_album",
+          "keep_files_only",
+          "keep_separate",
+          "name_it",
+          "number_discs",
+          "open_import",
+          "resume_upload",
+          "retry",
+          "search",
+          "use_match_name",
+          "verify_files"
+        ]
+      },
       "ReviewCounts": {
         "type": "object",
-        "description": "Counts for the Review tabs and the sidebar badge. Read from catalog rows;\nno payload is opened.",
+        "description": "Counts for the Review tabs and the sidebar badge. Read from catalog and\nprivate rows; no payload is opened.",
         "required": [
           "needs_you",
-          "polish",
+          "needs_you_entries",
+          "needs_you_imports",
+          "needs_you_with_polish",
+          "nice_to_haves",
           "setup",
+          "working",
+          "done_recently",
           "setup_systems"
         ],
         "properties": {
+          "done_recently": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Entries under Done recently.",
+            "minimum": 0
+          },
           "needs_you": {
             "type": "integer",
             "format": "int64",
-            "description": "Entries with a Blocked or Decision reason (including failed lookups and\npossible album groups).",
+            "description": "Rows under Needs you: entries with a Blocked or Decision reason plus\nimports that stopped before they became an entry.",
             "minimum": 0
           },
-          "polish": {
+          "needs_you_entries": {
             "type": "integer",
             "format": "int64",
+            "description": "The entries among `needs_you`.",
+            "minimum": 0
+          },
+          "needs_you_imports": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The imports without an entry among `needs_you`.",
+            "minimum": 0
+          },
+          "needs_you_with_polish": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rows under Needs you with nice-to-haves switched on\n(`needs_you + nice_to_haves`).",
+            "minimum": 0
+          },
+          "nice_to_haves": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Entries the \"Also show nice-to-haves\" switch adds: a Polish reason\nand nothing more urgent.",
             "minimum": 0
           },
           "setup": {
@@ -23216,6 +25853,62 @@
               "$ref": "#/components/schemas/SetupSystemCount"
             },
             "description": "Entries waiting for a game catalog, grouped by the download they need."
+          },
+          "working": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Imports still being saved, identified or converted.",
+            "minimum": 0
+          }
+        }
+      },
+      "ReviewDoneEntry": {
+        "type": "object",
+        "description": "One entry under Done recently. A grouped two-disc album is one row.",
+        "required": [
+          "id",
+          "collection_id",
+          "module",
+          "title",
+          "subtitle",
+          "imports",
+          "finished_at"
+        ],
+        "properties": {
+          "artwork": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LibraryArtwork"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "collection_id": {
+            "$ref": "#/components/schemas/CollectionId"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ItemId"
+          },
+          "imports": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many finished imports went into it.",
+            "minimum": 0
+          },
+          "module": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
         }
       },
@@ -23253,7 +25946,7 @@
       },
       "ReviewLevel": {
         "type": "string",
-        "description": "How urgent a review reason is. The Review queue shows Blocked and Decision\nby default, Polish on request, and Setup as one grouped notice.",
+        "description": "How urgent a review reason is. Review shows Blocked and Decision under\nNeeds you, Polish behind the nice-to-haves switch, and Setup as one\ngrouped notice.",
         "enum": [
           "blocked",
           "decision",
@@ -23300,6 +25993,172 @@
         },
         "additionalProperties": false
       },
+      "ReviewReason": {
+        "type": "string",
+        "description": "A stable reason code. Each collection type uses the shared codes it lists and its own.",
+        "enum": [
+          "album_ambiguity",
+          "album_playback",
+          "audio_check_mismatch",
+          "catalog_ambiguity",
+          "cd_image_without_sheet",
+          "cds_need_placing",
+          "disc_match_issue",
+          "discs_need_numbers",
+          "grouping_proposal",
+          "import_failed",
+          "import_waiting",
+          "incomplete_provider_information",
+          "integrity_mismatch",
+          "lookup_failed",
+          "manual_conflict",
+          "missing_artwork",
+          "missing_name",
+          "needs_main_file",
+          "no_audio",
+          "no_catalog",
+          "no_match",
+          "partial_saved_format",
+          "tracks_not_read",
+          "unsupported_audio",
+          "unsupported_format",
+          "upload_interrupted",
+          "weak_catalog_match",
+          "work_failed"
+        ]
+      },
+      "ReviewReasonGroup": {
+        "type": "object",
+        "description": "The reasons one collection type offers to Review's reason filter.",
+        "required": [
+          "module",
+          "label",
+          "reasons"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "The type's name, such as Music, to head the group."
+          },
+          "module": {
+            "$ref": "#/components/schemas/ModuleId"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewReasonOption"
+            }
+          }
+        }
+      },
+      "ReviewReasonOption": {
+        "type": "object",
+        "description": "Reasons, in the type's order, that a Review filter may offer.",
+        "required": [
+          "code",
+          "level",
+          "label"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ReviewReason"
+          },
+          "label": {
+            "type": "string"
+          },
+          "level": {
+            "$ref": "#/components/schemas/ReviewLevel"
+          }
+        }
+      },
+      "ReviewReasonView": {
+        "type": "object",
+        "description": "One open review reason as a person reads it: the collection type supplies\nits level, words and the ways out that can work. Both the Review listing\nand an entry's own review return this shape, with the same words.",
+        "required": [
+          "code",
+          "level",
+          "label",
+          "sentence",
+          "ways_out"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ReviewReason"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Technical detail (raw error text) for an expandable \"details\" line;\nnever part of the sentence."
+          },
+          "discs": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/DiscChoice"
+            },
+            "description": "For `discs_need_numbers`, on the entry's own review: each import of\nthe album with its folder, track count, current and suggested disc,\nto build the \"Number the discs\" form."
+          },
+          "import_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ImportId",
+                "description": "The import the reason is about (`import_failed`, `import_waiting`,\n`upload_interrupted`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "job_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JobId",
+                "description": "The failed work `retry` restarts (`lookup_failed`, `work_failed`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "label": {
+            "type": "string",
+            "description": "A few words for chips and filters."
+          },
+          "level": {
+            "$ref": "#/components/schemas/ReviewLevel"
+          },
+          "sentence": {
+            "type": "string",
+            "description": "A plain sentence a person can act on."
+          },
+          "ways_out": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewWayOut"
+            },
+            "description": "Ways out that can actually work for this reason, best first. Never\nempty: every reason a type lists has at least one."
+          }
+        }
+      },
+      "ReviewWayOut": {
+        "type": "object",
+        "required": [
+          "action",
+          "label"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ReviewAction"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
       "Revision": {
         "type": "integer",
         "format": "int64",
@@ -23320,6 +26179,28 @@
           "tailnet",
           "public"
         ]
+      },
+      "RowNeedsYou": {
+        "type": "object",
+        "description": "What a Library row says needs a person: the most urgent open reason, in\nthe same words Review uses, and how many others there are.",
+        "required": [
+          "label",
+          "sentence",
+          "others"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "others": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "sentence": {
+            "type": "string"
+          }
+        }
       },
       "SaveItemCommand": {
         "type": "object",
@@ -23728,6 +26609,126 @@
           "changed"
         ]
       },
+      "ServerFileSettings": {
+        "type": "object",
+        "description": "What the server's configuration file sets, for the read-only \"Server\nfile settings\" block in Settings. Built once at start from the file, so\nit shows what the running server uses; editing the file needs a restart.\nIt never holds a secret: the AcoustID key and the MusicBrainz contact\naddress are reported only as set or not set.",
+        "required": [
+          "path",
+          "archive",
+          "state",
+          "multi_user",
+          "listeners",
+          "allowed_origins",
+          "endpoints",
+          "tls_names",
+          "exposure",
+          "remote_media_allowed",
+          "encoders",
+          "jobs",
+          "inboxes",
+          "musicbrainz_contact_set",
+          "acoustid_key_set",
+          "catalog_files"
+        ],
+        "properties": {
+          "acoustid_key_set": {
+            "type": "boolean"
+          },
+          "allowed_origins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "archive": {
+            "type": "string"
+          },
+          "authentication_origin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "backup_reminder": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BackupReminderFileSetting"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "catalog_files": {
+            "type": "integer",
+            "description": "Game catalog files named in `[dat_sources]`.",
+            "minimum": 0
+          },
+          "encoders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EncoderSetting"
+            }
+          },
+          "endpoints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Addresses given to apps when they connect."
+          },
+          "exposure": {
+            "$ref": "#/components/schemas/Exposure"
+          },
+          "inboxes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InboxSetting"
+            }
+          },
+          "jobs": {
+            "$ref": "#/components/schemas/JobSettings",
+            "description": "The file's worker limits; Settings → Performance can override them."
+          },
+          "listeners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListenerSetting"
+            }
+          },
+          "multi_user": {
+            "type": "boolean"
+          },
+          "musicbrainz_contact_set": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string",
+            "description": "The configuration file the server started from."
+          },
+          "remote_media_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The separate HTTPS audio address, when one is set."
+          },
+          "remote_media_allowed": {
+            "type": "boolean",
+            "description": "The file's starting value; Settings → Network can override it."
+          },
+          "state": {
+            "type": "string"
+          },
+          "tls_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names put in the certificate when `setup` made it."
+          }
+        }
+      },
       "ServerId": {
         "type": "string",
         "format": "uuid"
@@ -23740,7 +26741,9 @@
           "exposure",
           "multi_user",
           "server_id",
-          "ingress"
+          "ingress",
+          "enabled_administrators",
+          "file"
         ],
         "properties": {
           "backup_reminder": {
@@ -23759,11 +26762,21 @@
           "default_user_id": {
             "$ref": "#/components/schemas/UserId"
           },
+          "enabled_administrators": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Enabled accounts that are server administrators. The last one can\nbe neither disabled nor demoted.",
+            "minimum": 0
+          },
           "exposure": {
             "$ref": "#/components/schemas/Exposure"
           },
+          "file": {
+            "$ref": "#/components/schemas/ServerFileSettings"
+          },
           "ingress": {
-            "type": "string"
+            "type": "string",
+            "description": "Which listener this request came in on: `Private` or `Public`."
           },
           "multi_user": {
             "type": "boolean"
@@ -24375,6 +27388,48 @@
           "dns_name_required"
         ]
       },
+      "UndoDisposal": {
+        "type": "object",
+        "required": [
+          "expected_revision"
+        ],
+        "properties": {
+          "command": {
+            "$ref": "#/components/schemas/UndoDisposalCommand"
+          },
+          "expected_revision": {
+            "$ref": "#/components/schemas/Revision"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UndoDisposalCommand": {
+        "type": "object",
+        "description": "Undoes a record that a copy is gone. `ownership` and `possession` are\nread only for a disposal recorded before the copy's earlier state was\nkept; otherwise the kept state is restored and these are ignored.",
+        "properties": {
+          "ownership": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActiveOwnership"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "possession": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReturnedPossession"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "UpdateAssetCommand": {
         "type": "object",
         "required": [
@@ -24789,11 +27844,33 @@
           "shared": {
             "type": "boolean"
           },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ImportSourceKind",
+                "description": "For an import: where its files come from, which names its copying\nstep. None for a task."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "status": {
             "type": "string"
           },
           "target": {
             "$ref": "#/components/schemas/WorkTarget"
+          },
+          "task": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IngestWork",
+                "description": "For an import that is still working: the task it is on (running\nbefore waiting before queued, as the import's own summary orders\nthem), which names its step and whether it is waiting its turn. None\notherwise."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "updated_at": {
             "type": "integer",

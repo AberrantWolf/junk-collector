@@ -82,7 +82,7 @@ fn file_track_tag_key(
     ))
 }
 
-fn recorded_file_disc(name: &str, tag: Option<&str>) -> Option<u16> {
+pub(crate) fn recorded_file_disc(name: &str, tag: Option<&str>) -> Option<u16> {
     collector_modules::music::files::path_disc_number(name).or_else(|| {
         tag.and_then(|value| value.split('/').next()?.parse().ok())
             .filter(|position| *position > 0)
@@ -92,9 +92,32 @@ fn recorded_file_disc(name: &str, tag: Option<&str>) -> Option<u16> {
 /// Why a 32-bit float WAV track gets no saved FLAC copy: FLAC stores only
 /// integer samples. The track still plays through live FLAC or Opus
 /// conversion, so an import's preparation step doesn't count it as a failure.
-/// Saved preparation batches keep this text, so it must not change.
-pub(crate) const FLOAT_WAV_NO_SAVED_FLAC: &str =
-    "Choose live FLAC or Opus, or prepare a saved Opus copy of this float WAV.";
+/// Saved preparation batches keep this text and are later recognised by it.
+/// To reword it, add the old text to [`FLOAT_WAV_NO_SAVED_FLAC_EARLIER`];
+/// stored text is never changed in place.
+pub(crate) const FLOAT_WAV_NO_SAVED_FLAC: &str = "This is a 32-bit float WAV, and FLAC stores only whole-number samples, so it gets no FLAC extra format. It plays with High Bandwidth or Low Bandwidth, and an Opus extra format can be made.";
+
+/// The same reason as saved by batches made before each rewording, oldest
+/// first.
+const FLOAT_WAV_NO_SAVED_FLAC_EARLIER: [&str; 2] = [
+    "Choose live FLAC or Opus, or prepare a saved Opus copy of this float WAV.",
+    "Choose High Bandwidth or Low Bandwidth, or make an Opus extra format of this float WAV.",
+];
+
+/// Whether a saved track reason is the float WAV reason, in any wording.
+pub(crate) fn is_float_wav_no_saved_flac(reason: &str) -> bool {
+    reason == FLOAT_WAV_NO_SAVED_FLAC || FLOAT_WAV_NO_SAVED_FLAC_EARLIER.contains(&reason)
+}
+
+/// A saved track reason in today's words: the float WAV reason saved before
+/// a rewording is shown as it reads now; anything else is unchanged.
+pub(crate) fn current_track_reason(reason: String) -> String {
+    if is_float_wav_no_saved_flac(&reason) {
+        FLOAT_WAV_NO_SAVED_FLAC.into()
+    } else {
+        reason
+    }
+}
 
 impl CollectionService {
     /// A failed optional identification may already have been followed by
@@ -268,7 +291,7 @@ impl CollectionService {
         user: UserId,
         use_playback_numbers: bool,
     ) -> Result<Vec<MusicTrackAvailability>> {
-        let role = self.reader.role(user, item.collection_id)?;
+        let role = self.visible_role(user, item.collection_id)?;
         let manual = item
             .domain
             .payload
@@ -386,7 +409,7 @@ impl CollectionService {
                         } else {
                             match encoder {
                                 EncoderAvailability::Unavailable { reason } => reason,
-                                _ => "Use High Bandwidth for live playback or prepare a saved FLAC copy.".into(),
+                                _ => "Use High Bandwidth, or make a FLAC extra format.".into(),
                             }
                         },
                     }
@@ -492,7 +515,7 @@ impl CollectionService {
                                 EncoderAvailability::Unavailable { reason } => reason,
                                 EncoderAvailability::Available { .. } => {
                                     row.can_prepare = can_write;
-                                    "This track has not been prepared at this Opus bitrate.".into()
+                                    "This track has no extra format at this Opus bitrate.".into()
                                 }
                             };
                             MusicTrackAvailabilityState::Unavailable { reason }
@@ -974,7 +997,7 @@ impl CollectionService {
                         subject: AssetSubject::Item { item_id: item.id },
                         kind: AssetKind::Cover,
                         visibility: Visibility::Shared,
-                        alt_text: "Cover from digital original package".into(),
+                        alt_text: "Cover from the imported files".into(),
                     },
                     bytes,
                     ItemEffectContext {
@@ -1147,7 +1170,10 @@ impl CollectionService {
                 effects.save_capture(capture, command.expected_revision)
             },
         )?;
-        Ok(PresentedCapture::for_role(capture, role))
+        let origin = self
+            .capture_origins(role, &[capture.id])?
+            .remove(&capture.id);
+        Ok(PresentedCapture::for_role(capture, role, origin))
     }
 }
 
@@ -1173,7 +1199,10 @@ pub fn import_preservation_format(
 
 #[cfg(test)]
 mod tests {
-    use super::recorded_file_disc;
+    use super::{
+        FLOAT_WAV_NO_SAVED_FLAC, FLOAT_WAV_NO_SAVED_FLAC_EARLIER, current_track_reason,
+        is_float_wav_no_saved_flac, recorded_file_disc,
+    };
 
     #[test]
     fn disc_folders_take_precedence_over_conflicting_tags() {
@@ -1186,5 +1215,21 @@ mod tests {
             Some(2)
         );
         assert_eq!(recorded_file_disc("Album/01.flac", Some("3/4")), Some(3));
+    }
+
+    /// The float WAV reason says why, and a batch saved with any earlier
+    /// wording is still recognised and shown in today's words.
+    #[test]
+    fn every_float_wav_wording_reads_as_todays() {
+        assert!(FLOAT_WAV_NO_SAVED_FLAC.contains("FLAC stores only whole-number samples"));
+        for earlier in FLOAT_WAV_NO_SAVED_FLAC_EARLIER {
+            assert!(is_float_wav_no_saved_flac(earlier));
+            assert_eq!(
+                current_track_reason(earlier.into()),
+                FLOAT_WAV_NO_SAVED_FLAC
+            );
+        }
+        assert!(is_float_wav_no_saved_flac(FLOAT_WAV_NO_SAVED_FLAC));
+        assert_eq!(current_track_reason("Other.".into()), "Other.");
     }
 }

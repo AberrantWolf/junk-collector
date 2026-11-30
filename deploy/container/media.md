@@ -4,7 +4,7 @@ Normal playback uses the website's authenticated connection, including through
 proxies and tunnels. This optional setup serves audio from its own directly hosted
 HTTPS hostname, for example when your tunnel provider restricts media traffic.
 To make clients use it, enable **Require a separate audio connection** in
-Administration → Server settings, or set `remote_media_allowed = false` when no
+Settings → Server → Network and certificate, or set `remote_media_allowed = false` when no
 saved override exists. The endpoint can stay configured while normal playback is on.
 
 ## How it is isolated
@@ -88,7 +88,7 @@ headers. Keep capability URLs out of any logging or monitoring you add.
 
 ## Test
 
-Sign in through the normal URL and open `/remote-media`. On a phone, turn off Wi-Fi
+Sign in through the normal URL and open **Settings → Playback**. On a phone, turn off Wi-Fi
 and run the test; a success on the LAN may just be NAT loopback. With a track
 queued, the test also checks byte ranges. Then play that track, seek both ways,
 lock the screen, skip tracks and switch between Wi-Fi and cellular.

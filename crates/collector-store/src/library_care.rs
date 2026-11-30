@@ -17,7 +17,22 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
     CREATE INDEX IF NOT EXISTS metadata_language_order ON metadata_language_display(language,title_key,item_id);
     CREATE INDEX IF NOT EXISTS metadata_health_attention ON metadata_health(needs_attention,collection_id,title_key,item_id);
     CREATE INDEX IF NOT EXISTS metadata_health_collection ON metadata_health(collection_id,title_key,item_id);
-    CREATE INDEX IF NOT EXISTS metadata_health_polish ON metadata_health(polish,collection_id,title_key,item_id);").map_err(storage)?;
+    CREATE INDEX IF NOT EXISTS metadata_health_polish ON metadata_health(polish,collection_id,title_key,item_id);
+    CREATE TABLE IF NOT EXISTS review_derived(item_id TEXT PRIMARY KEY,token TEXT NOT NULL,reasons TEXT NOT NULL,blocked INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS album_group_separations(owner_id TEXT NOT NULL,item_id TEXT NOT NULL,peer_id TEXT NOT NULL,PRIMARY KEY(owner_id,item_id,peer_id));
+    CREATE INDEX IF NOT EXISTS album_group_separations_pair ON album_group_separations(item_id,peer_id);").map_err(storage)?;
+    let columns = db
+        .prepare("PRAGMA table_info(metadata_health)")
+        .map_err(storage)?
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(storage)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(storage)?;
+    if !columns.iter().any(|column| column == "details") {
+        // Recorded facts a reason's sentence names (a file count, a system).
+        db.execute_batch("ALTER TABLE metadata_health ADD COLUMN details TEXT;")
+            .map_err(storage)?;
+    }
     db.execute_batch("CREATE TABLE IF NOT EXISTS private.metadata_preferences(user_id TEXT PRIMARY KEY REFERENCES users(id),revision INTEGER NOT NULL,language TEXT NOT NULL);").map_err(storage)?;
     Ok(())
 }
@@ -38,12 +53,154 @@ const PREPARATION_ROWS: &str = "FROM items i
 
 /// The newest metadata lookup for the entry failed.
 const FAILED_LOOKUP: &str = "EXISTS(SELECT 1 FROM private.jobs j WHERE j.item_id=i.id AND j.user_id=?1 AND j.kind='metadata_resolution' AND j.state='failed' AND NOT EXISTS(SELECT 1 FROM private.jobs later WHERE later.item_id=j.item_id AND later.user_id=j.user_id AND later.kind=j.kind AND (later.created_at,later.id)>(j.created_at,j.id)))";
-/// Review lists put entries that are blocked first, then sort by title. The
-/// cursor carries this whole key, so the order holds across pages.
-const REVIEW_ORDER: &str =
-    "(CASE h.blocked WHEN 1 THEN '0' ELSE '1' END||COALESCE(d.title_key,h.title_key))";
-/// Another live entry shares a proposed album identity.
-const GROUPING_PROPOSAL: &str = "EXISTS(SELECT 1 FROM album_group_members own JOIN album_group_members peer ON peer.collection_id=own.collection_id AND peer.album_id=own.album_id AND peer.item_id<>own.item_id JOIN items sibling ON sibling.id=peer.item_id AND sibling.deleted=0 WHERE own.item_id=i.id)";
+/// Review lists put entries that are blocked first, then sort by title. With
+/// nice-to-haves shown, entries that need you come before those that only
+/// could be better, and an entry waiting for setup (a game catalog) comes
+/// before them too: it is not a nice-to-have, so it never sits under that
+/// heading. The cursor carries this whole key, so the order holds across
+/// pages.
+fn review_order(query: &MetadataCareQuery) -> String {
+    let blocked = "h.blocked=1 OR EXISTS(SELECT 1 FROM review_derived rd JOIN library_entry_versions rv ON rv.item_id=rd.item_id AND rv.token=rd.token WHERE rd.item_id=i.id AND rd.blocked=1)";
+    if query.include_polish {
+        format!(
+            "(CASE WHEN {blocked} THEN '0' WHEN {} THEN '1' WHEN h.setup=1 THEN '2' ELSE '3' END||COALESCE(d.title_key,h.title_key))",
+            needs_you_condition()
+        )
+    } else {
+        format!("(CASE WHEN {blocked} THEN '0' ELSE '1' END||COALESCE(d.title_key,h.title_key))")
+    }
+}
+/// Another live entry shares a proposed album identity, and the two were
+/// not marked as separate.
+const GROUPING_PROPOSAL: &str = "EXISTS(SELECT 1 FROM album_group_members own JOIN album_group_members peer ON peer.collection_id=own.collection_id AND peer.album_id=own.album_id AND peer.item_id<>own.item_id JOIN items sibling ON sibling.id=peer.item_id AND sibling.deleted=0 WHERE own.item_id=i.id AND NOT EXISTS(SELECT 1 FROM album_group_separations s WHERE s.item_id=own.item_id AND s.peer_id=peer.item_id))";
+/// Not archived from the user's work history.
+const IMPORT_SHOWN: &str = "NOT EXISTS(SELECT 1 FROM private.work_history wh WHERE wh.user_id=imports.user_id AND wh.target='import:'||imports.id AND wh.archived=1)";
+/// An import of this entry is still working. Its entry is not counted under
+/// Needs you until it settles.
+fn import_working() -> String {
+    format!(
+        "EXISTS(SELECT 1 FROM private.guided_ingest_intents ga JOIN private.imports imports ON imports.id=ga.import_id WHERE ga.target_item_id=i.id AND ga.user_id=?1 AND {})",
+        crate::provisional_imports::import_status_condition("active")
+    )
+}
+/// An import of this entry stopped, waits for a choice, or lost its upload.
+/// Same rule as the import list's "needs you" status.
+fn import_needs_you() -> String {
+    import_rows(&format!(
+        "{} OR {} OR {}",
+        crate::provisional_imports::IMPORT_NEEDS_YOU,
+        crate::provisional_imports::IMPORT_WAITING_ROW,
+        crate::provisional_imports::UPLOAD_INTERRUPTED_ROW
+    ))
+}
+/// An import of this entry, made for it or added to it, that is not
+/// cancelled and matches `condition`. One EXISTS per link, so each uses
+/// its own index.
+fn import_rows(condition: &str) -> String {
+    format!(
+        "(EXISTS(SELECT 1 FROM private.guided_ingest_intents g JOIN private.imports imports ON imports.id=g.import_id WHERE g.target_item_id=i.id AND imports.user_id=?1 AND g.cancelled=0 AND imports.phase<>'cancelled' AND ({condition}) AND {IMPORT_SHOWN}) OR EXISTS(SELECT 1 FROM private.imports imports LEFT JOIN private.guided_ingest_intents g ON g.import_id=imports.id WHERE imports.item_id=i.id AND imports.user_id=?1 AND COALESCE(g.cancelled,0)=0 AND imports.phase<>'cancelled' AND ({condition}) AND {IMPORT_SHOWN}))"
+    )
+}
+/// The newest run of some other work on the entry failed: work that is not a
+/// lookup (its own reason) and not part of an import (the import's reason).
+/// An earlier failure a later run replaced is not a reason.
+const WORK_FAILED: &str = "EXISTS(SELECT 1 FROM private.jobs j WHERE j.item_id=i.id AND j.user_id=?1 AND j.state='failed' AND j.kind NOT IN ('metadata_resolution','inbox_cleanup') AND json_extract(j.request,'$.import_id') IS NULL AND NOT EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.guided_ingest_intents gi ON gi.preparation_batch_id=m.batch_id WHERE m.job_id=j.id) AND NOT EXISTS(SELECT 1 FROM private.jobs later WHERE later.item_id=j.item_id AND later.user_id=j.user_id AND later.kind=j.kind AND (later.created_at,later.id)>(j.created_at,j.id)))";
+/// A saved file no longer matches what was imported: the newest integrity
+/// check of some import failed.
+const INTEGRITY_MISMATCH: &str = "EXISTS(SELECT 1 FROM evidence e WHERE e.item_id=i.id AND json_extract(e.record,'$.kind')='integrity' AND json_extract(e.record,'$.outcome')='failed' AND NOT EXISTS(SELECT 1 FROM evidence later WHERE later.item_id=e.item_id AND json_extract(later.record,'$.kind')='integrity' AND json_extract(later.record,'$.representation_ids')=json_extract(e.record,'$.representation_ids') AND json_extract(later.record,'$.created_at')>json_extract(e.record,'$.created_at')))";
+/// Reasons the server works out after reading the entry's tracks (album
+/// playback, how CD imports fit the release), saved for the entry's current
+/// version. A saved set for an older version is never used. Ignored while an
+/// import of the entry still works, as the Library does.
+const DERIVED_CURRENT: &str = "EXISTS(SELECT 1 FROM review_derived rd JOIN library_entry_versions rv ON rv.item_id=rd.item_id AND rv.token=rd.token WHERE rd.item_id=i.id AND rd.reasons<>'[]'";
+fn playback_blocked() -> String {
+    format!("({DERIVED_CURRENT}) AND NOT {})", import_working())
+}
+
+/// Every reason worked out when a list is read rather than when the entry
+/// was saved, as one condition.
+fn live_attention() -> String {
+    format!(
+        "({FAILED_LOOKUP} OR {GROUPING_PROPOSAL} OR {} OR {WORK_FAILED} OR {INTEGRITY_MISMATCH} OR {})",
+        import_needs_you(),
+        playback_blocked()
+    )
+}
+
+/// An entry Review lists under Needs you (parameter 1 is the user): it has a
+/// blocked or decision reason and no import of it is still working. A
+/// curator's Library row is marked by the same rule.
+pub(crate) fn needs_you_condition() -> String {
+    format!(
+        "((EXISTS(SELECT 1 FROM metadata_health nh WHERE nh.item_id=i.id AND nh.needs_attention=1) OR {}) AND NOT {})",
+        live_attention(),
+        import_working()
+    )
+}
+/// Which of `ids` Review lists under Needs you for `user`, each with its
+/// most urgent reason in Review's words. Recorded reasons and work state
+/// only; nothing is read from the files.
+fn needs_you_among(
+    db: &Connection,
+    user: UserId,
+    ids: &[ItemId],
+) -> Result<std::collections::HashMap<ItemId, collector_app::RowNeedsYou>> {
+    let mut found = std::collections::HashMap::new();
+    if ids.is_empty() {
+        return Ok(found);
+    }
+    let sql = format!(
+        "SELECT i.id,json_extract(b.record,'$.module'),COALESCE(h.reasons,'[]'),h.details FROM items i JOIN library_entry_basics b ON b.item_id=i.id LEFT JOIN metadata_health h ON h.item_id=i.id WHERE i.id IN (SELECT value FROM json_each(?2)) AND i.deleted=0 AND {}",
+        needs_you_condition()
+    );
+    let mut stmt = db.prepare(&sql).map_err(storage)?;
+    let rows = stmt
+        .query_map(
+            params![
+                user.to_string(),
+                serde_json::to_string(ids).map_err(storage)?
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )
+        .map_err(storage)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(storage)?;
+    drop(stmt);
+    for (id, module, stored, details) in rows {
+        let id: ItemId = id.parse().map_err(storage)?;
+        let reasons = entry_reasons(db, user, id, &module, &stored, details.as_deref())?;
+        // Nice-to-haves and setup notices are not Needs you.
+        let urgent = reasons
+            .iter()
+            .filter(|reason| {
+                matches!(
+                    reason.level,
+                    collector_app::ReviewLevel::Blocked | collector_app::ReviewLevel::Decision
+                )
+            })
+            .collect::<Vec<_>>();
+        if let Some(first) = urgent.first() {
+            found.insert(
+                id,
+                collector_app::RowNeedsYou {
+                    label: first.label.clone(),
+                    sentence: first.sentence.clone(),
+                    others: (urgent.len() - 1).try_into().unwrap_or(u16::MAX),
+                },
+            );
+        }
+    }
+    Ok(found)
+}
+/// Entries of one batch import (`intake_id`): those its imports went into.
+const INTAKE_MEMBER: &str = "EXISTS(SELECT 1 FROM private.guided_ingest_intents gm WHERE gm.target_item_id=i.id AND json_extract(gm.bulk_context,'$.intake_id')=?{intake})";
 
 impl LibraryCarePort for Store {
     fn metadata_item_scope(&self, item: ItemId) -> Result<CollectionId> {
@@ -119,17 +276,11 @@ impl LibraryCarePort for Store {
     fn library_revision(&self) -> Result<String> {
         crate::library::revision(&*self.read_db()?)
     }
-    fn library_read_revisions(&self, filter: BrowseFilter) -> Result<(String, String)> {
+    fn library_read_revisions(&self) -> Result<(String, String)> {
         let db = self.read_db()?;
         let tx = db.unchecked_transaction().map_err(storage)?;
-        let mut catalog = crate::library::revision(&tx)?;
-        let membership = crate::library::cursor_revision(&tx, filter)?;
-        if matches!(
-            filter,
-            BrowseFilter::NeedsAttention | BrowseFilter::AlbumPlaybackNeedsAttention
-        ) {
-            catalog.push_str(&membership);
-        }
+        let catalog = crate::library::revision(&tx)?;
+        let membership = crate::library::cursor_revision(&tx)?;
         Ok((catalog, membership))
     }
     fn library_count(
@@ -169,13 +320,22 @@ impl LibraryCarePort for Store {
         namespace: &str,
         language: &str,
         ids: Option<&[ItemId]>,
+        needs_you: bool,
     ) -> Result<Page<collector_app::LibraryEntrySource>> {
         let db = self.read_db()?;
         let tx = db.unchecked_transaction().map_err(storage)?;
         let page = browse::rows(&tx, user, query, Some((namespace, language)), ids)?;
+        // Read in the same transaction, so the mark matches the rows.
+        let curated = page
+            .items
+            .iter()
+            .filter(|row| needs_you && row.role >= Role::Curator)
+            .map(|row| row.id)
+            .collect::<Vec<_>>();
+        let mut needs_you = needs_you_among(&tx, user, &curated)?;
         drop(tx);
         drop(db);
-        crate::library::sources(page)
+        crate::library::sources(page, &mut needs_you)
     }
     fn cache_library_entry(
         &self,
@@ -296,6 +456,10 @@ impl LibraryCarePort for Store {
                 query.needs_attention,
                 query.level,
                 &query.setup_system,
+                query.intake_id,
+                query.include_polish,
+                &query.module,
+                query.item_id,
             ))
             .map_err(storage)?,
         )
@@ -315,19 +479,11 @@ impl LibraryCarePort for Store {
         } else {
             None
         };
-        let failure = FAILED_LOOKUP;
-        let grouping = GROUPING_PROPOSAL;
-        let order = REVIEW_ORDER;
-        let system = 10;
-        let reason = reason_filter(query.reason, failure, grouping);
-        let level = match query.level {
-            Some(collector_app::ReviewLevel::Polish) => "h.polish=1",
-            Some(collector_app::ReviewLevel::Setup) => "h.setup=1",
-            _ => "1",
-        };
+        let order = review_order(query);
+        let filter = review_filter(query, 10, 11, 12);
         let db = self.read_db()?;
         let sql = format!(
-            "SELECT i.record,{order} FROM metadata_health h JOIN items i ON i.id=h.item_id LEFT JOIN metadata_language_display d ON d.item_id=i.id AND d.language=?9 JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 WHERE i.deleted=0 AND (?2 IS NULL OR h.collection_id=?2) AND (?3=0 OR h.needs_attention=1 OR {failure} OR {grouping}) AND ({reason}) AND ({level}) AND (?{system} IS NULL OR h.setup_system=?{system}) AND (?4='' OR instr(lower(COALESCE(d.title,i.title)||' '||COALESCE(d.subtitle,i.subtitle)),lower(?4))>0) AND (?5=0 OR ({order},i.id)>(?6,?7)) ORDER BY {order},i.id LIMIT ?8"
+            "SELECT i.record,{order} FROM metadata_health h JOIN items i ON i.id=h.item_id LEFT JOIN metadata_language_display d ON d.item_id=i.id AND d.language=?9 JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 WHERE i.deleted=0 AND {filter} AND (?4='' OR instr(lower(COALESCE(d.title,i.title)||' '||COALESCE(d.subtitle,i.subtitle)),lower(?4))>0) AND (?5=0 OR ({order},i.id)>(?6,?7)) ORDER BY {order},i.id LIMIT ?8"
         );
         let mut stmt = db.prepare(&sql).map_err(storage)?;
         let mut rows = stmt
@@ -341,7 +497,9 @@ impl LibraryCarePort for Store {
                 cursor.as_ref().map(|value| value.1.as_str()).unwrap_or(""),
                 u32::from(limit) + 1,
                 language,
-                query.setup_system
+                query.setup_system,
+                query.intake_id.map(|id| id.to_string()),
+                query.module.as_ref().map(|module| module.0.as_str())
             ])
             .map_err(storage)?;
         let mut items = Vec::new();
@@ -373,22 +531,136 @@ impl LibraryCarePort for Store {
     fn review_counts(
         &self,
         user: UserId,
-        collection: Option<CollectionId>,
+        filter: &collector_app::ReviewCountsQuery,
     ) -> Result<collector_app::ReviewCounts> {
-        let failure = FAILED_LOOKUP;
-        let grouping = GROUPING_PROPOSAL;
+        let collection = filter.collection_id;
+        let intake = filter.intake_id;
+        let member = INTAKE_MEMBER.replace("{intake}", "3");
+        let done = done_recently_condition();
+        let live = live_attention();
+        let language = self
+            .metadata_preferences(user)?
+            .language
+            .as_str()
+            .split('-')
+            .next()
+            .unwrap_or("en")
+            .to_ascii_lowercase();
+        // The Needs you rows are counted under the very conditions the list
+        // reads them with (`review_filter` and the same name search), with
+        // and without nice-to-haves, so a count never disagrees with its rows.
+        let list = MetadataCareQuery {
+            collection_id: collection,
+            search: filter.search.clone(),
+            reason: filter.reason,
+            level: None,
+            needs_attention: true,
+            setup_system: filter.setup_system.clone(),
+            intake_id: intake,
+            include_polish: false,
+            module: filter.module.clone(),
+            item_id: None,
+            cursor: None,
+            limit: None,
+        };
+        let entry_scope = review_scope(&list, 6, 3, 7);
+        let needs = review_attention(&list);
+        let with_polish = review_attention(&MetadataCareQuery {
+            include_polish: true,
+            ..list.clone()
+        });
         let db = self.read_db()?;
         let sql = format!(
-            "SELECT COALESCE(sum(h.needs_attention=1 OR {failure} OR {grouping}),0),COALESCE(sum(h.polish),0),COALESCE(sum(h.setup),0) FROM metadata_health h JOIN items i ON i.id=h.item_id JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 WHERE i.deleted=0 AND (?2 IS NULL OR h.collection_id=?2)"
+            "WITH f AS MATERIALIZED (SELECT {needs} AS needs,{with_polish} AS wide FROM metadata_health h JOIN items i ON i.id=h.item_id LEFT JOIN metadata_language_display d ON d.item_id=i.id AND d.language=?5 JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 JOIN library_entry_basics b ON b.item_id=i.id WHERE i.deleted=0 AND {entry_scope} AND (?4='' OR instr(lower(COALESCE(d.title,i.title)||' '||COALESCE(d.subtitle,i.subtitle)),lower(?4))>0)) SELECT COALESCE(sum(needs),0),COALESCE(sum(wide AND NOT needs),0) FROM f"
         );
+        let setup_sql = format!(
+            "SELECT COALESCE(sum(h.setup),0) FROM metadata_health h JOIN items i ON i.id=h.item_id JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 WHERE i.deleted=0 AND (?2 IS NULL OR h.collection_id=?2) AND (?3 IS NULL OR {member})"
+        );
+        let done_sql = format!(
+            "SELECT count(*) FROM metadata_health h JOIN items i ON i.id=h.item_id JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 WHERE i.deleted=0 AND (?2 IS NULL OR h.collection_id=?2) AND (?3 IS NULL OR {member}) AND NOT (h.needs_attention=1 OR {live}) AND {done}"
+        );
+        let now = self.clock.now().timestamp();
+        let scope = params![
+            user.to_string(),
+            collection.map(|id| id.to_string()),
+            intake.map(|id| id.to_string()),
+            now - DONE_RECENTLY_SECONDS
+        ];
+        let imports = |condition: &str, search: &str, module: Option<&str>| -> Result<u64> {
+            db.query_row(
+                &format!(
+                    "SELECT count(*) FROM private.imports imports WHERE imports.user_id=?1 AND (?2 IS NULL OR imports.collection_id=?2) AND (?3 IS NULL OR EXISTS(SELECT 1 FROM private.intake_members m WHERE m.import_id=imports.id AND m.intake_id=?3)) AND {IMPORT_SHOWN} AND {condition} AND {} AND (?5 IS NULL OR {})",
+                    crate::provisional_imports::IMPORT_NAME_SEARCH.replace("{search}", "4"),
+                    crate::provisional_imports::IMPORT_COLLECTION_TYPE.replace("{module}", "5")
+                ),
+                params![
+                    user.to_string(),
+                    collection.map(|id| id.to_string()),
+                    intake.map(|id| id.to_string()),
+                    search,
+                    module
+                ],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|value| value.max(0) as u64)
+            .map_err(storage)
+        };
+        // Imports that never became an entry follow the search (by folder
+        // name) and the reason filter (by their own reason), as their rows
+        // do; a catalog wait is about entries only.
+        let lone_imports = if filter.setup_system.is_some() {
+            0
+        } else {
+            imports(
+                &crate::provisional_imports::attention_without_entry(filter.reason),
+                &filter.search,
+                filter.module.as_ref().map(|module| module.0.as_str()),
+            )?
+        };
+        let working = imports(
+            &crate::provisional_imports::import_status_condition("active"),
+            "",
+            None,
+        )?;
+        let done_recently = db
+            .query_row(&done_sql, scope, |row| row.get::<_, i64>(0))
+            .map_err(storage)?
+            .max(0) as u64;
+        let setup = db
+            .query_row(
+                &setup_sql,
+                params![
+                    user.to_string(),
+                    collection.map(|id| id.to_string()),
+                    intake.map(|id| id.to_string())
+                ],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(storage)?
+            .max(0) as u64;
         db.query_row(
             &sql,
-            params![user.to_string(), collection.map(|id| id.to_string())],
+            params![
+                user.to_string(),
+                collection.map(|id| id.to_string()),
+                intake.map(|id| id.to_string()),
+                filter.search,
+                language,
+                filter.setup_system,
+                filter.module.as_ref().map(|module| module.0.as_str())
+            ],
             |row| {
+                let entries = row.get::<_, i64>(0)?.max(0) as u64;
+                let nice = row.get::<_, i64>(1)?.max(0) as u64;
                 Ok(collector_app::ReviewCounts {
-                    needs_you: row.get::<_, i64>(0)?.max(0) as u64,
-                    polish: row.get::<_, i64>(1)?.max(0) as u64,
-                    setup: row.get::<_, i64>(2)?.max(0) as u64,
+                    needs_you: entries + lone_imports,
+                    needs_you_entries: entries,
+                    needs_you_imports: lone_imports,
+                    nice_to_haves: nice,
+                    needs_you_with_polish: entries + nice + lone_imports,
+                    setup,
+                    working,
+                    done_recently,
                     setup_systems: vec![],
                 })
             },
@@ -396,11 +668,15 @@ impl LibraryCarePort for Store {
         .map_err(storage)
         .and_then(|mut counts| {
             let mut statement = db
-                .prepare("SELECT h.setup_system,count(*) FROM metadata_health h JOIN items i ON i.id=h.item_id JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 WHERE i.deleted=0 AND h.setup_system IS NOT NULL AND (?2 IS NULL OR h.collection_id=?2) GROUP BY 1 ORDER BY 2 DESC,1")
+                .prepare(&format!("SELECT h.setup_system,count(*) FROM metadata_health h JOIN items i ON i.id=h.item_id JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 WHERE i.deleted=0 AND h.setup_system IS NOT NULL AND (?2 IS NULL OR h.collection_id=?2) AND (?3 IS NULL OR {member}) GROUP BY 1 ORDER BY 2 DESC,1"))
                 .map_err(storage)?;
             counts.setup_systems = statement
                 .query_map(
-                    params![user.to_string(), collection.map(|id| id.to_string())],
+                    params![
+                        user.to_string(),
+                        collection.map(|id| id.to_string()),
+                        intake.map(|id| id.to_string())
+                    ],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
                 )
                 .map_err(storage)?
@@ -421,16 +697,230 @@ impl LibraryCarePort for Store {
         partial_saved_format(&*self.read_db()?, item)
     }
 
-    fn grouping_proposed(&self, item: ItemId) -> Result<bool> {
+    fn live_review_reasons(
+        &self,
+        user: UserId,
+        item: ItemId,
+        module: &str,
+    ) -> Result<
+        Vec<(
+            collector_app::MetadataReviewReason,
+            collector_app::ReviewReasonFacts,
+        )>,
+    > {
+        live_reasons(&*self.read_db()?, user, item, module)
+    }
+
+    fn entry_import_working(&self, user: UserId, item: ItemId) -> Result<bool> {
+        self.read_db()?
+            .prepare_cached(&format!(
+                "SELECT {} FROM items i WHERE i.id=?2 AND ?1 IS NOT NULL",
+                import_working()
+            ))
+            .map_err(storage)?
+            .query_row(params![user.to_string(), item.to_string()], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(storage)
+            .map(|working| working.unwrap_or(false))
+    }
+
+    fn save_review_derived(
+        &self,
+        item: ItemId,
+        generation: &str,
+        reasons: &[(
+            collector_app::MetadataReviewReason,
+            collector_app::StoredReasonFacts,
+        )],
+        blocked: bool,
+    ) -> Result<()> {
+        lock(&self.db)?
+            .execute(
+                "INSERT OR REPLACE INTO review_derived SELECT ?1,token,?3,?4 FROM library_entry_versions WHERE item_id=?1 AND token=?2",
+                params![
+                    item.to_string(),
+                    generation,
+                    serde_json::to_string(reasons).map_err(storage)?,
+                    blocked
+                ],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    fn any_separated(&self, items: &[ItemId]) -> Result<bool> {
         self.read_db()?
             .query_row(
-                &format!("SELECT {GROUPING_PROPOSAL} FROM items i WHERE i.id=?1"),
-                [item.to_string()],
+                "SELECT EXISTS(SELECT 1 FROM album_group_separations s WHERE s.item_id IN (SELECT value FROM json_each(?1)) AND s.peer_id IN (SELECT value FROM json_each(?1)))",
+                [serde_json::to_string(items).map_err(storage)?],
                 |row| row.get(0),
             )
-            .optional()
-            .map(|value| value.unwrap_or(false))
             .map_err(storage)
+    }
+
+    fn review_done(
+        &self,
+        user: UserId,
+        query: &collector_app::ReviewDoneQuery,
+    ) -> Result<Page<collector_app::ReviewDoneEntry>> {
+        let limit = query.limit.unwrap_or(50);
+        let cursor = match &query.cursor {
+            Some(raw) if raw.len() <= 4096 => Some(
+                serde_json::from_slice::<(i64, String)>(
+                    &hex::decode(raw).map_err(|_| Error::Invalid("invalid cursor".into()))?,
+                )
+                .map_err(|_| Error::Invalid("invalid cursor".into()))?,
+            ),
+            Some(_) => return Err(Error::Invalid("invalid cursor".into())),
+            None => None,
+        };
+        let needs = needs_you_condition();
+        let done = done_recently_condition();
+        let member = INTAKE_MEMBER.replace("{intake}", "3");
+        let added = crate::provisional_imports::import_status_condition("added");
+        let db = self.read_db()?;
+        // Newest finish first; the finish time is the latest settled import.
+        let sql = format!(
+            "SELECT i.id,i.collection_id,COALESCE(b.record,'{{}}'),i.title,i.subtitle,json_extract(i.record,'$.domain.module'),(SELECT max(g2.updated_at) FROM private.guided_ingest_intents g2 JOIN private.imports imports ON imports.id=g2.import_id WHERE g2.target_item_id=i.id AND g2.user_id=?1 AND {added}) AS finished,(SELECT count(*) FROM private.guided_ingest_intents g3 JOIN private.imports imports ON imports.id=g3.import_id WHERE g3.target_item_id=i.id AND g3.user_id=?1 AND {added}),COALESCE(d.title,i.title),COALESCE(d.subtitle,i.subtitle) FROM metadata_health h JOIN items i ON i.id=h.item_id JOIN private.grants g ON g.collection_id=i.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 LEFT JOIN library_entry_basics b ON b.item_id=i.id LEFT JOIN metadata_language_display d ON d.item_id=i.id AND d.language=?7 WHERE i.deleted=0 AND (?2 IS NULL OR i.collection_id=?2) AND (?3 IS NULL OR {member}) AND {done} AND NOT {needs} AND (?5=0 OR (finished,i.id)<(?6,?8)) ORDER BY finished DESC,i.id DESC LIMIT {}",
+            u32::from(limit) + 1
+        );
+        let language = self
+            .metadata_preferences(user)?
+            .language
+            .as_str()
+            .split('-')
+            .next()
+            .unwrap_or("en")
+            .to_ascii_lowercase();
+        let mut statement = db.prepare(&sql).map_err(storage)?;
+        let rows = statement
+            .query_map(
+                params![
+                    user.to_string(),
+                    query.collection_id.map(|id| id.to_string()),
+                    query.intake_id.map(|id| id.to_string()),
+                    self.clock.now().timestamp() - DONE_RECENTLY_SECONDS,
+                    cursor.is_some(),
+                    cursor.as_ref().map_or(0, |value| value.0),
+                    language,
+                    cursor.as_ref().map_or("", |value| value.1.as_str()),
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, i64>(6)?,
+                        row.get::<_, i64>(7)?,
+                        row.get::<_, String>(8)?,
+                        row.get::<_, String>(9)?,
+                    ))
+                },
+            )
+            .map_err(storage)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage)?;
+        let more = rows.len() > usize::from(limit);
+        let mut items = Vec::new();
+        for (id, collection, basic, module, finished, imports, title, subtitle) in
+            rows.into_iter().take(usize::from(limit))
+        {
+            let artwork = serde_json::from_str::<collector_app::LibraryEntry>(&basic)
+                .ok()
+                .and_then(|entry| entry.artwork);
+            items.push(collector_app::ReviewDoneEntry {
+                id: id.parse().map_err(storage)?,
+                collection_id: collection.parse().map_err(storage)?,
+                module: ModuleId(module),
+                title,
+                subtitle,
+                artwork,
+                imports: u32::try_from(imports.max(0)).unwrap_or(u32::MAX),
+                finished_at: chrono::DateTime::from_timestamp(finished, 0)
+                    .ok_or_else(|| Error::Storage("invalid finish time".into()))?,
+            });
+        }
+        let next_cursor = if more {
+            items
+                .last()
+                .map(|item| {
+                    serde_json::to_vec(&(item.finished_at.timestamp(), item.id.to_string()))
+                        .map(hex::encode)
+                        .map_err(storage)
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        Ok(Page { items, next_cursor })
+    }
+
+    fn intake_review_groups(
+        &self,
+        user: UserId,
+        intake: JobId,
+    ) -> Result<collector_app::IntakeReviewGroups> {
+        const SHOWN: usize = 200;
+        let needs = needs_you_condition();
+        let member = INTAKE_MEMBER.replace("{intake}", "2");
+        let active = crate::provisional_imports::import_status_condition("active");
+        let db = self.read_db()?;
+        let params = params![user.to_string(), intake.to_string()];
+        // Entries: needing you, or finished (no import of theirs still working).
+        let mut statement = db
+            .prepare(&format!("SELECT i.id,{needs},EXISTS(SELECT 1 FROM private.guided_ingest_intents ga JOIN private.imports imports ON imports.id=ga.import_id WHERE ga.target_item_id=i.id AND ga.user_id=?1 AND {active}) FROM metadata_health h JOIN items i ON i.id=h.item_id JOIN private.grants g ON g.collection_id=i.collection_id AND g.user_id=?1 AND g.role>=1 WHERE i.deleted=0 AND {member} ORDER BY i.id"))
+            .map_err(storage)?;
+        let entries = statement
+            .query_map(params, |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            })
+            .map_err(storage)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage)?;
+        let mut groups = collector_app::IntakeReviewGroups::default();
+        for (id, needs, working) in entries {
+            let id: ItemId = id.parse().map_err(storage)?;
+            if needs {
+                groups.needs_you_count += 1;
+                if groups.needs_you.len() < SHOWN {
+                    groups.needs_you.push(id);
+                }
+            } else if !working {
+                groups.added_count += 1;
+                if groups.added.len() < SHOWN {
+                    groups.added.push(id);
+                }
+            }
+        }
+        let imports = |status: &str| -> Result<Vec<ImportId>> {
+            let mut statement = db
+                .prepare(&format!(
+                    "SELECT imports.id FROM private.imports imports JOIN private.intake_members m ON m.import_id=imports.id AND m.intake_id=?2 WHERE imports.user_id=?1 AND {IMPORT_SHOWN} AND {} ORDER BY imports.id",
+                    crate::provisional_imports::import_status_condition(status)
+                ))
+                .map_err(storage)?;
+            statement
+                .query_map(params![user.to_string(), intake.to_string()], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(storage)?
+                .map(|row| row.map_err(storage)?.parse().map_err(storage))
+                .collect()
+        };
+        let lone = imports("attention_without_entry")?;
+        groups.needs_you_imports_count = lone.len() as u64;
+        groups.needs_you_imports = lone.into_iter().take(SHOWN).collect();
+        let working = imports("active")?;
+        groups.working_count = working.len() as u64;
+        groups.working = working.into_iter().take(SHOWN).collect();
+        Ok(groups)
     }
 
     fn saved_format_albums(
@@ -466,7 +956,7 @@ impl LibraryCarePort for Store {
         // read catalog rows only; no payload is opened.
         // Only copies made here (they have a conversion recipe) are listed.
         let saved = "json_extract(r.value,'$.source') IS NOT NULL AND json_extract(r.value,'$.profile') IS NOT NULL AND EXISTS(SELECT 1 FROM conversion_recipes cr WHERE cr.id=json_extract(r.value,'$.id') AND cr.collection_id=i.collection_id) AND (?4 IS NULL OR json_extract(r.value,'$.profile.codec')=?4) AND (?5 IS NULL OR json_extract(r.value,'$.profile.bitrate_kbps')=?5) AND (?6 IS NULL OR json_extract(r.value,'$.requested_by')=?6)";
-        let scope = "i.deleted=0 AND (?2 IS NULL OR i.collection_id=?2) AND (?3='' OR instr(lower(i.title||' '||i.subtitle),lower(?3))>0)";
+        let scope = "i.deleted=0 AND (?2 IS NULL OR i.collection_id=?2) AND (?9 IS NULL OR i.id=?9) AND (?3='' OR instr(lower(i.title||' '||i.subtitle),lower(?3))>0)";
         let grants = "JOIN private.grants g ON g.collection_id=i.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1";
         let db = self.read_db()?;
         let mut items = Vec::new();
@@ -489,6 +979,7 @@ impl LibraryCarePort for Store {
                         requested,
                         after.as_ref().map(|v| v.0.clone()),
                         after.as_ref().map(|v| v.1.clone()),
+                        query.item_id.map(|id| id.to_string()),
                     ],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
                 )
@@ -585,7 +1076,11 @@ impl LibraryCarePort for Store {
                     query.search,
                     codec,
                     bitrate,
-                    requested
+                    requested,
+                    // ?7 and ?8 are the page cursor, unused for totals.
+                    None::<String>,
+                    None::<String>,
+                    query.item_id.map(|id| id.to_string()),
                 ],
                 |row| {
                     Ok((
@@ -640,13 +1135,16 @@ impl LibraryCarePort for Store {
                 user,
                 &language,
                 namespace,
-                self.library_revision()?,
                 query.collection_id,
                 &query.search,
                 query.reason,
                 query.needs_attention,
                 query.level,
                 &query.setup_system,
+                query.intake_id,
+                query.include_polish,
+                &query.module,
+                query.item_id,
             ))
             .map_err(storage)?,
         )
@@ -666,19 +1164,11 @@ impl LibraryCarePort for Store {
         } else {
             None
         };
-        let failure = FAILED_LOOKUP;
-        let grouping = GROUPING_PROPOSAL;
-        let order = REVIEW_ORDER;
-        let system = 12;
-        let reason = reason_filter(query.reason, failure, grouping);
-        let level = match query.level {
-            Some(collector_app::ReviewLevel::Polish) => "h.polish=1",
-            Some(collector_app::ReviewLevel::Setup) => "h.setup=1",
-            _ => "1",
-        };
+        let order = review_order(query);
+        let filter = review_filter(query, 12, 13, 14);
         let db = self.read_db()?;
         let sql = format!(
-            "SELECT COALESCE(c.record,json_set(b.record,'$.title',COALESCE(d.title,i.title),'$.subtitle',COALESCE(d.subtitle,i.subtitle))),{order},g.role,(SELECT json_object('id',j.id,'state',j.state,'phase',j.phase) FROM private.jobs j WHERE j.user_id=?1 AND j.item_id=i.id AND j.kind='digital_album_matching' ORDER BY j.created_at DESC,j.id DESC LIMIT 1),h.reasons,{failure},{grouping} FROM metadata_health h JOIN items i ON i.id=h.item_id LEFT JOIN metadata_language_display d ON d.item_id=i.id AND d.language=?9 JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 JOIN library_entry_basics b ON b.item_id=i.id LEFT JOIN library_entry_versions v ON v.item_id=i.id LEFT JOIN library_entries c ON c.item_id=i.id AND c.token=v.token AND c.namespace=?10 AND c.language=?11 AND c.role=g.role WHERE i.deleted=0 AND (?2 IS NULL OR h.collection_id=?2) AND (?3=0 OR h.needs_attention=1 OR {failure} OR {grouping}) AND ({reason}) AND ({level}) AND (?{system} IS NULL OR h.setup_system=?{system}) AND (?4='' OR instr(lower(COALESCE(d.title,i.title)||' '||COALESCE(d.subtitle,i.subtitle)),lower(?4))>0) AND (?5=0 OR ({order},i.id)>(?6,?7)) ORDER BY {order},i.id LIMIT ?8"
+            "SELECT COALESCE(c.record,json_set(b.record,'$.title',COALESCE(d.title,i.title),'$.subtitle',COALESCE(d.subtitle,i.subtitle))),{order},g.role,(SELECT json_object('id',j.id,'state',j.state,'phase',j.phase) FROM private.jobs j WHERE j.user_id=?1 AND j.item_id=i.id AND j.kind='digital_album_matching' ORDER BY j.created_at DESC,j.id DESC LIMIT 1),h.reasons,h.details FROM metadata_health h JOIN items i ON i.id=h.item_id LEFT JOIN metadata_language_display d ON d.item_id=i.id AND d.language=?9 JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 JOIN library_entry_basics b ON b.item_id=i.id LEFT JOIN library_entry_versions v ON v.item_id=i.id LEFT JOIN library_entries c ON c.item_id=i.id AND c.token=v.token AND c.namespace=?10 AND c.language=?11 AND c.role=g.role WHERE i.deleted=0 AND {filter} AND (?4='' OR instr(lower(COALESCE(d.title,i.title)||' '||COALESCE(d.subtitle,i.subtitle)),lower(?4))>0) AND (?5=0 OR ({order},i.id)>(?6,?7)) ORDER BY {order},i.id LIMIT ?8"
         );
         let mut stmt = db.prepare(&sql).map_err(storage)?;
         let mut rows = stmt
@@ -694,7 +1184,9 @@ impl LibraryCarePort for Store {
                 language,
                 namespace,
                 full_language,
-                query.setup_system
+                query.setup_system,
+                query.intake_id.map(|id| id.to_string()),
+                query.module.as_ref().map(|module| module.0.as_str())
             ])
             .map_err(storage)?;
         let mut items = Vec::new();
@@ -710,15 +1202,14 @@ impl LibraryCarePort for Store {
                 serde_json::from_str(&row.get::<_, String>(0).map_err(storage)?)
                     .map_err(storage)?;
             let matching: Option<String> = row.get(3).map_err(storage)?;
-            let mut reasons: Vec<collector_app::MetadataReviewReason> =
-                serde_json::from_str(&row.get::<_, String>(4).map_err(storage)?)
-                    .map_err(storage)?;
-            if row.get::<_, bool>(5).map_err(storage)? {
-                reasons.push(collector_app::MetadataReviewReason::LookupFailed);
-            }
-            if row.get::<_, bool>(6).map_err(storage)? {
-                reasons.push(collector_app::MetadataReviewReason::GroupingProposal);
-            }
+            let reasons = entry_reasons(
+                &db,
+                user,
+                item.id,
+                &item.module.0,
+                &row.get::<_, String>(4).map_err(storage)?,
+                row.get::<_, Option<String>>(5).map_err(storage)?.as_deref(),
+            )?;
             let entry = collector_app::MetadataCareEntry {
                 reasons,
                 id: item.id,
@@ -773,7 +1264,7 @@ impl LibraryCarePort for Store {
             return Err(Error::Invalid("Use a 1–200 proposal page.".into()));
         }
         let db = self.read_db()?;
-        let mut stmt=db.prepare("SELECT DISTINCT i.id,i.record FROM album_group_members own JOIN album_group_members peer ON peer.collection_id=own.collection_id AND peer.album_id=own.album_id AND peer.item_id<>own.item_id JOIN items i ON i.id=peer.item_id JOIN private.grants g ON g.user_id=?1 AND g.collection_id=i.collection_id AND g.role>=1 WHERE own.item_id=?2 AND i.deleted=0 AND (?3 IS NULL OR i.id>?3) ORDER BY i.id LIMIT ?4").map_err(storage)?;
+        let mut stmt=db.prepare("SELECT DISTINCT i.id,i.record FROM album_group_members own JOIN album_group_members peer ON peer.collection_id=own.collection_id AND peer.album_id=own.album_id AND peer.item_id<>own.item_id JOIN items i ON i.id=peer.item_id JOIN private.grants g ON g.user_id=?1 AND g.collection_id=i.collection_id AND g.role>=1 WHERE own.item_id=?2 AND i.deleted=0 AND NOT EXISTS(SELECT 1 FROM album_group_separations s WHERE s.item_id=own.item_id AND s.peer_id=peer.item_id) AND (?3 IS NULL OR i.id>?3) ORDER BY i.id LIMIT ?4").map_err(storage)?;
         let mut items = stmt
             .query_map(
                 params![
@@ -954,7 +1445,7 @@ impl LibraryCarePort for Store {
                 .map_err(storage)?
         {
             return Err(Error::Unavailable(
-                "Preparation summaries are still updating. Try again once the results are current."
+                "Extra format summaries are still updating. Try again once they are current."
                     .into(),
             ));
         }
@@ -1067,20 +1558,410 @@ impl LibraryCarePort for Store {
 
 /// SQL condition for one reason filter. Reason keys are fixed identifiers, so
 /// formatting them into SQL is safe.
-fn reason_filter(
-    reason: Option<collector_app::MetadataReviewReason>,
-    failure: &str,
-    grouping: &str,
-) -> String {
-    use collector_app::MetadataReviewReason as Reason;
+fn reason_filter(reason: Option<collector_app::MetadataReviewReason>) -> String {
+    use collector_app::review_reasons as R;
     match reason {
         None => "1".into(),
-        Some(Reason::LookupFailed) => failure.into(),
-        Some(Reason::GroupingProposal) => grouping.into(),
+        Some(R::LOOKUP_FAILED) => FAILED_LOOKUP.into(),
+        Some(R::GROUPING_PROPOSAL) => GROUPING_PROPOSAL.into(),
+        // Each import row carries one reason (see live_reasons); the import
+        // list's own filter reads the same conditions.
+        Some(reason @ (R::UPLOAD_INTERRUPTED | R::IMPORT_WAITING | R::IMPORT_FAILED)) => {
+            import_rows(
+                &crate::provisional_imports::import_reason_condition(reason)
+                    .expect("an import reason"),
+            )
+        }
+        Some(R::WORK_FAILED) => WORK_FAILED.into(),
+        Some(R::INTEGRITY_MISMATCH) => INTEGRITY_MISMATCH.into(),
+        // Worked out once the tracks are read: saved for the entry's
+        // current version only.
+        Some(reason) if collector_app::review_states::derived_reasons().contains(&reason) => {
+            // Disc numbers are also worked out when the entry is saved.
+            format!(
+                "(instr(h.reasons,'\"{key}\"')>0 OR (({DERIVED_CURRENT} AND instr(rd.reasons,'\"{key}\"')>0) AND NOT {working})))",
+                key = reason.key(),
+                working = import_working()
+            )
+        }
         Some(reason) => format!("instr(h.reasons,'\"{}\"')>0", reason.key()),
     }
 }
 
+/// How long a finished import's entry stays under "Done recently".
+const DONE_RECENTLY_SECONDS: i64 = 14 * 24 * 60 * 60;
+
+/// The entry finished an import within the "Done recently" window (the
+/// cutoff is parameter 4) and no import of it is still working.
+fn done_recently_condition() -> String {
+    format!(
+        "(EXISTS(SELECT 1 FROM private.guided_ingest_intents gd JOIN private.imports imports ON imports.id=gd.import_id WHERE gd.target_item_id=i.id AND gd.user_id=?1 AND gd.cancelled=0 AND gd.updated_at>=?4 AND {} AND {IMPORT_SHOWN}) AND NOT {})",
+        crate::provisional_imports::import_status_condition("added"),
+        import_working()
+    )
+}
+
+/// Which entries a Review list shows by level: Needs you, with or without
+/// nice-to-haves. Filtering by one game catalog's wait also shows the entries
+/// waiting for it, since that wait is what the filter asks about.
+fn review_attention(query: &MetadataCareQuery) -> String {
+    let needs_you = needs_you_condition();
+    let attention = if query.include_polish {
+        format!("({needs_you} OR (h.polish=1 AND NOT {}))", import_working())
+    } else {
+        needs_you
+    };
+    if query.setup_system.is_some() {
+        format!("({attention} OR h.setup=1)")
+    } else {
+        attention
+    }
+}
+
+/// The WHERE conditions a Review list query and its count share apart from
+/// the level: collection, reason, level filter, catalog wait, batch and
+/// collection type. `system`, `intake` and `module` are the positions of
+/// those parameters.
+fn review_scope(query: &MetadataCareQuery, system: usize, intake: usize, module: usize) -> String {
+    let reason = reason_filter(query.reason);
+    let level = match query.level {
+        Some(collector_app::ReviewLevel::Polish) => "h.polish=1",
+        Some(collector_app::ReviewLevel::Setup) => "h.setup=1",
+        _ => "1",
+    };
+    let member = INTAKE_MEMBER.replace("{intake}", &intake.to_string());
+    format!(
+        "(?2 IS NULL OR h.collection_id=?2) AND ({reason}) AND ({level}) AND (?{system} IS NULL OR h.setup_system=?{system}) AND (?{intake} IS NULL OR {member}) AND (?{module} IS NULL OR EXISTS(SELECT 1 FROM collections ct WHERE ct.id=h.collection_id AND json_extract(ct.record,'$.binding.module')=?{module}))"
+    )
+}
+
+/// The WHERE conditions a Review list query shares: `review_scope`, and the
+/// level (parameter 3 says whether to apply it).
+fn review_filter(query: &MetadataCareQuery, system: usize, intake: usize, module: usize) -> String {
+    // An ItemId is a parsed UUID, so writing it into the SQL is safe.
+    let item = query
+        .item_id
+        .map(|id| format!(" AND i.id='{id}'"))
+        .unwrap_or_default();
+    format!(
+        "{} AND (?3=0 OR {}){item}",
+        review_scope(query, system, intake, module),
+        review_attention(query)
+    )
+}
+
+/// What an import step is called in a sentence. Type-specific work is named
+/// by the type.
+fn work_name(module: &str, kind: &str) -> Option<String> {
+    let shared = match kind {
+        "import_staging" => Some("Copying the files"),
+        "import_analysis" => Some("Reading the files"),
+        "import_publication" => Some("Saving the files"),
+        "metadata_resolution" => Some("Looking up the name and cover"),
+        _ => None,
+    };
+    shared
+        .or_else(|| collector_app::review_work_name(module, kind))
+        .map(String::from)
+}
+
+/// Whether running a step again can change its outcome: copying and outside
+/// lookups can; reading the same saved bytes again can't.
+fn retry_can_help(kind: &str) -> bool {
+    !matches!(kind, "import_analysis")
+}
+
+fn raw_detail(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(1000)
+        .collect::<String>()
+}
+
+/// Every open reason of one entry: those saved with the entry (with their
+/// recorded facts) and those read now from imports, jobs, album proposals,
+/// integrity checks and the built library summary. Reads catalog and private
+/// rows only.
+pub(crate) fn entry_reasons(
+    db: &Connection,
+    user: UserId,
+    item: ItemId,
+    module: &str,
+    stored: &str,
+    details: Option<&str>,
+) -> Result<Vec<collector_app::ReviewReasonView>> {
+    use collector_app::{MetadataReviewReason as Reason, StoredReasonFacts};
+    let stored: Vec<Reason> = serde_json::from_str(stored).map_err(storage)?;
+    let details: std::collections::BTreeMap<String, StoredReasonFacts> = details
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(storage)?
+        .unwrap_or_default();
+    let mut found = stored
+        .into_iter()
+        .map(|reason| {
+            (
+                reason,
+                details
+                    .get(reason.key())
+                    .map(StoredReasonFacts::facts)
+                    .unwrap_or_default(),
+            )
+        })
+        .collect::<Vec<_>>();
+    found.extend(live_reasons(db, user, item, module)?);
+    Ok(collector_app::review_reason_views(module, found))
+}
+
+/// The imports of entry `?2`: those aimed at it by their guided intent and
+/// those attached to it. Each side is read through its own index, and the
+/// joined order (`CROSS JOIN`) keeps SQLite from scanning all of the
+/// person's imports instead.
+const ENTRY_IMPORTS: &str = "(SELECT import_id AS id FROM private.guided_ingest_intents WHERE target_item_id=?2 UNION SELECT id FROM private.imports WHERE item_id=?2) entry_imports CROSS JOIN private.imports imports ON imports.id=entry_imports.id";
+
+/// Reasons worked out when read: a failed lookup, a grouping proposal,
+/// imports that stopped, wait or lost their upload, other failed work, a
+/// failed integrity check, blocked album playback and an AccurateRip
+/// mismatch. Nothing is reported for an entry whose import still works
+/// except that import's own state.
+pub(crate) fn live_reasons(
+    db: &Connection,
+    user: UserId,
+    item: ItemId,
+    module: &str,
+) -> Result<
+    Vec<(
+        collector_app::MetadataReviewReason,
+        collector_app::ReviewReasonFacts,
+    )>,
+> {
+    use collector_app::{ReviewReasonFacts, review_reasons as R};
+    let ids = params![user.to_string(), item.to_string()];
+    let mut found = Vec::new();
+    let lookup: Option<(String, String, Option<String>)> = db
+        .query_row(
+            "SELECT j.id,j.state,j.error FROM private.jobs j WHERE j.item_id=?2 AND j.user_id=?1 AND j.kind='metadata_resolution' ORDER BY j.created_at DESC,j.id DESC LIMIT 1",
+            ids,
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(storage)?;
+    if let Some((id, state, error)) = lookup
+        && state == "failed"
+    {
+        found.push((
+            R::LOOKUP_FAILED,
+            ReviewReasonFacts {
+                detail: error.as_deref().map(raw_detail),
+                job_id: Some(id.parse().map_err(storage)?),
+                retryable: true,
+                ..Default::default()
+            },
+        ));
+    }
+    let grouping: bool = db
+        .prepare_cached(&format!(
+            "SELECT {GROUPING_PROPOSAL} FROM items i WHERE i.id=?1"
+        ))
+        .map_err(storage)?
+        .query_row([item.to_string()], |row| row.get(0))
+        .optional()
+        .map_err(storage)?
+        .unwrap_or(false);
+    if grouping {
+        found.push((R::GROUPING_PROPOSAL, ReviewReasonFacts::default()));
+    }
+    // Every import of the entry that needs the user, each its own reason.
+    let imports_of_entry: i64 = db
+        .query_row(
+            &format!("SELECT count(DISTINCT imports.id) FROM {ENTRY_IMPORTS} LEFT JOIN private.guided_ingest_intents g ON g.import_id=imports.id WHERE imports.user_id=?1 AND imports.phase<>'cancelled' AND COALESCE(g.cancelled,0)=0"),
+            ids,
+            |row| row.get(0),
+        )
+        .map_err(storage)?;
+    let mut statement = db
+        .prepare_cached(&format!(
+            "SELECT imports.id,imports.package_name,imports.phase,g.enrichment_error,g.preparation_error,g.cd_check_error,{needs},{waiting},{interrupted},(SELECT j.kind FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.kind<>'inbox_cleanup' AND j.state='failed' ORDER BY j.created_at DESC,j.id DESC LIMIT 1),(SELECT j.error FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.kind<>'inbox_cleanup' AND j.state='failed' ORDER BY j.created_at DESC,j.id DESC LIMIT 1),(SELECT j.id FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.state='failed' ORDER BY j.created_at DESC,j.id DESC LIMIT 1) FROM {ENTRY_IMPORTS} LEFT JOIN private.guided_ingest_intents g ON g.import_id=imports.id WHERE imports.user_id=?1 AND imports.phase<>'cancelled' AND COALESCE(g.cancelled,0)=0 AND {IMPORT_SHOWN} ORDER BY imports.created_at,imports.id LIMIT 64",
+            needs = crate::provisional_imports::IMPORT_NEEDS_YOU,
+            waiting = crate::provisional_imports::IMPORT_WAITING_ROW,
+            interrupted = crate::provisional_imports::UPLOAD_INTERRUPTED_ROW,
+        ))
+        .map_err(storage)?;
+    type ImportRow = (
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+        bool,
+        bool,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let rows = statement
+        .query_map(ids, |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+                row.get(8)?,
+                row.get(9)?,
+                row.get(10)?,
+                row.get(11)?,
+            ))
+        })
+        .map_err(storage)?
+        .collect::<rusqlite::Result<Vec<ImportRow>>>()
+        .map_err(storage)?;
+    for (
+        id,
+        name,
+        phase,
+        enrichment,
+        preparation,
+        cd_check,
+        stopped,
+        waiting,
+        interrupted,
+        kind,
+        error,
+        job,
+    ) in rows
+    {
+        let import_id: ImportId = id.parse().map_err(storage)?;
+        let base = ReviewReasonFacts {
+            import_id: Some(import_id),
+            import_name: Some(name),
+            only_import: imports_of_entry <= 1,
+            // Say only what is known: published imports saved their files.
+            files_saved: (phase == "published").then_some(true),
+            ..Default::default()
+        };
+        // Failure first, as on every screen; then an interrupted upload, then
+        // a wait for a choice (`import_reason_condition` reads the same).
+        if stopped {
+            let (work, cause, detail, retryable) = if let Some(error) = cd_check {
+                (
+                    Some("Checking the disc".to_string()),
+                    Some("the disc could not be checked".to_string()),
+                    Some(raw_detail(&error)),
+                    true,
+                )
+            } else if let Some(kind) = &kind {
+                // A cover that couldn't be fetched is not a stopped import:
+                // the entry's "No cover" reason offers "Add a cover".
+                (
+                    work_name(module, kind),
+                    None,
+                    error.as_deref().map(raw_detail),
+                    retry_can_help(kind),
+                )
+            } else if let Some(error) = preparation {
+                (
+                    Some("Making an extra format".into()),
+                    None,
+                    Some(raw_detail(&error)),
+                    true,
+                )
+            } else {
+                // A coordination failure of the import itself: retrying the
+                // same steps gives the same answer.
+                (None, None, enrichment.as_deref().map(raw_detail), false)
+            };
+            found.push((
+                R::IMPORT_FAILED,
+                ReviewReasonFacts {
+                    work,
+                    cause,
+                    detail,
+                    retryable,
+                    job_id: job.map(|id| id.parse()).transpose().map_err(storage)?,
+                    ..base
+                },
+            ));
+        } else if interrupted {
+            found.push((R::UPLOAD_INTERRUPTED, base));
+        } else if waiting {
+            found.push((R::IMPORT_WAITING, base));
+        }
+    }
+    let work: Option<(String, String, Option<String>)> = db
+        .query_row(
+            &format!(
+                "SELECT j.id,j.kind,j.error FROM items i JOIN private.jobs j ON j.item_id=i.id AND j.user_id=?1 WHERE i.id=?2 AND {} ORDER BY j.created_at DESC,j.id DESC LIMIT 1",
+                WORK_FAILED.replacen("EXISTS(SELECT 1 FROM private.jobs j WHERE j.item_id=i.id AND j.user_id=?1 AND ", "(", 1)
+            ),
+            ids,
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(storage)?;
+    if let Some((id, kind, error)) = work {
+        found.push((
+            R::WORK_FAILED,
+            ReviewReasonFacts {
+                work: work_name(module, &kind),
+                detail: error.as_deref().map(raw_detail),
+                job_id: Some(id.parse().map_err(storage)?),
+                retryable: true,
+                ..Default::default()
+            },
+        ));
+    }
+    let integrity: bool = db
+        .prepare_cached(&format!(
+            "SELECT {INTEGRITY_MISMATCH} FROM items i WHERE i.id=?1"
+        ))
+        .map_err(storage)?
+        .query_row([item.to_string()], |row| row.get(0))
+        .optional()
+        .map_err(storage)?
+        .unwrap_or(false);
+    if integrity {
+        found.push((R::INTEGRITY_MISMATCH, ReviewReasonFacts::default()));
+    }
+    let working: bool = db
+        .prepare_cached(&format!(
+            "SELECT {} FROM items i WHERE i.id=?2 AND ?1 IS NOT NULL",
+            import_working()
+        ))
+        .map_err(storage)?
+        .query_row(ids, |row| row.get(0))
+        .optional()
+        .map_err(storage)?
+        .unwrap_or(false);
+    if !working {
+        // Saved for the entry's current version only.
+        let derived: Option<String> = db
+            .query_row(
+                "SELECT rd.reasons FROM review_derived rd JOIN library_entry_versions rv ON rv.item_id=rd.item_id AND rv.token=rd.token WHERE rd.item_id=?1",
+                [item.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        if let Some(derived) = derived {
+            let saved: Vec<(
+                collector_app::MetadataReviewReason,
+                collector_app::StoredReasonFacts,
+            )> = serde_json::from_str(&derived).map_err(storage)?;
+            found.extend(
+                saved
+                    .into_iter()
+                    .map(|(reason, facts)| (reason, facts.facts())),
+            );
+        }
+    }
+    Ok(found)
+}
 /// A saved format with fewer tracks than the album plays. Reads catalog rows
 /// only.
 pub(crate) fn partial_saved_format(db: &Connection, item: ItemId) -> Result<bool> {
@@ -1092,35 +1973,101 @@ pub(crate) fn partial_saved_format(db: &Connection, item: ItemId) -> Result<bool
     .map_err(storage)
 }
 
-/// Latest game identification for the entry's current originals, if any.
+/// The newest observation of one operation over a representation's current
+/// bytes, if any. Catalog rows only.
+fn current_observation(
+    db: &Connection,
+    representation: &Representation,
+    operation: &str,
+) -> Result<Option<collector_app::PortableProcessingRecord>> {
+    // An import with no files (older archives) has nothing observed.
+    if representation.files.is_empty() {
+        return Ok(None);
+    }
+    let fingerprint = crate::processing::representation_fingerprint(representation)?;
+    let source = PackageScope::Representation(representation.id);
+    let (scope, id) = crate::processing::scope_columns(source);
+    let mut statement = db
+        .prepare("SELECT record FROM processing_observations WHERE source_scope=? AND source_id=? AND operation=? ORDER BY created_at DESC,id DESC LIMIT 64")
+        .map_err(storage)?;
+    let records = statement
+        .query_map(params![scope, id, operation], |row| row.get::<_, String>(0))
+        .map_err(storage)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(storage)?;
+    for raw in records {
+        let record: collector_app::PortableProcessingRecord =
+            serde_json::from_str(&raw).map_err(storage)?;
+        if record.observation.source_fingerprint == fingerprint {
+            return Ok(Some(record));
+        }
+    }
+    Ok(None)
+}
+
+/// Latest game identification for the entry's current imports, if any.
+/// Identifications recorded before extensions named a system get the
+/// system the main file's extension names, so stored ".sfc" entries wait
+/// for one catalog, not every cartridge system. Names only; nothing is read.
 fn current_game_identification(
     db: &Connection,
     item: &Item,
 ) -> Result<Option<collector_app::GameIdentification>> {
-    if item.domain.module.0 != "org.junk.games" {
+    // Only types that wait on catalogs (a setup reason) identify files.
+    let module = item.domain.module.0.as_str();
+    if !collector_app::review_reasons_for(module)
+        .iter()
+        .any(|reason| {
+            collector_app::review_reason_level(module, *reason) == collector_app::ReviewLevel::Setup
+        })
+    {
         return Ok(None);
     }
     for representation in item.captures.iter().flat_map(|c| &c.representations) {
-        let fingerprint = crate::processing::representation_fingerprint(representation)?;
-        let source = PackageScope::Representation(representation.id);
-        let (scope, id) = crate::processing::scope_columns(source);
-        let mut statement = db
-            .prepare("SELECT record FROM processing_observations WHERE source_scope=? AND source_id=? AND operation='org.junk.games.identify' ORDER BY created_at DESC,id DESC LIMIT 64")
-            .map_err(storage)?;
-        let records = statement
-            .query_map(params![scope, id], |row| row.get::<_, String>(0))
-            .map_err(storage)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(storage)?;
-        for raw in records {
-            let record: collector_app::PortableProcessingRecord =
-                serde_json::from_str(&raw).map_err(storage)?;
-            if record.observation.source_fingerprint == fingerprint {
-                return Ok(Some(record.observation.typed_result.payload.parse()?));
+        if let Some(record) = current_observation(db, representation, "org.junk.games.identify")? {
+            let mut identification: collector_app::GameIdentification =
+                record.observation.typed_result.payload.parse()?;
+            if identification.detected_system.is_none() {
+                let systems = representation
+                    .files
+                    .iter()
+                    .filter_map(|file| collector_app::extension_system(&file.name))
+                    .collect::<std::collections::BTreeSet<_>>();
+                if systems.len() == 1 {
+                    identification.detected_system = systems.into_iter().next();
+                }
             }
+            return Ok(Some(identification));
         }
     }
     Ok(None)
+}
+
+/// The recorded file tracks of each of the entry's analysed digital imports.
+fn current_file_manifests(
+    db: &Connection,
+    item: &Item,
+) -> Result<std::collections::BTreeMap<RepresentationId, collector_app::FileTrackManifest>> {
+    let mut manifests = std::collections::BTreeMap::new();
+    for representation in item
+        .captures
+        .iter()
+        .flat_map(|c| &c.representations)
+        .filter(|representation| representation.source.is_none())
+    {
+        if let Some(record) =
+            current_observation(db, representation, "org.junk.music.import-analysis")?
+            && let Ok(output) = record
+                .observation
+                .typed_result
+                .payload
+                .parse::<collector_app::MusicImportAnalysisOutput>()
+            && let Some(manifest) = output.file_tracks
+        {
+            manifests.insert(representation.id, manifest);
+        }
+    }
+    Ok(manifests)
 }
 
 pub(crate) fn project_health(db: &Connection, item: &Item) -> Result<()> {
@@ -1142,28 +2089,90 @@ pub(crate) fn project_health(db: &Connection, item: &Item) -> Result<()> {
         [item.id.to_string()],
     )
     .map_err(storage)?;
-    use collector_app::{MetadataReviewReason as Reason, ReviewLevel};
+    use collector_app::{ReviewLevel, review_reasons as R};
     let has_cover = item
         .assets
         .iter()
         .any(|asset| asset.kind == AssetKind::Cover);
+    let module = item.domain.module.0.as_str();
+    let used = collector_app::review_reasons_for(module);
     let identification = current_game_identification(db, item)?;
+    let missing_audio = collector_app::entry_missing_audio(item);
+    // Albums made of several imports need a disc number for each.
+    let unnumbered_discs = if used.contains(&R::DISCS_NEED_NUMBERS) && !item.deleted {
+        let sources = collector_app::disc_sources(
+            item,
+            &current_file_manifests(db, item)?,
+            &crate::provisional_imports::import_names_for_captures(
+                db,
+                &item.captures.iter().map(|c| c.id).collect::<Vec<_>>(),
+            )?,
+        );
+        let overrides = record
+            .as_ref()
+            .and_then(|record| record.authority.domain_overrides.as_ref())
+            .and_then(|data| data.payload.parse().ok())
+            .unwrap_or_default();
+        collector_app::discs_unnumbered(&sources, &overrides).then_some(sources.len())
+    } else {
+        None
+    };
+    // AccurateRip results: recording one re-saves the entry, so the reason
+    // changes in the same step as the result.
+    let mut checks = Vec::new();
+    for representation in item.captures.iter().flat_map(|c| &c.representations) {
+        if let Some(record) = current_observation(
+            db,
+            representation,
+            collector_app::review_states::AUDIO_CHECK_OPERATION,
+        )? {
+            checks.push(record);
+        }
+    }
+    let audio_checks = collector_app::review_states::recorded_audio_check_reasons(&checks);
     // Without a metadata record there are no candidates to weigh yet.
     let mut reasons = Vec::new();
-    if item.title.trim().is_empty() {
-        reasons.push(Reason::MissingName);
-    }
-    if item.domain.module.0 == "org.junk.music" && !has_cover {
-        reasons.push(Reason::MissingArtwork);
+    if let Some((reason, _)) = &missing_audio {
+        // Nothing to play says why there is no name or cover.
+        reasons.push(*reason);
+    } else {
+        if item.title.trim().is_empty() {
+            reasons.push(R::MISSING_NAME);
+        }
+        if !has_cover {
+            reasons.push(R::MISSING_ARTWORK);
+        }
     }
     db.execute(
         "DELETE FROM metadata_language_display WHERE item_id=?",
         [item.id.to_string()],
     )
     .map_err(storage)?;
+    db.execute(
+        "DELETE FROM album_group_separations WHERE owner_id=?",
+        [item.id.to_string()],
+    )
+    .map_err(storage)?;
     let had_record = record.is_some();
     if let Some(record) = record {
         let authority = collector_app::metadata_authority_for_inventory(item, &record)?;
+        // "These are separate" covers every pair among the entry and the
+        // entries it named, in both directions.
+        let mut separate = authority.separate_entries.clone();
+        if !separate.is_empty() && !item.deleted {
+            separate.push(item.id);
+        }
+        for left in &separate {
+            for right in &separate {
+                if left != right {
+                    db.execute(
+                        "INSERT OR IGNORE INTO album_group_separations VALUES(?,?,?)",
+                        params![item.id.to_string(), left.to_string(), right.to_string()],
+                    )
+                    .map_err(storage)?;
+                }
+            }
+        }
         let mut statement = db.prepare("SELECT record FROM metadata_candidates WHERE item_id=? ORDER BY candidate_key LIMIT 4097").map_err(storage)?;
         let history = statement
             .query_map([item.id.to_string()], |row| row.get::<_, String>(0))
@@ -1251,12 +2260,14 @@ pub(crate) fn project_health(db: &Connection, item: &Item) -> Result<()> {
             current_candidates: &candidates,
             language: &language,
             has_cover,
-            last_lookup_no_match: record
-                .observations
-                .last()
-                .is_some_and(|value| value.outcome == MetadataRefreshOutcome::NoMatch),
+            last_lookup_no_match: last_refresh_no_match(db, item.collection_id, item.id)?,
             identification: identification.as_ref(),
             partial_saved_format: partial_saved_format(db, item.id)?,
+            missing_audio: missing_audio
+                .as_ref()
+                .map(|(reason, files)| (*reason, files.as_str())),
+            unnumbered_discs,
+            checks: &audio_checks,
         })?
         .reasons;
     } else if let Some(identification) = &identification {
@@ -1265,25 +2276,135 @@ pub(crate) fn project_health(db: &Connection, item: &Item) -> Result<()> {
             false,
         ));
         if reasons.len() > 1 {
-            reasons.retain(|reason| *reason != Reason::MissingName);
+            reasons.retain(|reason| *reason != R::MISSING_NAME);
         }
     }
     // Without a metadata record the shared policy did not run; add the one
     // reason that does not depend on metadata.
     if !had_record && partial_saved_format(db, item.id)? {
-        reasons.push(Reason::PartialSavedFormat);
+        reasons.push(R::PARTIAL_SAVED_FORMAT);
     }
+    if !had_record && unnumbered_discs.is_some() {
+        reasons.push(R::DISCS_NEED_NUMBERS);
+    }
+    if !had_record {
+        reasons.extend(audio_checks.iter().copied());
+    }
+    // A collection type only ever shows the reasons it uses.
+    reasons.retain(|reason| used.contains(reason));
+    let waiting_for_setup = reasons
+        .iter()
+        .any(|reason| collector_app::review_reason_level(module, *reason) == ReviewLevel::Setup);
     let setup_system = identification
         .as_ref()
-        .filter(|_| reasons.contains(&Reason::NoCatalog))
+        .filter(|_| waiting_for_setup)
         .map(collector_app::catalog_wait_key);
+    let mut details = std::collections::BTreeMap::new();
+    for reason in &reasons {
+        let facts = collector_app::stored_reason_facts(
+            module,
+            *reason,
+            missing_audio.as_ref(),
+            identification.as_ref(),
+        );
+        if !facts.is_empty() {
+            details.insert(reason.key(), facts);
+        }
+    }
     let level = |wanted: &[ReviewLevel]| {
         reasons
             .iter()
-            .any(|reason| wanted.contains(&reason.level()))
+            .any(|reason| wanted.contains(&collector_app::review_reason_level(module, *reason)))
     };
-    db.execute("INSERT INTO metadata_health VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(item_id) DO UPDATE SET collection_id=excluded.collection_id,title_key=excluded.title_key,reasons=excluded.reasons,needs_attention=excluded.needs_attention,polish=excluded.polish,setup=excluded.setup,blocked=excluded.blocked,setup_system=excluded.setup_system",params![item.id.to_string(),item.collection_id.to_string(),item.title.to_lowercase(),serde_json::to_string(&reasons).map_err(storage)?,level(&[ReviewLevel::Blocked,ReviewLevel::Decision]),level(&[ReviewLevel::Polish]),level(&[ReviewLevel::Setup]),level(&[ReviewLevel::Blocked]),setup_system]).map_err(storage)?;
+    db.execute("INSERT INTO metadata_health(item_id,collection_id,title_key,reasons,needs_attention,polish,setup,blocked,setup_system,details) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(item_id) DO UPDATE SET collection_id=excluded.collection_id,title_key=excluded.title_key,reasons=excluded.reasons,needs_attention=excluded.needs_attention,polish=excluded.polish,setup=excluded.setup,blocked=excluded.blocked,setup_system=excluded.setup_system,details=excluded.details",params![item.id.to_string(),item.collection_id.to_string(),item.title.to_lowercase(),serde_json::to_string(&reasons).map_err(storage)?,level(&[ReviewLevel::Blocked,ReviewLevel::Decision]),level(&[ReviewLevel::Polish]),level(&[ReviewLevel::Setup]),level(&[ReviewLevel::Blocked]),setup_system,(!details.is_empty()).then(|| serde_json::to_string(&details)).transpose().map_err(storage)?]).map_err(storage)?;
     Ok(())
+}
+
+/// Whether the entry's newest recorded lookup found nothing, from the lookup
+/// history (an authority record carries only the lookup published with it,
+/// so any later edit would otherwise forget the result).
+pub(crate) fn last_refresh_no_match(
+    db: &Connection,
+    collection: CollectionId,
+    item: ItemId,
+) -> Result<bool> {
+    let outcome: Option<String> = db
+        .query_row(
+            "SELECT json_extract(record,'$.outcome') FROM metadata_refreshes WHERE collection_id=? AND item_id=? ORDER BY rowid DESC LIMIT 1",
+            params![collection.to_string(), item.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage)?
+        .flatten();
+    Ok(outcome.as_deref() == Some("no_match"))
+}
+
+/// Work out every entry's saved review reasons again, once, after the reason
+/// rules changed (types scope their reasons; files with nothing to play,
+/// disc numbers, AccurateRip results and catalog systems became reasons or
+/// facts; a typed name no longer conflicts with the files' own tags). Every
+/// entry is covered, in id order, 200 per step; the last id done is saved
+/// with each step, so an interrupted pass resumes there.
+/// Reads catalog and private rows only, never file contents.
+pub(crate) fn refresh_review_reasons(db: &Connection) -> Result<()> {
+    const DONE: &str = "metadata_health_reasons_v5";
+    const AFTER: &str = "metadata_health_reasons_v5_after";
+    let done: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM private.settings WHERE key=?)",
+            [DONE],
+            |row| row.get(0),
+        )
+        .map_err(storage)?;
+    if done {
+        return Ok(());
+    }
+    loop {
+        let after: String = db
+            .query_row(
+                "SELECT value FROM private.settings WHERE key=?",
+                [AFTER],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?
+            .unwrap_or_default();
+        let tx = db.unchecked_transaction().map_err(storage)?;
+        let records = {
+            let mut statement = tx
+                .prepare("SELECT id,record FROM items WHERE id>? ORDER BY id LIMIT 200")
+                .map_err(storage)?;
+            statement
+                .query_map([&after], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(storage)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(storage)?
+        };
+        let Some((last, _)) = records.last().cloned() else {
+            tx.execute(
+                "INSERT INTO private.settings(key,value) VALUES(?,'1')",
+                [DONE],
+            )
+            .map_err(storage)?;
+            tx.execute("DELETE FROM private.settings WHERE key=?", [AFTER])
+                .map_err(storage)?;
+            return tx.commit().map_err(storage);
+        };
+        for (_, record) in records {
+            let mut item: Item = serde_json::from_str(&record).map_err(storage)?;
+            crate::hydrate_captures(&tx, &mut item)?;
+            project_health(&tx, &item)?;
+        }
+        tx.execute(
+            "INSERT INTO private.settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![AFTER, last],
+        )
+        .map_err(storage)?;
+        tx.commit().map_err(storage)?;
+    }
 }
 
 pub(crate) fn install_read_clock(db: &Connection) -> Result<()> {
@@ -1367,4 +2488,95 @@ pub(crate) fn refresh_picked_match_flags(db: &Connection) -> Result<()> {
     )
     .map_err(storage)?;
     tx.commit().map_err(storage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ENTRY_IMPORTS;
+    use rusqlite::{Connection, params};
+
+    fn ids(db: &Connection, sql: &str) -> Vec<String> {
+        db.prepare(sql)
+            .unwrap()
+            .query_map(params!["u", "e"], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    }
+
+    /// The entry's imports read through the union are exactly those the
+    /// earlier OR across the two tables found: aimed at the entry, attached
+    /// to it, or both, and never another entry's or another person's.
+    #[test]
+    fn entry_imports_union_matches_the_or_it_replaced() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "ATTACH ':memory:' AS private;
+             CREATE TABLE private.imports(id TEXT PRIMARY KEY,user_id TEXT,item_id TEXT,phase TEXT,created_at INTEGER);
+             CREATE INDEX private.imports_item_owner_phase ON imports(item_id,user_id,phase);
+             CREATE INDEX private.imports_owner_order ON imports(user_id,created_at,id);
+             CREATE TABLE private.guided_ingest_intents(import_id TEXT PRIMARY KEY,target_item_id TEXT,cancelled INTEGER);
+             CREATE INDEX private.guided_ingest_item_activity ON guided_ingest_intents(target_item_id,cancelled);",
+        )
+        .unwrap();
+        // (import, owner, attached entry, intent's entry, cancelled intent)
+        type Row<'a> = (&'a str, &'a str, Option<&'a str>, Option<&'a str>, bool);
+        let rows: &[Row] = &[
+            ("aimed", "u", None, Some("e"), false),
+            ("attached", "u", Some("e"), None, false),
+            ("both", "u", Some("e"), Some("e"), false),
+            ("moved-away", "u", Some("other"), Some("e"), false),
+            ("moved-here", "u", Some("e"), Some("other"), false),
+            ("cancelled-intent", "u", Some("e"), Some("e"), true),
+            ("someone-else", "v", Some("e"), Some("e"), false),
+            ("elsewhere", "u", Some("other"), Some("other"), false),
+            ("no-intent-elsewhere", "u", Some("other"), None, false),
+        ];
+        for (index, (id, user, item, target, cancelled)) in rows.iter().enumerate() {
+            db.execute(
+                "INSERT INTO private.imports VALUES(?,?,?,'published',?)",
+                params![id, user, item, index as i64],
+            )
+            .unwrap();
+            if let Some(target) = target {
+                db.execute(
+                    "INSERT INTO private.guided_ingest_intents VALUES(?,?,?)",
+                    params![id, target, cancelled],
+                )
+                .unwrap();
+            }
+        }
+        let rest = "LEFT JOIN private.guided_ingest_intents g ON g.import_id=imports.id WHERE";
+        let tail = "imports.user_id=?1 AND COALESCE(g.cancelled,0)=0 ORDER BY imports.created_at";
+        let before = ids(
+            &db,
+            &format!(
+                "SELECT imports.id FROM private.imports imports {rest} (g.target_item_id=?2 OR imports.item_id=?2) AND {tail}"
+            ),
+        );
+        let after = ids(
+            &db,
+            &format!("SELECT imports.id FROM {ENTRY_IMPORTS} {rest} {tail}"),
+        );
+        assert_eq!(after, before);
+        assert_eq!(
+            before,
+            ["aimed", "attached", "both", "moved-away", "moved-here"]
+        );
+        // Each table is read through its entry index, not by scanning
+        // every import the person ever made.
+        let plan = db
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN SELECT imports.id FROM {ENTRY_IMPORTS} {rest} {tail}"
+            ))
+            .unwrap()
+            .query_map(params!["u", "e"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join("\n");
+        assert!(plan.contains("guided_ingest_item_activity"), "{plan}");
+        assert!(plan.contains("imports_item_owner_phase"), "{plan}");
+        assert!(!plan.contains("imports_owner_order"), "{plan}");
+    }
 }

@@ -81,6 +81,11 @@ pub struct BulkLibrarySummary {
     pub failed: u32,
     pub pending: u32,
     pub source_bytes: ByteLength,
+    /// The collections its entries belong to. Lists show a batch only while
+    /// the person can still curate one of them. Older batches get it from
+    /// their entries when the server starts.
+    #[serde(default)]
+    pub collection_ids: Vec<CollectionId>,
     /// Track totals are filled in as the worker plans individual albums.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plans_during_admission: bool,
@@ -90,6 +95,18 @@ pub struct BulkLibrarySummary {
     pub admission_error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+/// A batch's counts over some of its entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BulkLibraryCounts {
+    pub selected: u32,
+    pub excluded: u32,
+    pub pending: u32,
+    pub succeeded: u32,
+    pub failed: u32,
+    pub tracks: u32,
+    pub already_ready: u32,
+    pub source_bytes: ByteLength,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct BulkLibraryMemberView {
@@ -137,13 +154,22 @@ pub trait BulkLibraryPort: Send + Sync {
         members: Vec<FrozenBulkLibraryMember>,
     ) -> Result<BulkLibrarySummary>;
     fn bulk_library(&self, user: UserId, id: JobId) -> Result<PrivateBulkLibrary>;
+    /// The person's batches with an entry in one of `collections`.
     fn bulk_library_page(
         &self,
         user: UserId,
-        collection: Option<CollectionId>,
+        collections: &[CollectionId],
         after: Option<JobId>,
         limit: u16,
     ) -> Result<Page<BulkLibrarySummary>>;
+    /// The person's batches that are still running, newest first, with an
+    /// entry in one of `collections`.
+    fn active_bulk_libraries(
+        &self,
+        user: UserId,
+        collections: &[CollectionId],
+        limit: u16,
+    ) -> Result<Vec<BulkLibrarySummary>>;
     fn bulk_library_members(
         &self,
         user: UserId,
@@ -151,7 +177,15 @@ pub trait BulkLibraryPort: Send + Sync {
         after: Option<u32>,
         limit: u16,
         filter: BulkMemberFilter,
+        visible: Option<&[CollectionId]>,
     ) -> Result<Page<FrozenBulkLibraryMember>>;
+    /// The counts of a batch's entries in `collections` only.
+    fn bulk_library_counts(
+        &self,
+        user: UserId,
+        id: JobId,
+        collections: &[CollectionId],
+    ) -> Result<BulkLibraryCounts>;
     fn accept_bulk_library(&self, user: UserId, id: JobId) -> Result<BulkLibrarySummary>;
     fn admit_bulk_library_member(
         &self,
@@ -231,7 +265,7 @@ impl CollectionService {
                     return Err(Error::Invalid("No albums match this selection.".into()));
                 }
                 if entries.len() > 10_000 {
-                    return Err(Error::Invalid("This selection exceeds 10,000 albums. Narrow the collection or search and start another batch.".into()));
+                    return Err(Error::Invalid("This selection exceeds 10,000 albums. Narrow the collection or search, then do the rest separately.".into()));
                 }
                 let now = self.authentication.now();
                 let summary = BulkLibrarySummary {
@@ -247,6 +281,7 @@ impl CollectionService {
                     succeeded: 0,
                     failed: 0,
                     source_bytes: ByteLength(0),
+                    collection_ids: entries.iter().map(|entry| entry.collection_id).collect::<BTreeSet<_>>().into_iter().collect(),
                     plans_during_admission: true,
                     can_start: false,
                     can_cancel: true,
@@ -318,14 +353,14 @@ impl CollectionService {
                             items.extend(page.items.into_iter().filter(|i| !exclusions.contains(&i.id)).map(|i| (i.id, i.revision)));
                             page.next_cursor
                         };
-                        if items.len()>10_000 {return Err(Error::Invalid("This selection exceeds 10,000 entries. Narrow the collection or search and submit another batch.".into()));}
+                        if items.len()>10_000 {return Err(Error::Invalid("This selection exceeds 10,000 entries. Narrow the collection or search, then do the rest separately.".into()));}
                         let Some(cursor)=next else {break;};query.cursor=Some(cursor);
                     }
                 }
             }
             if items.is_empty(){return Err(Error::Invalid("No entries match this selection.".into()));}
             let now=self.authentication.now();
-            let mut summary=BulkLibrarySummary{id,kind:command.kind,profile:command.profile.clone(),state:BulkLibraryState::Preview,selected:items.len() as u32,tracks:0,already_ready:0,excluded:0,succeeded:0,failed:0,pending:0,source_bytes:ByteLength(0),plans_during_admission:false,can_start:false,can_cancel:false,can_retry:false,admission_error:None,created_at:now,updated_at:now};
+            let mut summary=BulkLibrarySummary{id,kind:command.kind,profile:command.profile.clone(),state:BulkLibraryState::Preview,selected:items.len() as u32,tracks:0,already_ready:0,excluded:0,succeeded:0,failed:0,pending:0,source_bytes:ByteLength(0),collection_ids:Vec::new(),plans_during_admission:false,can_start:false,can_cancel:false,can_retry:false,admission_error:None,created_at:now,updated_at:now};
             let mut members=Vec::new();let mut manifest_bytes=0usize;
             for (position,(selected_id,selected_revision)) in items.into_iter().enumerate() {
                 let item=self.reader.item(selected_id)?;
@@ -340,10 +375,11 @@ impl CollectionService {
                 let presented=self.item_presented(actor,item.id)?;
                 let member=FrozenBulkLibraryMember {view:BulkLibraryMemberView{position:position as u32,item_id:item.id,collection_id:item.collection_id,title:presented.title,artwork_asset_id:presented.primary_artwork,state:if input.is_some(){BulkMemberState::Ready}else{BulkMemberState::Excluded},reason,job_id:None,tracks,already_ready:ready},item:Some(item),input,preparation:None};
                 manifest_bytes=manifest_bytes.saturating_add(serde_json::to_vec(&member).map_err(|e|Error::Invalid(e.to_string()))?.len());
-                if manifest_bytes>256*1024*1024{return Err(Error::Invalid("This selection is too large. Submit a smaller batch.".into()));}
+                if manifest_bytes>256*1024*1024{return Err(Error::Invalid("This selection is too large. Choose fewer at a time.".into()));}
                 members.push(member);
             }
             summary.can_start=summary.pending>0;
+            summary.collection_ids=members.iter().map(|member| member.view.collection_id).collect::<BTreeSet<_>>().into_iter().collect();
             effects.freeze_bulk_library(PrivateBulkLibrary{user_id:actor.user_id,summary},members)
         })
     }
@@ -403,7 +439,7 @@ impl CollectionService {
                             .find(|v| v.kind == MetadataLookupKind::Search)
                     })
                     .ok_or_else(|| {
-                        Error::Unavailable("No metadata lookup is available for this entry.".into())
+                        Error::Unavailable("No name lookup is available for this entry.".into())
                     })?;
                 let lookup = match choice.kind {
                     MetadataLookupKind::DiscId => AcquireMetadataCommand::MusicBrainzDisc {
@@ -434,8 +470,56 @@ impl CollectionService {
         }
     }
     pub fn bulk_library(&self, actor: &Principal, id: JobId) -> Result<BulkLibrarySummary> {
+        let curated = self.batch_collections(actor, None)?;
         let record = self.bulk_port.bulk_library(actor.user_id, id)?;
-        Ok(record.summary)
+        self.visible_batch(actor, &curated, record.summary)
+    }
+    /// A batch as the person may see it now. They see it only while they
+    /// curate one of its collections, and otherwise get the same "not found"
+    /// as for a batch that doesn't exist. When they curate only some of
+    /// them, its collections and counts cover only the entries in those, so
+    /// nothing about the others shows.
+    fn visible_batch(
+        &self,
+        actor: &Principal,
+        curated: &[CollectionId],
+        mut summary: BulkLibrarySummary,
+    ) -> Result<BulkLibrarySummary> {
+        let visible = summary
+            .collection_ids
+            .iter()
+            .filter(|collection| curated.contains(collection))
+            .copied()
+            .collect::<Vec<_>>();
+        if visible.is_empty() {
+            return Err(Error::NotFound);
+        }
+        if visible.len() < summary.collection_ids.len() {
+            let counts = self
+                .bulk_port
+                .bulk_library_counts(actor.user_id, summary.id, &visible)?;
+            summary.selected = counts.selected;
+            summary.excluded = counts.excluded;
+            summary.pending = counts.pending;
+            summary.succeeded = counts.succeeded;
+            summary.failed = counts.failed;
+            summary.tracks = counts.tracks;
+            summary.already_ready = counts.already_ready;
+            summary.source_bytes = counts.source_bytes;
+            summary.collection_ids = visible;
+        }
+        Ok(summary)
+    }
+    fn visible_batches(
+        &self,
+        actor: &Principal,
+        batches: Vec<BulkLibrarySummary>,
+    ) -> Result<Vec<BulkLibrarySummary>> {
+        let curated = self.batch_collections(actor, None)?;
+        batches
+            .into_iter()
+            .map(|summary| self.visible_batch(actor, &curated, summary))
+            .collect()
     }
     pub fn bulk_library_page(
         &self,
@@ -444,11 +528,48 @@ impl CollectionService {
         after: Option<JobId>,
         limit: u16,
     ) -> Result<Page<BulkLibrarySummary>> {
+        let collections = self.batch_collections(actor, collection)?;
+        let page = self
+            .bulk_port
+            .bulk_library_page(actor.user_id, &collections, after, limit)?;
+        Ok(Page {
+            items: self.visible_batches(actor, page.items)?,
+            next_cursor: page.next_cursor,
+        })
+    }
+    /// Batches still running for this person, newest first, for the
+    /// running-work line. Finished batches are never counted.
+    pub fn active_bulk_libraries(
+        &self,
+        actor: &Principal,
+        collection: Option<CollectionId>,
+        limit: u16,
+    ) -> Result<Vec<BulkLibrarySummary>> {
+        let collections = self.batch_collections(actor, collection)?;
+        let batches = self
+            .bulk_port
+            .active_bulk_libraries(actor.user_id, &collections, limit)?;
+        self.visible_batches(actor, batches)
+    }
+    /// The collections whose batches a list may show: the one asked for, or
+    /// every collection the person can curate now. Someone who lost access
+    /// to a collection no longer sees batches that only touched it.
+    fn batch_collections(
+        &self,
+        actor: &Principal,
+        collection: Option<CollectionId>,
+    ) -> Result<Vec<CollectionId>> {
         if let Some(collection) = collection {
             self.authorize(actor, collection, Action::Curate)?;
+            return Ok(vec![collection]);
         }
-        self.bulk_port
-            .bulk_library_page(actor.user_id, collection, after, limit)
+        let mut curated = Vec::new();
+        for collection in self.reader.collections(actor.user_id)? {
+            if self.authorize(actor, collection.id, Action::Curate).is_ok() {
+                curated.push(collection.id);
+            }
+        }
+        Ok(curated)
     }
     pub fn bulk_library_members(
         &self,
@@ -457,15 +578,26 @@ impl CollectionService {
         after: Option<u32>,
         limit: u16,
     ) -> Result<Page<BulkLibraryMemberView>> {
-        let record = self.bulk_port.bulk_library(actor.user_id, id)?;
-        let filter = if record.summary.kind == BulkLibraryKind::AccurateRip {
+        let curated = self.batch_collections(actor, None)?;
+        let summary = self.visible_batch(
+            actor,
+            &curated,
+            self.bulk_port.bulk_library(actor.user_id, id)?.summary,
+        )?;
+        let filter = if summary.kind == BulkLibraryKind::AccurateRip {
             BulkMemberFilter::Selected
         } else {
             BulkMemberFilter::All
         };
-        let page = self
-            .bulk_port
-            .bulk_library_members(actor.user_id, id, after, limit, filter)?;
+        // Only entries of collections the person curates now.
+        let page = self.bulk_port.bulk_library_members(
+            actor.user_id,
+            id,
+            after,
+            limit,
+            filter,
+            Some(&summary.collection_ids),
+        )?;
         Ok(Page {
             items: page.items.into_iter().map(|member| member.view).collect(),
             next_cursor: page.next_cursor,
@@ -477,9 +609,17 @@ impl CollectionService {
         id: JobId,
         context: &CommandContext,
     ) -> Result<BulkLibrarySummary> {
-        self.execute_command(actor, context, "library.bulk.start", &id, |effects| {
-            effects.accept_bulk_library(actor.user_id, id)
-        })
+        let curated = self.batch_collections(actor, None)?;
+        self.visible_batch(
+            actor,
+            &curated,
+            self.bulk_port.bulk_library(actor.user_id, id)?.summary,
+        )?;
+        let summary =
+            self.execute_command(actor, context, "library.bulk.start", &id, |effects| {
+                effects.accept_bulk_library(actor.user_id, id)
+            })?;
+        self.visible_batch(actor, &curated, summary)
     }
     pub fn change_bulk_library(
         &self,
@@ -488,7 +628,13 @@ impl CollectionService {
         cancel: bool,
         context: &CommandContext,
     ) -> Result<BulkLibrarySummary> {
-        self.execute_command(
+        let curated = self.batch_collections(actor, None)?;
+        self.visible_batch(
+            actor,
+            &curated,
+            self.bulk_port.bulk_library(actor.user_id, id)?.summary,
+        )?;
+        let summary = self.execute_command(
             actor,
             context,
             if cancel {
@@ -498,7 +644,8 @@ impl CollectionService {
             },
             &id,
             |effects| effects.change_bulk_library(actor.user_id, id, cancel),
-        )
+        )?;
+        self.visible_batch(actor, &curated, summary)
     }
     pub(crate) fn run_bulk_library(&self, claim: &JobClaim) -> Result<serde_json::Value> {
         let record = self.bulk_port.bulk_library(claim.user_id, claim.id)?;
@@ -514,6 +661,7 @@ impl CollectionService {
             None,
             capacity.min(16) as u16,
             BulkMemberFilter::Admission,
+            None,
         )?;
         for member in page.items {
             if self
@@ -537,7 +685,7 @@ impl CollectionService {
                 }
                 let input = if let Some(selection) = member.preparation {
                     if item.revision != selection.revision {
-                        return Err(Error::Invalid("The album changed after selection. Open it to review and prepare again.".into()));
+                        return Err(Error::Invalid("The album changed after it was selected. Open it to check it and make the extra format again.".into()));
                     }
                     let child = deterministic_job_id(
                         claim.user_id,
@@ -631,6 +779,7 @@ impl CollectionService {
                 None,
                 1,
                 BulkMemberFilter::Admission,
+                None,
             )?
             .items
             .is_empty()
@@ -658,6 +807,7 @@ impl CollectionService {
                             cursor,
                             64,
                             BulkMemberFilter::Unsettled,
+                            None,
                         )?;
                         for member in page.items {
                             if let Some(job) = member.view.job_id {
@@ -698,7 +848,7 @@ impl CollectionService {
                                     } else if view.failed + view.ineligible > 0
                                         || view.admission_error.is_some()
                                     {
-                                        Some((BulkMemberState::Failed,view.admission_error.or(Some("Some tracks could not be prepared. Open this album for individual results.".into()))))
+                                        Some((BulkMemberState::Failed,view.admission_error.or(Some("Some tracks could not be made. Open this album to see each result.".into()))))
                                     } else if view.cancelled > 0 {
                                         Some((BulkMemberState::Cancelled, None))
                                     } else {
@@ -739,15 +889,15 @@ impl CollectionService {
                                                 .and_then(|r| r.as_str())
                                                 .map(str::to_string);
                                             if partial.is_some() {
-                                                Some((BulkMemberState::Failed, partial.map(|error| format!("Metadata lookup completed; artwork failed: {error}"))))
+                                                Some((BulkMemberState::Failed, partial.map(|error| format!("Names looked up; the cover failed: {error}"))))
                                             } else {
                                                 let review = self
                                                     .metadata_review(&actor, member.view.item_id)?;
-                                                let reasons=review.review_reasons.into_iter().filter(|r|matches!(r,MetadataReviewReason::AlbumAmbiguity|MetadataReviewReason::IncompleteProviderInformation|MetadataReviewReason::NoMatch|MetadataReviewReason::ManualConflict)).collect::<Vec<_>>();
+                                                let reasons=review.review_reasons.into_iter().filter(|r|matches!(r.code,crate::review_reasons::SEVERAL_MATCHES|crate::review_reasons::INCOMPLETE_MATCH|crate::review_reasons::NO_MATCH|crate::review_reasons::MANUAL_CONFLICT)).collect::<Vec<_>>();
                                                 if reasons.is_empty() {
                                                     Some((BulkMemberState::Succeeded, None))
                                                 } else {
-                                                    Some((BulkMemberState::Review,Some("Metadata lookup finished; review the album alternatives, missing information or manual conflicts.".into())))
+                                                    Some((BulkMemberState::Review,Some("Names looked up; check the possible albums, missing details or differences from names you typed.".into())))
                                                 }
                                             }
                                         }
@@ -830,7 +980,7 @@ fn select_bulk_sources(
     }
     if plan.discs.is_empty() {
         return Err(Error::Unavailable(
-            "No supported preservation sources are available for this album.".into(),
+            "This album has no original files that can be used.".into(),
         ));
     }
     if plan.discs.iter().any(|disc| {
@@ -841,7 +991,7 @@ fn select_bulk_sources(
                 .any(|source| sources.contains(&source.source_representation_id))
     }) {
         return Err(Error::Unavailable(
-            "Choose a preservation source for every disc with alternatives.".into(),
+            "Choose which original files to use for every disc that has more than one set.".into(),
         ));
     }
     Ok(sources)

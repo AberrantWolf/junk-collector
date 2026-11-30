@@ -3,7 +3,9 @@
 [← README](../README.md) · [First setup](getting-started.md) · [Operations](server-operations.md)
 
 Edit `collector.toml` and restart the server to apply changes. Unknown keys are
-rejected. Relative paths are relative to the process's working directory, so use
+rejected. **Settings → Server → Server file settings** shows, read-only, what the
+running server started with; secrets such as the AcoustID key are shown only as set
+or not set. Relative paths are relative to the process's working directory, so use
 absolute paths for a permanent installation.
 
 ## Storage and accounts
@@ -56,8 +58,8 @@ and forwarded headers cannot make a public request private.
 | `remote_media_allowed` | `true` | Audio uses the normal signed-in connection, including through proxies. `false` requires a private or separate HTTPS audio route on public listeners. |
 | `local_playback_enabled` | `true` | Starts the optional private media listeners. `false` disables them. |
 
-**Administration → Server settings → Audio connection → Require a separate audio
-connection** overrides `remote_media_allowed` and persists across restarts. New
+**Settings → Server → Network and certificate → Audio connection → Require a separate
+audio connection** overrides `remote_media_allowed` and persists across restarts. New
 requests see the change; active transfers continue.
 
 For separate HTTPS streaming, set `[remote_media]` with `base_url` (an HTTPS URL ending
@@ -89,8 +91,8 @@ rips = "/srv/incoming"
 
 ## Live playback format
 
-Choose **Playback format** in the player or **Account & security → Playback**. It is
-saved per account per browser and applies from the next track.
+Choose **Playback format** in the player or **Settings → Playback**, which explains each
+choice. It is saved per account per browser and applies from the next track.
 
 - **Original** serves the WAV, FLAC or MP3 file; raw CD tracks are served as seekable
   16-bit stereo WAV.
@@ -108,7 +110,7 @@ the archive.
 
 ## CD library defaults
 
-In **Administration → Library settings**, per music collection you own:
+In **Settings → This collection → Import defaults**, per music collection you own:
 
 - automatic AccurateRip checking of new CD imports (on by default);
 - maximum offset, 0–2939 sample frames (default 2939).
@@ -120,12 +122,12 @@ runs a one-off check over existing originals that are not yet confirmed.
 
 ```toml
 [jobs]
-processing_workers = 4   # copying, analysis, publication, audio preparation
+processing_workers = 4   # copying, analysis, saving originals, extra formats
 copy_workers = 1         # 1..processing_workers; concurrent inbox copies
 ```
 
-Provider lookups have four extra slots, one per provider. **Administration → Server
-settings → Background workers** saves an override that survives restart; lowering it
+Provider lookups have four extra slots, one per provider. **Settings → Server →
+Performance → Background workers** saves an override that survives restart; lowering it
 lets running jobs finish. More workers mean more CPU, memory and disk contention.
 
 The scheduler favours finishing a disc that is already copied before starting the next
@@ -135,13 +137,13 @@ copy, and gives metadata lookups priority over queued encoding.
 
 | Option | Effect |
 |---|---|
-| `[encoders].flac` | `flac` path or name. Enables lossless track preparation. |
-| `[encoders].opus` | `opusenc` path or name. Enables 96/128/192 kbps Opus preparation. |
+| `[encoders].flac` | `flac` path or name. Enables FLAC extra formats. |
+| `[encoders].opus` | `opusenc` path or name. Enables 96/128/192 kbps Opus extra formats. |
 | `[encoders].ffmpeg` | FFmpeg for live playback; defaults to `ffmpeg` on PATH. |
 
 All are optional and checked at startup and by `doctor`. Use absolute paths for a
 service, whose PATH may differ from your shell. Prepared audio is stored alongside the
-original, never in place of it. See [audio preparation](audio-preparation.md).
+original, never in place of it. See [audio support and extra formats](audio-preparation.md).
 
 ## Metadata and artwork providers
 
@@ -154,12 +156,12 @@ original, never in place of it. See [audio preparation](audio-preparation.md).
   reviewer's personal AcoustID user key, entered in the review panel and not stored.
 
 Without providers, imports and manual editing still work. Manual edits always win over
-provider data. MusicBrainz identity is metadata, not audio verification.
+provider data. A MusicBrainz match names the album; it does not verify the audio.
 
-## Server inboxes
+## Server folders
 
-`[inboxes]` maps display names to server directories. Each direct child directory is
-one package; keep the relative paths that CUE sheets and sidecars reference.
+`[inboxes]` maps display names to server directories. In the app these are **server
+folders**. Each direct child directory is one folder to import; keep the relative paths that CUE sheets and sidecars reference.
 
 ```text
 /srv/incoming/
@@ -173,13 +175,13 @@ one package; keep the relative paths that CUE sheets and sidecars reference.
     └── dump.subcode
 ```
 
-Curators pick packages in **Add to library** with **Source: Server inbox**. Files are copied into
+Curators pick folders on **Add** under **Server folder**. Files are copied into
 staging and the sources are left in place. Symlinks and special files are rejected. The
 browser only sees inbox and package names.
 
 ## Game DAT catalogs
 
-DAT catalogs can be uploaded in **Administration → Game catalogs** (see
+DAT catalogs can be uploaded in **Settings → This collection → Game catalogs** (see
 [game identification](game-identification.md)) or configured as local files:
 
 ```toml
@@ -202,13 +204,15 @@ byte_domain_version = 1   # default
 | SNES headerless payload | `org.junk.game.snes.headerless-payload` |
 | PC Engine HuCard payload | `org.junk.game.pce.hucard-payload` |
 
-Import the DAT in Administration and choose the active snapshot. Results keep the
+Import the DAT in **Settings → This collection → Game catalogs** and choose the active
+snapshot. Results keep the
 snapshot they were matched against. The server never downloads DATs itself;
 `python3 scripts/cache_game_dats.py --help` is an optional manual download helper.
 
 ## Users and roles
 
-Create accounts in **Administration → Accounts** and grant collection roles:
+Create accounts in **Settings → Server → Accounts** and grant collection roles there
+or under **Settings → This collection → People**:
 
 | Role | Access |
 |---|---|
@@ -216,14 +220,51 @@ Create accounts in **Administration → Accounts** and grant collection roles:
 | Curator | Viewer plus inventory edits, imports, metadata/artwork and processing. |
 | Owner | Curator plus managing who can access the collection. |
 
+Each change an Owner makes in **People** (giving access, changing a role, removing
+someone) is written to the security audit log (`collection_access_changed`) with who
+made it, whose access changed, the collection, and the old and new role. A refused
+change writes nothing.
+
 Server administration is separate: an administrator cannot read a collection without a
 role on it.
 
-**Account & security** covers profile, password, passkeys, recovery codes, browser
-sessions and apps. **Sign out other sessions and apps** keeps this browser, passkeys
-and recovery codes. Using a recovery code signs out all browsers/apps and replaces the
-code batch; passkeys are kept. Passkeys need `authentication_origin` set to a stable
-browser-trusted HTTPS origin. For local account recovery see
+In **Accounts**, every change to an existing account asks first and says what
+happens:
+
+- **Reset password…** sets someone else's password and signs them out of every
+  browser and app; their passkeys and recovery codes keep working. Your own password
+  is changed under **Settings → You → Sign-in**.
+- **Disable…** stops an account signing in, signs it out everywhere and cancels its
+  recovery codes. Collection access, lists and imports are kept.
+- **Make administrator…** / **Remove administrator…** change who manages the server.
+- **Make default account…** chooses who single-user mode signs in as.
+- **Collection access** lists every collection the account has a role in. Server
+  administrators are trusted with every collection: an administrator can raise
+  (up to Owner), lower or remove each role, or remove the account from all
+  collections at once, without a role in those collections themselves; each change
+  asks first and names the collections. A change to several collections is saved
+  all together or not at all, and each role change is written to the security audit
+  log (`collection_access_changed_by_administrator`) with who made it. Giving access
+  to a new collection still needs an Owner of it. Seeing a collection's entries still needs a role in it.
+
+The last enabled administrator can be neither disabled nor demoted, the default
+account cannot be disabled, and the only Owner of a collection can be neither
+disabled nor removed from it.
+
+Each person's own settings are under **Settings → You**: Profile, Sign-in (password,
+passkeys and recovery codes), Devices and apps (signed-in browsers, connected apps,
+approving a new app by its code, and the server certificate to download), Playback and
+Appearance. After someone first signs in, the app asks once whether to set up recovery
+codes; "Not now" is remembered for that account.
+
+Changing a password keeps other browsers and apps signed in; **Sign out everywhere
+else** signs out every other browser and disconnects every app, keeping this browser,
+passkeys and recovery codes. Removing a passkey or an app leaves everything else signed
+in, and the password always remains, so a person cannot remove their last way to sign
+in. Using a recovery code signs out all browsers/apps and cancels that person's other
+recovery codes without making new ones, so they make a new set afterwards; passkeys
+are kept. Passkeys need `authentication_origin` set to a stable browser-trusted HTTPS
+origin. For local account recovery see
 [server operations](server-operations.md#account-recovery).
 
 ## Access from another computer
@@ -267,6 +308,6 @@ after_days = 30
 # external_failed_at = "2026-01-02T00:00:00Z"
 ```
 
-Administration → Server settings and `doctor` then show when the last full backup
+**Settings → Server → Backups** and `doctor` then show when the last full backup
 completed and whether it is due. Only a successful `backup` run counts; the reminder
 never runs backups or checks that they still exist.

@@ -2,6 +2,41 @@
 use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Why an album of several imports can't play as a whole. Library, the entry
+/// and Review show these words; the playback record carries an issue code
+/// beside them, so nothing matches on the words.
+pub const ALBUM_DISCS_UNNUMBERED: &str =
+    "Give each import a disc number so the album can play as a whole.";
+pub const ALBUM_ALTERNATIVE_IMPORTS: &str =
+    "Several imports offer the same disc. Choose which one plays.";
+pub const ALBUM_TRACKS_NOT_READ: &str = "The tracks of one import haven't been read yet.";
+pub const ALBUM_TRACKS_UNPLAYABLE: &str = "Some tracks can't play from their files.";
+pub const ALBUM_CDS_UNPLACED: &str = "Choose which disc of the release each CD is.";
+pub const ALBUM_CHOOSE_ALTERNATES: &str = "Some tracks have more than one version. Choose which one plays with Edit tracks; each version still plays on its own.";
+pub const ALBUM_PURCHASED_TRACKS_MISSING: &str =
+    "Some purchased tracks are unavailable; add individual available tracks instead.";
+pub const ALBUM_GAME_AUDIO_MISSING: &str = "The complete game disc audio scope is unavailable.";
+pub const ALBUM_DISC_LAYOUT_UNKNOWN: &str =
+    "This disc's track list isn't known yet. Add individual tracks instead.";
+pub const ALBUM_DISC_AUDIO_MISSING: &str =
+    "This disc's audio isn't available. Add individual tracks instead.";
+pub const ALBUM_NO_TRACKS: &str =
+    "No recorded audio tracks are available. Finish audio analysis first.";
+
+/// What kind of problem each of the album resolver's refusals is. Every
+/// refusal it makes is listed; anything else (a read that failed) can't
+/// play, so it is shown as tracks that can't play.
+pub fn album_playback_issue(reason: &str) -> collector_api_types::AlbumPlaybackIssue {
+    use collector_api_types::AlbumPlaybackIssue as Issue;
+    match reason {
+        ALBUM_DISCS_UNNUMBERED => Issue::DiscsUnnumbered,
+        ALBUM_CDS_UNPLACED => Issue::CdDiscsUnplaced,
+        ALBUM_ALTERNATIVE_IMPORTS | ALBUM_CHOOSE_ALTERNATES => Issue::AlternativeImports,
+        ALBUM_TRACKS_NOT_READ | ALBUM_DISC_LAYOUT_UNKNOWN | ALBUM_NO_TRACKS => Issue::TracksNotRead,
+        _ => Issue::TracksUnplayable,
+    }
+}
+
 pub use collector_api_types::{
     CollectionListChange, CollectionListSummary, CollectionListView, CollectionListsQuery,
     CreateCollectionList, ListEntriesQuery, ListEntryAvailability, PresentedListEntry,
@@ -32,6 +67,8 @@ pub trait CollectionListPort: Send + Sync {
         sources: Vec<ListSourceRevision>,
     ) -> Result<CollectionListSummary>;
 }
+/// How many entries one change may add at once (Library multi-select).
+pub const MAX_APPENDED_ENTRIES: usize = 200;
 fn summary(list: &CollectionList, can_edit: bool) -> CollectionListSummary {
     CollectionListSummary {
         id: list.id,
@@ -156,49 +193,40 @@ impl CollectionService {
                         item_id,
                         source_representation_id,
                         track_position,
-                    } => {
-                        let item = self.reader.item(*item_id)?;
-                        if item.collection_id != collection {
-                            return Err(Error::Forbidden);
+                    } => self.append_to_list(
+                        actor,
+                        collection,
+                        &mut list,
+                        &mut sources,
+                        *item_id,
+                        *source_representation_id,
+                        *track_position,
+                    )?,
+                    CollectionListChange::AppendEntries { item_ids } => {
+                        if item_ids.is_empty() || item_ids.len() > MAX_APPENDED_ENTRIES {
+                            return Err(Error::Invalid(format!(
+                                "Add 1 to {MAX_APPENDED_ENTRIES} entries at a time."
+                            )));
                         }
-                        if item.deleted {
-                            return Err(Error::NotFound);
-                        }
-                        sources.push(ListSourceRevision {
-                            item_id: item.id,
-                            item_revision: item.revision,
-                            metadata_revision: self
-                                .processing
-                                .metadata_authority(item.collection_id, item.id)?
-                                .map_or(Revision(0), |record| record.revision),
-                            captures: item.captures.iter().map(|c| (c.id, c.revision)).collect(),
-                        });
-                        let targets = if list.kind == CollectionListKind::Items {
-                            if source_representation_id.is_some() || track_position.is_some() {
-                                return Err(Error::Invalid(
-                                    "This list contains collection entries.".into(),
-                                ));
-                            }
-                            vec![ListTarget::Item { item_id: item.id }]
-                        } else {
-                            self.list_music_targets(
-                                actor,
-                                &item,
-                                *source_representation_id,
-                                *track_position,
-                            )?
-                        };
-                        if list.entries.len() + targets.len() > MAX_LIST_ENTRIES {
+                        if item_ids.iter().collect::<BTreeSet<_>>().len() != item_ids.len() {
                             return Err(Error::Invalid(
-                                "Lists can hold at most 5,000 entries.".into(),
+                                "Each entry can be added only once per change.".into(),
                             ));
                         }
-                        list.entries.extend(targets.into_iter().map(|target| {
-                            CollectionListEntry {
-                                id: ListEntryId::new(),
-                                target,
-                            }
-                        }));
+                        // Every entry is checked and added to the same copy
+                        // of the list, which is published once: a refusal
+                        // for any entry leaves the list unchanged.
+                        for item_id in item_ids {
+                            self.append_to_list(
+                                actor,
+                                collection,
+                                &mut list,
+                                &mut sources,
+                                *item_id,
+                                None,
+                                None,
+                            )?;
+                        }
                     }
                 }
                 list.revision = Revision(list.revision.0.checked_add(1).ok_or(Error::Conflict)?);
@@ -211,6 +239,57 @@ impl CollectionService {
                 )
             },
         )
+    }
+    /// Adds one entry (or one of its sources or tracks) to `list`, and
+    /// records the entry's revisions so publishing refuses if it changed.
+    #[allow(clippy::too_many_arguments)]
+    fn append_to_list(
+        &self,
+        actor: &Principal,
+        collection: CollectionId,
+        list: &mut CollectionList,
+        sources: &mut Vec<ListSourceRevision>,
+        item_id: ItemId,
+        source_representation_id: Option<RepresentationId>,
+        track_position: Option<u16>,
+    ) -> Result<()> {
+        let item = self.reader.item(item_id)?;
+        if item.collection_id != collection {
+            return Err(Error::Forbidden);
+        }
+        if item.deleted {
+            return Err(Error::NotFound);
+        }
+        sources.push(ListSourceRevision {
+            item_id: item.id,
+            item_revision: item.revision,
+            metadata_revision: self
+                .processing
+                .metadata_authority(item.collection_id, item.id)?
+                .map_or(Revision(0), |record| record.revision),
+            captures: item.captures.iter().map(|c| (c.id, c.revision)).collect(),
+        });
+        let targets = if list.kind == CollectionListKind::Items {
+            if source_representation_id.is_some() || track_position.is_some() {
+                return Err(Error::Invalid(
+                    "This list contains collection entries.".into(),
+                ));
+            }
+            vec![ListTarget::Item { item_id: item.id }]
+        } else {
+            self.list_music_targets(actor, &item, source_representation_id, track_position)?
+        };
+        if list.entries.len() + targets.len() > MAX_LIST_ENTRIES {
+            return Err(Error::Invalid(
+                "Lists can hold at most 5,000 entries.".into(),
+            ));
+        }
+        list.entries
+            .extend(targets.into_iter().map(|target| CollectionListEntry {
+                id: ListEntryId::new(),
+                target,
+            }));
+        Ok(())
     }
     pub(super) fn list_music_targets(
         &self,
@@ -245,8 +324,12 @@ impl CollectionService {
         // on its own. Tracks left out by default (an MP3 beside a FLAC, or a
         // file this listener can't see) don't count: they don't say the curator
         // chose another copy.
+        let edits = if track.is_none() {
+            self.listening_track_overrides(item)?
+        } else {
+            vec![]
+        };
         let unused = if track.is_none() {
-            let edits = self.listening_track_overrides(item)?;
             let left_out = |row: &collector_api_types::MusicTrackAvailability| {
                 edits.iter().any(|edit| {
                     edit.source_representation_id == row.source_representation_id
@@ -282,7 +365,7 @@ impl CollectionService {
                 source.is_none_or(|id| id == r.source_representation_id)
                     && r.album_selection == collector_api_types::MusicAlbumSelection::NeedsReview
             }) {
-                return Err(Error::Invalid("Choose which alternate encodings belong in the album using Edit track details. Individual originals remain playable.".into()));
+                return Err(Error::Invalid(ALBUM_CHOOSE_ALTERNATES.into()));
             }
             for candidate in coverage.sources.iter().filter(|candidate| {
                 source.is_none_or(|id| candidate.source_representation_id == id)
@@ -305,7 +388,7 @@ impl CollectionService {
                         &manifest,
                         &available,
                     )? {
-                        return Err(Error::Unavailable("Some purchased tracks are unavailable; add individual available tracks instead.".into()));
+                        return Err(Error::Unavailable(ALBUM_PURCHASED_TRACKS_MISSING.into()));
                     }
                     continue;
                 }
@@ -326,9 +409,7 @@ impl CollectionService {
                         .map(|r| r.track_position)
                         .collect::<BTreeSet<_>>();
                     if recorded != available {
-                        return Err(Error::Unavailable(
-                            "The complete game disc audio scope is unavailable.".into(),
-                        ));
+                        return Err(Error::Unavailable(ALBUM_GAME_AUDIO_MISSING.into()));
                     }
                     continue;
                 }
@@ -338,9 +419,27 @@ impl CollectionService {
                         candidate.source_representation_id,
                     )?
                 else {
+                    // Audio files whose tracks were never read are not a disc.
+                    let files = item
+                        .captures
+                        .iter()
+                        .flat_map(|capture| &capture.representations)
+                        .find(|source| source.id == candidate.source_representation_id)
+                        .map(|source| {
+                            source
+                                .files
+                                .iter()
+                                .filter_map(|file| PackageFileName::new(file.name.clone()).ok())
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
                     return Err(Error::Invalid(
-                        "This disc's track list isn't known yet. Add individual tracks instead."
-                            .into(),
+                        if collector_modules::music::files::is_file_package(&files) {
+                            ALBUM_TRACKS_NOT_READ
+                        } else {
+                            ALBUM_DISC_LAYOUT_UNKNOWN
+                        }
+                        .into(),
                     ));
                 };
                 let recorded = tracks
@@ -357,9 +456,7 @@ impl CollectionService {
                     .map(|row| row.track_position)
                     .collect::<BTreeSet<_>>();
                 if recorded != available {
-                    return Err(Error::Invalid(
-                        "This disc's audio isn't available. Add individual tracks instead.".into(),
-                    ));
+                    return Err(Error::Invalid(ALBUM_DISC_AUDIO_MISSING.into()));
                 }
             }
         }
@@ -392,40 +489,87 @@ impl CollectionService {
         }
         let selected = if let Some(source) = source {
             if !discs.values().any(|values| values.contains(&source)) {
-                return Err(Error::Invalid("This original has no recorded supported audio tracks. Finish audio analysis first.".into()));
+                return Err(Error::Invalid(ALBUM_TRACKS_NOT_READ.into()));
             }
             BTreeSet::from([source])
         } else {
             if discs.values().any(|values| values.len() != 1) {
-                return Err(Error::Invalid("This album has alternative originals for a disc. Add each disc from the original you want to use.".into()));
+                return Err(Error::Invalid(ALBUM_ALTERNATIVE_IMPORTS.into()));
             }
-            if discs.len() > 1
-                && coverage
-                    .sources
+            let unplaced = coverage
+                .sources
+                .iter()
+                .filter(|s| {
+                    discs
+                        .values()
+                        .any(|ids| ids.contains(&s.source_representation_id))
+                })
+                .filter(|s| {
+                    s.medium_position.is_none()
+                        && !(file_sources.contains(&s.source_representation_id)
+                            && rows
+                                .iter()
+                                .filter(|row| {
+                                    row.primary_playback()
+                                        && row.source_representation_id
+                                            == s.source_representation_id
+                                        && row.album_selection
+                                            == collector_api_types::MusicAlbumSelection::Included
+                                })
+                                .all(|row| row.disc_position.is_some()))
+                })
+                .collect::<Vec<_>>();
+            if discs.len() > 1 && !unplaced.is_empty() {
+                // A CD is placed by choosing its disc of the release; files
+                // are placed by their disc numbers.
+                let cd = unplaced
                     .iter()
-                    .filter(|s| {
-                        discs
-                            .values()
-                            .any(|ids| ids.contains(&s.source_representation_id))
-                    })
-                    .any(|s| s.medium_position.is_none() && !(file_sources.contains(&s.source_representation_id)
-                        && rows.iter().filter(|row| row.primary_playback() && row.source_representation_id == s.source_representation_id && row.album_selection == collector_api_types::MusicAlbumSelection::Included).all(|row| row.disc_position.is_some())))
-            {
-                return Err(Error::Invalid("Assign each original to a disc before adding the whole album.".into()));
+                    .any(|s| !file_sources.contains(&s.source_representation_id));
+                return Err(Error::Invalid(
+                    if cd {
+                        ALBUM_CDS_UNPLACED
+                    } else {
+                        ALBUM_DISCS_UNNUMBERED
+                    }
+                    .into(),
+                ));
             }
-            let mut digital_discs = BTreeMap::new();
+            // Several file imports on one disc are copies of it when a
+            // person numbered them so; then one has to be chosen to play.
+            // When a number only comes from tags or folder names, it may
+            // just as well be a set whose discs are tagged alike, so the
+            // person numbers them (as disc numbering asks too).
+            let mut digital_discs = BTreeMap::<u16, BTreeSet<RepresentationId>>::new();
+            let mut guessed = BTreeSet::new();
             for row in rows.iter().filter(|row| {
                 row.primary_playback()
                     && file_sources.contains(&row.source_representation_id)
                     && row.album_selection == collector_api_types::MusicAlbumSelection::Included
             }) {
-                if let Some(disc) = row.disc_position
-                    && digital_discs
-                        .insert(disc, row.source_representation_id)
-                        .is_some_and(|source| source != row.source_representation_id)
-                {
-                    return Err(Error::Invalid("Multiple digital originals are assigned to the same album disc. Review their disc numbers or playback files.".into()));
+                if let Some(disc) = row.disc_position {
+                    digital_discs
+                        .entry(disc)
+                        .or_default()
+                        .insert(row.source_representation_id);
+                    if !edits.iter().any(|edit| {
+                        edit.source_representation_id == row.source_representation_id
+                            && edit.track_position == row.track_position
+                            && edit.disc_position == Some(disc)
+                    }) {
+                        guessed.insert(disc);
+                    }
                 }
+            }
+            let shared = digital_discs
+                .iter()
+                .filter(|(_, sources)| sources.len() > 1)
+                .map(|(disc, _)| *disc)
+                .collect::<Vec<_>>();
+            if shared.iter().any(|disc| guessed.contains(disc)) {
+                return Err(Error::Invalid(ALBUM_DISCS_UNNUMBERED.into()));
+            }
+            if !shared.is_empty() {
+                return Err(Error::Invalid(ALBUM_ALTERNATIVE_IMPORTS.into()));
             }
             discs.values().flat_map(|v| v.iter().copied()).collect()
         };
@@ -454,9 +598,7 @@ impl CollectionService {
             )
         });
         if rows.is_empty() {
-            return Err(Error::Invalid(
-                "No recorded audio tracks are available. Finish audio analysis first.".into(),
-            ));
+            return Err(Error::Invalid(ALBUM_NO_TRACKS.into()));
         }
         Ok(rows
             .into_iter()

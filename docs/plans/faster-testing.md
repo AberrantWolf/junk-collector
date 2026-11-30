@@ -93,28 +93,27 @@ that only a browser can show), not every branch of it.
 
 ## Phase 0: a home for fast web tests
 
-Three plain Node tests exist today (`web/tests/presentation-labels.mjs`,
-`music-queue.mjs`, `work-context.mjs`). Each one bundles a source file with esbuild,
-imports the bundle and asserts on it. They are listed in `journeys.json` like
-browser journeys, the default `npm test` skips them, and CI did not run them
-until this plan's first commit added `npm --prefix web run test:models`.
+Plain Node model tests exist today (`web/tests/*-model.mjs`, for example
+`presentation-labels-model.mjs`, `music-queue-model.mjs`, `work-context-model.mjs`).
+Each one bundles a source file with esbuild, imports the bundle and asserts on it.
+`npm --prefix web run test:models` finds them by file name and runs them; they
+are not listed in `journeys.json`, and the browser journey runner refuses them.
 
 Steps:
 
 1. Add `web/tests/support/load-source.mjs`, which bundles one `web/src/*.ts` file
    for Node and returns its exports. It is the shared form of the `load()` helper
-   in `work-context.mjs`. It asks esbuild for the list of files that went into the
+   in `work-context-model.mjs`. It asks esbuild for the list of files that went into the
    bundle and fails if that list includes `react`, `src/runtime.ts`,
    `@collector/runtime` or any `.tsx` file. That keeps the modules under test free
    of the DOM and the network, so a test can't quietly start depending on a
    browser.
-2. Move the three tests to `web/tests/unit/*.test.mjs` using Node's built-in test
-   runner (`node:test`). This gives named test cases, `--test-name-pattern` to run
-   one case, `--watch`, and files run in parallel. Keep their assertions as they
-   are.
-3. Add `npm --prefix web run test:unit` (`node --test tests/unit/`). Replace the
-   `test:models` step in CI with it, list it in [testing](../testing.md), and
-   remove `queue`, `context` and `labels` from `journeys.json`.
+2. Rewrite the model tests (keeping their `web/tests/*-model.mjs` names) to use
+   Node's built-in test runner (`node:test`). This gives named test cases,
+   `--test-name-pattern` to run one case, `--watch`, and files run in parallel.
+   Keep their assertions as they are.
+3. Have `web/tests/run-models.mjs` pass the files it finds to `node --test`, so
+   `npm --prefix web run test:models` keeps working and CI needs no change.
 4. Add unit tests for the existing `.ts` modules that have none, starting with the
    ones that change most: `browse-navigation.ts` (12 commits), `import-file-order.ts`,
    `intake-drafts.ts`, `review-reasons.ts` and `playback-preference.ts`.
@@ -242,14 +241,14 @@ The inline rules include:
 - How fast a list polls (2 s while rows are still updating, otherwise 10 s).
 - The tab labels with their counts.
 - Which reasons "Accept as is" may accept.
-- When "Group into one album" is enabled.
+- When "Group as one album" is enabled.
 - Which entry "Next entry" opens.
 - `ingestState`.
 - The checkbox state in "all matching except" mode.
 - When "Possibly the same album" opens on its own.
 
 Target `web/src/review-list.ts`. It already exists with `groupingAllowed`,
-`proposesGrouping` and `maxGroupedAlbums`, tested by `web/tests/review-list.mjs`;
+`proposesGrouping` and `maxGroupedAlbums`, tested by `web/tests/review-list-model.mjs`;
 the rest moves in beside them:
 
 ```ts
@@ -274,8 +273,8 @@ Phase 0.
 
 Unit tests check:
 
-- Each tab sends the filters it claims: "Polish" asks for polish level only, and
-  "Needs you" asks for `needs_attention=true`.
+- Each tab's count is the rows its list shows; Needs you counts nice-to-haves
+  only while the switch shows them.
 - The Reason filter never offers a reason the tab can't show.
 - Lookup-failed, needs-main-file, no-catalog and grouping-proposal reasons are
   never auto-accepted.
@@ -364,7 +363,7 @@ them. Move `resultLabel`, and the rule for which operations are available, to
 - A CRC32-only match never reads as cryptographic identity.
 - An unknown result kind falls back to neutral text.
 
-This follows the pattern of `presentation-labels.mjs`.
+This follows the pattern of `presentation-labels-model.mjs`.
 
 ### 7. Smaller moves
 
@@ -684,7 +683,7 @@ separate change.
     (`discFromPath`) and a unit test.
 - **Fixed: "Possibly the same album" opened on its own only when the entry was
   in the loaded list.** It now decides from the entry's own review reasons.
-- **Fixed: the "Group into one album" button allowed more than 32 entries.** It
+- **Fixed: the "Group as one album" button allowed more than 32 entries.** It
   now applies the same limit as the grouping panel and says why when it can't.
 - **Fragile, but not a bug today:** `specimenDraft` in `inventory-editor.tsx`
   turns a disposed copy's ownership into `unknown`. A save would lose the

@@ -3,6 +3,7 @@ mod acquisitions;
 mod album_grouping;
 mod archive_export;
 mod archive_v3;
+mod asset_purge;
 mod auth;
 mod backup;
 mod digital_pipeline;
@@ -13,8 +14,10 @@ mod browse;
 mod bulk_intake;
 mod bulk_library;
 mod collection_lists;
+mod collection_management;
 mod commands;
 mod derivatives;
+mod faults;
 mod files;
 mod group_publication;
 mod index_checkpoint;
@@ -68,7 +71,16 @@ pub use storage_guard::{ArchiveMount, validate_remote_archive_target};
 pub(crate) const PRIVATE_SCHEMA: u32 = 23;
 
 pub(crate) fn storage(e: impl std::fmt::Display) -> Error {
-    Error::Storage(e.to_string())
+    let message = e.to_string();
+    if message.contains(collection_management::DELETED_COLLECTION) {
+        return Error::Invalid(
+            "This collection was deleted, so nothing more can be added to it.".into(),
+        );
+    }
+    if message.contains(collection_management::MISSING_COLLECTION) {
+        return Error::NotFound;
+    }
+    Error::Storage(message)
 }
 // All Store mutex admission shares the archive guard. Private-only account
 // recovery uses its separate existing-state opener and remains available offline.
@@ -532,7 +544,10 @@ impl Store {
             }
         }
         migrate_databases(&mut db)?;
-        item_purge::finish_interrupted(&mut db, &archive, &state)?;
+        collection_management::install_indexes(&db)?;
+        collection_management::finish_interrupted(&mut db, &archive)?;
+        item_purge::settle_at_startup(&mut db, &archive, &state)?;
+        asset_purge::settle_at_startup(&mut db, &archive)?;
         if !recovery_report.unknown_staging.is_empty() {
             let mut statement = db.prepare(
                 "SELECT directory FROM private.import_publication_stages WHERE directory IS NOT NULL
@@ -555,6 +570,8 @@ impl Store {
             && recovery_report.committed.is_empty()
             && recovery_report.completed.is_empty();
         if !reusable {
+            // A deletion that couldn't be settled above is left out.
+            let _hidden = item_purge::HideRuns::new(&db, &archive, &state)?;
             migration::migrate_schema_one(&archive)?;
             migration_v3::migrate_schema_two(&archive)?;
         }
@@ -595,6 +612,8 @@ impl Store {
         if !store.catalog_reused {
             store.reindex_catalog(false)?;
         }
+        // From here on, nothing new may be admitted for a deleted collection.
+        store.guard_collection_admission()?;
         store.finish_interrupted_kept_entries()?;
         tracing::info!(
             reused = store.catalog_reused,
@@ -608,6 +627,7 @@ impl Store {
         {
             let db = lock(&store.db)?;
             library_care::refresh_picked_match_flags(&db)?;
+            library_care::refresh_review_reasons(&db)?;
         }
         store.convert_active_game_catalogs()?;
         store.rebuild_scan_admissions()?;
@@ -692,8 +712,17 @@ impl Store {
         let mut capture_locators = Vec::new();
         let mut assets_v3 = Vec::new();
         let mut evidence_v3 = Vec::new();
-        let pending_evidence = item_purge::pending_evidence(&self.state)?;
+        let mut unlisted_evidence = Vec::new();
+        let mut listed_evidence = std::collections::BTreeSet::new();
+        // Saved deletions that couldn't be settled are left out whole.
+        let hidden = item_purge::HideRuns::new(&*lock(&self.db)?, &self.archive, &self.state)?;
+        let pending_evidence = &hidden.evidence;
+        let purged = collection_management::purged_ids(&*lock(&self.db)?)?;
         for dir in directories(&self.archive.join("collections"))? {
+            // A deleted collection's folder may still be waiting for removal.
+            if collection_management::is_purged_folder(&dir, &purged) {
+                continue;
+            }
             let path = dir.join("collection.toml");
             if !path.try_exists().map_err(storage)? {
                 continue;
@@ -722,12 +751,17 @@ impl Store {
                 collection.revision = binding.revision;
                 collection.binding = binding.binding;
             }
+            collection_management::apply_latest_name(&dir, &mut collection)?;
             collections.push((collection.clone(), dir.clone()));
             for list in read_latest_records::<CollectionList>(&dir.join("lists"), collection.id)? {
                 list.validate()?;
                 lists.push(list);
             }
-            assets_v3.extend(migration_v3::read_assets(&dir, collection.id)?);
+            assets_v3.extend(
+                migration_v3::read_assets(&dir, collection.id)?
+                    .into_iter()
+                    .filter(|asset| !hidden.assets.contains(&asset.asset.id.to_string())),
+            );
             // Evidence a saved deletion plan is removing counts as gone, even
             // where the surviving entry's last revision still lists it.
             evidence_v3.extend(
@@ -787,16 +821,17 @@ impl Store {
                                 ));
                             }
                         }
-                        for evidence in evidence_v3
-                            .iter()
-                            .filter(|evidence| evidence.item_id == Some(item.id))
-                        {
-                            if !referenced.contains_key(&evidence.id) {
-                                return Err(Error::Storage(
-                                    "schema-3 Item omits associated Evidence reference".into(),
-                                ));
-                            }
-                        }
+                        listed_evidence.extend(referenced.keys().copied());
+                        // Decided below, once every Capture has been read.
+                        unlisted_evidence.extend(
+                            evidence_v3
+                                .iter()
+                                .filter(|evidence| {
+                                    evidence.item_id == Some(item.id)
+                                        && !referenced.contains_key(&evidence.id)
+                                })
+                                .map(|evidence| (item.id, evidence.id)),
+                        );
                         records.push((
                             RevisionRecord {
                                 item: item.into_item(vec![], vec![]),
@@ -848,6 +883,56 @@ impl Store {
                     capture_locators.push((record.capture.id, locator));
                 }
                 captures.push(record.capture);
+            }
+        }
+        // Evidence is published before the entry revision that lists it, so
+        // a stop between the two leaves a whole record the entry doesn't
+        // list yet. It is kept when every file set it names belongs to one
+        // of the entry's own Captures (an import's files are saved before
+        // its Evidence); the entry's next revision (the resumed or retried
+        // publication, or any later save) then lists it, since every
+        // revision lists all of the entry's catalog Evidence. Anything else
+        // would make the entry claim checks on files it doesn't have, so it
+        // is left out of the catalog, but stays in the archive. Neither case
+        // stops the server from starting.
+        for (item_id, evidence_id) in unlisted_evidence {
+            if listed_evidence.contains(&evidence_id) {
+                // Another entry's revision lists it; that check passed above.
+                continue;
+            }
+            let Some(index) = evidence_v3
+                .iter()
+                .position(|evidence| evidence.id == evidence_id)
+            else {
+                continue;
+            };
+            let evidence = &evidence_v3[index];
+            let own = captures
+                .iter()
+                .filter(|capture| {
+                    capture.collection_id == evidence.collection_id
+                        && capture.association.item_id == Some(item_id)
+                })
+                .flat_map(|capture| capture.representations.iter().map(|value| value.id))
+                .collect::<std::collections::BTreeSet<_>>();
+            if !evidence.representation_ids.is_empty()
+                && evidence
+                    .representation_ids
+                    .iter()
+                    .all(|id| own.contains(id))
+            {
+                tracing::warn!(
+                    item = %item_id,
+                    evidence = %evidence_id,
+                    "entry's latest revision does not list this Evidence yet; kept for its next revision"
+                );
+            } else {
+                tracing::warn!(
+                    item = %item_id,
+                    evidence = %evidence_id,
+                    "Evidence names files outside its entry and the entry doesn't list it; left out of the catalog, kept in the archive"
+                );
+                evidence_v3.remove(index);
             }
         }
         for (record, _) in &mut records {
@@ -1066,6 +1151,12 @@ impl Store {
         }
         self.record_command(&tx, &())?;
         index_checkpoint::rebuilt(&tx, &self.archive)?;
+        if hidden.undoable {
+            // Once that deletion is undone its folders are back, and the
+            // next start must rebuild to show them.
+            tx.execute("DELETE FROM catalog_checkpoint", [])
+                .map_err(storage)?;
+        }
         self.archive_guard.check()?;
         tx.commit().map_err(storage)?;
         Ok(())
@@ -1081,6 +1172,197 @@ impl Store {
             .ok_or(Error::NotFound)?;
         Ok(self.archive.join(path))
     }
+    /// Brings the catalog row of an entry up to its newest revision in the
+    /// archive. A publication in this process that failed after moving the
+    /// entry's revision folder into place, but before writing the catalog
+    /// row, leaves the catalog one revision behind; the next attempt would
+    /// otherwise write that same revision number again with different bytes
+    /// and be refused. (Startup rebuilds the catalog in that case anyway.)
+    /// The entry's row moves forward, and so do the rows of any Capture
+    /// revisions the same save wrote for it. Evidence rows are adopted by
+    /// `committed_evidence_under_writer`, and artwork rows are caught up by
+    /// `catch_up_asset_projection_under_writer` when they are next written.
+    /// Every entry save runs this first. The caller holds the archive writer.
+    pub(crate) fn catch_up_item_projection_under_writer(&self, id: ItemId) -> Result<()> {
+        let projected: Option<(u64, String)> = lock(&self.db)?
+            .query_row(
+                "SELECT revision,path FROM items WHERE id=?",
+                [id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(storage)?;
+        let Some((projected, path)) = projected else {
+            return Ok(());
+        };
+        let item_path = self.archive.join(&path);
+        // New revisions go under the entry's bare id (see
+        // `publish_v3_revision_controlled`), whatever folder the catalog
+        // row names.
+        let revisions_path = item_path
+            .parent()
+            .ok_or_else(|| Error::Storage("Item archive path has no parent".into()))?
+            .join(id.to_string())
+            .join("revisions");
+        let Some(latest) = newer_revision(&revisions_path, projected)? else {
+            return Ok(());
+        };
+        if !latest
+            .join("manifest.v3.toml")
+            .try_exists()
+            .map_err(storage)?
+        {
+            return Ok(());
+        }
+        let current = self.item(id)?;
+        let (newest, _) = migration_v3::read_item(&latest, current.collection_id)?;
+        if newest.id != id || newest.revision <= current.revision {
+            return Ok(());
+        }
+        let item = newest.into_item(vec![], current.assets);
+        // The same failed save may also have written Capture revisions for
+        // this entry: it does that, after the entry's revision, for a
+        // Capture that had no catalog row yet (an entry from before Captures
+        // had their own rows). Read them with the reader a full rebuild uses
+        // and bring the rows forward too. This runs only after such a
+        // failure, so reading the collection's Capture records costs nothing
+        // in normal saves; no payload is read.
+        let collection_dir = item_path
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| Error::Storage("item path has no collection parent".into()))?;
+        let entry_captures = migration_v3::read_captures(collection_dir, current.collection_id)?
+            .into_iter()
+            .filter(|record| record.capture.association.item_id == Some(id))
+            .collect::<Vec<_>>();
+        let mut published = ["record.v3.json", "manifest.v3.toml"]
+            .into_iter()
+            .map(|file| relative(&self.archive, &latest.join(file)))
+            .collect::<Result<Vec<_>>>()?;
+        let behind = {
+            let db = lock(&self.db)?;
+            let mut behind = Vec::new();
+            for record in entry_captures {
+                let projected = projected_revision(
+                    &db,
+                    "captures",
+                    &record.capture.id.to_string(),
+                    record.capture.collection_id,
+                )?;
+                if record.capture.revision.0 > projected {
+                    behind.push(record);
+                }
+            }
+            behind
+        };
+        for record in &behind {
+            let revision = collection_dir
+                .join("captures")
+                .join(record.capture.id.to_string())
+                .join("revisions")
+                .join(format!("{:020}", record.capture.revision.0));
+            for file in ["record.v3.json", "manifest.v3.toml"] {
+                let file = revision.join(file);
+                if file.try_exists().map_err(storage)? {
+                    published.push(relative(&self.archive, &file)?);
+                }
+            }
+        }
+        let checkpoint = index_checkpoint::PublishedCheckpoint::observe(&self.archive, &published)?;
+        let path = relative(&self.archive, &item_path)?;
+        let mut db = lock(&self.db)?;
+        let tx = db.transaction().map_err(storage)?;
+        project(
+            &tx,
+            &RevisionRecord {
+                item,
+                evidence: vec![],
+                legacy: None,
+            },
+            &path,
+        )?;
+        for record in &behind {
+            project_capture(&tx, &record.capture)?;
+            if let Some(locator) = &record.legacy_root {
+                tx.execute(
+                    "INSERT INTO legacy_payload_locators(capture_id,item_id,relative_path) VALUES(?,?,?) ON CONFLICT(capture_id) DO UPDATE SET item_id=excluded.item_id,relative_path=excluded.relative_path",
+                    params![
+                        record.capture.id.to_string(),
+                        locator.item_id.to_string(),
+                        locator.relative_path
+                    ],
+                )
+                .map_err(storage)?;
+            }
+            tracing::info!(capture = %record.capture.id, "caught up a Capture revision published before a failure");
+        }
+        checkpoint.apply(&tx)?;
+        tx.commit().map_err(storage)?;
+        tracing::info!(item = %id, "caught up an entry revision published before a failure");
+        Ok(())
+    }
+
+    /// The same as `catch_up_item_projection_under_writer`, for one artwork
+    /// record: a save that failed after moving the artwork's revision folder
+    /// into place leaves its catalog row behind (or missing, for new
+    /// artwork). Every artwork write runs this first. The caller holds the
+    /// archive writer.
+    ///
+    /// An unfinished deletion of the same id is finished first, so its files
+    /// still on disk are neither brought back here nor left to remove a new
+    /// save later.
+    pub(crate) fn catch_up_asset_projection_under_writer(
+        &self,
+        collection: &Path,
+        collection_id: CollectionId,
+        id: AssetId,
+    ) -> Result<()> {
+        self.settle_asset_purge_under_writer(id)?;
+        let projected: Option<u64> = lock(&self.db)?
+            .query_row(
+                "SELECT revision FROM assets WHERE id=?",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        let revisions_path = collection
+            .join("assets")
+            .join(id.to_string())
+            .join("revisions");
+        let Some(latest) = newer_revision(&revisions_path, projected.unwrap_or(0))? else {
+            return Ok(());
+        };
+        let record = migration_v3::read_asset_revision(collection, collection_id, &latest)?;
+        if record.asset.id != id {
+            return Err(Error::Storage(
+                "schema-3 Asset envelope identity mismatch".into(),
+            ));
+        }
+        let published = ["record.v3.json", "manifest.v3.toml"]
+            .into_iter()
+            .map(|file| relative(&self.archive, &latest.join(file)))
+            .collect::<Result<Vec<_>>>()?;
+        let checkpoint = index_checkpoint::PublishedCheckpoint::observe(&self.archive, &published)?;
+        let mut db = lock(&self.db)?;
+        let tx = db.transaction().map_err(storage)?;
+        tx.execute(
+            "INSERT INTO assets(id,collection_id,revision,record,deleted) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET collection_id=excluded.collection_id,revision=excluded.revision,record=excluded.record,deleted=excluded.deleted",
+            params![
+                record.asset.id.to_string(),
+                record.collection_id.to_string(),
+                record.revision.0,
+                serde_json::to_string(&record).map_err(storage)?,
+                record.deleted
+            ],
+        )
+        .map_err(storage)?;
+        checkpoint.apply(&tx)?;
+        tx.commit().map_err(storage)?;
+        tracing::info!(asset = %id, "caught up an artwork revision published before a failure");
+        Ok(())
+    }
+
     pub(crate) fn publish(
         &self,
         item: Item,
@@ -1141,6 +1423,11 @@ impl Store {
                 catalog.digest.validate()?;
             }
         }
+        // A save that failed after its revision folder was moved into place
+        // left the catalog behind; without this, every later save would
+        // write that revision number again and be refused until a restart.
+        // A caller holding the older revision now gets an ordinary Conflict.
+        self.catch_up_item_projection_under_writer(item.id)?;
         let previous = self.item(item.id);
         let (current, item_path) = match previous {
             Ok(previous) => {
@@ -1237,22 +1524,14 @@ impl Store {
                 id: converted.id,
                 sha256: Digest::sha256(&canonical).hex,
             });
-            let existing: Option<String> = lock(&self.db)?
-                .query_row(
-                    "SELECT record FROM evidence WHERE id=?",
-                    [converted.id.to_string()],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(storage)?;
+            let existing = self.committed_evidence_under_writer(
+                collection_path,
+                item.collection_id,
+                converted.id,
+            )?;
             match existing {
                 Some(existing)
-                    if serde_json::to_vec_pretty(
-                        &serde_json::from_str::<archive_v3::EvidenceRecordV3>(&existing)
-                            .map_err(storage)?,
-                    )
-                    .map_err(storage)?
-                        == canonical => {}
+                    if serde_json::to_vec_pretty(&existing).map_err(storage)? == canonical => {}
                 Some(_) => {
                     return Err(Error::Storage(format!(
                         "Evidence identity {} conflicts with its immutable body",
@@ -1278,6 +1557,11 @@ impl Store {
         let mut asset_records = Vec::new();
         let mut staged_assets = Vec::new();
         for asset in &item.assets {
+            self.catch_up_asset_projection_under_writer(
+                collection_path,
+                item.collection_id,
+                asset.id,
+            )?;
             let existing: Option<String> = lock(&self.db)?
                 .query_row(
                     "SELECT record FROM assets WHERE id=?",
@@ -1363,6 +1647,9 @@ impl Store {
             archive_v3::ItemRecordV3::from(&item),
             evidence_references,
         )?);
+        // The catalog rows written below match the archive: a Capture with
+        // no row yet is written with the revision number it is published as.
+        let mut capture_rows = Vec::with_capacity(item.captures.len());
         for capture in &item.captures {
             let projected = projected_revision(
                 &*lock(&self.db)?,
@@ -1372,6 +1659,10 @@ impl Store {
             )?;
             if projected == 0 {
                 let revision = Revision(capture.revision.0.max(1));
+                let capture = Capture {
+                    revision,
+                    ..capture.clone()
+                };
                 publications.push(publish_v3_revision(
                     self,
                     V3RevisionTarget {
@@ -1383,14 +1674,14 @@ impl Store {
                         revision,
                     },
                     archive_v3::CaptureRecordV3 {
-                        capture: Capture {
-                            revision,
-                            ..capture.clone()
-                        },
+                        capture: capture.clone(),
                         legacy_root: None,
                     },
                     vec![],
                 )?);
+                capture_rows.push(capture);
+            } else {
+                capture_rows.push(capture.clone());
             }
         }
         let mut db = lock(&self.db)?;
@@ -1403,10 +1694,11 @@ impl Store {
             )
             .map_err(storage)?;
         }
-        for capture in &item.captures {
+        for capture in &capture_rows {
             project_capture(&tx, capture)?;
         }
         tx.commit().map_err(storage)?;
+        item.captures = capture_rows;
         drop(db);
         for publication in publications {
             finish_v3_publication(self, publication)?;
@@ -1684,6 +1976,19 @@ impl ContentPort for Store {
 
     fn tombstone_asset(&self, asset: AssetId, expected: Revision) -> Result<AssetState> {
         self.tombstone_asset_record(asset, expected)
+    }
+
+    fn purge_asset(
+        &self,
+        collection: CollectionId,
+        asset: AssetId,
+        expected: Revision,
+    ) -> Result<collector_app::AssetPurgeResult> {
+        self.purge_asset_record(collection, asset, expected)
+    }
+
+    fn asset_purge_bytes(&self, asset: AssetId) -> Result<u64> {
+        Store::asset_purge_bytes(self, asset)
     }
 }
 
@@ -2100,6 +2405,20 @@ impl AdministrationPort for Store {
         Store::update_account(self, user, expected, display_name, enabled, administrator)
     }
 
+    fn enabled_administrators(&self) -> Result<u64> {
+        Store::enabled_administrators(self)
+    }
+
+    fn reset_password(
+        &self,
+        by: UserId,
+        user: UserId,
+        expected: Revision,
+        password: &str,
+    ) -> Result<AccountView> {
+        Store::reset_password(self, by, user, expected, password)
+    }
+
     fn reassign_default(&self, user: UserId) -> Result<()> {
         Store::reassign_default(self, user)
     }
@@ -2266,6 +2585,14 @@ impl AuthenticationPort for Store {
 
     fn replace_recovery_codes(&self, user: UserId) -> Result<Vec<String>> {
         Store::replace_recovery_codes(self, user)
+    }
+
+    fn recovery_codes_record(&self, user: UserId) -> Result<collector_app::RecoveryCodesRecord> {
+        Store::recovery_codes_record(self, user)
+    }
+
+    fn dismiss_recovery_prompt(&self, user: UserId) -> Result<()> {
+        Store::dismiss_recovery_prompt(self, user)
     }
 
     fn consume_recovery_code(
@@ -2521,7 +2848,8 @@ fn migrate_databases(db: &mut Connection) -> Result<()> {
     }
     db.execute_batch("CREATE TABLE IF NOT EXISTS private.game_direct_members(request_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,job_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS private.game_scan_members(parent TEXT NOT NULL,item_id TEXT NOT NULL,representation_id TEXT NOT NULL,job_id TEXT NOT NULL,PRIMARY KEY(parent,item_id,representation_id));
-            CREATE TABLE IF NOT EXISTS private.active_game_catalogs(collection_id TEXT NOT NULL,system TEXT NOT NULL,catalog TEXT NOT NULL,byte_domain TEXT NOT NULL,snapshot_id TEXT NOT NULL,activated_at INTEGER NOT NULL,PRIMARY KEY(collection_id,system,catalog,byte_domain));").map_err(storage)?;
+            CREATE TABLE IF NOT EXISTS private.active_game_catalogs(collection_id TEXT NOT NULL,system TEXT NOT NULL,catalog TEXT NOT NULL,byte_domain TEXT NOT NULL,snapshot_id TEXT NOT NULL,activated_at INTEGER NOT NULL,PRIMARY KEY(collection_id,system,catalog,byte_domain));
+            CREATE TABLE IF NOT EXISTS private.recovery_prompts(user_id TEXT PRIMARY KEY,answered_at INTEGER NOT NULL);").map_err(storage)?;
     email_purchases::install(db)?;
     if private_version < 2 {
         let tx = db.transaction().map_err(storage)?;
@@ -2962,6 +3290,8 @@ fn migrate_databases(db: &mut Connection) -> Result<()> {
     db.execute_batch("CREATE INDEX IF NOT EXISTS private.guided_ingest_item_activity ON guided_ingest_intents(target_item_id,settled,cancelled);
         CREATE TABLE IF NOT EXISTS private.item_job_generations(job_id TEXT PRIMARY KEY, generation INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS private.item_import_generations(import_id TEXT PRIMARY KEY, generation INTEGER NOT NULL)").map_err(storage)?;
     item_purge::install(db)?;
+    asset_purge::install(db)?;
+    collection_management::install(db)?;
     let cleanup_complete_column: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('import_cleanup','private') WHERE name='completed')", [], |row| row.get(0)).map_err(storage)?;
     if !cleanup_complete_column {
         db.execute_batch(
@@ -3161,6 +3491,7 @@ fn migrate_databases(db: &mut Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS captures_item ON captures(item_id,id);
         CREATE INDEX IF NOT EXISTS private.jobs_item_owner_state ON jobs(item_id,user_id,state);
         CREATE INDEX IF NOT EXISTS private.imports_item_owner_phase ON imports(item_id,user_id,phase);
+        DROP INDEX IF EXISTS private.imports_capture;
         CREATE TABLE IF NOT EXISTS processing_groups(id TEXT PRIMARY KEY, result_key TEXT NOT NULL, scan_key TEXT,
           first_checked_at INTEGER NOT NULL, last_checked_at INTEGER NOT NULL, occurrences INTEGER NOT NULL);
         CREATE UNIQUE INDEX IF NOT EXISTS processing_groups_result ON processing_groups(result_key);
@@ -3624,6 +3955,12 @@ impl Catalog for Store {
             return Err(Error::Invalid("invalid collection creation effect".into()));
         }
         requested.binding.validate()?;
+        // A deleted collection's id is never published again, even by a
+        // retried request that first created it.
+        if collection_management::purged_ids(&*lock(&self.db)?)?.contains(&requested.id.to_string())
+        {
+            return Err(Error::Conflict);
+        }
         let existing: Option<String> = lock(&self.db)?
             .query_row(
                 "SELECT record FROM collections WHERE id=?",
@@ -3799,8 +4136,13 @@ impl Catalog for Store {
     fn set_item_removed(&self, id: ItemId, expected: Revision, removed: bool) -> Result<Item> {
         self.change_item_removed(id, expected, removed)
     }
-    fn purge_removed_item(&self, id: ItemId, expected: Revision) -> Result<u64> {
-        Store::purge_removed_item(self, id, expected)
+    fn purge_removed_item(
+        &self,
+        id: ItemId,
+        expected: Revision,
+        requester: UserId,
+    ) -> Result<collector_app::ItemPurgeResult> {
+        Store::purge_removed_item(self, id, expected, requester)
     }
     fn purge_item_files(
         &self,
@@ -3808,8 +4150,37 @@ impl Catalog for Store {
         expected: Revision,
         captures: &[CaptureId],
         remove_copies: bool,
-    ) -> Result<u64> {
-        Store::purge_item_files(self, id, expected, captures, remove_copies)
+        requester: UserId,
+        retry_only: bool,
+    ) -> Result<collector_app::ItemPurgeResult> {
+        Store::purge_item_files(
+            self,
+            id,
+            expected,
+            captures,
+            remove_copies,
+            requester,
+            retry_only,
+        )
+    }
+    fn entry_deletion_access(
+        &self,
+        id: ItemId,
+    ) -> Result<Option<collector_app::EntryDeletionAccess>> {
+        Store::entry_deletion_access(self, id)
+    }
+    fn file_deletion_access(
+        &self,
+        item: ItemId,
+        captures: &[CaptureId],
+    ) -> Result<Option<collector_app::EntryDeletionAccess>> {
+        Store::file_deletion_access(self, item, captures)
+    }
+    fn unfinished_entry_deletions(&self) -> Result<Vec<ItemId>> {
+        self.saved_purges()
+    }
+    fn finish_entry_deletion(&self, id: ItemId) -> Result<bool> {
+        self.finish_saved_purge(id)
     }
     fn retire_item_if_unchanged(
         &self,
@@ -4075,18 +4446,110 @@ impl AccessPort for Store {
 
     fn set_grant(
         &self,
+        by: UserId,
         collection: CollectionId,
         user: UserId,
         expected: Revision,
         role: Option<Role>,
     ) -> Result<Option<GrantView>> {
-        self.set_grant_record(collection, user, expected, role)
+        let _authority = lock(&self.job_publication_gate)?;
+        let mut db = lock(&self.db)?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        let result = self.audited_grant_effect(
+            &tx,
+            GrantAudit {
+                by,
+                event: "collection_access_changed",
+            },
+            collection,
+            user,
+            expected,
+            role,
+        )?;
+        tx.commit().map_err(storage)?;
+        Ok(result)
+    }
+
+    fn account_grants(&self, user: UserId) -> Result<Vec<collector_app::AccountGrant>> {
+        let db = self.read_db()?;
+        let mut statement = db
+            .prepare(
+                "SELECT g.collection_id,g.role,g.revision,(SELECT COUNT(*) FROM private.grants o JOIN private.users u ON u.id=o.user_id WHERE o.collection_id=g.collection_id AND o.user_id<>g.user_id AND o.role=?2 AND u.enabled=1) FROM private.grants g WHERE g.user_id=?1 ORDER BY g.collection_id",
+            )
+            .map_err(storage)?;
+        let rows = statement
+            .query_map(params![user.to_string(), Role::Owner as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, u64>(2)?,
+                    row.get::<_, u64>(3)?,
+                ))
+            })
+            .map_err(storage)?;
+        rows.map(|row| {
+            let (collection, role, revision, other_owners) = row.map_err(storage)?;
+            Ok(collector_app::AccountGrant {
+                collection_id: collection.parse().map_err(storage)?,
+                role: role_from_database(role)?,
+                revision: Revision(revision),
+                other_enabled_owners: other_owners,
+            })
+        })
+        .collect()
+    }
+
+    fn set_account_grants(
+        &self,
+        by: UserId,
+        user: UserId,
+        changes: &[collector_app::AccountAccessChange],
+    ) -> Result<()> {
+        let _authority = lock(&self.job_publication_gate)?;
+        let mut db = lock(&self.db)?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        // Each change goes through the one grant write, without the command
+        // receipt: that is completed once, below, in the same transaction.
+        let each = Self {
+            receipt: None,
+            ..self.clone()
+        };
+        for change in changes {
+            let exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?)",
+                    [change.collection_id.to_string()],
+                    |row| row.get(0),
+                )
+                .map_err(storage)?;
+            if !exists {
+                return Err(Error::NotFound);
+            }
+            each.audited_grant_effect(
+                &tx,
+                GrantAudit {
+                    by,
+                    event: "collection_access_changed_by_administrator",
+                },
+                change.collection_id,
+                user,
+                change.expected_revision,
+                change.role,
+            )?;
+        }
+        self.record_command(&tx, &())?;
+        tx.commit().map_err(storage)
     }
 }
 
 impl Store {
     fn grant_record(&self, collection: CollectionId, user: UserId) -> Result<Option<GrantView>> {
-        let value: Option<(i64, u64, String)> = lock(&self.db)?
+        let db = lock(&self.db)?;
+        let value: Option<(i64, u64, String)> = db
             .query_row(
                 "SELECT g.role,g.revision,u.username FROM private.grants g JOIN private.users u ON u.id=g.user_id WHERE g.collection_id=? AND g.user_id=?",
                 params![collection.to_string(), user.to_string()],
@@ -4096,12 +4559,14 @@ impl Store {
             .map_err(storage)?;
         value
             .map(|(role, revision, username)| {
+                let role = role_from_database(role)?;
                 Ok(GrantView {
                     collection_id: collection,
                     user_id: user,
                     username,
-                    role: role_from_database(role)?,
+                    role,
                     revision: Revision(revision),
+                    only_owner: only_owner(&db, collection, user, role)?,
                 })
             })
             .transpose()
@@ -4116,7 +4581,7 @@ impl Store {
     ) -> Result<Page<GrantView>> {
         let db = lock(&self.db)?;
         let mut statement = db.prepare(
-            "SELECT g.user_id,u.username,g.role,g.revision FROM private.grants g JOIN private.users u ON u.id=g.user_id WHERE g.collection_id=?1 AND u.username>?2 AND instr(lower(u.username),lower(?3))>0 ORDER BY u.username,g.user_id LIMIT ?4",
+            "SELECT g.user_id,u.username,g.role,g.revision,(SELECT COUNT(*) FROM private.grants o JOIN private.users ou ON ou.id=o.user_id WHERE o.collection_id=g.collection_id AND o.user_id<>g.user_id AND o.role=?5 AND ou.enabled=1) FROM private.grants g JOIN private.users u ON u.id=g.user_id WHERE g.collection_id=?1 AND u.username>?2 AND instr(lower(u.username),lower(?3))>0 ORDER BY u.username,g.user_id LIMIT ?4",
         ).map_err(storage)?;
         let rows = statement
             .query_map(
@@ -4124,7 +4589,8 @@ impl Store {
                     collection.to_string(),
                     cursor.unwrap_or(""),
                     search,
-                    u32::from(limit) + 1
+                    u32::from(limit) + 1,
+                    Role::Owner as i64
                 ],
                 |row| {
                     Ok((
@@ -4132,19 +4598,22 @@ impl Store {
                         row.get::<_, String>(1)?,
                         row.get::<_, i64>(2)?,
                         row.get::<_, u64>(3)?,
+                        row.get::<_, u64>(4)?,
                     ))
                 },
             )
             .map_err(storage)?;
         let mut items: Vec<GrantView> = rows
             .map(|row| {
-                let (user, username, role, revision) = row.map_err(storage)?;
+                let (user, username, role, revision, other_owners) = row.map_err(storage)?;
+                let role = role_from_database(role)?;
                 Ok(GrantView {
                     collection_id: collection,
                     user_id: user.parse().map_err(storage)?,
                     username,
-                    role: role_from_database(role)?,
+                    role,
                     revision: Revision(revision),
+                    only_owner: role == Role::Owner && other_owners == 0,
                 })
             })
             .collect::<Result<_>>()?;
@@ -4157,6 +4626,10 @@ impl Store {
         Ok(Page { items, next_cursor })
     }
 
+    /// A grant write that records no security audit entry. Only test setup
+    /// uses it (through `Catalog::grant`); access changes people make go
+    /// through [`AccessPort::set_grant`] or `set_account_grants`, which are
+    /// audited.
     fn set_grant_record(
         &self,
         collection: CollectionId,
@@ -4171,6 +4644,45 @@ impl Store {
             .map_err(storage)?;
         let result = self.set_grant_effect(&tx, collection, user, expected, role)?;
         tx.commit().map_err(storage)?;
+        Ok(result)
+    }
+
+    /// [`Self::set_grant_effect`], plus a security audit entry saying who
+    /// changed whose access in which collection, from what role to what role
+    /// (none for a new grant or a removal). The entry is written in `tx`, so
+    /// it is saved with the change or not at all; a refused change writes
+    /// none.
+    fn audited_grant_effect(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        audit: GrantAudit,
+        collection: CollectionId,
+        user: UserId,
+        expected: Revision,
+        role: Option<Role>,
+    ) -> Result<Option<GrantView>> {
+        let previous: Option<i64> = tx
+            .query_row(
+                "SELECT role FROM private.grants WHERE collection_id=? AND user_id=?",
+                params![collection.to_string(), user.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        let previous = previous.map(role_from_database).transpose()?;
+        let result = self.set_grant_effect(tx, collection, user, expected, role)?;
+        auth::insert_security_audit(
+            tx,
+            Some(user),
+            audit.event,
+            serde_json::json!({
+                "by": audit.by.to_string(),
+                "collection_id": collection.to_string(),
+                "old_role": previous,
+                "new_role": role,
+            }),
+            self.clock.now().timestamp(),
+        )?;
         Ok(result)
     }
 
@@ -4250,6 +4762,9 @@ impl Store {
                         .map_err(storage)?,
                     role,
                     revision,
+                    // Other people's grants are not changed by this write,
+                    // so the count read before it still holds.
+                    only_owner: role == Role::Owner && other_owners == 0,
                 })
             }
             None => {
@@ -4264,6 +4779,28 @@ impl Store {
         self.record_command(tx, &result)?;
         Ok(result)
     }
+}
+
+/// Whether `user`, holding `role` in `collection`, is its only enabled
+/// Owner: the same count the grant write uses to refuse stepping down.
+fn only_owner(db: &Connection, collection: CollectionId, user: UserId, role: Role) -> Result<bool> {
+    if role != Role::Owner {
+        return Ok(false);
+    }
+    let others: u64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM private.grants g JOIN private.users u ON u.id=g.user_id WHERE g.collection_id=? AND g.user_id<>? AND g.role=? AND u.enabled=1",
+            params![collection.to_string(), user.to_string(), Role::Owner as i64],
+            |row| row.get(0),
+        )
+        .map_err(storage)?;
+    Ok(others == 0)
+}
+
+/// Who made a grant change, and the security audit event it is written as.
+struct GrantAudit {
+    by: UserId,
+    event: &'static str,
 }
 
 fn role_from_database(value: i64) -> Result<Role> {
@@ -4533,6 +5070,56 @@ fn project_evidence_record(tx: &Connection, evidence: &archive_v3::EvidenceRecor
             .map_err(storage)?;
             Ok(())
         }
+    }
+}
+
+impl Store {
+    /// The Evidence record already published under `id`, if any. When an
+    /// earlier publication stopped after moving its revision folder into the
+    /// archive but before writing the catalog row, the folder is read back,
+    /// its bytes checked against its manifest, and its catalog row written
+    /// now. Publishing it again would make new bytes (a new transaction id)
+    /// and be refused as a conflict, so callers reuse what this returns.
+    /// The caller holds the archive writer.
+    pub(crate) fn committed_evidence_under_writer(
+        &self,
+        collection: &Path,
+        collection_id: CollectionId,
+        id: EvidenceId,
+    ) -> Result<Option<archive_v3::EvidenceRecordV3>> {
+        let projected: Option<String> = lock(&self.db)?
+            .query_row(
+                "SELECT record FROM evidence WHERE id=?",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        if let Some(record) = projected {
+            return serde_json::from_str(&record).map(Some).map_err(storage);
+        }
+        let Some(record) = migration_v3::read_published_evidence(collection, collection_id, id)?
+        else {
+            return Ok(None);
+        };
+        let revisions = collection
+            .join("evidence")
+            .join(id.to_string())
+            .join("revisions");
+        let mut published = Vec::new();
+        for revision in directories(&revisions)? {
+            for file in ["record.v3.json", "manifest.v3.toml"] {
+                published.push(relative(&self.archive, &revision.join(file))?);
+            }
+        }
+        let checkpoint = index_checkpoint::PublishedCheckpoint::observe(&self.archive, &published)?;
+        let mut db = lock(&self.db)?;
+        let tx = db.transaction().map_err(storage)?;
+        project_evidence_record(&tx, &record)?;
+        checkpoint.apply(&tx)?;
+        tx.commit().map_err(storage)?;
+        tracing::info!(evidence = %id, "adopted Evidence published before an interruption");
+        Ok(Some(record))
     }
 }
 
@@ -4945,6 +5532,9 @@ fn publish_v3_revision_controlled<T: Serialize>(
                     "published Asset payload conflicts with retry".into(),
                 ));
             }
+            // Another revision already uses this file; record that before the
+            // staged copy goes, so undoing this save never removes it.
+            journals.reuse_payload(transaction_id, &payload.published_path)?;
             fs::remove_file(&staged).map_err(storage)?;
         } else {
             fs::rename(&staged, &published).map_err(storage)?;
@@ -5194,6 +5784,29 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
 pub(crate) fn sync_directory(path: &Path) -> Result<()> {
     File::open(path).and_then(|f| f.sync_all()).map_err(storage)
 }
+
+/// A filesystem step's error, naming what was being done and to which path,
+/// so the log and the message say what to fix.
+pub(crate) fn fs_error(operation: &str, path: &Path, error: std::io::Error) -> Error {
+    // EXDEV: the two paths are on different filesystems.
+    if error.raw_os_error() == Some(18) {
+        return Error::Storage(format!(
+            "can't {operation} {}: it is on a different filesystem from the rest of the archive. The archive must be one filesystem; a separate disk or mount inside it isn't supported",
+            path.display()
+        ));
+    }
+    Error::Storage(format!("can't {operation} {}: {error}", path.display()))
+}
+
+/// Rename within the archive, with an error that names both paths.
+pub(crate) fn move_path(from: &Path, to: &Path) -> Result<()> {
+    fs::rename(from, to)
+        .map_err(|error| fs_error(&format!("move to {} the folder", to.display()), from, error))?;
+    if let Some(parent) = from.parent() {
+        sync_directory(parent)?;
+    }
+    Ok(())
+}
 pub(crate) fn ensure_restore_complete(root: &Path) -> Result<()> {
     match fs::symlink_metadata(root.join(".restore-in-progress")) {
         Ok(_) => Err(Error::Unavailable("incomplete restore: retain these roots for inspection and restore into newly empty roots".into())),
@@ -5216,11 +5829,29 @@ fn relative(root: &Path, path: &Path) -> Result<String> {
         .map(str::to_owned)
         .ok_or_else(|| Error::Invalid("non-UTF8 archive path".into()))
 }
+/// The newest revision folder under `revisions`, when its number is above
+/// `projected` (the revision the catalog holds). Only folder names are read.
+fn newer_revision(revisions: &Path, projected: u64) -> Result<Option<PathBuf>> {
+    if !revisions.try_exists().map_err(storage)? {
+        return Ok(None);
+    }
+    let mut found = directories(revisions)?;
+    found.sort();
+    Ok(found.pop().filter(|latest| {
+        latest
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.parse::<u64>().ok())
+            .is_some_and(|number| number > projected)
+    }))
+}
+
 fn directories(path: &Path) -> Result<Vec<PathBuf>> {
     fs::read_dir(path)
         .map_err(storage)?
         .filter_map(|entry| match entry {
             Ok(e) => match e.file_type() {
+                Ok(t) if t.is_dir() && item_purge::hidden(&e.path()) => None,
                 Ok(t) if t.is_dir() => match group_publication::visible_revision(&e.path()) {
                     Ok(true) => Some(Ok(e.path())),
                     Ok(false) => None,

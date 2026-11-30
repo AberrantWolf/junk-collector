@@ -31,9 +31,9 @@ use std::{
 
 pub use collector_modules::games::{
     DatCatalogEntryObservation, DatCatalogFileObservation, DatSnapshotObservation,
+    LOCAL_DAT_PROVIDER_ID,
 };
 
-pub const LOCAL_DAT_PROVIDER_ID: &str = "org.junk.providers.local-dat";
 pub const LOCAL_DAT_ACQUIRE_OPERATION: &str = "org.junk.providers.local-dat.acquire";
 pub const DAT_OBSERVATION_SCHEMA_VERSION: u32 = 1;
 const MAX_DAT_BYTES: u64 = 512 * 1024 * 1024;

@@ -87,7 +87,7 @@ pub fn discover(names: &[PackageFileName], cartridge_files: bool) -> Vec<Discove
         let label = names[index]
             .as_str()
             .rsplit_once('/')
-            .map_or("CD package", |(dir, _)| dir.rsplit('/').next().unwrap());
+            .map_or("CD folder", |(dir, _)| dir.rsplit('/').next().unwrap());
         packages.push(DiscoveredImportPackage {
             label: label.into(),
             file_indices,

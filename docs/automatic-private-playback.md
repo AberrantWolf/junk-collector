@@ -2,7 +2,7 @@
 
 By default, audio plays over the same authenticated website connection, including
 through proxies and tunnels. Private-first playback is optional: enable **Require a
-separate audio connection** in **Administration → Server settings**, or set
+separate audio connection** in **Settings → Server → Network and certificate**, or set
 `remote_media_allowed = false` when no saved override exists. Collector does not
 detect connection providers or enforce their terms. This feature does not deploy a
 relay or change public hosting, DNS or Tailscale.

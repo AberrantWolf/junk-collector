@@ -260,6 +260,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/users/{id}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every collection one account has a role in, with that role.
+         *     Server administrators only.
+         */
+        get: operations["account_access"];
+        /**
+         * Change or remove one account's role in one or more collections it
+         *     already has access to. Every change is made, or none is: a refusal for
+         *     one collection (`last_owner`, `revision_conflict`) changes nothing.
+         */
+        put: operations["change_account_access"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{id}/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * An administrator sets another account's password. That account is
+         *     signed out of every browser and app; its passkeys and recovery codes keep
+         *     working. Your own password is changed under /security/password instead.
+         */
+        put: operations["reset_user_password"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/workers": {
         parameters: {
             query?: never;
@@ -788,6 +834,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/collections/{collection}/assets/{asset}/purge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delete one attachment for good, with its stored files. Answers what was
+         *     freed; asking again after it is done gives the same answer.
+         */
+        post: operations["purge_asset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/collections/{collection}/assets/{asset}/text-preview": {
         parameters: {
             query?: never;
@@ -932,6 +998,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/collections/{id}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["delete_collection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/collections/{id}/deletion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["collection_deletion_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/collections/{id}/grants": {
         parameters: {
             query?: never;
@@ -996,6 +1094,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/collections/{id}/name": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["rename_collection"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/collections/{id}/purchase-inbox": {
         parameters: {
             query?: never;
@@ -1006,6 +1120,22 @@ export interface paths {
         get: operations["purchase_inbox"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/collections/{id}/work/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancel_collection_work"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1508,6 +1638,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/intakes/{id}/review-summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What became of one batch import: added, needs you and still working. */
+        get: operations["intake_review_summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/intakes/{id}/start": {
         parameters: {
             query?: never;
@@ -1710,6 +1857,46 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["purge_item_files"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/items/{id}/hidden-attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An entry's photos, scans and documents hidden with the older archive
+         *     action, still taking space. Curators only.
+         */
+        get: operations["hidden_attachments"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/items/{id}/hidden-covers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An entry's covers hidden with the older archive action, still taking
+         *     space. Curators only.
+         */
+        get: operations["hidden_covers"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2030,7 +2217,12 @@ export interface paths {
         get?: never;
         put: operations["update_specimen"];
         post?: never;
-        delete?: never;
+        /**
+         * Deletes a copy's record for good: its parts, loans and purchase details.
+         *     Refused while it is lent, or while imported files or attachments belong
+         *     to it.
+         */
+        delete: operations["delete_specimen"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2084,6 +2276,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/items/{id}/specimens/{specimen_id}/dispose/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Undoes a record that a copy is gone, so it is held again as it was. */
+        post: operations["undo_disposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/items/{id}/specimens/{specimen_id}/loans": {
         parameters: {
             query?: never;
@@ -2094,6 +2303,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["start_loan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/items/{id}/specimens/{specimen_id}/loans/{loan_id}/correct": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["correct_loan"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2500,6 +2725,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/managed-collections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["managed_collections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me": {
         parameters: {
             query?: never;
@@ -2756,6 +2997,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/review/done": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Entries whose imports finished recently and need nothing, newest first. */
+        get: operations["review_done"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/review/reasons": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The reasons a Review filter may offer, grouped by collection type: one
+         *     collection's own type, or every type the person curates.
+         */
+        get: operations["review_reasons"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/saved-formats": {
         parameters: {
             query?: never;
@@ -2859,9 +3137,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["recovery_codes_status"];
         put?: never;
         post: operations["replace_recovery_codes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/security/recovery-prompt/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["dismiss_recovery_prompt"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3028,11 +3322,44 @@ export interface components {
             reason: string;
             state: string;
         };
+        AccountAccess: {
+            account: components["schemas"]["AccountView"];
+            /** @description Sorted by collection name. */
+            collections: components["schemas"]["AccountCollectionRole"][];
+        };
+        /**
+         * @description A new role in one collection the person already has access to, or
+         *     `role: null` to take that access away.
+         */
+        AccountAccessChange: {
+            collection_id: components["schemas"]["CollectionId"];
+            expected_revision: components["schemas"]["Revision"];
+            role?: components["schemas"]["Role"] | null;
+        };
         AccountChange: {
             administrator: boolean;
             display_name: string;
             enabled: boolean;
             expected_revision: components["schemas"]["Revision"];
+        };
+        /** @description One collection a person can reach, with their role in it. */
+        AccountCollectionRole: {
+            collection_id: components["schemas"]["CollectionId"];
+            name: string;
+            /**
+             * @description No other enabled account is an Owner of this collection, so the
+             *     person's role here can't be lowered or removed until it has one
+             *     (the same rule as the collection's People settings).
+             */
+            only_owner: boolean;
+            /**
+             * @description Send this back with a change, so a change someone made meanwhile is
+             *     refused instead of overwritten.
+             */
+            revision: components["schemas"]["Revision"];
+            role: components["schemas"]["Role"];
+            /** @description The collection type's name, when the type is known to this server. */
+            type_label?: string | null;
         };
         AccountView: {
             administrator: boolean;
@@ -3115,7 +3442,10 @@ export interface components {
         ActivateCatalogSnapshotCommand: {
             snapshot_id: components["schemas"]["SnapshotId"];
         };
-        /** @enum {string} */
+        /**
+         * @description Ownership of a copy that is not gone.
+         * @enum {string}
+         */
         ActiveOwnership: "owned" | "borrowed" | "unknown";
         AlbumGroupChoices: {
             artwork_from?: components["schemas"]["ItemId"] | null;
@@ -3167,12 +3497,27 @@ export interface components {
             group: components["schemas"]["AlbumGroupResult"];
             reason?: string | null;
         };
+        /**
+         * @description Why an album can't play as a whole.
+         * @enum {string}
+         */
+        AlbumPlaybackIssue: "discs_unnumbered" | "cd_discs_unplaced" | "alternative_imports" | "tracks_not_read" | "tracks_unplayable";
         /** @description Recorded album eligibility, independent of device codecs and network routes. */
         AlbumPlaybackReadiness: {
             /** @enum {string} */
             status: "ready";
         } | {
+            /**
+             * @description What kind of problem it is, so Review offers the right way out
+             *     without reading the words.
+             */
+            issue?: components["schemas"]["AlbumPlaybackIssue"];
             reason: string;
+            /**
+             * @description The whole sentence to show, in the same words as the entry's
+             *     Review reason ("This album can't play as a whole yet: …").
+             */
+            sentence?: string;
             /** @enum {string} */
             status: "needs_attention";
         };
@@ -3217,6 +3562,24 @@ export interface components {
         AssetId: string;
         /** @enum {string} */
         AssetKind: "cover" | "photo" | "scan" | "document" | "other";
+        AssetPurgeCommand: {
+            /** @description The attachment's version the person saw. */
+            expected_revision: components["schemas"]["Revision"];
+        };
+        /** @description What deleting an attachment did. */
+        AssetPurgeResult: {
+            /**
+             * @description The attachment is deleted, but some of its files couldn't be removed
+             *     yet. Asking again, saving anything under the same id, or the next
+             *     start finishes it.
+             */
+            cleanup_pending: boolean;
+            /**
+             * Format: int64
+             * @description Disk space given back by removing the attachment's stored files.
+             */
+            freed_bytes: number;
+        };
         AssetSubject: {
             item_id: components["schemas"]["ItemId"];
             /** @enum {string} */
@@ -3266,6 +3629,11 @@ export interface components {
             /** Format: date-time */
             last_completed_at?: string | null;
             status: components["schemas"]["BackupReminderStatus"];
+        };
+        BackupReminderFileSetting: {
+            /** Format: int32 */
+            after_days: number;
+            externally_managed: boolean;
         };
         /** @enum {string} */
         BackupReminderStatus: "unknown" | "recent" | "due" | "failed" | "unconfirmed";
@@ -3325,6 +3693,12 @@ export interface components {
             can_cancel: boolean;
             can_retry: boolean;
             can_start: boolean;
+            /**
+             * @description The collections its entries belong to. Lists show a batch only while
+             *     the person can still curate one of them. Older batches get it from
+             *     their entries when the server starts.
+             */
+            collection_ids?: components["schemas"]["CollectionId"][];
             /** Format: date-time */
             created_at: string;
             /** Format: int32 */
@@ -3353,6 +3727,10 @@ export interface components {
         BulkMemberState: "ready" | "excluded" | "queued" | "running" | "succeeded" | "failed" | "review" | "cancelled";
         /** Format: int64 */
         ByteLength: number;
+        CancelCollectionWorkCommand: {
+            id: string;
+            kind: components["schemas"]["CollectionWorkKind"];
+        };
         Capability: {
             availability: components["schemas"]["Availability"];
             display_name: string;
@@ -3383,6 +3761,22 @@ export interface components {
         };
         /** Format: uuid */
         CaptureId: string;
+        /**
+         * @description Where an import's files came from, so the import can be named by its
+         *     source and date rather than by an id.
+         */
+        CaptureSource: {
+            folder?: string | null;
+            /** @enum {string} */
+            kind: "server_folder";
+        } | {
+            /** @enum {string} */
+            kind: "upload";
+        } | {
+            first?: components["schemas"]["FirstImportSource"] | null;
+            /** @enum {string} */
+            kind: "saved_originals";
+        };
         Carrier: {
             id: components["schemas"]["CarrierId"];
             kind: components["schemas"]["CarrierKind"];
@@ -3496,6 +3890,9 @@ export interface components {
             opus_import?: components["schemas"]["OpusImportDefault"];
             revision: components["schemas"]["Revision"];
         };
+        ChangeAccountAccess: {
+            changes: components["schemas"]["AccountAccessChange"][];
+        };
         ChangePassword: {
             confirmation: string;
             expected_revision: components["schemas"]["Revision"];
@@ -3545,6 +3942,30 @@ export interface components {
             name: string;
             revision: components["schemas"]["Revision"];
         };
+        /** @description A deleted collection whose folder the server is still removing. */
+        CollectionBeingRemoved: {
+            collection_id: components["schemas"]["CollectionId"];
+            /** Format: date-time */
+            deleted_at: string;
+            /**
+             * Format: date-time
+             * @description When the server last tried to remove the files.
+             */
+            last_tried_at?: string | null;
+            name: string;
+            /**
+             * @description Set when the last attempt failed: what went wrong, in a sentence.
+             *     The server keeps trying.
+             */
+            problem?: string | null;
+            /** @description The error itself, for administrators only. */
+            problem_details?: string | null;
+            /**
+             * Format: date-time
+             * @description When the current problem began.
+             */
+            problem_since?: string | null;
+        };
         /**
          * @description Durable collection ownership. `LegacyUnassigned` is a recovery/read state for
          *     archives created before collection ownership was recorded; typed creation
@@ -3557,6 +3978,70 @@ export interface components {
         } | {
             /** @enum {string} */
             state: "legacy_unassigned";
+        };
+        /** @description Unfinished work, as the person deleting a collection sees it. */
+        CollectionBlocker: {
+            can_cancel: boolean;
+            /** @description Why it can't be cancelled from here, when `can_cancel` is false. */
+            cancel_unavailable?: string | null;
+            /** @description What it is, in a sentence. */
+            description: string;
+            /** @description Pass back with `kind` to cancel it. */
+            id: string;
+            kind: components["schemas"]["CollectionWorkKind"];
+            /** Format: date-time */
+            started_at: string;
+            /** @description Username of the account that started it. */
+            started_by?: string | null;
+            /**
+             * @description Folder or entry name. Left out for an administrator without a role
+             *     in the collection.
+             */
+            title?: string | null;
+        };
+        /** @description Everything the delete confirmation needs. */
+        CollectionDeletionPreview: {
+            /** Format: int64 */
+            attachment_count: number;
+            /** @description Unfinished work; deletion is refused until this is empty. */
+            blockers: components["schemas"]["CollectionBlocker"][];
+            collection_id: components["schemas"]["CollectionId"];
+            /**
+             * Format: int64
+             * @description The count to send back as `confirm_entry_count`.
+             */
+            entry_count: number;
+            /** Format: int64 */
+            extra_format_count: number;
+            /** Format: int64 */
+            import_count: number;
+            /** Format: int64 */
+            list_count: number;
+            /** Format: int64 */
+            member_count: number;
+            /** @description The name to type, exactly. */
+            name: string;
+            /** @description Set by a cancel request when the work had already finished or stopped. */
+            notice?: string | null;
+            /** Format: int64 */
+            removed_entry_count: number;
+            /** @description What deleting removes, in a sentence built from the counts above. */
+            summary: string;
+        };
+        /** @description What a permanent deletion did. */
+        CollectionDeletionResult: {
+            collection_id: components["schemas"]["CollectionId"];
+            /**
+             * Format: int64
+             * @description Entries deleted, including removed ones.
+             */
+            deleted_entries: number;
+            /**
+             * @description The collection is gone from every list and can't come back. Its
+             *     folder is still being removed in the background.
+             */
+            files_pending: boolean;
+            name: string;
         };
         /** Format: uuid */
         CollectionId: string;
@@ -3583,6 +4068,10 @@ export interface components {
             source_representation_id?: components["schemas"]["RepresentationId"] | null;
             /** Format: int32 */
             track_position?: number | null;
+        } | {
+            /** @enum {string} */
+            action: "append_entries";
+            item_ids: components["schemas"]["ItemId"][];
         };
         /** Format: uuid */
         CollectionListId: string;
@@ -3602,6 +4091,11 @@ export interface components {
             entries: components["schemas"]["Page_PresentedListEntry"];
             list: components["schemas"]["CollectionListSummary"];
         };
+        /**
+         * @description What kind of unfinished work blocks a deletion.
+         * @enum {string}
+         */
+        CollectionWorkKind: "import" | "folder_import" | "batch" | "task";
         CompleteEnrollment: {
             completion_secret: string;
         };
@@ -3689,6 +4183,25 @@ export interface components {
             expected_capture_revision: components["schemas"]["Revision"];
             expected_item_revision?: components["schemas"]["Revision"] | null;
         };
+        CorrectLoan: {
+            command: components["schemas"]["CorrectLoanCommand"];
+            expected_revision: components["schemas"]["Revision"];
+        };
+        /**
+         * @description Corrects a recorded loan in place: who has it and its dates. A returned
+         *     loan can be made current again (a return recorded by mistake) when the
+         *     copy has no other current loan; making a loan returned uses the return
+         *     command, which also records where the copy is now.
+         */
+        CorrectLoanCommand: {
+            contact: string;
+            /** Format: date */
+            due_at?: string | null;
+            /** Format: date */
+            lent_at: string;
+            /** Format: date */
+            returned_at?: string | null;
+        };
         /** @description The module is required so new collections are never `LegacyUnassigned`. */
         CreateCollectionCommand: {
             module: components["schemas"]["ModuleId"];
@@ -3725,6 +4238,19 @@ export interface components {
             cddb_id: number;
             /** Format: int32 */
             track_count: number;
+        };
+        /**
+         * @description The caller repeats what they were shown, so a stale or mistaken request
+         *     deletes nothing.
+         */
+        DeleteCollectionCommand: {
+            /**
+             * Format: int64
+             * @description The `entry_count` the person was shown.
+             */
+            confirm_entry_count: number;
+            /** @description The collection's current name, typed by the person. */
+            confirm_name: string;
         };
         /** Format: uuid */
         DeviceId: string;
@@ -3790,6 +4316,34 @@ export interface components {
             source_start_frame: number;
             /** Format: int64 */
             start_frame: number;
+        };
+        /**
+         * @description One import of an album that needs a disc number, for the "Number the
+         *     discs" form: what is known and what is suggested.
+         */
+        DiscChoice: {
+            /**
+             * Format: int32
+             * @description The disc number it has now, if it has one nobody contradicts.
+             */
+            disc_position?: number | null;
+            /** @description The import folder's name, when known. */
+            folder?: string | null;
+            import_id?: components["schemas"]["ImportId"] | null;
+            source_representation_id: components["schemas"]["RepresentationId"];
+            /**
+             * Format: int32
+             * @description A number the folder name or listing order suggests, to prefill.
+             */
+            suggested_disc_position?: number | null;
+            /** Format: int32 */
+            tracks: number;
+        };
+        /** @description One original's disc number in its album. */
+        DiscNumber: {
+            /** Format: int32 */
+            disc_position: number;
+            source_representation_id: components["schemas"]["RepresentationId"];
         };
         DiscardIngestCommand: {
             /** Format: int64 */
@@ -3864,6 +4418,15 @@ export interface components {
             can_manage_access: boolean;
             role: components["schemas"]["Role"];
         };
+        EncoderSetting: {
+            path?: string | null;
+            state: components["schemas"]["EncoderState"];
+            /** @description `flac`, `opus` or `ffmpeg`. */
+            tool: string;
+            version?: string | null;
+        };
+        /** @enum {string} */
+        EncoderState: "not_set" | "found" | "unavailable" | "not_checked";
         Endpoint: {
             healthy: boolean;
             /** Format: int32 */
@@ -3922,6 +4485,15 @@ export interface components {
             extended?: boolean;
             refresh?: boolean;
         };
+        /** @description Where an import's files first came from, before any re-run. */
+        FirstImportSource: {
+            folder?: string | null;
+            /** @enum {string} */
+            kind: "server_folder";
+        } | {
+            /** @enum {string} */
+            kind: "upload";
+        };
         /**
          * @description Who asked for a saved (non-original) format.
          * @enum {string}
@@ -3953,8 +4525,9 @@ export interface components {
             catalogs: components["schemas"]["GameCatalogIdentification"][];
             /**
              * @description The standard system the file's own header names (an iNES or N64
-             *     header, or a Mega Drive or GBA header). Absent when the bytes alone
-             *     don't settle it, and on identifications recorded before this existed.
+             *     header, or a Mega Drive or GBA header), or else the one its
+             *     system-specific extension names (".sfc", ".gb"). Absent when neither
+             *     settles it, and on identifications recorded before this existed.
              */
             detected_system?: string | null;
             inspections: components["schemas"]["GameFormatInspection"][];
@@ -4039,6 +4612,12 @@ export interface components {
         };
         GrantView: {
             collection_id: components["schemas"]["CollectionId"];
+            /**
+             * @description This person is the collection's only enabled Owner, so the server
+             *     refuses to lower their role or remove their access until someone
+             *     else is an Owner. Older saved command answers lack it.
+             */
+            only_owner?: boolean;
             revision: components["schemas"]["Revision"];
             role: components["schemas"]["Role"];
             user_id: components["schemas"]["UserId"];
@@ -4061,6 +4640,27 @@ export interface components {
         };
         /** @enum {string} */
         HashAlgorithm: "sha256" | "sha1" | "md5" | "crc32" | "accurate_rip_v1" | "accurate_rip_v2";
+        /**
+         * @description An attachment hidden with the older archive action, and the space
+         *     deleting it now would free.
+         */
+        HiddenAttachment: {
+            asset: components["schemas"]["PresentedAsset"];
+            /**
+             * Format: int64
+             * @description Measured the same way the delete measures what it frees; files
+             *     another record still uses are not counted.
+             */
+            frees_bytes: number;
+        };
+        /**
+         * @description A copy's ownership and whereabouts as they were before it was recorded
+         *     as gone.
+         */
+        HoldingBefore: {
+            ownership: components["schemas"]["ActiveOwnership"];
+            possession: components["schemas"]["Possession"];
+        };
         IdentityResponse: {
             /** Format: int32 */
             protocol_version: number;
@@ -4161,6 +4761,10 @@ export interface components {
             items: string[];
             next_cursor?: string | null;
         };
+        InboxSetting: {
+            name: string;
+            path: string;
+        };
         InboxSourceView: {
             label: string;
             packages: string[];
@@ -4228,6 +4832,12 @@ export interface components {
         };
         IngestPlan: {
             collection_id: components["schemas"]["CollectionId"];
+            /**
+             * @description Why no folder can get a FLAC copy on this server (no FLAC encoder).
+             *     Said once for the whole import, and only worth showing when someone
+             *     asks for FLAC; rows then carry no FLAC warning of their own.
+             */
+            flac_unavailable?: string | null;
             opus_import?: components["schemas"]["OpusImportDefault"] | null;
             packages: components["schemas"]["IngestPlanPackage"][];
             token: string;
@@ -4278,12 +4888,38 @@ export interface components {
             package_name: string;
             permissions: components["schemas"]["IngestPermissions"];
             phase: components["schemas"]["ImportPhase"];
+            preparation?: components["schemas"]["IngestStepState"] | null;
+            /**
+             * @description Why no extra format was made, in plain words, when that is not a
+             *     failure: the import kept its original files only.
+             */
+            preparation_note?: string | null;
             preparation_profile?: components["schemas"]["ConversionProfile"] | null;
             prepare_music: boolean;
+            /**
+             * @description For an import that needs the user and never became an entry: its
+             *     reasons, in the same words as reasons on entries. Empty otherwise
+             *     (an entry's import is a reason on the entry).
+             */
+            reasons?: components["schemas"]["ReviewReasonView"][];
+            /**
+             * @description Where the files come from: a browser upload or a server folder. The
+             *     copying step is named by it ("Uploading files" or copying from the
+             *     server folder).
+             */
+            source: components["schemas"]["ImportSourceKind"];
             target_item_id?: components["schemas"]["ItemId"] | null;
             total_bytes: components["schemas"]["ByteLength"];
             /** Format: date-time */
             updated_at: string;
+            /**
+             * @description A browser upload that stopped: still receiving files, and nothing
+             *     arrived for it (or another folder of its batch) for a while. False
+             *     while the upload is still arriving. Activity's status and Review's
+             *     lists read the same rule. Resuming is allowed either way
+             *     (`permissions.can_resume_upload`).
+             */
+            upload_stopped: boolean;
             work: components["schemas"]["IngestWork"][];
         };
         IngestWork: {
@@ -4325,6 +4961,11 @@ export interface components {
         };
         IntakeDiscoveryPage: {
             discovery: components["schemas"]["IntakeDiscovery"];
+            /**
+             * @description Why no folder can get a FLAC copy on this server (no FLAC encoder),
+             *     as on an import plan.
+             */
+            flac_unavailable?: string | null;
             packages: components["schemas"]["Page_IngestPlanPackage"];
             unassigned_files: components["schemas"]["Page_String"];
         };
@@ -4340,6 +4981,49 @@ export interface components {
         IntakePackage: {
             destination: components["schemas"]["IntakeDestination"];
             package: components["schemas"]["IngestPackageSelection"];
+        };
+        /**
+         * @description Ids of one batch import's results, by where they stand now. Each list
+         *     holds at most 200 ids; the counts are exact.
+         */
+        IntakeReviewGroups: {
+            /** @description Entries that finished and need nothing. */
+            added: components["schemas"]["ItemId"][];
+            /** Format: int64 */
+            added_count: number;
+            /** @description Entries with a Blocked or Decision reason. */
+            needs_you: components["schemas"]["ItemId"][];
+            /** Format: int64 */
+            needs_you_count: number;
+            /** @description Imports that stopped before they became an entry. */
+            needs_you_imports: components["schemas"]["ImportId"][];
+            /** Format: int64 */
+            needs_you_imports_count: number;
+            /** @description Imports still working. */
+            working: components["schemas"]["ImportId"][];
+            /** Format: int64 */
+            working_count: number;
+        };
+        /**
+         * @description What became of one batch import, for "Import finished: 6 added, 1 needs
+         *     you". The lists name the ids of each group; the `intake_id` filter on the
+         *     Review list and counts shows the same groups in full.
+         */
+        IntakeReviewSummary: components["schemas"]["IntakeReviewGroups"] & {
+            collection_id: components["schemas"]["CollectionId"];
+            /** @description True once nothing of the batch is still working. */
+            finished: boolean;
+            /**
+             * Format: int32
+             * @description Folders the batch was asked to import.
+             */
+            folders: number;
+            intake_id: components["schemas"]["JobId"];
+            /**
+             * Format: int32
+             * @description Folders that could not start (for example, their destination changed).
+             */
+            not_started: number;
         };
         IntakeSession: {
             /** Format: int32 */
@@ -4434,8 +5118,16 @@ export interface components {
         /** @description What a permanent deletion did. */
         ItemPurgeResult: {
             /**
+             * @description The deletion happened, but a clean-up step after it failed: removing
+             *     the deleted files from disk, or saving the entry that stays. The
+             *     server keeps retrying it in the background, and a retry or the next
+             *     start also finishes it, so `freed_bytes` may not count everything
+             *     yet.
+             */
+            cleanup_pending: boolean;
+            /**
              * Format: int64
-             * @description Disk space given back by deleting the entry's files.
+             * @description Disk space given back so far by deleting the entry's files.
              */
             freed_bytes: number;
         };
@@ -4528,12 +5220,19 @@ export interface components {
             context: string;
             deleted: boolean;
             digital_audio: boolean;
+            /**
+             * @description Set when the entry's files hold nothing to play: a short count of
+             *     what they are ("1 text file"). A normal state ("Files only"), not a
+             *     problem; Review asks once, as "No audio".
+             */
+            files_only?: string | null;
             id: components["schemas"]["ItemId"];
             identity: components["schemas"]["IdentityState"];
             import_in_progress: boolean;
             metadata_provisional?: boolean;
             metadata_tentative: boolean;
             module: components["schemas"]["ModuleId"];
+            needs_you?: components["schemas"]["RowNeedsYou"] | null;
             preparation?: components["schemas"]["PreparationReadiness"][];
             subtitle: string;
             summary_state: components["schemas"]["LibrarySummaryState"];
@@ -4598,6 +5297,18 @@ export interface components {
             source_representation_id: components["schemas"]["RepresentationId"];
             /** Format: int32 */
             track_position: number;
+        };
+        /** @enum {string} */
+        ListenerAccess: "private" | "public" | "playback";
+        ListenerSetting: {
+            /**
+             * @description What the listener serves. Private and public come from the listener
+             *     itself, never from the address a request came from.
+             */
+            access: components["schemas"]["ListenerAccess"];
+            address: string;
+            /** @description The option's name in the file, such as `private_bind`. */
+            option: string;
         };
         Loan: {
             contact: string;
@@ -4693,6 +5404,71 @@ export interface components {
             /** Format: int64 */
             uid_validity: number;
         };
+        /** @description One collection as the Settings page shows it. */
+        ManagedCollection: {
+            binding: components["schemas"]["CollectionBinding"];
+            /**
+             * Format: int64
+             * @description Pieces of unfinished work that block deleting it. Managers only.
+             */
+            blocking_work?: number | null;
+            /**
+             * @description A delete would be accepted now, given the right name and entry count
+             *     and a recent sign-in: the caller may manage it and nothing is
+             *     unfinished.
+             */
+            can_delete: boolean;
+            /**
+             * @description The caller may rename and delete this collection (an Owner, or an
+             *     administrator where administration is reachable).
+             */
+            can_manage: boolean;
+            can_rename: boolean;
+            /** Format: date-time */
+            created_at: string;
+            /** @description Why deleting is not possible right now, when `can_delete` is false. */
+            delete_unavailable?: string | null;
+            /**
+             * Format: int64
+             * @description Entries shown in the library.
+             */
+            entry_count: number;
+            id: components["schemas"]["CollectionId"];
+            /** Format: int64 */
+            list_count: number;
+            /**
+             * Format: int64
+             * @description Accounts with any role in this collection. Only for people who may
+             *     manage it.
+             */
+            member_count?: number | null;
+            name: string;
+            /**
+             * Format: int64
+             * @description Removed entries, which deletion also deletes.
+             */
+            removed_entry_count: number;
+            /** @description Why renaming is not possible, when `can_rename` is false. */
+            rename_unavailable?: string | null;
+            /** @description Send this back as `expected_revision` when renaming. */
+            revision: components["schemas"]["Revision"];
+            /**
+             * @description The collection type's name for people, such as "Music". `None` when
+             *     no type is assigned or its module is not installed.
+             */
+            type_label?: string | null;
+            your_role?: components["schemas"]["Role"] | null;
+        };
+        ManagedCollections: {
+            /**
+             * @description Collections the caller deleted (or, as an administrator where
+             *     administration is reachable, any) whose files are still being removed.
+             */
+            being_removed: components["schemas"]["CollectionBeingRemoved"][];
+            collections: components["schemas"]["ManagedCollection"][];
+            /** @description More collections exist than were listed. */
+            truncated: boolean;
+        };
         /** @enum {string} */
         MatchStrength: "name" | "identifier" | "disc_layout" | "complete_hashes";
         MetadataArtworkOption: {
@@ -4724,6 +5500,12 @@ export interface components {
             /** @description Legacy/provider-specific authority keys remain exact and portable. */
             retained_unknown_fields: Record<string, never>;
             selected_candidate?: components["schemas"]["MetadataCandidateIdentity"] | null;
+            /**
+             * @description Entries the curator said are separate albums, not discs or copies of
+             *     this one. Review stops proposing to group them; grouping by hand still
+             *     works.
+             */
+            separate_entries?: components["schemas"]["ItemId"][];
         };
         MetadataAuthorityChange: {
             candidate: components["schemas"]["MetadataCandidateIdentity"];
@@ -4765,12 +5547,24 @@ export interface components {
         } | {
             /** @enum {string} */
             change: "accept_review";
-            reason: components["schemas"]["MetadataReviewReason"];
+            reason: components["schemas"]["ReviewReason"];
             state: string;
         } | {
             /** @enum {string} */
             change: "clear_accepted_review";
-            reason: components["schemas"]["MetadataReviewReason"];
+            reason: components["schemas"]["ReviewReason"];
+        } | {
+            /** @enum {string} */
+            change: "keep_separate";
+            item_ids: components["schemas"]["ItemId"][];
+        } | {
+            /** @enum {string} */
+            change: "clear_keep_separate";
+            item_ids: components["schemas"]["ItemId"][];
+        } | {
+            /** @enum {string} */
+            change: "number_discs";
+            discs?: components["schemas"]["DiscNumber"][];
         };
         MetadataCandidate: {
             id: string;
@@ -4814,6 +5608,8 @@ export interface components {
             details: Record<string, never>;
             identity: components["schemas"]["MetadataCandidateIdentity"];
             music_layout?: components["schemas"]["MetadataMusicLayout"] | null;
+            /** @description What people call the match's source, such as "MusicBrainz". */
+            provider_label: string;
             /** Format: int32 */
             provider_priority: number;
             selected: boolean;
@@ -4831,8 +5627,11 @@ export interface components {
             metadata_provisional: boolean;
             metadata_tentative: boolean;
             module: components["schemas"]["ModuleId"];
-            /** @description Open review reasons, so a row can say what is wrong without a detail read. */
-            reasons: components["schemas"]["MetadataReviewReason"][];
+            /**
+             * @description Open review reasons with their words and ways out, most urgent first,
+             *     so a row can say what is wrong and act without a detail read.
+             */
+            reasons: components["schemas"]["ReviewReasonView"][];
             subtitle: string;
             summary_state: components["schemas"]["LibrarySummaryState"];
             title: string;
@@ -4840,11 +5639,19 @@ export interface components {
         MetadataCareQuery: {
             collection_id?: components["schemas"]["CollectionId"] | null;
             cursor?: string | null;
+            /**
+             * @description With `needs_attention`, also list entries whose only reasons are
+             *     nice-to-haves (Polish).
+             */
+            include_polish?: boolean;
+            intake_id?: components["schemas"]["JobId"] | null;
+            item_id?: components["schemas"]["ItemId"] | null;
             level?: components["schemas"]["ReviewLevel"] | null;
             /** Format: int32 */
             limit?: number | null;
+            module?: components["schemas"]["ModuleId"] | null;
             needs_attention?: boolean;
-            reason?: components["schemas"]["MetadataReviewReason"] | null;
+            reason?: components["schemas"]["ReviewReason"] | null;
             search?: string;
             /** @description Only entries waiting for this game catalog (a `SetupSystemCount` key). */
             setup_system?: string | null;
@@ -4931,26 +5738,57 @@ export interface components {
             result?: components["schemas"]["MetadataResolutionResult"] | null;
             stage: components["schemas"]["MetadataResolutionStage"];
         };
-        /** @enum {string} */
-        MetadataReviewReason: "missing_name" | "missing_artwork" | "album_ambiguity" | "incomplete_provider_information" | "no_match" | "lookup_failed" | "manual_conflict" | "grouping_proposal" | "catalog_ambiguity" | "weak_catalog_match" | "unsupported_format" | "needs_main_file" | "no_catalog" | "partial_saved_format";
         MetadataReviewView: {
             /** @description Reasons accepted as they are for the entry's current state. */
-            accepted_reasons: components["schemas"]["MetadataReviewReason"][];
+            accepted_reasons: components["schemas"]["ReviewReasonView"][];
+            /**
+             * @description The album's own sentence when it can't play as a whole and no reason
+             *     in `review_reasons` says so: its tracks can't be played, none were
+             *     read and no import is left to read them, or they aren't known yet
+             *     (`track_reasons_pending`). Shown once, with no way out.
+             */
+            album_playback_note?: string | null;
             authority: components["schemas"]["MetadataAuthority"];
             candidates: components["schemas"]["MetadataCandidateView"][];
+            /**
+             * @description Whether the entry can be identified against the collection's game
+             *     catalogs (`POST /items/{id}/identify-game`).
+             */
+            catalog_identification: boolean;
             catalog_sources: components["schemas"]["MetadataCatalogSourceView"][];
             digital_source_eligible: boolean;
             display: components["schemas"]["ResolvedMetadataDisplay"];
+            /**
+             * Format: int32
+             * @description The schema version a `set_domain_overrides` change must carry: the
+             *     entry's module's current one. Absent when the module isn't installed.
+             */
+            domain_schema_version?: number | null;
             identification?: components["schemas"]["GameIdentification"] | null;
             item_id: components["schemas"]["ItemId"];
             lookup_choices: components["schemas"]["MetadataLookupChoice"][];
             permissions: components["schemas"]["MetadataPermissions"];
             preferred_language: components["schemas"]["LanguageTag"];
             proposed_candidate?: components["schemas"]["MetadataCandidateIdentity"] | null;
+            /**
+             * @description What people call each provider the page may name (the matches'
+             *     sources, and the source of the name and fields shown), by provider id.
+             */
+            provider_labels: {
+                [key: string]: string;
+            };
             providers: components["schemas"]["MetadataProviderView"][];
             read_revision: string;
+            /**
+             * @description Systems a person may choose for the entry. Empty for a type that has
+             *     no system.
+             */
             recognized_systems: components["schemas"]["StandardGameSystem"][];
-            review_reasons: components["schemas"]["MetadataReviewReason"][];
+            /**
+             * @description Open reasons with their words and ways out, most urgent first: the
+             *     same list the Review row of this entry shows.
+             */
+            review_reasons: components["schemas"]["ReviewReasonView"][];
             /**
              * @description Digest the client sends back when accepting a reason, so acceptance
              *     applies only to the state the curator saw.
@@ -4958,6 +5796,12 @@ export interface components {
             review_state: string;
             revision: components["schemas"]["Revision"];
             terms: components["schemas"]["MetadataTerms"];
+            /**
+             * @description True while an import of the entry still works, so the reasons known
+             *     once its tracks are read can't be worked out yet. Read again until
+             *     it is false.
+             */
+            track_reasons_pending: boolean;
         };
         MetadataState: {
             candidates: components["schemas"]["MetadataCandidate"][];
@@ -4977,6 +5821,11 @@ export interface components {
             value: string;
         };
         MetadataTrackTitle: {
+            /**
+             * Format: int32
+             * @description The length the provider lists, when it lists one.
+             */
+            length_ms?: number | null;
             /** Format: int32 */
             position: number;
             title: string;
@@ -5069,6 +5918,16 @@ export interface components {
             source_representation_id: components["schemas"]["RepresentationId"];
             /** Format: int32 */
             track_count: number;
+            /**
+             * @description Tracks from this source that can never be made in the format, grouped
+             *     by the reason (for example a 32-bit float WAV can't become FLAC
+             *     without changing it).
+             */
+            unavailable: components["schemas"]["MusicAlbumUnavailableTracks"][];
+        };
+        MusicAlbumUnavailableTracks: {
+            reason: string;
+            track_positions: number[];
         };
         MusicAudioFormat: {
             /** Format: int32 */
@@ -5304,6 +6163,7 @@ export interface components {
             /** @enum {string} */
             state: "unknown";
         } | {
+            before?: components["schemas"]["HoldingBefore"] | null;
             /** Format: date */
             date: string;
             reason: string;
@@ -5358,6 +6218,12 @@ export interface components {
                 can_cancel: boolean;
                 can_retry: boolean;
                 can_start: boolean;
+                /**
+                 * @description The collections its entries belong to. Lists show a batch only while
+                 *     the person can still curate one of them. Older batches get it from
+                 *     their entries when the server starts.
+                 */
+                collection_ids?: components["schemas"]["CollectionId"][];
                 /** Format: date-time */
                 created_at: string;
                 /** Format: int32 */
@@ -5409,6 +6275,12 @@ export interface components {
         Page_GrantView: {
             items: {
                 collection_id: components["schemas"]["CollectionId"];
+                /**
+                 * @description This person is the collection's only enabled Owner, so the server
+                 *     refuses to lower their role or remove their access until someone
+                 *     else is an Owner. Older saved command answers lack it.
+                 */
+                only_owner?: boolean;
                 revision: components["schemas"]["Revision"];
                 role: components["schemas"]["Role"];
                 user_id: components["schemas"]["UserId"];
@@ -5450,12 +6322,38 @@ export interface components {
                 package_name: string;
                 permissions: components["schemas"]["IngestPermissions"];
                 phase: components["schemas"]["ImportPhase"];
+                preparation?: components["schemas"]["IngestStepState"] | null;
+                /**
+                 * @description Why no extra format was made, in plain words, when that is not a
+                 *     failure: the import kept its original files only.
+                 */
+                preparation_note?: string | null;
                 preparation_profile?: components["schemas"]["ConversionProfile"] | null;
                 prepare_music: boolean;
+                /**
+                 * @description For an import that needs the user and never became an entry: its
+                 *     reasons, in the same words as reasons on entries. Empty otherwise
+                 *     (an entry's import is a reason on the entry).
+                 */
+                reasons?: components["schemas"]["ReviewReasonView"][];
+                /**
+                 * @description Where the files come from: a browser upload or a server folder. The
+                 *     copying step is named by it ("Uploading files" or copying from the
+                 *     server folder).
+                 */
+                source: components["schemas"]["ImportSourceKind"];
                 target_item_id?: components["schemas"]["ItemId"] | null;
                 total_bytes: components["schemas"]["ByteLength"];
                 /** Format: date-time */
                 updated_at: string;
+                /**
+                 * @description A browser upload that stopped: still receiving files, and nothing
+                 *     arrived for it (or another folder of its batch) for a while. False
+                 *     while the upload is still arriving. Activity's status and Review's
+                 *     lists read the same rule. Resuming is allowed either way
+                 *     (`permissions.can_resume_upload`).
+                 */
+                upload_stopped: boolean;
                 work: components["schemas"]["IngestWork"][];
             }[];
             next_cursor?: string | null;
@@ -5544,8 +6442,11 @@ export interface components {
                 metadata_provisional: boolean;
                 metadata_tentative: boolean;
                 module: components["schemas"]["ModuleId"];
-                /** @description Open review reasons, so a row can say what is wrong without a detail read. */
-                reasons: components["schemas"]["MetadataReviewReason"][];
+                /**
+                 * @description Open review reasons with their words and ways out, most urgent first,
+                 *     so a row can say what is wrong and act without a detail read.
+                 */
+                reasons: components["schemas"]["ReviewReasonView"][];
                 subtitle: string;
                 summary_state: components["schemas"]["LibrarySummaryState"];
                 title: string;
@@ -5600,16 +6501,45 @@ export interface components {
         Page_PresentedItem: {
             items: {
                 accuraterip?: components["schemas"]["PresentedAudioCheck"][] | null;
+                /**
+                 * @description Whether a track's FLAC extra format downloads with the album's
+                 *     names and cover written in (`/items/{id}/music-exports/...`).
+                 *     Otherwise the download is the plain file.
+                 */
+                album_downloads: boolean;
                 album_playback?: components["schemas"]["AlbumPlaybackReadiness"] | null;
+                /**
+                 * @description When the album can't play as a whole: the ways out of the Review
+                 *     reason that says so, best first for this entry, so a refused Play
+                 *     leads with the fix that applies now. The entry's problem strip shows
+                 *     all of them. Empty when it plays, or when the
+                 *     type has no such reason. Kept beside `album_playback` because that
+                 *     is also saved in library rows, which don't need it.
+                 */
+                album_playback_ways_out?: components["schemas"]["ReviewWayOut"][];
                 assets: components["schemas"]["PresentedAsset"][];
                 captures: components["schemas"]["PresentedCapture"][];
                 collection_id: components["schemas"]["CollectionId"];
                 content_permissions: components["schemas"]["ContentPermissions"];
                 deleted: boolean;
+                /**
+                 * @description A game's system as its files suggest (their header or a
+                 *     system-specific extension), such as "Nintendo - Super Nintendo
+                 *     Entertainment System". Only when the files point to one system. It
+                 *     is a detection, not a catalog match: the confirmed system is the
+                 *     metadata's `platform` field.
+                 */
+                detected_system?: string | null;
                 digital_audio: boolean;
                 domain: components["schemas"]["PresentedModuleData"];
                 effective_metadata: components["schemas"]["ResolvedMetadataDisplay"];
                 effective_permissions: components["schemas"]["EffectivePermissions"];
+                /**
+                 * @description Set when the entry's files hold nothing to play: a short count of
+                 *     what they are ("1 text file"). A normal state ("Files only"), not a
+                 *     problem; Review asks once, as "No audio".
+                 */
+                files_only?: string | null;
                 id: components["schemas"]["ItemId"];
                 identifiers: components["schemas"]["ProviderIdentity"][];
                 identity: components["schemas"]["IdentityState"];
@@ -5678,6 +6608,24 @@ export interface components {
             }[];
             next_cursor?: string | null;
         };
+        Page_ReviewDoneEntry: {
+            items: {
+                artwork?: components["schemas"]["LibraryArtwork"] | null;
+                collection_id: components["schemas"]["CollectionId"];
+                /** Format: date-time */
+                finished_at: string;
+                id: components["schemas"]["ItemId"];
+                /**
+                 * Format: int32
+                 * @description How many finished imports went into it.
+                 */
+                imports: number;
+                module: components["schemas"]["ModuleId"];
+                subtitle: string;
+                title: string;
+            }[];
+            next_cursor?: string | null;
+        };
         Page_SessionView: {
             items: {
                 /** Format: date-time */
@@ -5721,8 +6669,10 @@ export interface components {
                 /** Format: int64 */
                 revision?: number | null;
                 shared: boolean;
+                source?: components["schemas"]["ImportSourceKind"] | null;
                 status: string;
                 target: components["schemas"]["WorkTarget"];
+                task?: components["schemas"]["IngestWork"] | null;
                 /** Format: int64 */
                 updated_at: number;
             }[];
@@ -5749,6 +6699,10 @@ export interface components {
             id: components["schemas"]["PasskeyId"];
             label: string;
             revision: components["schemas"]["Revision"];
+        };
+        PasswordReset: {
+            expected_revision: components["schemas"]["Revision"];
+            password: string;
         };
         /** Format: int64 */
         PcmFrame: number;
@@ -5835,6 +6789,7 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             id: components["schemas"]["CaptureId"];
+            origin?: components["schemas"]["CaptureSource"] | null;
             purchase?: components["schemas"]["DigitalPurchase"] | null;
             representations: components["schemas"]["PresentedRepresentation"][];
             revision: components["schemas"]["Revision"];
@@ -5874,16 +6829,45 @@ export interface components {
         };
         PresentedItem: {
             accuraterip?: components["schemas"]["PresentedAudioCheck"][] | null;
+            /**
+             * @description Whether a track's FLAC extra format downloads with the album's
+             *     names and cover written in (`/items/{id}/music-exports/...`).
+             *     Otherwise the download is the plain file.
+             */
+            album_downloads: boolean;
             album_playback?: components["schemas"]["AlbumPlaybackReadiness"] | null;
+            /**
+             * @description When the album can't play as a whole: the ways out of the Review
+             *     reason that says so, best first for this entry, so a refused Play
+             *     leads with the fix that applies now. The entry's problem strip shows
+             *     all of them. Empty when it plays, or when the
+             *     type has no such reason. Kept beside `album_playback` because that
+             *     is also saved in library rows, which don't need it.
+             */
+            album_playback_ways_out?: components["schemas"]["ReviewWayOut"][];
             assets: components["schemas"]["PresentedAsset"][];
             captures: components["schemas"]["PresentedCapture"][];
             collection_id: components["schemas"]["CollectionId"];
             content_permissions: components["schemas"]["ContentPermissions"];
             deleted: boolean;
+            /**
+             * @description A game's system as its files suggest (their header or a
+             *     system-specific extension), such as "Nintendo - Super Nintendo
+             *     Entertainment System". Only when the files point to one system. It
+             *     is a detection, not a catalog match: the confirmed system is the
+             *     metadata's `platform` field.
+             */
+            detected_system?: string | null;
             digital_audio: boolean;
             domain: components["schemas"]["PresentedModuleData"];
             effective_metadata: components["schemas"]["ResolvedMetadataDisplay"];
             effective_permissions: components["schemas"]["EffectivePermissions"];
+            /**
+             * @description Set when the entry's files hold nothing to play: a short count of
+             *     what they are ("1 text file"). A normal state ("Files only"), not a
+             *     problem; Review asks once, as "No audio".
+             */
+            files_only?: string | null;
             id: components["schemas"]["ItemId"];
             identifiers: components["schemas"]["ProviderIdentity"][];
             identity: components["schemas"]["IdentityState"];
@@ -6020,6 +7004,10 @@ export interface components {
             matches?: components["schemas"]["ItemId"][];
             owner: components["schemas"]["UserId"];
             purchase: components["schemas"]["PurchaseOrder"];
+            /**
+             * @description The advice saved with the receipt when it was found. Older receipts
+             *     keep older wording, so screens show their own sentence instead.
+             */
             reason: string;
             revision?: components["schemas"]["Revision"];
             source?: components["schemas"]["MailSource"] | null;
@@ -6037,6 +7025,32 @@ export interface components {
             device_name?: string;
             new_password: string;
             username: string;
+        };
+        /**
+         * @description What a person's recovery codes look like now, without the codes themselves:
+         *     they are shown once, when made, and never again.
+         */
+        RecoveryCodesStatus: {
+            /**
+             * @description True until the person has either made codes or said not now, so the
+             *     app asks them once.
+             */
+            ask: boolean;
+            /**
+             * @description True once the person has made codes at least once, even if that set
+             *     has since been used or cancelled.
+             */
+            ever_made: boolean;
+            /**
+             * Format: date-time
+             * @description When the current set was made; absent when there is none.
+             */
+            made_at?: string | null;
+            /**
+             * Format: int32
+             * @description Codes from the current set that have not been used.
+             */
+            unused: number;
         };
         RemoteGrantRequest: {
             target?: components["schemas"]["PlaybackTarget"] | null;
@@ -6070,6 +7084,10 @@ export interface components {
             capture_id: components["schemas"]["CaptureId"];
             expected_revision: components["schemas"]["Revision"];
             profile: components["schemas"]["ConversionProfile"];
+        };
+        RenameCollectionCommand: {
+            expected_revision: components["schemas"]["Revision"];
+            name: string;
         };
         ReopenPurchase: {
             accepted_item: components["schemas"]["ItemId"];
@@ -6132,19 +7150,46 @@ export interface components {
         };
         /** @enum {string} */
         ReturnedPossession: "present" | "elsewhere" | "unknown";
+        /** @enum {string} */
+        ReviewAction: "accept_as_is" | "add_cover" | "check_again" | "choose_main_file" | "choose_match" | "delete" | "discard_import" | "edit_tracks" | "extra_formats" | "game_catalogs" | "group_album" | "keep_files_only" | "keep_separate" | "name_it" | "number_discs" | "open_import" | "resume_upload" | "retry" | "search" | "use_match_name" | "verify_files";
         /**
-         * @description Counts for the Review tabs and the sidebar badge. Read from catalog rows;
-         *     no payload is opened.
+         * @description Counts for the Review tabs and the sidebar badge. Read from catalog and
+         *     private rows; no payload is opened.
          */
         ReviewCounts: {
             /**
              * Format: int64
-             * @description Entries with a Blocked or Decision reason (including failed lookups and
-             *     possible album groups).
+             * @description Entries under Done recently.
+             */
+            done_recently: number;
+            /**
+             * Format: int64
+             * @description Rows under Needs you: entries with a Blocked or Decision reason plus
+             *     imports that stopped before they became an entry.
              */
             needs_you: number;
-            /** Format: int64 */
-            polish: number;
+            /**
+             * Format: int64
+             * @description The entries among `needs_you`.
+             */
+            needs_you_entries: number;
+            /**
+             * Format: int64
+             * @description The imports without an entry among `needs_you`.
+             */
+            needs_you_imports: number;
+            /**
+             * Format: int64
+             * @description Rows under Needs you with nice-to-haves switched on
+             *     (`needs_you + nice_to_haves`).
+             */
+            needs_you_with_polish: number;
+            /**
+             * Format: int64
+             * @description Entries the "Also show nice-to-haves" switch adds: a Polish reason
+             *     and nothing more urgent.
+             */
+            nice_to_haves: number;
             /**
              * Format: int64
              * @description Entries waiting on setup, such as a game catalog for their system.
@@ -6152,6 +7197,27 @@ export interface components {
             setup: number;
             /** @description Entries waiting for a game catalog, grouped by the download they need. */
             setup_systems: components["schemas"]["SetupSystemCount"][];
+            /**
+             * Format: int64
+             * @description Imports still being saved, identified or converted.
+             */
+            working: number;
+        };
+        /** @description One entry under Done recently. A grouped two-disc album is one row. */
+        ReviewDoneEntry: {
+            artwork?: components["schemas"]["LibraryArtwork"] | null;
+            collection_id: components["schemas"]["CollectionId"];
+            /** Format: date-time */
+            finished_at: string;
+            id: components["schemas"]["ItemId"];
+            /**
+             * Format: int32
+             * @description How many finished imports went into it.
+             */
+            imports: number;
+            module: components["schemas"]["ModuleId"];
+            subtitle: string;
+            title: string;
         };
         ReviewImportCommand: {
             association: components["schemas"]["CaptureAssociation"];
@@ -6161,8 +7227,9 @@ export interface components {
             identity: components["schemas"]["ImportIdentityDecision"];
         };
         /**
-         * @description How urgent a review reason is. The Review queue shows Blocked and Decision
-         *     by default, Polish on request, and Setup as one grouped notice.
+         * @description How urgent a review reason is. Review shows Blocked and Decision under
+         *     Needs you, Polish behind the nice-to-haves switch, and Setup as one
+         *     grouped notice.
          * @enum {string}
          */
         ReviewLevel: "blocked" | "decision" | "polish" | "setup";
@@ -6177,12 +7244,75 @@ export interface components {
             /** @description User-reviewed title for a new collection entry; existing metadata is retained. */
             title: string;
         };
+        /**
+         * @description A stable reason code. Each collection type uses the shared codes it lists and its own.
+         * @enum {string}
+         */
+        ReviewReason: "album_ambiguity" | "album_playback" | "audio_check_mismatch" | "catalog_ambiguity" | "cd_image_without_sheet" | "cds_need_placing" | "disc_match_issue" | "discs_need_numbers" | "grouping_proposal" | "import_failed" | "import_waiting" | "incomplete_provider_information" | "integrity_mismatch" | "lookup_failed" | "manual_conflict" | "missing_artwork" | "missing_name" | "needs_main_file" | "no_audio" | "no_catalog" | "no_match" | "partial_saved_format" | "tracks_not_read" | "unsupported_audio" | "unsupported_format" | "upload_interrupted" | "weak_catalog_match" | "work_failed";
+        /** @description The reasons one collection type offers to Review's reason filter. */
+        ReviewReasonGroup: {
+            /** @description The type's name, such as Music, to head the group. */
+            label: string;
+            module: components["schemas"]["ModuleId"];
+            reasons: components["schemas"]["ReviewReasonOption"][];
+        };
+        /** @description Reasons, in the type's order, that a Review filter may offer. */
+        ReviewReasonOption: {
+            code: components["schemas"]["ReviewReason"];
+            label: string;
+            level: components["schemas"]["ReviewLevel"];
+        };
+        /**
+         * @description One open review reason as a person reads it: the collection type supplies
+         *     its level, words and the ways out that can work. Both the Review listing
+         *     and an entry's own review return this shape, with the same words.
+         */
+        ReviewReasonView: {
+            code: components["schemas"]["ReviewReason"];
+            /**
+             * @description Technical detail (raw error text) for an expandable "details" line;
+             *     never part of the sentence.
+             */
+            detail?: string | null;
+            /**
+             * @description For `discs_need_numbers`, on the entry's own review: each import of
+             *     the album with its folder, track count, current and suggested disc,
+             *     to build the "Number the discs" form.
+             */
+            discs?: components["schemas"]["DiscChoice"][] | null;
+            import_id?: components["schemas"]["ImportId"] | null;
+            job_id?: components["schemas"]["JobId"] | null;
+            /** @description A few words for chips and filters. */
+            label: string;
+            level: components["schemas"]["ReviewLevel"];
+            /** @description A plain sentence a person can act on. */
+            sentence: string;
+            /**
+             * @description Ways out that can actually work for this reason, best first. Never
+             *     empty: every reason a type lists has at least one.
+             */
+            ways_out: components["schemas"]["ReviewWayOut"][];
+        };
+        ReviewWayOut: {
+            action: components["schemas"]["ReviewAction"];
+            label: string;
+        };
         /** Format: int64 */
         Revision: number;
         /** @enum {string} */
         Role: "viewer" | "curator" | "owner";
         /** @enum {string} */
         Route: "lan" | "tailnet" | "public";
+        /**
+         * @description What a Library row says needs a person: the most urgent open reason, in
+         *     the same words Review uses, and how many others there are.
+         */
+        RowNeedsYou: {
+            label: string;
+            /** Format: int32 */
+            others: number;
+            sentence: string;
+        };
         /**
          * @description Editable inventory fields. Revision, timestamps, deletion state, metadata
          *     observations, Evidence, Assets, and Capture representations are server-owned.
@@ -6290,13 +7420,56 @@ export interface components {
         };
         /** @enum {string} */
         ScanState: "ready" | "blocked" | "running" | "cancelling" | "completed" | "failed" | "changed";
+        /**
+         * @description What the server's configuration file sets, for the read-only "Server
+         *     file settings" block in Settings. Built once at start from the file, so
+         *     it shows what the running server uses; editing the file needs a restart.
+         *     It never holds a secret: the AcoustID key and the MusicBrainz contact
+         *     address are reported only as set or not set.
+         */
+        ServerFileSettings: {
+            acoustid_key_set: boolean;
+            allowed_origins: string[];
+            archive: string;
+            authentication_origin?: string | null;
+            backup_reminder?: components["schemas"]["BackupReminderFileSetting"] | null;
+            /** @description Game catalog files named in `[dat_sources]`. */
+            catalog_files: number;
+            encoders: components["schemas"]["EncoderSetting"][];
+            /** @description Addresses given to apps when they connect. */
+            endpoints: string[];
+            exposure: components["schemas"]["Exposure"];
+            inboxes: components["schemas"]["InboxSetting"][];
+            /** @description The file's worker limits; Settings → Performance can override them. */
+            jobs: components["schemas"]["JobSettings"];
+            listeners: components["schemas"]["ListenerSetting"][];
+            multi_user: boolean;
+            musicbrainz_contact_set: boolean;
+            /** @description The configuration file the server started from. */
+            path: string;
+            /** @description The separate HTTPS audio address, when one is set. */
+            remote_media_address?: string | null;
+            /** @description The file's starting value; Settings → Network can override it. */
+            remote_media_allowed: boolean;
+            state: string;
+            /** @description Names put in the certificate when `setup` made it. */
+            tls_names: string[];
+        };
         /** Format: uuid */
         ServerId: string;
         ServerSettingsView: {
             backup_reminder?: components["schemas"]["BackupReminder"] | null;
             current_user_id: components["schemas"]["UserId"];
             default_user_id: components["schemas"]["UserId"];
+            /**
+             * Format: int64
+             * @description Enabled accounts that are server administrators. The last one can
+             *     be neither disabled nor demoted.
+             */
+            enabled_administrators: number;
             exposure: components["schemas"]["Exposure"];
+            file: components["schemas"]["ServerFileSettings"];
+            /** @description Which listener this request came in on: `Private` or `Public`. */
             ingress: string;
             multi_user: boolean;
             server_id: components["schemas"]["ServerId"];
@@ -6451,6 +7624,19 @@ export interface components {
         TransactionId: string;
         /** @enum {string} */
         UnavailableReason: "not_configured" | "dns_name_required";
+        UndoDisposal: {
+            command?: components["schemas"]["UndoDisposalCommand"];
+            expected_revision: components["schemas"]["Revision"];
+        };
+        /**
+         * @description Undoes a record that a copy is gone. `ownership` and `possession` are
+         *     read only for a disposal recorded before the copy's earlier state was
+         *     kept; otherwise the kept state is restored and these are ignored.
+         */
+        UndoDisposalCommand: {
+            ownership?: components["schemas"]["ActiveOwnership"] | null;
+            possession?: components["schemas"]["ReturnedPossession"] | null;
+        };
         UpdateAssetCommand: {
             alt_text: string;
             visibility: components["schemas"]["Visibility"];
@@ -6546,8 +7732,10 @@ export interface components {
             /** Format: int64 */
             revision?: number | null;
             shared: boolean;
+            source?: components["schemas"]["ImportSourceKind"] | null;
             status: string;
             target: components["schemas"]["WorkTarget"];
+            task?: components["schemas"]["IngestWork"] | null;
             /** Format: int64 */
             updated_at: number;
         };
@@ -7362,6 +8550,175 @@ export interface operations {
             };
         };
     };
+    account_access: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountAccess"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    change_account_access: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeAccountAccess"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountAccess"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    reset_user_password: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordReset"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     worker_settings: {
         parameters: {
             query?: never;
@@ -7842,6 +9199,8 @@ export interface operations {
                 collection_id?: components["schemas"]["CollectionId"];
                 cursor?: string;
                 limit?: number;
+                /** @description Only batches still running, newest first; no cursor */
+                active?: boolean;
             };
             header?: never;
             path?: never;
@@ -8742,6 +10101,61 @@ export interface operations {
             };
         };
     };
+    purge_asset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                collection: components["schemas"]["CollectionId"];
+                asset: components["schemas"]["AssetId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssetPurgeCommand"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetPurgeResult"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     asset_text_preview: {
         parameters: {
             query?: never;
@@ -9268,6 +10682,110 @@ export interface operations {
             };
         };
     };
+    delete_collection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["CollectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteCollectionCommand"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CollectionDeletionResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    collection_deletion_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["CollectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CollectionDeletionPreview"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     collection_grants: {
         parameters: {
             query?: never;
@@ -9518,6 +11036,69 @@ export interface operations {
             };
         };
     };
+    rename_collection: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["CollectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameCollectionCommand"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedCollection"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     purchase_inbox: {
         parameters: {
             query?: {
@@ -9543,6 +11124,69 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    cancel_collection_work: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["CollectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CancelCollectionWorkCommand"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CollectionDeletionPreview"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10153,9 +11797,15 @@ export interface operations {
         parameters: {
             query?: {
                 collection_id?: components["schemas"]["CollectionId"];
-                /** @description active, attention or added */
+                /** @description active, attention, added or inbox_files (finished imports whose server folder files are still there) */
                 status?: string;
                 intake_id?: components["schemas"]["JobId"];
+                /** @description with status=attention: words in the folder name */
+                search?: string;
+                /** @description with status=attention: only imports with this Review reason */
+                reason?: components["schemas"]["ReviewReason"];
+                /** @description with status=attention: only imports into collections of this type */
+                module?: components["schemas"]["ModuleId"];
                 cursor?: string;
                 limit?: number;
             };
@@ -10898,6 +12548,49 @@ export interface operations {
             };
         };
     };
+    intake_review_summary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["JobId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakeReviewSummary"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     start_intake: {
         parameters: {
             query?: never;
@@ -10944,7 +12637,7 @@ export interface operations {
         parameters: {
             query?: {
                 sort?: "title" | "recently_added" | "artist" | "platform";
-                filter?: "all" | "wishlist" | "files_attached" | "playable" | "needs_attention" | "album_playback_needs_attention" | "removed";
+                filter?: "all" | "wishlist" | "files_attached" | "playable" | "removed";
                 collection_id?: components["schemas"]["CollectionId"];
                 search?: string;
                 cursor?: string;
@@ -11518,6 +13211,78 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    hidden_attachments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["ItemId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HiddenAttachment"][];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    hidden_covers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["ItemId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HiddenAttachment"][];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12675,6 +14440,60 @@ export interface operations {
             };
         };
     };
+    delete_specimen: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["ItemId"];
+                specimen_id: components["schemas"]["SpecimenId"];
+                expected_revision: components["schemas"]["Revision"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresentedItem"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     create_component: {
         parameters: {
             query?: never;
@@ -12895,6 +14714,63 @@ export interface operations {
             };
         };
     };
+    undo_disposal: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["ItemId"];
+                specimen_id: components["schemas"]["SpecimenId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UndoDisposal"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresentedItem"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     start_loan: {
         parameters: {
             query?: never;
@@ -12945,6 +14821,64 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    correct_loan: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["ItemId"];
+                specimen_id: components["schemas"]["SpecimenId"];
+                loan_id: components["schemas"]["LoanId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectLoan"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresentedItem"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13560,7 +15494,7 @@ export interface operations {
         parameters: {
             query?: {
                 sort?: "title" | "recently_added" | "artist" | "platform";
-                filter?: "all" | "wishlist" | "files_attached" | "playable" | "needs_attention" | "album_playback_needs_attention" | "removed";
+                filter?: "all" | "wishlist" | "files_attached" | "playable" | "removed";
                 collection_id?: components["schemas"]["CollectionId"];
                 search?: string;
                 cursor?: string;
@@ -13608,12 +15542,16 @@ export interface operations {
             query?: {
                 collection_id?: components["schemas"]["CollectionId"];
                 search?: string;
-                reason?: components["schemas"]["MetadataReviewReason"];
+                reason?: components["schemas"]["ReviewReason"];
                 /** @description polish or setup */
                 level?: string;
                 needs_attention?: boolean;
                 /** @description a review counts setup_systems key */
                 setup_system?: string;
+                /** @description only entries one batch import went into */
+                intake_id?: components["schemas"]["JobId"];
+                /** @description with needs_attention, also entries with only nice-to-haves */
+                include_polish?: boolean;
                 cursor?: string;
                 limit?: number;
             };
@@ -13721,7 +15659,7 @@ export interface operations {
             query?: {
                 collection_id?: components["schemas"]["CollectionId"];
                 search?: string;
-                filter?: "all" | "wishlist" | "files_attached" | "playable" | "needs_attention" | "album_playback_needs_attention" | "removed";
+                filter?: "all" | "wishlist" | "files_attached" | "playable" | "removed";
             };
             header?: never;
             path?: never;
@@ -14083,6 +16021,33 @@ export interface operations {
             };
             /** @description Service Unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    managed_collections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedCollections"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14726,6 +16691,18 @@ export interface operations {
         parameters: {
             query?: {
                 collection_id?: components["schemas"]["CollectionId"];
+                /** @description Only entries and imports of one batch import. */
+                intake_id?: components["schemas"]["JobId"];
+                /**
+                 * @description Words in the entry's name (or an entry-less import's folder name), as
+                 *     the Needs you list matches them.
+                 */
+                search?: string;
+                reason?: components["schemas"]["ReviewReason"];
+                /** @description Only entries waiting for this game catalog (a `SetupSystemCount` key). */
+                setup_system?: string;
+                /** @description Only entries and imports of collections of this type. */
+                module?: components["schemas"]["ModuleId"];
             };
             header?: never;
             path?: never;
@@ -14756,12 +16733,103 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    review_done: {
+        parameters: {
+            query?: {
+                collection_id?: components["schemas"]["CollectionId"];
+                /** @description Only entries one batch import went into. */
+                intake_id?: components["schemas"]["JobId"];
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ReviewDoneEntry"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    review_reasons: {
+        parameters: {
+            query?: {
+                collection_id?: components["schemas"]["CollectionId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewReasonGroup"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     saved_formats: {
         parameters: {
             query?: {
                 collection_id?: components["schemas"]["CollectionId"];
+                item_id?: components["schemas"]["ItemId"];
                 search?: string;
                 /** @description flac or opus:<kbps> */
                 format?: string;
@@ -14996,6 +17064,33 @@ export interface operations {
             };
         };
     };
+    recovery_codes_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryCodesStatus"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     replace_recovery_codes: {
         parameters: {
             query?: never;
@@ -15023,6 +17118,31 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    dismiss_recovery_prompt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15272,7 +17392,14 @@ export interface operations {
                 unattached?: boolean;
                 search?: string;
                 status?: string;
+                /**
+                 * @description Only entries of this kind (`import`, or a job kind such as
+                 *     `accuraterip_check`); empty for every kind.
+                 */
+                kind?: string;
                 archived?: boolean;
+                /** @description List cleared and uncleared entries together; `archived` is then ignored. */
+                include_archived?: boolean;
                 after?: number;
                 before?: number;
                 cursor?: string;

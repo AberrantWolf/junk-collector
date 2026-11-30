@@ -260,7 +260,7 @@ Trash Amp obtains trust when it pairs.
 
 Audio uses the normal authenticated website connection by default
 (`remote_media_allowed = true`). To force private or separate media, enable
-**Require a separate audio connection** in Administration → Server settings. See
+**Require a separate audio connection** in Settings → Server → Network and certificate. See
 [private playback](../../docs/automatic-private-playback.md).
 
 ## Optional email purchase inbox

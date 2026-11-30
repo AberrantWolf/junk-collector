@@ -1,11 +1,38 @@
 //! Private selections, member outcomes and atomic parent-owned Job admission.
 use super::*;
 use collector_app::{
-    BulkLibraryKind, BulkLibraryPort, BulkLibraryState, BulkLibrarySummary, BulkMemberFilter,
-    BulkMemberState, FrozenBulkLibraryMember, PrivateBulkLibrary,
+    BulkLibraryCounts, BulkLibraryKind, BulkLibraryPort, BulkLibraryState, BulkLibrarySummary,
+    BulkMemberFilter, BulkMemberState, FrozenBulkLibraryMember, PrivateBulkLibrary,
 };
 pub(crate) fn install(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS private.bulk_library(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,state TEXT NOT NULL,record TEXT NOT NULL);CREATE INDEX IF NOT EXISTS private.bulk_library_owner ON bulk_library(user_id,id);CREATE INDEX IF NOT EXISTS private.bulk_library_recovery ON bulk_library(state,id);CREATE TABLE IF NOT EXISTS private.bulk_library_members(batch_id TEXT NOT NULL,position INTEGER NOT NULL,collection_id TEXT NOT NULL,item_id TEXT NOT NULL,state TEXT NOT NULL,job_id TEXT,record TEXT NOT NULL,PRIMARY KEY(batch_id,position));CREATE INDEX IF NOT EXISTS private.bulk_library_admission ON bulk_library_members(batch_id,state,position);CREATE INDEX IF NOT EXISTS private.bulk_library_jobs ON bulk_library_members(job_id,batch_id);CREATE INDEX IF NOT EXISTS private.bulk_library_collection ON bulk_library_members(collection_id,batch_id);").map_err(storage)
+    db.execute_batch("CREATE TABLE IF NOT EXISTS private.bulk_library(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,state TEXT NOT NULL,record TEXT NOT NULL);CREATE INDEX IF NOT EXISTS private.bulk_library_owner ON bulk_library(user_id,id);CREATE INDEX IF NOT EXISTS private.bulk_library_recovery ON bulk_library(state,id);CREATE TABLE IF NOT EXISTS private.bulk_library_members(batch_id TEXT NOT NULL,position INTEGER NOT NULL,collection_id TEXT NOT NULL,item_id TEXT NOT NULL,state TEXT NOT NULL,job_id TEXT,record TEXT NOT NULL,PRIMARY KEY(batch_id,position));CREATE INDEX IF NOT EXISTS private.bulk_library_admission ON bulk_library_members(batch_id,state,position);CREATE INDEX IF NOT EXISTS private.bulk_library_jobs ON bulk_library_members(job_id,batch_id);CREATE INDEX IF NOT EXISTS private.bulk_library_collection ON bulk_library_members(collection_id,batch_id);").map_err(storage)?;
+    record_batch_collections(db)
+}
+
+/// Batches saved before their summary listed their collections get the list
+/// from their entries, in one statement, so a crash leaves each batch either
+/// converted or as it was, and the next start converts the rest. A batch
+/// whose entries were all deleted since gets an empty list: it touches no
+/// collection any more, so no list shows it. Its record is kept.
+fn record_batch_collections(db: &Connection) -> Result<()> {
+    db.execute(
+        "UPDATE private.bulk_library SET record=json_set(record,'$.summary.collection_ids',json(
+           (SELECT json_group_array(collection_id) FROM
+              (SELECT DISTINCT m.collection_id FROM private.bulk_library_members m
+               WHERE m.batch_id=bulk_library.id ORDER BY m.collection_id))))
+         WHERE json_type(record,'$.summary.collection_ids') IS NULL",
+        [],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
+/// The batch lists only show batches with an entry in one of the given
+/// collections.
+const IN_COLLECTIONS: &str = "EXISTS(SELECT 1 FROM json_each(b.record,'$.summary.collection_ids') c WHERE c.value IN (SELECT value FROM json_each(?)))";
+
+fn collection_list(collections: &[CollectionId]) -> Result<String> {
+    serde_json::to_string(collections).map_err(storage)
 }
 fn label<T: serde::Serialize>(value: T) -> Result<String> {
     serde_json::to_value(value)
@@ -159,21 +186,22 @@ impl BulkLibraryPort for Store {
     fn bulk_library_page(
         &self,
         user: UserId,
-        collection: Option<CollectionId>,
+        collections: &[CollectionId],
         after: Option<JobId>,
         page_limit: u16,
     ) -> Result<Page<BulkLibrarySummary>> {
         let page_limit = limit(page_limit)?;
         let db = lock(&self.db)?;
-        let mut stmt=db.prepare("SELECT record FROM private.bulk_library b WHERE user_id=? AND (? IS NULL OR id>?) AND (? IS NULL OR EXISTS(SELECT 1 FROM private.bulk_library_members m WHERE m.batch_id=b.id AND m.collection_id=?)) ORDER BY id LIMIT ?").map_err(storage)?;
+        let mut stmt = db
+            .prepare(&format!("SELECT record FROM private.bulk_library b WHERE user_id=? AND (? IS NULL OR id>?) AND {IN_COLLECTIONS} ORDER BY id LIMIT ?"))
+            .map_err(storage)?;
         let mut items = stmt
             .query_map(
                 params![
                     user.to_string(),
                     after.map(|id| id.to_string()),
                     after.map(|id| id.to_string()),
-                    collection.map(|v| v.to_string()),
-                    collection.map(|v| v.to_string()),
+                    collection_list(collections)?,
                     u32::from(page_limit) + 1
                 ],
                 |r| r.get::<_, String>(0),
@@ -193,6 +221,35 @@ impl BulkLibraryPort for Store {
         };
         Ok(Page { items, next_cursor })
     }
+    fn active_bulk_libraries(
+        &self,
+        user: UserId,
+        collections: &[CollectionId],
+        page_limit: u16,
+    ) -> Result<Vec<BulkLibrarySummary>> {
+        let page_limit = limit(page_limit)?;
+        let db = lock(&self.db)?;
+        let mut stmt = db
+            .prepare(&format!("SELECT record FROM private.bulk_library b WHERE user_id=? AND state IN ('accepted','cancelling') AND {IN_COLLECTIONS} ORDER BY id DESC LIMIT ?"))
+            .map_err(storage)?;
+        let items = stmt
+            .query_map(
+                params![
+                    user.to_string(),
+                    collection_list(collections)?,
+                    u32::from(page_limit)
+                ],
+                |r| r.get::<_, String>(0),
+            )
+            .map_err(storage)?
+            .map(|r| {
+                serde_json::from_str::<PrivateBulkLibrary>(&r.map_err(storage)?)
+                    .map(|v| v.summary)
+                    .map_err(storage)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(items)
+    }
     fn bulk_library_members(
         &self,
         user: UserId,
@@ -200,10 +257,12 @@ impl BulkLibraryPort for Store {
         after: Option<u32>,
         page_limit: u16,
         filter: BulkMemberFilter,
+        visible: Option<&[CollectionId]>,
     ) -> Result<Page<FrozenBulkLibraryMember>> {
         let page_limit = limit(page_limit)?;
         let db = lock(&self.db)?;
         read(&db, user, id)?;
+        let visible = visible.map(collection_list).transpose()?;
         let predicate = match filter {
             BulkMemberFilter::All => "",
             BulkMemberFilter::Selected => "AND state!='excluded'",
@@ -213,12 +272,18 @@ impl BulkLibraryPort for Store {
         let mut stmt = db
             .prepare(&format!(
                 "SELECT record FROM private.bulk_library_members
-             WHERE batch_id=? AND position>COALESCE(?,-1) {predicate}
-             ORDER BY position LIMIT ?"
+             WHERE batch_id=?1 AND position>COALESCE(?2,-1) {predicate}
+               AND (?4 IS NULL OR collection_id IN (SELECT value FROM json_each(?4)))
+             ORDER BY position LIMIT ?3"
             ))
             .map_err(storage)?;
         let mut rows = stmt
-            .query(params![id.to_string(), after, u32::from(page_limit) + 1])
+            .query(params![
+                id.to_string(),
+                after,
+                u32::from(page_limit) + 1,
+                visible
+            ])
             .map_err(storage)?;
         let mut items = Vec::new();
         let mut bytes = 0usize;
@@ -261,6 +326,57 @@ impl BulkLibraryPort for Store {
             }
         }
         Ok(Page { items, next_cursor })
+    }
+    fn bulk_library_counts(
+        &self,
+        user: UserId,
+        id: JobId,
+        collections: &[CollectionId],
+    ) -> Result<BulkLibraryCounts> {
+        let db = lock(&self.db)?;
+        read(&db, user, id)?;
+        let list = collection_list(collections)?;
+        let mut counts = db
+            .query_row(
+                "SELECT count(*),COALESCE(SUM(state='excluded'),0),
+                   COALESCE(SUM(state IN ('ready','queued','running')),0),
+                   COALESCE(SUM(state='succeeded'),0),COALESCE(SUM(state IN ('failed','review')),0),
+                   COALESCE(SUM(json_extract(record,'$.view.tracks')),0),
+                   COALESCE(SUM(json_extract(record,'$.view.already_ready')),0)
+                 FROM private.bulk_library_members
+                 WHERE batch_id=?1 AND collection_id IN (SELECT value FROM json_each(?2))",
+                params![id.to_string(), list],
+                |r| {
+                    Ok(BulkLibraryCounts {
+                        selected: r.get(0)?,
+                        excluded: r.get(1)?,
+                        pending: r.get(2)?,
+                        succeeded: r.get(3)?,
+                        failed: r.get(4)?,
+                        tracks: r.get(5)?,
+                        already_ready: r.get(6)?,
+                        source_bytes: ByteLength(0),
+                    })
+                },
+            )
+            .map_err(storage)?;
+        // The original files of the entries a preview froze and will work on.
+        let bytes: i64 = db
+            .query_row(
+                "SELECT COALESCE(SUM(json_extract(f.value,'$.bytes')),0)
+                 FROM private.bulk_library_members m,
+                   json_each(m.record,'$.item.captures') c,
+                   json_each(c.value,'$.representations') r,
+                   json_each(r.value,'$.files') f
+                 WHERE m.batch_id=?1 AND m.state!='excluded'
+                   AND m.collection_id IN (SELECT value FROM json_each(?2))
+                   AND json_extract(r.value,'$.role')='preservation_master'",
+                params![id.to_string(), collection_list(collections)?],
+                |r| r.get(0),
+            )
+            .map_err(storage)?;
+        counts.source_bytes = ByteLength(u64::try_from(bytes).map_err(storage)?);
+        Ok(counts)
     }
     fn accept_bulk_library(&self, user: UserId, id: JobId) -> Result<BulkLibrarySummary> {
         let _publication_gate = lock(&self.job_publication_gate)?;
@@ -579,5 +695,294 @@ impl Store {
         }
         tx.commit().map_err(storage)?;
         Ok(record.summary)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use collector_app::{CollectionService, CommandContext, CreateCollectionCommand};
+
+    struct World {
+        _root: tempfile::TempDir,
+        archive: PathBuf,
+        state: PathBuf,
+        helper: Principal,
+        first: CollectionId,
+        second: CollectionId,
+    }
+
+    fn context() -> CommandContext {
+        CommandContext::new(TransactionId::new().to_string()).unwrap()
+    }
+
+    fn service(store: &Arc<Store>) -> CollectionService {
+        CollectionService::new(
+            store.clone(),
+            Arc::new(collector_modules::Registry::builtins()),
+        )
+    }
+
+    /// An owner with two collections, and a helper who curates both.
+    fn world() -> World {
+        let root = tempfile::tempdir().unwrap();
+        let (archive, state) = (root.path().join("archive"), root.path().join("state"));
+        let store = Arc::new(Store::open(&archive, &state).unwrap());
+        store
+            .create_user("owner", "a long test password", true)
+            .unwrap();
+        let owner = store
+            .login("owner", "a long test password", "test")
+            .unwrap()
+            .1;
+        let service = service(&store);
+        let collection = |name: &str| {
+            service
+                .create_collection(
+                    &owner,
+                    CreateCollectionCommand {
+                        name: name.into(),
+                        module: ModuleId("org.junk.music".into()),
+                    },
+                    &context(),
+                )
+                .unwrap()
+                .id
+        };
+        let (first, second) = (collection("First"), collection("Second"));
+        store
+            .create_user("helper", "a long test password", false)
+            .unwrap();
+        let helper = store
+            .login("helper", "a long test password", "test")
+            .unwrap()
+            .1
+            .principal;
+        for id in [first, second] {
+            Catalog::grant(store.as_ref(), id, helper.user_id, Role::Curator).unwrap();
+        }
+        World {
+            _root: root,
+            archive,
+            state,
+            helper,
+            first,
+            second,
+        }
+    }
+
+    /// Save a running batch with one entry in each of `collections`; when
+    /// `old`, as an older release saved it, without the list of its
+    /// collections in the summary.
+    fn save_batch(store: &Store, user: UserId, collections: &[CollectionId], old: bool) -> JobId {
+        let id = JobId::new();
+        let now = Utc::now();
+        let summary = BulkLibrarySummary {
+            profile: ConversionProfile::Flac,
+            id,
+            kind: BulkLibraryKind::Metadata,
+            state: BulkLibraryState::Accepted,
+            selected: collections.len() as u32,
+            tracks: 0,
+            already_ready: 0,
+            excluded: 0,
+            succeeded: 0,
+            failed: 0,
+            pending: collections.len() as u32,
+            source_bytes: ByteLength(0),
+            collection_ids: collections.to_vec(),
+            plans_during_admission: false,
+            can_start: false,
+            can_cancel: true,
+            can_retry: false,
+            admission_error: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let mut record = serde_json::to_value(PrivateBulkLibrary {
+            user_id: user,
+            summary,
+        })
+        .unwrap();
+        if old {
+            record["summary"]
+                .as_object_mut()
+                .unwrap()
+                .remove("collection_ids");
+        }
+        let db = lock(&store.db).unwrap();
+        db.execute(
+            "INSERT INTO private.bulk_library VALUES(?,?,'accepted',?)",
+            params![id.to_string(), user.to_string(), record.to_string()],
+        )
+        .unwrap();
+        for (position, collection) in collections.iter().enumerate() {
+            let item = ItemId::new();
+            let member = FrozenBulkLibraryMember {
+                view: collector_app::BulkLibraryMemberView {
+                    position: position as u32,
+                    item_id: item,
+                    collection_id: *collection,
+                    title: format!("Entry {position}"),
+                    artwork_asset_id: None,
+                    state: BulkMemberState::Queued,
+                    reason: None,
+                    job_id: None,
+                    tracks: 10 + position as u16,
+                    already_ready: 0,
+                },
+                item: None,
+                input: None,
+                preparation: None,
+            };
+            db.execute(
+                "INSERT INTO private.bulk_library_members VALUES(?,?,?,?,'queued',NULL,?)",
+                params![
+                    id.to_string(),
+                    position as i64,
+                    collection.to_string(),
+                    item.to_string(),
+                    serde_json::to_string(&member).unwrap()
+                ],
+            )
+            .unwrap();
+        }
+        id
+    }
+
+    /// The running batches and all batches the person's lists show.
+    fn listed(service: &CollectionService, actor: &Principal) -> (Vec<JobId>, Vec<JobId>) {
+        let mut active = service
+            .active_bulk_libraries(actor, None, 50)
+            .unwrap()
+            .into_iter()
+            .map(|batch| batch.id)
+            .collect::<Vec<_>>();
+        active.sort();
+        let all = service
+            .bulk_library_page(actor, None, None, 50)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|batch| batch.id)
+            .collect();
+        (active, all)
+    }
+
+    #[test]
+    fn batch_lists_leave_out_batches_of_collections_the_person_lost() {
+        let w = world();
+        let store = Arc::new(Store::open(&w.archive, &w.state).unwrap());
+        let user = w.helper.user_id;
+        let first = save_batch(&store, user, &[w.first], false);
+        let second = save_batch(&store, user, &[w.second], false);
+        let both = save_batch(&store, user, &[w.first, w.second], false);
+        let service = service(&store);
+        let mut every = vec![first, second, both];
+        every.sort();
+        assert_eq!(listed(&service, &w.helper), (every.clone(), every));
+        // Curator access to the second collection is taken away.
+        Catalog::grant(store.as_ref(), w.second, user, Role::Viewer).unwrap();
+        let mut left = vec![first, both];
+        left.sort();
+        assert_eq!(listed(&service, &w.helper), (left.clone(), left));
+        assert!(matches!(
+            service.active_bulk_libraries(&w.helper, Some(w.second), 50),
+            Err(Error::Forbidden)
+        ));
+        assert_eq!(
+            service
+                .active_bulk_libraries(&w.helper, Some(w.first), 50)
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_batch_shows_only_what_the_person_still_curates() {
+        let w = world();
+        let store = Arc::new(Store::open(&w.archive, &w.state).unwrap());
+        let user = w.helper.user_id;
+        let only_second = save_batch(&store, user, &[w.second], false);
+        let both = save_batch(&store, user, &[w.first, w.second], false);
+        let service = service(&store);
+        let whole = service.bulk_library(&w.helper, both).unwrap();
+        assert_eq!(whole.selected, 2);
+        assert_eq!(
+            service
+                .bulk_library_members(&w.helper, both, None, 50)
+                .unwrap()
+                .items
+                .len(),
+            2
+        );
+        Catalog::grant(store.as_ref(), w.second, user, Role::Viewer).unwrap();
+        // A batch only of the lost collection reads like one that doesn't
+        // exist, and can't be started, cancelled or retried.
+        for id in [only_second, JobId::new()] {
+            assert!(matches!(
+                service.bulk_library(&w.helper, id),
+                Err(Error::NotFound)
+            ));
+            assert!(matches!(
+                service.bulk_library_members(&w.helper, id, None, 50),
+                Err(Error::NotFound)
+            ));
+            assert!(matches!(
+                service.start_bulk_library(&w.helper, id, &context()),
+                Err(Error::NotFound)
+            ));
+            assert!(matches!(
+                service.change_bulk_library(&w.helper, id, true, &context()),
+                Err(Error::NotFound)
+            ));
+        }
+        // A mixed batch shows only the first collection's entry, and its
+        // counts and collections leave the other out.
+        let members = service
+            .bulk_library_members(&w.helper, both, None, 50)
+            .unwrap()
+            .items;
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].collection_id, w.first);
+        let partial = service.bulk_library(&w.helper, both).unwrap();
+        assert_eq!(partial.collection_ids, vec![w.first]);
+        assert_eq!(
+            (partial.selected, partial.pending, partial.tracks),
+            (1, 1, 10)
+        );
+        let listed = service.active_bulk_libraries(&w.helper, None, 50).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].id, listed[0].selected), (both, 1));
+    }
+
+    #[test]
+    fn older_batches_get_their_collections_from_their_entries() {
+        let w = world();
+        let (old, empty) = {
+            let store = Store::open(&w.archive, &w.state).unwrap();
+            let old = save_batch(&store, w.helper.user_id, &[w.second, w.first], true);
+            // A batch whose entries were all deleted since.
+            let empty = save_batch(&store, w.helper.user_id, &[], true);
+            (old, empty)
+        };
+        let store = Arc::new(Store::open(&w.archive, &w.state).unwrap());
+        let summary = |id: JobId| {
+            BulkLibraryPort::bulk_library(store.as_ref(), w.helper.user_id, id)
+                .unwrap()
+                .summary
+        };
+        let mut expected = vec![w.first, w.second];
+        expected.sort_by_key(ToString::to_string);
+        assert_eq!(summary(old).collection_ids, expected);
+        // Kept, with no collection, so no list shows it.
+        assert!(summary(empty).collection_ids.is_empty());
+        let service = service(&store);
+        assert_eq!(listed(&service, &w.helper), (vec![old], vec![old]));
+        Catalog::grant(store.as_ref(), w.first, w.helper.user_id, Role::Viewer).unwrap();
+        assert_eq!(listed(&service, &w.helper), (vec![old], vec![old]));
+        Catalog::grant(store.as_ref(), w.second, w.helper.user_id, Role::Viewer).unwrap();
+        assert_eq!(listed(&service, &w.helper), (vec![], vec![]));
     }
 }

@@ -10,6 +10,12 @@ pub use acoustid_submission::*;
 mod digital_pipeline;
 pub use digital_matching::*;
 pub use digital_pipeline::DigitalMatchingProgress;
+mod disc_numbering;
+pub mod review_states;
+pub use collector_modules::games::extension_system;
+pub use collector_modules::music::MusicImportAnalysisOutput;
+pub use collector_modules::music::files::FileTrackManifest;
+pub use disc_numbering::{DiscSource, disc_sources, discs_unnumbered};
 mod file_music;
 mod music_export;
 mod music_stream;
@@ -33,6 +39,10 @@ mod music_search;
 pub use music_search::*;
 mod collection_lists;
 pub use collection_lists::*;
+mod account_access;
+pub use account_access::*;
+mod collection_management;
+pub use collection_management::*;
 mod bulk_library;
 pub use bulk_library::*;
 mod bulk_intake;
@@ -53,7 +63,9 @@ mod inbox_cleanup;
 pub use guided_ingest::{is_inbox_cleanup_directory, is_intake_housekeeping};
 pub use inbox_cleanup::*;
 mod item_lifecycle;
-pub use item_lifecycle::{ItemPurgeResult, PurgeItemFiles, prepare_clean_reimport};
+pub use item_lifecycle::{
+    EntryDeletionAccess, ItemPurgeResult, PurgeItemFiles, prepare_clean_reimport,
+};
 mod cd_checks;
 pub use cd_checks::*;
 mod library_settings;
@@ -141,20 +153,45 @@ pub trait Catalog: Send + Sync {
         query: MusicSearchQuery,
     ) -> Result<Page<MusicSearchRecord>>;
     fn item(&self, id: ItemId) -> Result<Item>;
+    /// Who may finish or retry a permanent deletion of this entry that is
+    /// past deleting its rows, whether it is still being cleaned up or done.
+    fn entry_deletion_access(&self, id: ItemId) -> Result<Option<EntryDeletionAccess>>;
+    /// Who may finish or retry a permanent deletion of these originals of an
+    /// entry that stays, once all of them are gone from it.
+    fn file_deletion_access(
+        &self,
+        item: ItemId,
+        captures: &[CaptureId],
+    ) -> Result<Option<EntryDeletionAccess>>;
     fn save(&self, item: Item, expected: Revision) -> Result<Item>;
     fn set_item_removed(&self, id: ItemId, expected: Revision, removed: bool) -> Result<Item>;
-    /// Permanently delete a removed entry and the data it owns; returns the
-    /// bytes freed. Refuses entries that were part of a combined album.
-    fn purge_removed_item(&self, id: ItemId, expected: Revision) -> Result<u64>;
+    /// Permanently delete a removed entry and the data it owns, recording
+    /// `requester` with the deletion. Refuses entries that were part of a
+    /// combined album.
+    fn purge_removed_item(
+        &self,
+        id: ItemId,
+        expected: Revision,
+        requester: UserId,
+    ) -> Result<ItemPurgeResult>;
     /// Permanently delete chosen originals of an entry that stays, and with
     /// `remove_copies` the copy records they alone came from.
+    /// With `retry_only` it only finishes or cleans up after an earlier
+    /// deletion of them, and refuses if any is still on the entry.
     fn purge_item_files(
         &self,
         id: ItemId,
         expected: Revision,
         captures: &[CaptureId],
         remove_copies: bool,
-    ) -> Result<u64>;
+        requester: UserId,
+        retry_only: bool,
+    ) -> Result<ItemPurgeResult>;
+    /// Entries with a saved permanent deletion that isn't settled yet.
+    fn unfinished_entry_deletions(&self) -> Result<Vec<ItemId>>;
+    /// Settle one saved permanent deletion as startup would; returns whether
+    /// it is settled.
+    fn finish_entry_deletion(&self, id: ItemId) -> Result<bool>;
     /// Compare the complete hydrated item and authority revision under the writer lock.
     fn retire_item_if_unchanged(
         &self,
@@ -192,6 +229,16 @@ pub trait CollectionReadPort: Send + Sync {
         query: MusicSearchQuery,
     ) -> Result<Page<MusicSearchRecord>>;
     fn item(&self, id: ItemId) -> Result<Item>;
+    /// Who may finish or retry a permanent deletion of this entry that is
+    /// past deleting its rows, whether it is still being cleaned up or done.
+    fn entry_deletion_access(&self, id: ItemId) -> Result<Option<EntryDeletionAccess>>;
+    /// Who may finish or retry a permanent deletion of these originals of an
+    /// entry that stays, once all of them are gone from it.
+    fn file_deletion_access(
+        &self,
+        item: ItemId,
+        captures: &[CaptureId],
+    ) -> Result<Option<EntryDeletionAccess>>;
     fn work(&self, id: WorkId) -> Result<Work>;
     fn edition(&self, id: EditionId) -> Result<Edition>;
     fn capture(&self, id: CaptureId) -> Result<Capture>;
@@ -233,6 +280,16 @@ impl<T: Catalog + ?Sized> CollectionReadPort for T {
     fn item(&self, id: ItemId) -> Result<Item> {
         Catalog::item(self, id)
     }
+    fn entry_deletion_access(&self, id: ItemId) -> Result<Option<EntryDeletionAccess>> {
+        Catalog::entry_deletion_access(self, id)
+    }
+    fn file_deletion_access(
+        &self,
+        item: ItemId,
+        captures: &[CaptureId],
+    ) -> Result<Option<EntryDeletionAccess>> {
+        Catalog::file_deletion_access(self, item, captures)
+    }
     fn work(&self, id: WorkId) -> Result<Work> {
         Catalog::work(self, id)
     }
@@ -251,18 +308,33 @@ pub trait CollectionWritePort: Send + Sync {
     fn create_collection(&self, user: UserId, collection: Collection) -> Result<Collection>;
     fn save(&self, item: Item, expected: Revision) -> Result<Item>;
     fn set_item_removed(&self, id: ItemId, expected: Revision, removed: bool) -> Result<Item>;
-    /// Permanently delete a removed entry and the data it owns; returns the
-    /// bytes freed. Refuses entries that were part of a combined album.
-    fn purge_removed_item(&self, id: ItemId, expected: Revision) -> Result<u64>;
+    /// Permanently delete a removed entry and the data it owns, recording
+    /// `requester` with the deletion. Refuses entries that were part of a
+    /// combined album.
+    fn purge_removed_item(
+        &self,
+        id: ItemId,
+        expected: Revision,
+        requester: UserId,
+    ) -> Result<ItemPurgeResult>;
     /// Permanently delete chosen originals of an entry that stays, and with
     /// `remove_copies` the copy records they alone came from.
+    /// With `retry_only` it only finishes or cleans up after an earlier
+    /// deletion of them, and refuses if any is still on the entry.
     fn purge_item_files(
         &self,
         id: ItemId,
         expected: Revision,
         captures: &[CaptureId],
         remove_copies: bool,
-    ) -> Result<u64>;
+        requester: UserId,
+        retry_only: bool,
+    ) -> Result<ItemPurgeResult>;
+    /// Entries with a saved permanent deletion that isn't settled yet.
+    fn unfinished_entry_deletions(&self) -> Result<Vec<ItemId>>;
+    /// Settle one saved permanent deletion as startup would; returns whether
+    /// it is settled.
+    fn finish_entry_deletion(&self, id: ItemId) -> Result<bool>;
     /// Compare the complete hydrated item and authority revision under the writer lock.
     fn retire_item_if_unchanged(
         &self,
@@ -283,13 +355,28 @@ pub trait AccessPort: Send + Sync {
         cursor: Option<&str>,
         limit: u16,
     ) -> Result<Page<GrantView>>;
+    /// Give, change or remove (`None`) `user`'s role in `collection`, as
+    /// `by`. The change is recorded in the security audit log in the same
+    /// transaction; a refused change records nothing.
     fn set_grant(
         &self,
+        by: UserId,
         collection: CollectionId,
         user: UserId,
         expected: Revision,
         role: Option<Role>,
     ) -> Result<Option<GrantView>>;
+    /// Every role `user` holds, in any collection.
+    fn account_grants(&self, user: UserId) -> Result<Vec<AccountGrant>>;
+    /// Apply [`Self::set_grant`] for each change in one transaction: every
+    /// change is made, or none is. Each change is recorded in the security
+    /// audit log as made by the administrator `by`, in the same transaction.
+    fn set_account_grants(
+        &self,
+        by: UserId,
+        user: UserId,
+        changes: &[AccountAccessChange],
+    ) -> Result<()>;
 }
 
 pub trait MediaReader: Read + Seek + Send {}
@@ -326,6 +413,27 @@ pub struct AssetState {
     pub asset: Asset,
     pub deleted: bool,
     pub updated_at: DateTime<Utc>,
+}
+
+/// An attachment hidden with the older archive action, and the space
+/// deleting it now would free.
+#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
+pub struct HiddenAttachment {
+    pub asset: PresentedAsset,
+    /// Measured the same way the delete measures what it frees; files
+    /// another record still uses are not counted.
+    pub frees_bytes: u64,
+}
+
+/// What deleting an attachment did.
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AssetPurgeResult {
+    /// Disk space given back by removing the attachment's stored files.
+    pub freed_bytes: u64,
+    /// The attachment is deleted, but some of its files couldn't be removed
+    /// yet. Asking again, saving anything under the same id, or the next
+    /// start finishes it.
+    pub cleanup_pending: bool,
 }
 
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
@@ -394,7 +502,7 @@ pub trait ContentPort: Send + Sync {
         _connection: &MailConnection,
         _rescan: bool,
     ) -> Result<MailConnection> {
-        Err(Error::Unavailable("Email intake unavailable".into()))
+        Err(Error::Unavailable("Email receipts are unavailable".into()))
     }
     fn reopen_purchase_suggestion(
         &self,
@@ -402,13 +510,13 @@ pub trait ContentPort: Send + Sync {
         _item: Item,
         _expected: Revision,
     ) -> Result<Item> {
-        Err(Error::Unavailable("Email intake unavailable".into()))
+        Err(Error::Unavailable("Email receipts are unavailable".into()))
     }
     fn restore_purchase_suggestion(&self, _suggestion: &PurchaseSuggestion) -> Result<()> {
-        Err(Error::Unavailable("Email intake unavailable".into()))
+        Err(Error::Unavailable("Email receipts are unavailable".into()))
     }
     fn dismiss_purchase_suggestion(&self, _suggestion: &PurchaseSuggestion) -> Result<()> {
-        Err(Error::Unavailable("Email intake unavailable".into()))
+        Err(Error::Unavailable("Email receipts are unavailable".into()))
     }
     fn accept_purchase_suggestion(
         &self,
@@ -416,7 +524,7 @@ pub trait ContentPort: Send + Sync {
         _item: Item,
         _expected: Revision,
     ) -> Result<Item> {
-        Err(Error::Unavailable("Email intake unavailable".into()))
+        Err(Error::Unavailable("Email receipts are unavailable".into()))
     }
 
     fn remote_media_file(
@@ -471,6 +579,26 @@ pub trait ContentPort: Send + Sync {
         alt_text: String,
     ) -> Result<AssetState>;
     fn tombstone_asset(&self, asset: AssetId, expected: Revision) -> Result<AssetState>;
+    /// Delete one attachment of `collection` for good, with its stored files
+    /// unless another record still names them; returns the bytes freed.
+    /// Asking again after it is done returns the same answer.
+    fn purge_asset(
+        &self,
+        _collection: CollectionId,
+        _asset: AssetId,
+        _expected: Revision,
+    ) -> Result<AssetPurgeResult> {
+        Err(Error::Unavailable(
+            "Deleting attachments is unavailable".into(),
+        ))
+    }
+    /// The bytes [`ContentPort::purge_asset`] would free now, from file sizes
+    /// alone.
+    fn asset_purge_bytes(&self, _asset: AssetId) -> Result<u64> {
+        Err(Error::Unavailable(
+            "Deleting attachments is unavailable".into(),
+        ))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -626,7 +754,7 @@ pub use collector_modules::games::GameIdentification;
 pub use collector_modules::{IngestAnchorChoice, IngestBlocker, IngestBlockerKind};
 
 /// Which imports a listing returns. Imports are listed oldest first, except
-/// `Added`, which lists the newest first.
+/// `Added` and `InboxFiles`, which list the newest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum IngestListStatus {
@@ -636,15 +764,27 @@ pub enum IngestListStatus {
     Attention,
     /// Finished cleanly and attached to an entry.
     Added,
+    /// From a server folder, saved and settled, whose files are still in
+    /// that folder: no removal finished or is under way. A removal that
+    /// failed or was cancelled is listed again, since asking again resumes it.
+    InboxFiles,
 }
 
 /// Filters for listing guided imports. Each is optional.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct IngestListFilter {
     pub collection: Option<CollectionId>,
     pub status: Option<IngestListStatus>,
     /// Only packages from this batch import.
     pub intake: Option<JobId>,
+    /// With `Attention`: words in the folder name, as Review's Needs you
+    /// search matches them.
+    pub search: String,
+    /// With `Attention`: only imports carrying this Review reason. A reason
+    /// an import can never carry lists none.
+    pub reason: Option<MetadataReviewReason>,
+    /// With `Attention`: only imports into collections of this type.
+    pub module: Option<ModuleId>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -707,6 +847,11 @@ pub struct IngestPlan {
     pub packages: Vec<IngestPlanPackage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opus_import: Option<OpusImportDefault>,
+    /// Why no folder can get a FLAC copy on this server (no FLAC encoder).
+    /// Said once for the whole import, and only worth showing when someone
+    /// asks for FLAC; rows then carry no FLAC warning of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flac_unavailable: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -753,6 +898,14 @@ pub struct GuidedBulkContext {
     pub copy_label: String,
     #[serde(default)]
     pub manual_title: Option<String>,
+    /// Where this folder was listed among its album group's folders, so
+    /// discs can be numbered in the order the person saw them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_order: Option<u32>,
+    /// The one-time check for an importer-suggested title saved as typed
+    /// is done for this entry, so a title typed later is never touched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_release_checked: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -878,6 +1031,16 @@ pub struct IngestSummary {
     pub import_id: ImportId,
     pub collection_id: CollectionId,
     pub package_name: String,
+    /// Where the files come from: a browser upload or a server folder. The
+    /// copying step is named by it ("Uploading files" or copying from the
+    /// server folder).
+    pub source: ImportSourceKind,
+    /// A browser upload that stopped: still receiving files, and nothing
+    /// arrived for it (or another folder of its batch) for a while. False
+    /// while the upload is still arriving. Activity's status and Review's
+    /// lists read the same rule. Resuming is allowed either way
+    /// (`permissions.can_resume_upload`).
+    pub upload_stopped: bool,
     pub file_count: u32,
     pub total_bytes: ByteLength,
     pub target_item_id: Option<ItemId>,
@@ -888,8 +1051,24 @@ pub struct IngestSummary {
     pub enrichment: IngestEnrichmentPolicy,
     pub prepare_music: bool,
     pub preparation_profile: Option<ConversionProfile>,
+    /// How the extra format asked for this import went: `succeeded` only once
+    /// it was made, `failed` when it could not be, `active` while it is still
+    /// to come, `cancelled` with the import, `skipped` when none can be made
+    /// for these files (`preparation_note` says why). None when none was
+    /// asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparation: Option<IngestStepState>,
+    /// Why no extra format was made, in plain words, when that is not a
+    /// failure: the import kept its original files only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparation_note: Option<String>,
     pub updated_at: DateTime<Utc>,
     pub permissions: IngestPermissions,
+    /// For an import that needs the user and never became an entry: its
+    /// reasons, in the same words as reasons on entries. Empty otherwise
+    /// (an entry's import is a reason on the entry).
+    #[serde(default)]
+    pub reasons: Vec<crate::ReviewReasonView>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -924,11 +1103,61 @@ pub struct RetryIngestCommand {
     pub job_id: Option<JobId>,
 }
 
+/// For each capture: the import it came from, its folder name and its
+/// listing order in an album group.
+/// How an entry is identified, from what its metadata shows. Imports leave
+/// the stored identity unidentified and name the entry through its metadata,
+/// so a game the catalog recognized would otherwise read "Unidentified".
+pub fn presented_identity(
+    stored: IdentityState,
+    display: &ResolvedMetadataDisplay,
+) -> IdentityState {
+    if stored != IdentityState::Unidentified || display.candidate.is_none() {
+        return stored;
+    }
+    match display.resolution {
+        collector_core::MetadataResolutionKind::Selected => IdentityState::Selected,
+        // Matched without anyone choosing it.
+        _ => IdentityState::Tentative,
+    }
+}
+
+pub type ImportOrigins = std::collections::BTreeMap<CaptureId, (ImportId, String, Option<u32>)>;
+
 pub trait ProvisionalImportPort: Send + Sync {
     /// Derived activity for an authorized album, excluding cancelled, settled or
     /// terminally blocked imports.
     fn item_has_active_ingest(&self, item: ItemId) -> Result<bool>;
     fn items_with_active_ingest(&self, items: &[ItemId]) -> Result<Vec<ItemId>>;
+    /// Entries a batch import created with a title its album group gave,
+    /// not yet checked for a released suggestion: (user, batch, entry,
+    /// title), one per entry.
+    fn album_group_titles(&self) -> Result<Vec<(UserId, JobId, ItemId, String)>>;
+    /// Record that the entry's suggested-title check is done, so it is
+    /// never repeated.
+    fn mark_album_group_title_checked(&self, intake: JobId, item: ItemId) -> Result<()>;
+    /// The import, folder name and album listing order each of these
+    /// captures came from, when known.
+    fn import_names_for_captures(&self, captures: &[CaptureId]) -> Result<ImportOrigins>;
+    /// Where each of these captures' files came from (a server folder, an
+    /// upload, or the saved originals of an earlier import), when an import
+    /// recorded it.
+    fn import_sources_for_captures(
+        &self,
+        captures: &[CaptureId],
+    ) -> Result<std::collections::BTreeMap<CaptureId, CaptureSource>>;
+    /// Those of these captures whose import is still being published into
+    /// an entry now at `item_revision`: their files are saved, but the entry
+    /// has not yet taken them in. A publication that failed or stopped hides
+    /// nothing.
+    fn captures_still_publishing(
+        &self,
+        captures: &[CaptureId],
+        item_revision: Revision,
+    ) -> Result<std::collections::BTreeSet<CaptureId>>;
+    /// A browser upload nothing has arrived for in ten minutes, for it or
+    /// any other folder of its batch import.
+    fn upload_interrupted(&self, id: ImportId) -> Result<bool>;
     fn queue_inbox_cleanup(&self, id: ImportId, source: String, spec: JobSpec) -> Result<JobId>;
     fn inbox_cleanup_status(&self, id: ImportId) -> Result<Option<InboxCleanupView>>;
     fn clean_inbox_source(
@@ -1410,6 +1639,17 @@ pub trait AdministrationPort: Send + Sync {
         administrator: bool,
     ) -> Result<AccountView>;
     fn reassign_default(&self, user: UserId) -> Result<()>;
+    /// Enabled accounts that are server administrators.
+    fn enabled_administrators(&self) -> Result<u64>;
+    /// Sets another account's password and signs that account out of every
+    /// browser and app (`security::CredentialChange::AdministratorReset`).
+    fn reset_password(
+        &self,
+        by: UserId,
+        user: UserId,
+        expected: Revision,
+        password: &str,
+    ) -> Result<AccountView>;
     fn activate_catalog_snapshot(
         &self,
         collection: CollectionId,
@@ -1455,6 +1695,9 @@ pub trait AuthenticationPort: Send + Sync {
         limit: u16,
     ) -> Result<Page<SessionView>>;
     fn replace_recovery_codes(&self, user: UserId) -> Result<Vec<String>>;
+    fn recovery_codes_record(&self, user: UserId) -> Result<RecoveryCodesRecord>;
+    /// Remembers that the person answered "not now", so they are not asked again.
+    fn dismiss_recovery_prompt(&self, user: UserId) -> Result<()>;
     fn consume_recovery_code(
         &self,
         username: &str,
@@ -1600,6 +1843,11 @@ pub struct GrantView {
     pub username: String,
     pub role: Role,
     pub revision: Revision,
+    /// This person is the collection's only enabled Owner, so the server
+    /// refuses to lower their role or remove their access until someone
+    /// else is an Owner. Older saved command answers lack it.
+    #[serde(default)]
+    pub only_owner: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -1619,6 +1867,33 @@ pub struct PasskeyView {
     pub created_at: chrono::DateTime<Utc>,
 }
 
+/// What a person's recovery codes look like now, without the codes themselves:
+/// they are shown once, when made, and never again.
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct RecoveryCodesStatus {
+    /// Codes from the current set that have not been used.
+    pub unused: u32,
+    /// When the current set was made; absent when there is none.
+    pub made_at: Option<chrono::DateTime<Utc>>,
+    /// True once the person has made codes at least once, even if that set
+    /// has since been used or cancelled.
+    pub ever_made: bool,
+    /// True until the person has either made codes or said not now, so the
+    /// app asks them once.
+    pub ask: bool,
+}
+
+/// The stored facts behind [`RecoveryCodesStatus`]; the service decides from
+/// them whether to ask.
+#[derive(Clone, Debug)]
+pub struct RecoveryCodesRecord {
+    pub unused: u32,
+    pub made_at: Option<chrono::DateTime<Utc>>,
+    pub ever_made: bool,
+    /// The person answered "not now".
+    pub dismissed: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct StoredPasskey {
     pub view: PasskeyView,
@@ -1627,8 +1902,8 @@ pub struct StoredPasskey {
 }
 
 pub use collector_api_types::{
-    AlbumPlaybackReadiness, EnrollmentPhase, EnrollmentStart, EnrollmentView, MediaFile,
-    NativeCredentialIssue, PlaybackTarget,
+    AlbumPlaybackIssue, AlbumPlaybackReadiness, EnrollmentPhase, EnrollmentStart, EnrollmentView,
+    MediaFile, NativeCredentialIssue, PlaybackTarget,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -1677,6 +1952,7 @@ pub trait CommandEffects:
     + BulkIntakePort
     + BulkLibraryPort
     + CollectionListPort
+    + CollectionManagementPort
 {
 }
 impl<T> CommandEffects for T where
@@ -1695,6 +1971,7 @@ impl<T> CommandEffects for T where
         + BulkIntakePort
         + BulkLibraryPort
         + CollectionListPort
+        + CollectionManagementPort
 {
 }
 
@@ -1747,8 +2024,13 @@ impl<T: Catalog + ?Sized> CollectionWritePort for T {
     fn set_item_removed(&self, id: ItemId, expected: Revision, removed: bool) -> Result<Item> {
         Catalog::set_item_removed(self, id, expected, removed)
     }
-    fn purge_removed_item(&self, id: ItemId, expected: Revision) -> Result<u64> {
-        Catalog::purge_removed_item(self, id, expected)
+    fn purge_removed_item(
+        &self,
+        id: ItemId,
+        expected: Revision,
+        requester: UserId,
+    ) -> Result<ItemPurgeResult> {
+        Catalog::purge_removed_item(self, id, expected, requester)
     }
     fn purge_item_files(
         &self,
@@ -1756,8 +2038,24 @@ impl<T: Catalog + ?Sized> CollectionWritePort for T {
         expected: Revision,
         captures: &[CaptureId],
         remove_copies: bool,
-    ) -> Result<u64> {
-        Catalog::purge_item_files(self, id, expected, captures, remove_copies)
+        requester: UserId,
+        retry_only: bool,
+    ) -> Result<ItemPurgeResult> {
+        Catalog::purge_item_files(
+            self,
+            id,
+            expected,
+            captures,
+            remove_copies,
+            requester,
+            retry_only,
+        )
+    }
+    fn unfinished_entry_deletions(&self) -> Result<Vec<ItemId>> {
+        Catalog::unfinished_entry_deletions(self)
+    }
+    fn finish_entry_deletion(&self, id: ItemId) -> Result<bool> {
+        Catalog::finish_entry_deletion(self, id)
     }
     fn retire_item_if_unchanged(
         &self,
@@ -1801,6 +2099,7 @@ pub struct CollectionService {
     intake_port: Arc<dyn BulkIntakePort>,
     bulk_port: Arc<dyn BulkLibraryPort>,
     lists: Arc<dyn CollectionListPort>,
+    management: Arc<dyn CollectionManagementPort>,
     audio_converter: Option<Arc<dyn AudioConversionPort>>,
     artwork_source: Option<Arc<dyn ArtworkSourcePort>>,
     catalog_uploads: Option<Arc<dyn UploadedCatalogPort>>,
@@ -2112,9 +2411,7 @@ pub struct CreateCollectionCommand {
 
 impl CreateCollectionCommand {
     pub fn validate(&self) -> Result<()> {
-        if self.name.trim().is_empty() || self.name.len() > 256 {
-            return Err(Error::Invalid("collection name must be 1–256 bytes".into()));
-        }
+        validate_collection_name(&self.name)?;
         self.module.validate()
     }
 }
@@ -2160,10 +2457,37 @@ impl PresentedSpecimen {
     }
 }
 
+/// Where an import's files came from, so the import can be named by its
+/// source and date rather than by an id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CaptureSource {
+    /// A server folder, by the name it has in the server's settings.
+    ServerFolder { folder: Option<String> },
+    /// Files sent from a browser.
+    Upload,
+    /// "Run this import again": the saved originals of an earlier import,
+    /// imported again with nothing uploaded. `first` is where those files
+    /// first came from, when known.
+    SavedOriginals { first: Option<FirstImportSource> },
+}
+
+/// Where an import's files first came from, before any re-run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FirstImportSource {
+    ServerFolder { folder: Option<String> },
+    Upload,
+}
+
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
 pub struct PresentedCapture {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purchase: Option<DigitalPurchase>,
+    /// Where the files came from. Absent for viewers, and for files that
+    /// arrived without an import record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<CaptureSource>,
     pub id: CaptureId,
     pub collection_id: CollectionId,
     pub revision: Revision,
@@ -2176,6 +2500,7 @@ impl From<Capture> for PresentedCapture {
     fn from(capture: Capture) -> Self {
         Self {
             purchase: capture.purchase,
+            origin: None,
             id: capture.id,
             collection_id: capture.collection_id,
             revision: capture.revision,
@@ -2227,10 +2552,12 @@ pub struct PresentedRepresentation {
 }
 
 impl PresentedCapture {
-    fn for_role(capture: Capture, role: Role) -> Self {
+    fn for_role(capture: Capture, role: Role, origin: Option<CaptureSource>) -> Self {
         let mut capture = Self::from(capture);
+        capture.origin = origin;
         if role == Role::Viewer {
             capture.purchase = None;
+            capture.origin = None;
             for representation in &mut capture.representations {
                 representation
                     .files
@@ -2254,11 +2581,37 @@ pub struct PresentedItem {
     pub purchase_orders: Vec<PurchaseOrder>,
     pub import_in_progress: bool,
     pub album_playback: Option<collector_api_types::AlbumPlaybackReadiness>,
+    /// When the album can't play as a whole: the ways out of the Review
+    /// reason that says so, best first for this entry, so a refused Play
+    /// leads with the fix that applies now. The entry's problem strip shows
+    /// all of them. Empty when it plays, or when the
+    /// type has no such reason. Kept beside `album_playback` because that
+    /// is also saved in library rows, which don't need it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub album_playback_ways_out: Vec<ReviewWayOut>,
+    /// Set when the entry's files hold nothing to play: a short count of
+    /// what they are ("1 text file"). A normal state ("Files only"), not a
+    /// problem; Review asks once, as "No audio".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_only: Option<String>,
+    /// A game's system as its files suggest (their header or a
+    /// system-specific extension), such as "Nintendo - Super Nintendo
+    /// Entertainment System". Only when the files point to one system. It
+    /// is a detection, not a catalog match: the confirmed system is the
+    /// metadata's `platform` field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_system: Option<String>,
     pub supports_listening: bool,
+    /// Whether a track's FLAC extra format downloads with the album's
+    /// names and cover written in (`/items/{id}/music-exports/...`).
+    /// Otherwise the download is the plain file.
+    pub album_downloads: bool,
     pub digital_audio: bool,
     pub workflow_generation: u64,
     pub merged_into: Option<ItemId>,
     pub merge_group: Option<TransactionId>,
+    /// The viewer's own replacement of this entry's files that is still under
+    /// way (not swapped in yet and not cancelled).
     pub reimport_import_id: Option<ImportId>,
     pub id: ItemId,
     pub collection_id: CollectionId,
@@ -2359,23 +2712,7 @@ impl From<Item> for SaveItemCommand {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ActiveOwnership {
-    Owned,
-    Borrowed,
-    Unknown,
-}
-
-impl From<ActiveOwnership> for Ownership {
-    fn from(value: ActiveOwnership) -> Self {
-        match value {
-            ActiveOwnership::Owned => Self::Owned,
-            ActiveOwnership::Borrowed => Self::Borrowed,
-            ActiveOwnership::Unknown => Self::Unknown,
-        }
-    }
-}
+pub use collector_core::{ActiveOwnership, HoldingBefore};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -2435,6 +2772,31 @@ pub struct StartLoanCommand {
 pub struct ReturnLoanCommand {
     pub returned_at: chrono::NaiveDate,
     pub possession: ReturnedPossession,
+}
+
+/// Corrects a recorded loan in place: who has it and its dates. A returned
+/// loan can be made current again (a return recorded by mistake) when the
+/// copy has no other current loan; making a loan returned uses the return
+/// command, which also records where the copy is now.
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectLoanCommand {
+    pub contact: String,
+    pub lent_at: chrono::NaiveDate,
+    pub due_at: Option<chrono::NaiveDate>,
+    pub returned_at: Option<chrono::NaiveDate>,
+}
+
+/// Undoes a record that a copy is gone. `ownership` and `possession` are
+/// read only for a disposal recorded before the copy's earlier state was
+/// kept; otherwise the kept state is restored and these are ignored.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UndoDisposalCommand {
+    #[serde(default)]
+    pub ownership: Option<ActiveOwnership>,
+    #[serde(default)]
+    pub possession: Option<ReturnedPossession>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -2541,6 +2903,7 @@ impl CollectionService {
             + BulkIntakePort
             + BulkLibraryPort
             + CollectionListPort
+            + CollectionManagementPort
             + 'static,
     {
         let reader: Arc<dyn CollectionReadPort> = catalog.clone();
@@ -2560,6 +2923,7 @@ impl CollectionService {
         let intake_port: Arc<dyn BulkIntakePort> = catalog.clone();
         let bulk_port: Arc<dyn BulkLibraryPort> = catalog.clone();
         let lists: Arc<dyn CollectionListPort> = catalog.clone();
+        let management: Arc<dyn CollectionManagementPort> = catalog.clone();
         Self {
             reader,
             browser_media_grants: Arc::new(Default::default()),
@@ -2582,6 +2946,7 @@ impl CollectionService {
             intake_port,
             bulk_port,
             lists,
+            management,
             audio_converter: None,
             artwork_source: None,
             catalog_uploads: None,
@@ -2787,7 +3152,7 @@ impl CollectionService {
                 command.module.0
             )));
         }
-        let name = command.name.trim().to_owned();
+        let name = validate_collection_name(&command.name)?;
         let collection = Collection {
             id: deterministic_collection_id(actor.user_id, context.key()),
             revision: Revision(1),
@@ -2802,8 +3167,22 @@ impl CollectionService {
             module: command.module,
         };
         self.execute_command(actor, context, "collection.create", &command, |effects| {
+            // The store refuses an id that belonged to a deleted collection.
+            self.require_distinct_collection_name(actor, &collection.name, collection.id, true)?;
             effects.create_collection(actor.user_id, collection.clone())
         })
+    }
+    /// The person's role in a collection. Someone with no access to it at
+    /// all gets the same answer as for a collection or entry that doesn't
+    /// exist, so they can't tell which ids exist; callers answer Forbidden
+    /// only to someone who can see it but lacks the role for an action.
+    pub(crate) fn visible_role(&self, user: UserId, collection: CollectionId) -> Result<Role> {
+        self.reader
+            .role(user, collection)
+            .map_err(|error| match error {
+                Error::Forbidden => Error::NotFound,
+                other => other,
+            })
     }
     pub fn authorize(
         &self,
@@ -2811,7 +3190,7 @@ impl CollectionService {
         collection: CollectionId,
         action: Action,
     ) -> Result<Role> {
-        let role = self.reader.role(actor.user_id, collection)?;
+        let role = self.visible_role(actor.user_id, collection)?;
         if !role.allows(action) {
             return Err(Error::Forbidden);
         }
@@ -2834,36 +3213,14 @@ impl CollectionService {
                 },
             )?;
         }
-        let attention = query.filter == BrowseFilter::AlbumPlaybackNeedsAttention;
-        let limit = usize::from(query.limit.unwrap_or(50).clamp(1, 200));
-        let mut query = query;
-        let mut items = Vec::new();
-        let mut examined = 0;
-        let next_cursor = loop {
-            query.limit = Some((limit - items.len()).min(200 - examined) as u16);
-            let page = self.reader.browse(actor.user_id, query.clone())?;
-            examined += page.items.len();
-            for item in page.items {
-                let role = self.authorize(actor, item.collection_id, Action::Browse)?;
-                let effective_metadata = self.effective_metadata_for_user(&item, actor.user_id)?;
-                let view = self.presented(item, role, actor, effective_metadata)?;
-                if !attention
-                    || (!view.import_in_progress
-                        && matches!(
-                            view.album_playback,
-                            Some(
-                                collector_api_types::AlbumPlaybackReadiness::NeedsAttention { .. }
-                            )
-                        ))
-                {
-                    items.push(view);
-                }
-            }
-            if !attention || items.len() == limit || examined >= 200 || page.next_cursor.is_none() {
-                break page.next_cursor;
-            }
-            query.cursor = page.next_cursor;
-        };
+        let page = self.reader.browse(actor.user_id, query)?;
+        let mut items = Vec::with_capacity(page.items.len());
+        for item in page.items {
+            let role = self.authorize(actor, item.collection_id, Action::Browse)?;
+            let effective_metadata = self.effective_metadata_for_user(&item, actor.user_id)?;
+            items.push(self.presented(item, role, actor, effective_metadata)?);
+        }
+        let next_cursor = page.next_cursor;
         Ok(Page { items, next_cursor })
     }
     pub fn item_presented(&self, actor: &Principal, id: ItemId) -> Result<PresentedItem> {
@@ -2880,6 +3237,26 @@ impl CollectionService {
         let effective_metadata = self.effective_metadata_for_user(&item, actor.user_id)?;
         self.presented(item, role, actor, effective_metadata)
     }
+    /// Whether the entry's album plays as a whole. An entry with no
+    /// imported files (a wishlist or hand-entered album) has no album to
+    /// play, and nothing about its playback is wrong. Files with nothing to
+    /// play have none either; their entry says "No audio" instead. Reads
+    /// recorded results only.
+    pub(crate) fn entry_album_playback(
+        &self,
+        actor: &Principal,
+        item: &Item,
+    ) -> Result<Option<collector_api_types::AlbumPlaybackReadiness>> {
+        if !item.deleted
+            && item.domain.module.0 == "org.junk.music"
+            && crate::entry_has_originals(item)
+            && crate::entry_missing_audio(item).is_none()
+        {
+            Ok(Some(self.album_playback_readiness(actor, item)?))
+        } else {
+            Ok(None)
+        }
+    }
     fn presented(
         &self,
         mut item: Item,
@@ -2888,13 +3265,32 @@ impl CollectionService {
         mut effective_metadata: ResolvedMetadataDisplay,
     ) -> Result<PresentedItem> {
         let user = actor.user_id;
+        // An import's files are saved a moment before the entry takes them
+        // in (its next revision). Until then the entry is shown as it is at
+        // this revision, without them, so anything started from what is
+        // shown, such as "Run this import again", names the right revision.
+        let publishing = self.provisional_imports.captures_still_publishing(
+            &item.captures.iter().map(|c| c.id).collect::<Vec<_>>(),
+            item.revision,
+        )?;
+        item.captures
+            .retain(|capture| !publishing.contains(&capture.id));
         let import_in_progress = !item.deleted
             && item.domain.module.0 == "org.junk.music"
             && self.provisional_imports.item_has_active_ingest(item.id)?;
-        let album_playback = if !item.deleted && item.domain.module.0 == "org.junk.music" {
-            Some(self.album_playback_readiness(actor, &item)?)
-        } else {
-            None
+        let album_playback = self.entry_album_playback(actor, &item)?;
+        let album_playback_ways_out = match &album_playback {
+            Some(collector_api_types::AlbumPlaybackReadiness::NeedsAttention { issue, .. }) => {
+                crate::review_states::playback_ways_out(
+                    &item.domain.module.0,
+                    *issue,
+                    // A release counts as chosen once it is no longer only a
+                    // suggestion.
+                    effective_metadata.candidate.is_some()
+                        && effective_metadata.resolution != MetadataResolutionKind::Tentative,
+                )
+            }
+            _ => Vec::new(),
         };
         item.redact_for(role);
         let collection = self.reader.collection(item.collection_id)?;
@@ -3024,13 +3420,28 @@ impl CollectionService {
             || !self
                 .music_track_availability_recorded(user, &item)?
                 .is_empty();
+        let album_downloads = self.album_downloads(&item);
+        let files_only = crate::entry_missing_audio(&item).map(|(_, files)| files);
+        let detected_system = if item.domain.module.0 == "org.junk.games" {
+            self.detected_game_system(&item)?
+        } else {
+            None
+        };
+        let mut origins = self.capture_origins(
+            role,
+            &item.captures.iter().map(|c| c.id).collect::<Vec<_>>(),
+        )?;
         let inventory_title = item.title;
         let inventory_subtitle = item.subtitle;
         Ok(PresentedItem {
             purchase_orders: item.purchase_orders,
             import_in_progress,
             album_playback,
+            album_playback_ways_out,
+            files_only,
+            detected_system,
             supports_listening,
+            album_downloads,
             digital_audio,
             workflow_generation: item.lifecycle.generation,
             merged_into: item.lifecycle.merged_into,
@@ -3039,10 +3450,16 @@ impl CollectionService {
                 item.lifecycle
                     .reimport
                     .as_ref()
+                    // Only a replacement still under way: not yet swapped in,
+                    // and not cancelled.
+                    .filter(|value| !value.completed)
                     .filter(|value| {
                         self.provisional_imports
                             .import_record(value.import_id)
-                            .is_ok_and(|record| record.user_id == user)
+                            .is_ok_and(|record| {
+                                record.user_id == user
+                                    && record.view.phase != ImportPhase::Cancelled
+                            })
                     })
                     .map(|value| value.import_id)
             } else {
@@ -3065,7 +3482,7 @@ impl CollectionService {
                 schema_version: item.domain.schema_version,
                 payload: private.then_some(item.domain.payload),
             },
-            identity: item.identity,
+            identity: presented_identity(item.identity, &effective_metadata),
             translations: item.translations,
             identifiers: item.identifiers,
             specimens: item
@@ -3078,7 +3495,10 @@ impl CollectionService {
             captures: item
                 .captures
                 .into_iter()
-                .map(|capture| PresentedCapture::for_role(capture, role))
+                .map(|capture| {
+                    let origin = origins.remove(&capture.id);
+                    PresentedCapture::for_role(capture, role, origin)
+                })
                 .collect(),
             assets: asset_states
                 .into_iter()
@@ -3264,12 +3684,21 @@ impl CollectionService {
     ) -> Result<Item> {
         let (id, expected) = target;
         let mut item = self.reader.item(id)?;
-        if item.deleted {
-            return Err(Error::Conflict);
-        }
         let eligibility = self.content_write_eligibility(actor, item.collection_id)?;
         self.validate_owned_domain(&eligibility, &item.domain)?;
         self.execute_command(actor, context, operation, request, move |effects| {
+            // A request made from an older version is a revision clash, never
+            // a rule refusal: the rules below are checked against the version
+            // the person saw. Rule refusals are `Invalid` with a sentence, so
+            // the page can tell them apart from a clash.
+            if item.revision != expected {
+                return Err(Error::Conflict);
+            }
+            if item.deleted {
+                return Err(Error::Invalid(
+                    "This entry is removed. Restore it to change its copies.".into(),
+                ));
+            }
             change(&mut item)?;
             item.validate()?;
             effects.save(item, expected)
@@ -3453,7 +3882,10 @@ impl CollectionService {
                             == current.carrier.as_ref().map(|carrier| carrier.id)
                     })
                 {
-                    return Err(Error::Conflict);
+                    return Err(Error::Invalid(
+                        "Imported files belong to this part, so it must stay a kind that holds data."
+                            .into(),
+                    ));
                 }
                 let specimen = specimen_mut(item, specimen_id)?;
                 let component = specimen
@@ -3521,7 +3953,10 @@ impl CollectionService {
                     .iter()
                     .any(|asset| asset.subject == AssetSubject::Component { component_id })
                 {
-                    return Err(Error::Conflict);
+                    return Err(Error::Invalid(
+                        "Imported files or attachments belong to this part, so it can't be removed."
+                            .into(),
+                    ));
                 }
                 let specimen = specimen_mut(item, specimen_id)?;
                 specimen
@@ -3557,10 +3992,13 @@ impl CollectionService {
             &request,
             move |item| {
                 let specimen = specimen_mut(item, specimen_id)?;
-                if matches!(specimen.ownership, Ownership::Disposed { .. })
-                    || specimen.loans.iter().any(|loan| loan.returned_at.is_none())
-                {
-                    return Err(Error::Conflict);
+                if matches!(specimen.ownership, Ownership::Disposed { .. }) {
+                    return Err(Error::Invalid("A copy that is gone can't be lent.".into()));
+                }
+                if specimen.loans.iter().any(|loan| loan.returned_at.is_none()) {
+                    return Err(Error::Invalid(
+                        "This copy is already lent. Mark it as returned first.".into(),
+                    ));
                 }
                 specimen.loans.push(Loan {
                     id: loan_id,
@@ -3598,11 +4036,84 @@ impl CollectionService {
                     .iter_mut()
                     .find(|loan| loan.id == loan_id)
                     .ok_or(Error::NotFound)?;
-                if loan.returned_at.is_some() || command.returned_at < loan.lent_at {
-                    return Err(Error::Conflict);
+                if loan.returned_at.is_some() {
+                    return Err(Error::Invalid("This loan was already returned.".into()));
+                }
+                if command.returned_at < loan.lent_at {
+                    return Err(Error::Invalid(
+                        "The return date is before the day it was lent.".into(),
+                    ));
                 }
                 loan.returned_at = Some(command.returned_at);
                 specimen.possession = command.possession.into();
+                Ok(())
+            },
+        )
+    }
+
+    pub fn correct_loan(
+        &self,
+        actor: &Principal,
+        target: (ItemId, SpecimenId, LoanId),
+        expected: Revision,
+        command: CorrectLoanCommand,
+        context: &CommandContext,
+    ) -> Result<Item> {
+        let (id, specimen_id, loan_id) = target;
+        if command.contact.trim().is_empty() || command.contact.len() > 4096 {
+            return Err(Error::Invalid("Say who has the copy.".into()));
+        }
+        if command.due_at.is_some_and(|due| due < command.lent_at) {
+            return Err(Error::Invalid(
+                "The due date is before the day it was lent.".into(),
+            ));
+        }
+        if command
+            .returned_at
+            .is_some_and(|returned| returned < command.lent_at)
+        {
+            return Err(Error::Invalid(
+                "The return date is before the day it was lent.".into(),
+            ));
+        }
+        let request = (id, specimen_id, loan_id, expected, command.clone());
+        self.update_inventory(
+            actor,
+            (id, expected),
+            context,
+            "loan.correct",
+            &request,
+            move |item| {
+                let specimen = specimen_mut(item, specimen_id)?;
+                let other_active = specimen
+                    .loans
+                    .iter()
+                    .any(|loan| loan.id != loan_id && loan.returned_at.is_none());
+                let disposed = matches!(specimen.ownership, Ownership::Disposed { .. });
+                let loan = specimen
+                    .loans
+                    .iter_mut()
+                    .find(|loan| loan.id == loan_id)
+                    .ok_or(Error::NotFound)?;
+                let reopening = loan.returned_at.is_some() && command.returned_at.is_none();
+                if loan.returned_at.is_none() && command.returned_at.is_some() {
+                    return Err(Error::Invalid(
+                        "Use Mark as returned to record a return.".into(),
+                    ));
+                }
+                if reopening && (other_active || disposed) {
+                    return Err(Error::Invalid(
+                        "This loan can't be current again: the copy is lent to someone else or is gone."
+                            .into(),
+                    ));
+                }
+                loan.contact = command.contact;
+                loan.lent_at = command.lent_at;
+                loan.due_at = command.due_at;
+                loan.returned_at = command.returned_at;
+                if reopening {
+                    specimen.possession = Possession::Lent;
+                }
                 Ok(())
             },
         )
@@ -3632,13 +4143,141 @@ impl CollectionService {
             move |item| {
                 let specimen = specimen_mut(item, specimen_id)?;
                 if specimen.loans.iter().any(|loan| loan.returned_at.is_none()) {
-                    return Err(Error::Conflict);
+                    return Err(Error::Invalid(
+                        "Mark the loan as returned before recording that this copy is gone.".into(),
+                    ));
                 }
+                // The first record keeps how the copy was held, so it can be
+                // undone exactly; a correction keeps what the first kept.
+                let before = match &specimen.ownership {
+                    Ownership::Disposed { before, .. } => before.clone(),
+                    held => Some(HoldingBefore {
+                        ownership: held.active().ok_or(Error::Conflict)?,
+                        possession: specimen.possession.clone(),
+                    }),
+                };
                 specimen.ownership = Ownership::Disposed {
                     date: command.date,
                     reason: command.reason,
+                    before,
                 };
                 specimen.possession = command.possession.into();
+                Ok(())
+            },
+        )
+    }
+
+    /// Undo a record that a copy is gone: the copy is held again exactly as
+    /// it was before. Its parts, loans and purchase details were never
+    /// changed by the record. A disposal recorded before the earlier state
+    /// was kept needs the person to say how the copy is held now.
+    pub fn undo_disposal(
+        &self,
+        actor: &Principal,
+        target: (ItemId, SpecimenId),
+        expected: Revision,
+        command: UndoDisposalCommand,
+        context: &CommandContext,
+    ) -> Result<Item> {
+        let (id, specimen_id) = target;
+        let request = (id, specimen_id, expected, command.clone());
+        self.update_inventory(
+            actor,
+            (id, expected),
+            context,
+            "specimen.undo_disposal",
+            &request,
+            move |item| {
+                let specimen = specimen_mut(item, specimen_id)?;
+                let Ownership::Disposed { before, .. } = &specimen.ownership else {
+                    return Err(Error::Invalid("This copy isn't recorded as gone.".into()));
+                };
+                let (ownership, possession) = match (before, command.ownership, command.possession)
+                {
+                    (Some(before), _, _) => (before.ownership, before.possession.clone()),
+                    (None, Some(ownership), Some(possession)) => (ownership, possession.into()),
+                    (None, _, _) => {
+                        return Err(Error::Invalid(
+                            "This copy was recorded as gone before its earlier state was kept. Say whether you own it and where it is."
+                                .into(),
+                        ));
+                    }
+                };
+                specimen.ownership = ownership.into();
+                specimen.possession = possession;
+                Ok(())
+            },
+        )
+    }
+
+    /// Delete a copy's record for good: its parts, loans and purchase
+    /// details. Imported files, attachments and the entry's other copies are
+    /// never touched, so a copy that files or attachments belong to, or that
+    /// is lent out, is refused with what to do first.
+    pub fn delete_specimen(
+        &self,
+        actor: &Principal,
+        target: (ItemId, SpecimenId),
+        expected: Revision,
+        context: &CommandContext,
+    ) -> Result<Item> {
+        let (id, specimen_id) = target;
+        let request = (id, specimen_id, expected);
+        self.update_inventory(
+            actor,
+            (id, expected),
+            context,
+            "specimen.delete",
+            &request,
+            move |item| {
+                let specimen = item
+                    .specimens
+                    .iter()
+                    .find(|specimen| specimen.id == specimen_id)
+                    .ok_or(Error::NotFound)?;
+                if specimen.loans.iter().any(|loan| loan.returned_at.is_none()) {
+                    return Err(Error::Invalid(
+                        "This copy is lent out. Mark it as returned before deleting it, so you don't lose track of who has it."
+                            .into(),
+                    ));
+                }
+                let components = specimen
+                    .components
+                    .iter()
+                    .map(|component| component.id)
+                    .collect::<std::collections::BTreeSet<_>>();
+                let carriers = specimen
+                    .components
+                    .iter()
+                    .filter_map(|component| component.carrier.as_ref().map(|carrier| carrier.id))
+                    .collect::<std::collections::BTreeSet<_>>();
+                if item.captures.iter().any(|capture| {
+                    capture.association.specimen_id == Some(specimen_id)
+                        || capture
+                            .association
+                            .component_id
+                            .is_some_and(|id| components.contains(&id))
+                        || capture
+                            .association
+                            .carrier_id
+                            .is_some_and(|id| carriers.contains(&id))
+                }) {
+                    return Err(Error::Invalid(
+                        "Imported files belong to this copy. Delete them on the Files tab, which can delete the copy with them."
+                            .into(),
+                    ));
+                }
+                if item.assets.iter().any(|asset| match asset.subject {
+                    AssetSubject::Specimen { specimen_id: owner } => owner == specimen_id,
+                    AssetSubject::Component { component_id } => components.contains(&component_id),
+                    _ => false,
+                }) {
+                    return Err(Error::Invalid(
+                        "Attachments belong to this copy or its parts. Delete them on the Attachments tab first."
+                            .into(),
+                    ));
+                }
+                item.specimens.retain(|specimen| specimen.id != specimen_id);
                 Ok(())
             },
         )
@@ -3708,7 +4347,7 @@ impl CollectionService {
                             .map_err(|error| Error::Storage(error.to_string()))? => {}
             Err(Error::NotFound) => {
                 return Err(Error::Invalid(
-                    "A new item cannot include server-owned fields.".into(),
+                    "A new entry cannot include server-owned fields.".into(),
                 ));
             }
             Err(error) => return Err(error),
@@ -3718,7 +4357,22 @@ impl CollectionService {
     pub fn capture(&self, actor: &Principal, id: CaptureId) -> Result<PresentedCapture> {
         let capture = self.reader.capture(id)?;
         let role = self.authorize(actor, capture.collection_id, Action::Browse)?;
-        Ok(PresentedCapture::for_role(capture, role))
+        let origin = self
+            .capture_origins(role, &[capture.id])?
+            .remove(&capture.id);
+        Ok(PresentedCapture::for_role(capture, role, origin))
+    }
+    /// Where these captures' files came from, for anyone but a viewer.
+    pub(crate) fn capture_origins(
+        &self,
+        role: Role,
+        captures: &[CaptureId],
+    ) -> Result<std::collections::BTreeMap<CaptureId, CaptureSource>> {
+        if role == Role::Viewer || captures.is_empty() {
+            return Ok(Default::default());
+        }
+        self.provisional_imports
+            .import_sources_for_captures(captures)
     }
     pub fn work(&self, actor: &Principal, id: WorkId) -> Result<Work> {
         let work = self.reader.work(id)?;
@@ -4060,7 +4714,15 @@ impl CollectionService {
         expected_revision: Option<Revision>,
     ) -> Result<MediaResource> {
         let state = self.content.asset_state(asset_id)?;
-        if state.collection_id != collection_id || state.deleted {
+        if state.collection_id != collection_id {
+            return Err(Error::NotFound);
+        }
+        // A picture hidden with the older archive action stays hidden, except
+        // its thumbnail for curators, so they can see what they are about to
+        // delete. Anyone else is told it doesn't exist.
+        if state.deleted
+            && !(thumbnail && self.authorize(actor, collection_id, Action::Curate).is_ok())
+        {
             return Err(Error::NotFound);
         }
         let role = self.asset_read_role(actor, collection_id, state.asset.subject)?;
@@ -4138,6 +4800,66 @@ impl CollectionService {
                 effects.tombstone_asset(asset_id, expected)
             })?;
         Ok(PresentedAsset::from_state(state, role))
+    }
+    /// Photos, scans and documents of an entry that were hidden with the older
+    /// archive action. Their files still take space, so curators can find and
+    /// delete them. Hidden covers are left out: Find cover art can still bring
+    /// them back.
+    pub fn hidden_attachments(
+        &self,
+        actor: &Principal,
+        item_id: ItemId,
+    ) -> Result<Vec<HiddenAttachment>> {
+        self.hidden_assets(actor, item_id, false)
+    }
+    /// Covers of an entry hidden with the older archive action, still taking
+    /// space, so curators can delete them from the Identity tab. Curators
+    /// only.
+    pub fn hidden_covers(
+        &self,
+        actor: &Principal,
+        item_id: ItemId,
+    ) -> Result<Vec<HiddenAttachment>> {
+        self.hidden_assets(actor, item_id, true)
+    }
+    fn hidden_assets(
+        &self,
+        actor: &Principal,
+        item_id: ItemId,
+        covers: bool,
+    ) -> Result<Vec<HiddenAttachment>> {
+        let item = self.reader.item(item_id)?;
+        let role = self.authorize(actor, item.collection_id, Action::Curate)?;
+        self.content
+            .asset_states_for_item(item_id)?
+            .into_iter()
+            .filter(|state| {
+                state.deleted
+                    && state.collection_id == item.collection_id
+                    && (state.asset.kind == AssetKind::Cover) == covers
+            })
+            .map(|state| {
+                let frees_bytes = self.content.asset_purge_bytes(state.asset.id)?;
+                Ok(HiddenAttachment {
+                    asset: PresentedAsset::from_state(state, role),
+                    frees_bytes,
+                })
+            })
+            .collect()
+    }
+    /// Delete one attachment for good: its record and its stored files, so
+    /// the space comes back. This can't be undone. Curators only, the same as
+    /// changing or hiding an attachment.
+    pub fn purge_asset(
+        &self,
+        actor: &Principal,
+        collection_id: CollectionId,
+        asset_id: AssetId,
+        expected: Revision,
+    ) -> Result<AssetPurgeResult> {
+        self.authorize(actor, collection_id, Action::Curate)?;
+        self.content_write_eligibility(actor, collection_id)?;
+        self.content.purge_asset(collection_id, asset_id, expected)
     }
     pub fn publish_cover(
         &self,
@@ -5053,7 +5775,7 @@ impl CollectionService {
         {
             let _ = self.imports.fail_upload(
                 id,
-                "Archive publication failed. Check server logs and retry the retained upload.",
+                "Saving the original files failed. Check the server logs and retry the upload.",
             );
         }
         result
@@ -5260,9 +5982,8 @@ impl CollectionService {
                     || !matches!(structure.support, OperationSupport::Supported)
                 {
                     return Err(Error::Invalid(
-                "AccurateRip acquisition requires structural evidence for this representation"
-                    .into(),
-            ));
+                        "AccurateRip needs a CD structure check of these files first".into(),
+                    ));
                 }
                 let inventory = self.processing.package_inventory(
                     capture.collection_id,
@@ -6213,6 +6934,35 @@ impl CollectionService {
             },
         )
     }
+    /// An administrator sets another account's password. The receipt holds
+    /// a slow hash of the password, never the password itself.
+    pub fn reset_account_password(
+        &self,
+        authenticated: &AuthenticatedPrincipal,
+        user: UserId,
+        expected: Revision,
+        password: &str,
+        context: &CommandContext,
+    ) -> Result<AccountView> {
+        self.require_recent_authentication(authenticated)?;
+        let actor = &authenticated.principal;
+        self.require_administrator(actor)?;
+        security::administrator_password_reset(actor.user_id, user, password)?;
+        let binding = self
+            .authentication
+            .password_change_binding(user, context.key(), password)?;
+        self.execute_command(
+            actor,
+            context,
+            "account.password.reset",
+            &(user, expected, binding),
+            |effects| effects.reset_password(actor.user_id, user, expected, password),
+        )
+    }
+    pub fn enabled_administrators(&self, actor: &Principal) -> Result<u64> {
+        self.require_administrator(actor)?;
+        self.administration.enabled_administrators()
+    }
     pub fn update_profile(
         &self,
         authenticated: &AuthenticatedPrincipal,
@@ -6381,6 +7131,25 @@ impl CollectionService {
         self.require_recent_authentication(authenticated)?;
         self.authentication
             .replace_recovery_codes(authenticated.principal.user_id)
+    }
+    pub fn recovery_codes_status(
+        &self,
+        authenticated: &AuthenticatedPrincipal,
+    ) -> Result<RecoveryCodesStatus> {
+        let record = self
+            .authentication
+            .recovery_codes_record(authenticated.principal.user_id)?;
+        // Ask once: until the person has ever made codes or said not now.
+        Ok(RecoveryCodesStatus {
+            unused: record.unused,
+            made_at: record.made_at,
+            ever_made: record.ever_made,
+            ask: !record.ever_made && !record.dismissed,
+        })
+    }
+    pub fn dismiss_recovery_prompt(&self, authenticated: &AuthenticatedPrincipal) -> Result<()> {
+        self.authentication
+            .dismiss_recovery_prompt(authenticated.principal.user_id)
     }
     pub fn recover_account(
         &self,
@@ -6556,7 +7325,7 @@ impl CollectionService {
         let expected = current.map_or(Revision(0), |grant| grant.revision);
         let request = (collection, user, role);
         self.execute_command(actor, context, "grant.set", &request, |effects| {
-            effects.set_grant(collection, user, expected, Some(role))
+            effects.set_grant(actor.user_id, collection, user, expected, Some(role))
         })
         .map(|_| ())
     }
@@ -6577,6 +7346,19 @@ impl CollectionService {
         }
         self.access.grants(collection, search, cursor, limit)
     }
+    /// The enabled account a collection Owner named when giving access.
+    /// The sign-in lookup answers `Unauthenticated` for an unknown name;
+    /// here it is a plain "no such account". This tells an Owner no more
+    /// than they could learn already: giving access by name works for any
+    /// enabled account.
+    fn account_named(&self, username: &str) -> Result<UserId> {
+        self.authentication
+            .user_by_name(username)
+            .map_err(|error| match error {
+                Error::Unauthenticated => Error::UnknownAccount,
+                other => other,
+            })
+    }
     pub fn grant_for_username(
         &self,
         actor: &Principal,
@@ -6584,7 +7366,7 @@ impl CollectionService {
         username: &str,
     ) -> Result<Option<GrantView>> {
         self.authorize(actor, collection, Action::ManageAccess)?;
-        let user = self.authentication.user_by_name(username)?;
+        let user = self.account_named(username)?;
         self.access.grant_for_user(collection, user)
     }
     pub fn set_grant(
@@ -6599,10 +7381,10 @@ impl CollectionService {
         self.require_recent_authentication(authenticated)?;
         let actor = &authenticated.principal;
         self.authorize(actor, collection, Action::ManageAccess)?;
-        let user = self.authentication.user_by_name(username)?;
+        let user = self.account_named(username)?;
         let request = (collection, user, expected, role);
         self.execute_command(actor, context, "grant.update", &request, |effects| {
-            effects.set_grant(collection, user, expected, role)
+            effects.set_grant(actor.user_id, collection, user, expected, role)
         })
     }
 }

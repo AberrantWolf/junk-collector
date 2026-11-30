@@ -308,7 +308,8 @@ fn archive_only_cli_recovers_first_owner_and_preserves_normal_access_policy() {
             Role::Owner,
             &CommandContext::new("remote-bootstrap-denied").unwrap()
         ),
-        Err(Error::Forbidden)
+        // No role in the collection: told it isn't there.
+        Err(Error::NotFound)
     ));
     let id = collections[0].id.to_string();
     let recover = [

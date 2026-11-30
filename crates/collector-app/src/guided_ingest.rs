@@ -140,10 +140,19 @@ fn automatic_copy(intent: &GuidedIngestIntent) -> (SpecimenId, String) {
 fn validate_plan_files(files: &[UploadFile]) -> Result<()> {
     validate_intake_files(files, 10_000)
 }
+/// A file name to quote in a message, cut short if it is very long.
+fn shown_name(name: &str) -> String {
+    let mut shown = name.chars().take(200).collect::<String>();
+    if shown.len() < name.len() {
+        shown.push('…');
+    }
+    shown
+}
+
 pub(crate) fn validate_intake_files(files: &[UploadFile], limit: usize) -> Result<()> {
     if files.is_empty() || files.len() > limit {
         return Err(Error::Invalid(format!(
-            "Inventory must contain 1–{limit} files. Split larger selections into another intake."
+            "Inventory must contain 1–{limit} files. Split larger selections into another import."
         )));
     }
     let total = files
@@ -155,20 +164,39 @@ pub(crate) fn validate_intake_files(files: &[UploadFile], limit: usize) -> Resul
             "package byte count exceeds storage limits".into(),
         ));
     }
-    let mut names = BTreeSet::new();
+    let mut names = BTreeMap::new();
     for file in files {
-        if file.name.is_empty()
-            || file.name.len() > 4096
+        if file.name.is_empty() {
+            return Err(Error::Invalid(
+                "This folder has a file with no name, so it can't be imported.".into(),
+            ));
+        }
+        if file.name.len() > 4096
             || file.name.starts_with('/')
             || file
                 .name
                 .split('/')
                 .any(|part| part.is_empty() || matches!(part, "." | ".."))
-            || !names.insert(collector_core::archive_relative_path(&file.name).to_lowercase())
         {
-            return Err(Error::Invalid(
-                "package inventory contains an unsafe or duplicate name".into(),
-            ));
+            return Err(Error::Invalid(format!(
+                "This folder can't be imported because of the file “{}”: its name has an empty part, “.” or “..”, starts with “/”, or is too long.",
+                shown_name(&file.name)
+            )));
+        }
+        let key = collector_core::archive_relative_path(&file.name).to_lowercase();
+        if let Some(earlier) = names.insert(key, file.name.as_str()) {
+            return Err(Error::Invalid(if earlier == file.name {
+                format!(
+                    "This folder lists the file “{}” twice, so it can't be imported.",
+                    shown_name(&file.name)
+                )
+            } else {
+                format!(
+                    "This folder can't be imported because the files “{}” and “{}” would be saved under the same name (names that differ only in upper and lower case count as the same).",
+                    shown_name(earlier),
+                    shown_name(&file.name)
+                )
+            }));
         }
         if let Some(digest) = &file.sha256 {
             Digest::new(HashAlgorithm::Sha256, digest.clone())?;
@@ -374,7 +402,7 @@ impl CollectionService {
                 );
             if package.purchase.is_some() && !file_audio {
                 return Err(Error::Invalid(
-                    "Purchase facts apply to digital music packages.".into(),
+                    "Purchase details apply to downloaded music folders.".into(),
                 ));
             }
             let music_layout = if file_audio {
@@ -392,7 +420,7 @@ impl CollectionService {
             } else {
                 if package.album_tracks.is_some() {
                     return Err(Error::Invalid(
-                        "Album playback files require a digital music package.".into(),
+                        "Choosing album playback files needs a downloaded music folder.".into(),
                     ));
                 }
                 None
@@ -407,22 +435,41 @@ impl CollectionService {
                         .iter()
                         .any(|file| file.name.to_ascii_lowercase().ends_with(".wav"))
                 {
-                    (false, Some("Purchased audio plays directly after import; preparation is unnecessary.".into()))
+                    // Nothing to warn about: these play as they are, and a FLAC
+                    // copy is only made when someone asks for one.
+                    (false, None)
+                } else if let Some(files) = collector_modules::review::missing_playable(
+                    &eligibility.owner.0,
+                    &package
+                        .files
+                        .iter()
+                        .map(|f| f.name.as_str())
+                        .collect::<Vec<_>>(),
+                ) {
+                    // The folder's blocker already says there is nothing to
+                    // play; nobody asked about FLAC.
+                    let _ = files;
+                    (false, None)
                 } else if analysis_blocked {
                     (
                         false,
-                        Some("Choose a usable CD anchor before preparing this package.".into()),
+                        Some(
+                            "Choose which file describes the CD (its .cue or .toc) before making a FLAC copy."
+                                .into(),
+                        ),
                     )
                 } else {
                     match self.encoder_availability(&ConversionProfile::Flac) {
                         EncoderAvailability::Available { .. } => (true, None),
-                        EncoderAvailability::Unavailable { reason } => (false, Some(reason)),
+                        // Said once for the whole import (`flac_unavailable`),
+                        // not on every folder.
+                        EncoderAvailability::Unavailable { .. } => (false, None),
                     }
                 }
             } else {
                 (
                     false,
-                    Some("Optional album preparation applies only to music collections.".into()),
+                    Some("Extra formats on import apply only to music collections.".into()),
                 )
             };
             packages.push(IngestPlanPackage {
@@ -432,7 +479,7 @@ impl CollectionService {
                 music_actions_available: eligibility.owner.0 == "org.junk.music",
                 position: position
                     .try_into()
-                    .map_err(|_| Error::Invalid("too many packages".into()))?,
+                    .map_err(|_| Error::Invalid("Too many folders.".into()))?,
                 source: package.source.clone(),
                 files: package.files.clone(),
                 default_title,
@@ -463,7 +510,25 @@ impl CollectionService {
             } else {
                 None
             },
+            flac_unavailable: self.flac_unavailable(&eligibility.owner),
         })
+    }
+
+    /// Why no folder of this collection type can get a FLAC copy on this
+    /// server (no FLAC encoder). Only types with playback make extra formats.
+    pub(crate) fn flac_unavailable(&self, owner: &ModuleId) -> Option<String> {
+        if !self
+            .modules
+            .descriptors()
+            .iter()
+            .any(|descriptor| descriptor.id == *owner && descriptor.supports_listening)
+        {
+            return None;
+        }
+        match self.encoder_availability(&ConversionProfile::Flac) {
+            EncoderAvailability::Available { .. } => None,
+            EncoderAvailability::Unavailable { reason } => Some(reason),
+        }
     }
 
     pub fn start_ingest(
@@ -502,13 +567,13 @@ impl CollectionService {
             })
         {
             return Err(Error::Invalid(
-                "Purchase facts apply to digital music packages.".into(),
+                "Purchase details apply to downloaded music folders.".into(),
             ));
         }
 
         if command.destination.is_some() && command.plan.packages.len() != 1 {
             return Err(Error::Invalid(
-                "an existing destination accepts one package at a time".into(),
+                "An existing entry accepts one folder at a time.".into(),
             ));
         }
         let explicit_profile = command
@@ -517,9 +582,7 @@ impl CollectionService {
             .transpose()?
             .flatten();
         if command.prepare_music && command.audio_preparation.is_some() {
-            return Err(Error::Invalid(
-                "Choose one import preparation option.".into(),
-            ));
+            return Err(Error::Invalid("Choose one extra format option.".into()));
         }
         if command.analysis == IngestAnalysisPolicy::PreserveOnly
             && (command.enrichment != IngestEnrichmentPolicy::None
@@ -579,7 +642,7 @@ impl CollectionService {
                 })
             {
                 return Err(Error::Invalid(
-                    "Review the album playback files before importing this layout.".into(),
+                    "Check the album's playback files before importing this layout.".into(),
                 ));
             }
             if (command.prepare_music || explicit_profile == Some(ConversionProfile::Flac))
@@ -589,9 +652,13 @@ impl CollectionService {
                     .find(|package| !package.preparation_available)
             {
                 return Err(Error::Unavailable(
-                    package.preparation_reason.clone().unwrap_or_else(|| {
-                        "Optional music preparation is unavailable for this package.".into()
-                    }),
+                    package
+                        .preparation_reason
+                        .clone()
+                        .or_else(|| replanned.flac_unavailable.clone())
+                        .unwrap_or_else(|| {
+                            "These files already play as they are; no FLAC copy is needed.".into()
+                        }),
                 ));
             }
             let (records, intents) =
@@ -664,7 +731,7 @@ impl CollectionService {
             };
             if profile.is_some() && eligibility.owner.0 != "org.junk.music" {
                 return Err(Error::Invalid(
-                    "Import preparation applies to music collections.".into(),
+                    "Extra formats on import apply to music collections.".into(),
                 ));
             }
             let key = format!("{}:{}", key, package.position);
@@ -960,7 +1027,7 @@ impl CollectionService {
                     if !item.specimens.iter().any(|copy| copy.id == id) {
                         item.specimens.push(Specimen {
                             id,
-                            label: format!("Imported copy {copy_key}"),
+                            label: copy_key.to_string(),
                             condition: Condition::Unknown,
                             ownership: Ownership::Owned,
                             possession: Possession::Present,
@@ -1130,17 +1197,22 @@ impl CollectionService {
         owner: Option<&ModuleId>,
         has_analysis_job: bool,
     ) -> bool {
-        intent.analysis == IngestAnalysisPolicy::Automatic
+        // Files saved without reading (by choice, or because analysis
+        // couldn't start) can be read later; nothing else is redone here.
+        let skipped = match intent.analysis {
+            IngestAnalysisPolicy::PreserveOnly => true,
+            _ => view
+                .limitations
+                .iter()
+                .any(|message| message.starts_with(ANALYSIS_ADMISSION_LIMITATION)),
+        };
+        skipped
             && !intent.cancelled
             && view.phase == ImportPhase::Published
             && view.association.item_id == Some(intent.target_item_id)
             && view.analysis_job_id.is_none()
             && !has_analysis_job
             && owner.is_some_and(|module| module.0 == "org.junk.music")
-            && view
-                .limitations
-                .iter()
-                .any(|message| message.starts_with(ANALYSIS_ADMISSION_LIMITATION))
             && collector_modules::music::files::is_file_package(
                 &view
                     .files
@@ -1273,6 +1345,32 @@ impl CollectionService {
             Ok(()) | Err(Error::Conflict) => Ok(()),
             Err(error) => Err(error),
         }
+    }
+
+    /// Why an import that asked for FLAC has none and is not a failure: every
+    /// album track it brought is a 32-bit float WAV, which FLAC can't store.
+    /// `None` when it has a FLAC batch or error, asked for something else, or
+    /// any of its tracks could have a FLAC copy.
+    pub(crate) fn guided_flac_skipped(
+        &self,
+        intent: &GuidedIngestIntent,
+        item: ItemId,
+        representation: RepresentationId,
+    ) -> Result<Option<String>> {
+        if !intent.prepare_music
+            || intent.preparation_error.is_some()
+            || intent.preparation_batch_id.is_some()
+            || ConversionProfile::from_opus_bitrate(intent.opus_bitrate_kbps)?
+                != ConversionProfile::Flac
+        {
+            return Ok(None);
+        }
+        let item = match self.reader.item(item) {
+            Ok(item) => item,
+            Err(Error::NotFound) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        self.guided_flac_impossible_reason(intent.user_id, &item, representation)
     }
 
     pub(crate) fn advance_guided_ingest(&self, id: ImportId) -> Result<()> {
@@ -1473,7 +1571,7 @@ impl CollectionService {
                             Some(error.to_string().chars().take(512).collect());
                         if intent.prepare_music {
                             intent.preparation_error = Some(
-                                "Apply the reviewed album selection before preparing playback."
+                                "Save the album's file choices before making an extra format."
                                     .into(),
                             );
                         }
@@ -1511,6 +1609,16 @@ impl CollectionService {
                                 &ConversionProfile::from_opus_bitrate(intent.opus_bitrate_kbps)?,
                             ) {
                                 Ok(batch) => intent.preparation_batch_id = Some(batch),
+                                // Every track is a float WAV: no FLAC can be
+                                // made, and the originals are all it needs.
+                                Err(_)
+                                    if self
+                                        .guided_flac_skipped(
+                                            &intent,
+                                            current_item.id,
+                                            record.view.representation_id,
+                                        )?
+                                        .is_some() => {}
                                 Err(error) => {
                                     intent.preparation_error =
                                         Some(error.to_string().chars().take(512).collect());
@@ -1565,7 +1673,8 @@ impl CollectionService {
             != Some(item.id)
         {
             return Err(Error::Unavailable(
-                "Automatic enrichment stopped because the Capture association changed".into(),
+                "Automatic lookups stopped because the import was attached to a different entry"
+                    .into(),
             ));
         }
         if item.domain.module.0 == "org.junk.games" {
@@ -1593,7 +1702,7 @@ impl CollectionService {
                 return match job.state {
                     JobState::Completed => Ok(true),
                     JobState::Failed => Err(Error::Unavailable(job.error.unwrap_or_else(|| {
-                        "Metadata resolution failed; originals remain preserved".into()
+                        "Looking up names failed; the original files are saved".into()
                     }))),
                     JobState::Cancelled => Err(Error::JobCancelled),
                     _ => Ok(false),
@@ -1602,10 +1711,25 @@ impl CollectionService {
             Err(Error::NotFound) => {}
             Err(error) => return Err(error),
         }
-        let analysis = record
-            .view
-            .analysis_job_id
-            .ok_or_else(|| Error::Unavailable("music structure analysis is unavailable".into()))?;
+        let Some(analysis) = record.view.analysis_job_id else {
+            // Files with no audio have nothing to look up. The entry keeps
+            // them and Review says so ("No audio found in this folder"), with
+            // ways out that can work; a retry here never could.
+            let names = record
+                .view
+                .files
+                .iter()
+                .map(|file| file.name.as_str())
+                .collect::<Vec<_>>();
+            if collector_modules::review::missing_playable(&item.domain.module.0, &names).is_some()
+            {
+                return Ok(true);
+            }
+            return Err(Error::Unavailable(
+                "The files were saved without being read, so there is nothing to look up. Run this import again to read them."
+                    .into(),
+            ));
+        };
         let observation = self
             .processing
             .processing_record(ObservationId(analysis.0))?
@@ -1648,7 +1772,7 @@ impl CollectionService {
                 .observations
                 .first()
                 .ok_or_else(|| {
-                    Error::Unavailable("music structure analysis is unavailable".into())
+                    Error::Unavailable("Reading the files found no CD layout to look up.".into())
                 })?
                 .parse()?;
             let collector_modules::music::CdProcessingResult::Layout {
@@ -1748,50 +1872,36 @@ impl CollectionService {
         } else {
             None
         };
-        let mut work = self
-            .provisional_imports
-            .import_work_records(view.id, actor.user_id)?
-            .into_iter()
-            .filter_map(|job| {
-                let state = match job.state {
-                    JobState::CancelRequested => IngestWorkState::Cancelling,
-                    JobState::Queued | JobState::Running
-                        if job.phase.starts_with("waiting_")
-                            || matches!(job.phase.as_str(), "awaiting_source" | "staging") =>
-                    {
-                        IngestWorkState::Waiting
-                    }
-                    JobState::Running => IngestWorkState::Running,
-                    JobState::Queued => IngestWorkState::Queued,
-                    _ => return None,
-                };
-                Some(IngestWork {
-                    shared: job.shared,
-                    state,
-                    kind: job.kind,
-                    phase: job.phase,
-                    jobs: job.jobs,
-                })
-            })
-            .collect::<Vec<_>>();
-        work.sort_by_key(|entry| match entry.state {
-            IngestWorkState::Running => 0,
-            IngestWorkState::Cancelling => 1,
-            IngestWorkState::Waiting => 2,
-            IngestWorkState::Queued => 3,
-        });
-        Ok(IngestSummary {
+        let work = current_import_work(
+            self.provisional_imports
+                .import_work_records(view.id, actor.user_id)?,
+        );
+        let view_reviewed = view.review.is_some();
+        let target_item_id = if view.phase == ImportPhase::Published {
+            self.reader.capture(view.capture_id)?.association.item_id
+        } else {
+            Some(intent.target_item_id)
+        };
+        let preparation_note = match target_item_id {
+            Some(item) if intent.settled && view.phase == ImportPhase::Published => {
+                self.guided_flac_skipped(&intent, item, view.representation_id)?
+            }
+            _ => None,
+        };
+        let mut summary = IngestSummary {
+            reasons: Vec::new(),
             work,
             import_id: view.id,
             collection_id: view.collection_id,
             package_name: view.source.package_name.clone(),
+            source: view.source.kind,
+            upload_stopped: view.phase == ImportPhase::Staging
+                && view.source.kind == ImportSourceKind::Browser
+                && !intent.cancelled
+                && self.provisional_imports.upload_interrupted(view.id)?,
             file_count: view.files.len().try_into().unwrap_or(u32::MAX),
             total_bytes: ByteLength(view.files.iter().map(|file| file.bytes.0).sum()),
-            target_item_id: if view.phase == ImportPhase::Published {
-                self.reader.capture(view.capture_id)?.association.item_id
-            } else {
-                Some(intent.target_item_id)
-            },
+            target_item_id,
             capture_id: view.capture_id,
             capture_revision,
             phase: view.phase,
@@ -1802,6 +1912,20 @@ impl CollectionService {
                 .prepare_music
                 .then(|| ConversionProfile::from_opus_bitrate(intent.opus_bitrate_kbps))
                 .transpose()?,
+            preparation: intent.prepare_music.then(|| {
+                if intent.cancelled || view.phase == ImportPhase::Cancelled {
+                    IngestStepState::Cancelled
+                } else if intent.preparation_error.is_some() {
+                    IngestStepState::Failed
+                } else if intent.settled && intent.preparation_batch_id.is_some() {
+                    IngestStepState::Succeeded
+                } else if preparation_note.is_some() {
+                    IngestStepState::Skipped
+                } else {
+                    IngestStepState::Active
+                }
+            }),
+            preparation_note,
             updated_at: view.updated_at,
             permissions: IngestPermissions {
                 can_clean_inbox: can_write
@@ -1831,7 +1955,13 @@ impl CollectionService {
                     && !matches!(view.phase, ImportPhase::Publishing | ImportPhase::Published),
                 can_correct_association: can_write && view.phase == ImportPhase::Published,
             },
-        })
+        };
+        // A guided import still working fills in its own choice and queues
+        // the save, so only one that stopped working waits for a choice (the
+        // store's `IMPORT_WAITING_ROW` reads the same).
+        summary.reasons =
+            self.lone_import_reasons(&summary, intent.cancelled, view_reviewed || !intent.settled)?;
+        Ok(summary)
     }
 
     pub fn ingest_detail(&self, actor: &Principal, id: ImportId) -> Result<IngestDetail> {
@@ -2006,12 +2136,12 @@ impl CollectionService {
                     if observation.release_count > 1 =>
                 {
                     format!(
-                        "{} MusicBrainz albums matched. Review the choices in Metadata.",
+                        "{} MusicBrainz albums matched. Choose one on the entry's Identity tab.",
                         observation.release_count
                     )
                 }
                 collector_modules::music::MetadataProviderOutcome::Candidates => {
-                    "Album metadata was found using the disc ID.".into()
+                    "Album names were found using the disc ID.".into()
                 }
             });
         let artwork_listing_job = jobs.iter().find(|job| job.id == artwork_listing_job_id);
@@ -2096,6 +2226,31 @@ impl CollectionService {
                 message: error.or(note),
                 retryable: false,
             }
+        } else if let Some(reason) =
+            if intent.settled && record.view.phase == ImportPhase::Published {
+                match self
+                    .reader
+                    .capture(record.view.capture_id)?
+                    .association
+                    .item_id
+                {
+                    Some(item) => {
+                        self.guided_flac_skipped(&intent, item, record.view.representation_id)?
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            }
+        {
+            IngestStepView {
+                step: "preparation".into(),
+                state: IngestStepState::Skipped,
+                job_id: None,
+                attempt: None,
+                message: Some(reason),
+                retryable: false,
+            }
         } else {
             job_step("preparation", None, false, None)
         };
@@ -2135,7 +2290,10 @@ impl CollectionService {
             game_job.is_none()
                 && record.view.phase == ImportPhase::Published
                 && !by_kind.contains_key("import_analysis"),
-            if intent.analysis == IngestAnalysisPolicy::PreserveOnly {
+            // Until the person asks for the tracks to be read after all.
+            if intent.analysis == IngestAnalysisPolicy::PreserveOnly
+                && !by_kind.contains_key("import_analysis")
+            {
                 Some("Save originals only was selected. Files were not analyzed or matched to an album or edition.".into())
             } else {
                 record.view.limitations.first().cloned()
@@ -2410,5 +2568,95 @@ impl CollectionService {
             self.retire_reassigned_placeholder(&intent)?;
         }
         self.ingest_detail(actor, id)
+    }
+}
+
+/// An import's running, waiting and queued tasks, in the order every screen
+/// reads them: running first, then cancelling, waiting and queued. Review's
+/// rows and Activity both name the import's step from the first one.
+pub(crate) fn current_import_work(records: Vec<IngestWorkRecord>) -> Vec<IngestWork> {
+    let mut work = records
+        .into_iter()
+        .filter_map(|job| {
+            let state = match job.state {
+                JobState::CancelRequested => IngestWorkState::Cancelling,
+                JobState::Queued | JobState::Running
+                    if job.phase.starts_with("waiting_")
+                        || matches!(job.phase.as_str(), "awaiting_source" | "staging") =>
+                {
+                    IngestWorkState::Waiting
+                }
+                JobState::Running => IngestWorkState::Running,
+                JobState::Queued => IngestWorkState::Queued,
+                _ => return None,
+            };
+            Some(IngestWork {
+                shared: job.shared,
+                state,
+                kind: job.kind,
+                phase: job.phase,
+                jobs: job.jobs,
+            })
+        })
+        .collect::<Vec<_>>();
+    work.sort_by_key(|entry| match entry.state {
+        IngestWorkState::Running => 0,
+        IngestWorkState::Cancelling => 1,
+        IngestWorkState::Waiting => 2,
+        IngestWorkState::Queued => 3,
+    });
+    work
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn files(names: &[&str]) -> Vec<UploadFile> {
+        names
+            .iter()
+            .map(|name| UploadFile {
+                visibility: None,
+                name: (*name).into(),
+                bytes: ByteLength(1),
+                sha256: None,
+            })
+            .collect()
+    }
+
+    fn message(names: &[&str]) -> String {
+        match validate_intake_files(&files(names), 10) {
+            Err(Error::Invalid(message)) => message,
+            other => panic!("{names:?} was not refused: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_refused_folder_names_the_file_that_caused_it() {
+        let clash = message(&["Disc/01.flac", "disc/01.FLAC"]);
+        assert!(clash.contains("folder"), "{clash}");
+        assert!(
+            clash.contains("Disc/01.flac") && clash.contains("disc/01.FLAC"),
+            "{clash}"
+        );
+        let twice = message(&["01.flac", "02.flac", "01.flac"]);
+        assert!(
+            twice.contains("folder") && twice.contains("01.flac"),
+            "{twice}"
+        );
+        for unsafe_name in ["../01.flac", "/01.flac", "a//b.flac", "./x.flac"] {
+            let refused = message(&["ok.flac", unsafe_name]);
+            assert!(
+                refused.contains("folder") && refused.contains(unsafe_name),
+                "{refused}"
+            );
+        }
+        let long = format!("{}.flac", "a".repeat(5000));
+        assert!(
+            message(&[long.as_str()]).len() < 1000,
+            "a long name is cut short"
+        );
+        assert!(message(&[""]).contains("folder"));
+        assert!(validate_intake_files(&files(&["01.flac", "02.flac", "cover.jpg"]), 10).is_ok());
     }
 }

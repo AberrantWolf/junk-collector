@@ -110,7 +110,7 @@ fn tracked(path: &Path) -> bool {
 
 /// Walk metadata names and stat information, never media contents. Payload trees
 /// are pruned before traversal; archived snapshot bytes are statted only.
-fn inventory(archive: &Path) -> Result<BTreeMap<String, String>> {
+fn inventory(db: &Connection, archive: &Path) -> Result<BTreeMap<String, String>> {
     fn visit(archive: &Path, path: &Path, files: &mut BTreeMap<String, String>) -> Result<()> {
         for entry in fs::read_dir(path).map_err(storage)? {
             let entry = entry.map_err(storage)?;
@@ -140,7 +140,23 @@ fn inventory(archive: &Path) -> Result<BTreeMap<String, String>> {
         Ok(())
     }
     let mut files = BTreeMap::new();
-    visit(archive, &archive.join("collections"), &mut files)?;
+    // A deleted collection's folder waiting for removal is not catalog data.
+    let purged = crate::collection_management::purged_ids(db)?;
+    for collection in fs::read_dir(archive.join("collections")).map_err(storage)? {
+        let collection = collection.map_err(storage)?;
+        let path = collection.path();
+        let kind = collection.file_type().map_err(storage)?;
+        if kind.is_symlink() {
+            return Err(Error::Storage("symlink in archive metadata tree".into()));
+        }
+        if kind.is_dir() {
+            if !crate::collection_management::is_purged_folder(&path, &purged) {
+                visit(archive, &path, &mut files)?;
+            }
+        } else if tracked(path.strip_prefix(archive).map_err(storage)?) {
+            files.insert(relative(archive, &path)?, stamp(&path)?);
+        }
+    }
     let migrations = archive.join(".archive-migrations");
     if migrations.try_exists().map_err(storage)? {
         visit(archive, &migrations, &mut files)?;
@@ -155,6 +171,30 @@ pub(crate) fn seal(db: &Connection, archive: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether the saved checkpoint still matches the catalog, without looking at
+/// the archive.
+pub(crate) fn current(db: &Connection, archive: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM catalog_checkpoint c JOIN catalog_index_state s USING(singleton)
+         WHERE c.format=?1 AND c.archive=?2 AND c.epoch=s.epoch)",
+        params![FORMAT, archive],
+        |row| row.get(0),
+    )
+    .map_err(storage)
+}
+
+/// Seal after a change that keeps the catalog in step with the archive, but
+/// only when the catalog was current before it. Sealing a catalog that was
+/// already stale (for example one a newer format needs rebuilt) would make
+/// the next start skip the rebuild it needs.
+pub(crate) fn reseal_if_current(db: &Connection, archive: &str, was_current: bool) -> Result<()> {
+    if was_current {
+        seal(db, archive)
+    } else {
+        Ok(())
+    }
+}
+
 pub(crate) fn reusable(db: &Connection, archive: &Path) -> Result<(bool, usize)> {
     let valid: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM catalog_checkpoint c JOIN catalog_index_state s USING(singleton)
@@ -164,7 +204,7 @@ pub(crate) fn reusable(db: &Connection, archive: &Path) -> Result<(bool, usize)>
     if !valid {
         return Ok((false, 0));
     }
-    let files = inventory(archive)?;
+    let files = inventory(db, archive)?;
     let mut statement = db
         .prepare("SELECT path,stamp FROM archive_index_files ORDER BY path")
         .map_err(storage)?;
@@ -179,7 +219,7 @@ pub(crate) fn reusable(db: &Connection, archive: &Path) -> Result<(bool, usize)>
 }
 
 pub(crate) fn rebuilt(db: &Connection, archive: &Path) -> Result<usize> {
-    let files = inventory(archive)?;
+    let files = inventory(db, archive)?;
     db.execute("DELETE FROM archive_index_files", [])
         .map_err(storage)?;
     let mut statement = db

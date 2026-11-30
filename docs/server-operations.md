@@ -50,6 +50,95 @@ reads a new password from stdin. Recovery signs out all browsers and apps and re
 pending approvals, recovery codes and passkeys; roles and admin status are kept. If the
 config is damaged, pass `--state PATH` (the directory containing `private.sqlite`).
 
+## Renaming and deleting a collection
+
+A collection's Owner can rename or delete it. A server administrator can too,
+even without a role in it, but only through a listener where administration is
+reachable.
+
+Both are in **Settings → Server → Collections**, which lists every collection you
+have a role in (every collection, for an administrator there) with its type,
+entry count and your role. Owners who are not administrators see that one
+section of the Server group. **Delete…** opens a confirmation that names the
+collection, lists what goes, says it can't be undone, lists unfinished work with
+a way to cancel each piece, and enables **Delete permanently** only once the
+collection's name is typed exactly. Collections whose files are still being
+removed are listed under **Being deleted** until that is done.
+
+Renaming changes the name people see. The collection keeps its id, entries,
+lists, access and files. Its folder in the archive keeps the name it was created
+with; ids, not folder names, identify everything, and the new name is stored
+beside the creation record so `reindex`, backups and exports keep it.
+
+Deleting is permanent. The request must repeat the collection's current name and
+the entry count that was shown, so a stale or mistaken request deletes nothing,
+and the account must have signed in within the last few minutes. Deletion is
+refused while the collection has unfinished work: imports not yet added or
+cancelled (including ones waiting for a decision in Review), imports of several
+folders, tasks covering several entries, or other tasks in progress. Work with
+parts is shown once with how much is left: an import of several folders with its
+folders, a task covering several entries with its entries, and a task that works
+through several tracks with its steps.
+
+The delete confirmation lists each piece of work with who started it, and an
+Owner (or an administrator, as above) can cancel any of them there, whoever
+started it. Cancelling a task that covers several entries stops it in every
+collection it covers, which the confirmation says. Some can't be cancelled from
+there: a task that also covers collections you don't manage (only the person who
+started it can cancel it), a
+check that another import or request is also waiting for (it finishes on its own,
+or stops once that other work is cancelled), and an import already being added
+(it finishes on its own).
+
+Cancelling an import stops it and keeps what it had received until it is
+discarded. For an import from a server folder, the original folder stays where
+it is. For an import uploaded from a browser, the copy held on the server is the
+only one, which the confirmation says; deleting the collection afterwards removes
+it.
+
+Deletion removes every entry (removed ones too) with its originals, extra
+formats, artwork, attachments, check results and metadata records; the
+collection's lists, game catalogs, settings and access grants; its imports with
+their history, staged files and scratch files; stored answers to earlier
+requests that name it or its entries; and its email-receipt suggestions and the
+email connection that delivered them (the mail profile stays and can be
+connected to another collection). Folders in a server folder that its imports
+came from are not touched, and are no longer offered for cleanup; remove them by
+hand if you want. Other collections are not touched. The security log records
+who deleted which collection, and the deleted ids are never reused. Asking again
+for a deletion that already happened gets the same answer.
+
+The collection disappears as soon as its records are deleted, in one
+transaction that also saves a plan for its folder. The folder is then moved into
+`archive/.purge/` and deleted in the background, a file at a time; the space it
+frees is not reported. Its job history is removed in the same background step,
+a page at a time, so a long history doesn't hold up the deletion or other
+work; until then those jobs are hidden from Activity. Until that is done, the
+collection is listed as being removed to its former Owners (and to
+administrators where administration is reachable). If removing it fails, the
+list says what is wrong and what to do in plain words, when the problem began
+and when it was last tried; administrators also see the error itself. A failure is logged when it starts or changes, and
+again once after a restart. Each collection is retried on its own, waiting longer
+each time up to five minutes, so a newly deleted collection is not held up by
+another one that keeps failing. Stored answers to earlier requests that name the
+collection or its entries are removed in this step too.
+Meanwhile the collection stays gone and `reindex` skips its folder. If the
+server stops part way, the next start repeats the first step before it checks
+the catalog, and still starts if the folder can't be moved yet.
+
+`export-archive` removes such folders first, because an export carries no
+record of the deletion and would bring the collection back; it never copies
+`archive/.purge/`. If one can't be removed, or a deletion's record of what to
+remove can't be read, the export stops and names the collection and where its
+files are:
+its folder under `archive/collections/`, or `archive/.purge/collection-<id>` once
+moved aside. Fix what stops the removal (often permissions, or a full or
+unavailable disk) and run the export again, or remove that folder by hand with
+the server stopped. Make a [full backup](#full-backup) first if you might
+want the collection back. The export also settles any permanent deletion of an
+entry that stopped part way, undoing one that hadn't deleted anything yet, and
+stops if one can't be settled yet.
+
 ## Full backup
 
 A full backup contains the whole archive, the whole state directory (databases, TLS

@@ -22,3 +22,24 @@ console.log('Music queue passed: per-user isolation, paused selection restoratio
 model.clearMusicQueue();assert.equal(model.startMusicTracks([first,second],true),true);assert.equal(model.addMusicTracks([]),0);
 assert.equal(model.startMusicTracks(Array.from({length:5001},()=>first)),false,'oversized playlist replaced the queue');
 globalThis.localStorage.setItem=(k,v)=>values.set(k,v);model.setMusicQueueUser('alice');assert.equal(model.startMusicTracks([first,second]),true);const played=JSON.parse(values.get(key('alice')));assert.equal(played.tracks[0].title,'First');assert.equal(played.playRequest,played.current);model.setMusicQueueUser('bob');model.setMusicQueueUser('alice');model.addMusicTracks([]);assert.equal(JSON.parse(values.get(key('alice'))).playRequest,undefined,'reload restored autoplay');
+
+// Play next goes straight after the current track and never replaces or reorders the rest.
+model.setMusicQueueUser('carol');model.clearMusicQueue();assert.equal(model.playNextMusicTracks([first]),1,'play next refused an empty queue');let carol=JSON.parse(values.get(key('carol')));assert.equal(carol.tracks.length,1);assert.equal(carol.current,carol.tracks[0].id,'play next on an empty queue did not select the track');assert.equal(carol.playRequest,undefined,'play next started playback by itself');
+model.addMusicTracks([second,track('Third')]);carol=JSON.parse(values.get(key('carol')));model.selectMusicTrack(carol.tracks[1].id);model.playNextMusicTracks([track('Next A'),track('Next B')]);carol=JSON.parse(values.get(key('carol')));
+assert.deepEqual(carol.tracks.map(t=>t.title),['First','Second','Next A','Next B','Third'],'play next did not insert after the current track in order');assert.equal(carol.tracks[1].id,carol.current,'play next changed the current track');
+model.playNextMusicTracks([track('Next C')]);carol=JSON.parse(values.get(key('carol')));assert.deepEqual(carol.tracks.map(t=>t.title),['First','Second','Next A','Next B','Next C','Third'],'a second play next jumped ahead of the first pick');
+model.selectMusicTrack(carol.tracks[2].id);model.playNextMusicTracks([track('After A')]);carol=JSON.parse(values.get(key('carol')));assert.deepEqual(carol.tracks.map(t=>t.title),['First','Second','Next A','After A','Next B','Next C','Third'],'play next after the track changed did not go straight after the new current track');
+model.selectMusicTrack(carol.tracks[6].id);model.playNextMusicTracks([track('Last')]);carol=JSON.parse(values.get(key('carol')));assert.equal(carol.tracks.at(-1).title,'Last','play next after the final track was not appended');
+model.clearMusicQueue();model.addMusicTracks(Array.from({length:4999},()=>first));assert.equal(model.playNextMusicTracks([first,second]),1,'play next overfilled the queue');assert.equal(model.playNextMusicTracks([second]),0);
+model.setMusicQueueUser();assert.equal(model.playNextMusicTracks([first]),0,'signed-out play next mutated a queue');
+console.log('Music queue play next passed: empty queue, insertion after the current track, end of queue, full queue and sign-out.');
+
+// What adding says: nothing added (a full queue) is an error, never a success;
+// some added says how many of how many; the limit comes from MAX_MUSIC_QUEUE.
+assert.equal(model.queuedMessage(12,0).error,true,'a full queue read as success');
+assert.equal(model.queuedMessage(1,0,'Song').error,true);
+const partial=model.queuedMessage(12,5);assert.equal(partial.error,false);assert.match(partial.text,/\b5\b.*\b12\b/);
+assert.equal(model.queuedMessage(3,3).error,false);
+assert.ok(model.queuedMessage(1,0).text.includes(model.MAX_MUSIC_QUEUE.toLocaleString('en')));
+assert.ok(model.queueTooLong.includes(model.MAX_MUSIC_QUEUE.toLocaleString('en')));
+console.log('Queue messages passed: a full queue is an error, partial adds say how many, and the limit is the constant.');

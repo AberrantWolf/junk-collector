@@ -1,6 +1,6 @@
 import {useState} from '@collector/runtime';
 import type {components} from './generated/api';
-import {api,isApiRequestError,requestErrorMessage} from './runtime';
+import {api,isApiRequestError,requestErrorMessage} from '@collector/runtime';
 import {useDialogDismiss} from './dialog';
 import {bytes} from './work-progress';
 
@@ -8,6 +8,9 @@ type Item=components['schemas']['PresentedItem'];
 type Purge=components['schemas']['ItemPurgeResult'];
 type Choice='hide'|'files'|'everything';
 
+// What hiding does, in the same words for one entry and for several.
+const hideDetail='The entry is hidden and its running work stops. You can restore it later.';
+const hideSeveralDetail='They are hidden and their running work stops. You can restore them later from Removed entries. Deleting for good is on each entry’s own page, under Remove or delete.';
 const combinedNote='This album was combined from other entries. After this, that combine can no longer be undone.';
 
 function originalBytes(item:Item,captures?:string[]){
@@ -30,7 +33,7 @@ async function withRetry<T>(request:()=>Promise<T>,refresh:()=>Promise<void>){
 // good: only its files (the entry and its copy records stay, for example after
 // giving a copy away), or everything. An already removed entry can only be
 // deleted entirely.
-export function RemoveEntryDialog({item,onClose,onDone,onSessionExpired}:{item:Item;onClose:()=>void;onDone:(result:{removed?:Item;kept?:boolean;freed?:number})=>void;onSessionExpired:()=>void}){
+export function RemoveEntryDialog({item,onClose,onDone,onSessionExpired}:{item:Item;onClose:()=>void;onDone:(result:{removed?:Item;kept?:boolean;freed?:number;later?:boolean})=>void;onSessionExpired:()=>void}){
  const already=item.deleted;
  const [choice,setChoice]=useState<Choice>(already?'everything':'hide');
  const [busy,setBusy]=useState(false);
@@ -48,14 +51,14 @@ export function RemoveEntryDialog({item,onClose,onDone,onSessionExpired}:{item:I
    if(choice==='files'){
     let current=item;
     const result=await withRetry(()=>api<Purge>(`/items/${item.id}/files/purge`,{method:'POST',body:JSON.stringify({expected_revision:current.revision,captures:current.captures.map(capture=>capture.id),remove_copies:false})}),async()=>{current=await api<Item>(`/items/${item.id}`);});
-    onDone({kept:true,freed:result.freed_bytes});return;
+    onDone({kept:true,freed:result.freed_bytes,later:result.cleanup_pending});return;
    }
    removed=already?item:removedHere??await api<Item>(`/items/${item.id}/remove`,{method:'POST',body:JSON.stringify({expected_revision:item.revision})});
    if(choice==='hide'){onDone({removed});return;}
    if(!already)setRemovedHere(removed);
    let current=removed;
    const result=await withRetry(()=>api<Purge>(`/items/${item.id}/purge`,{method:'POST',body:JSON.stringify({expected_revision:current.revision})}),async()=>{current=await api<Item>(`/items/${item.id}`);});
-   onDone({removed,freed:result.freed_bytes});
+   onDone({removed,freed:result.freed_bytes,later:result.cleanup_pending});
   }catch(failure){
    if(isApiRequestError(failure)&&failure.code==='unauthenticated'){onSessionExpired();return;}
    const message=requestErrorMessage(failure);
@@ -70,11 +73,11 @@ export function RemoveEntryDialog({item,onClose,onDone,onSessionExpired}:{item:I
  return <div className="modal-backdrop"><section ref={dialog.ref} className="modal remove-entry" role="dialog" aria-modal="true" aria-labelledby="remove-entry-title" aria-busy={busy}>
   <button className="close" aria-label="Close" disabled={busy} onClick={dialog.dismiss}>×</button>
   <h2 id="remove-entry-title">{already?`Delete “${item.title}” permanently?`:`Remove “${item.title}”?`}</h2>
-  {already?<p>The entry, its files{size?` (${bytes(size)})`:''}, saved copies, covers, copy records, metadata and import history are deleted for good. Works, editions and lists it appeared in are kept.</p>:
+  {already?<p>The entry, its files{size?` (${bytes(size)})`:''}, extra formats, covers, copy records, names and details, and import history are deleted for good. Works, editions and lists it appeared in are kept.</p>:
   <div className="remove-entry-choices" role="radiogroup" aria-label="What to remove">
-   {option('hide','Hide it','The entry is hidden and its running work stops. You can restore it later.')}
-   {option('files','Delete its files, keep the entry',`Its original files${size?` (${bytes(size)})`:''}, saved FLAC and Opus copies and check results are deleted for good. The entry and its physical copy records stay, for example after giving a copy away.`,item.captures.length===0||!!removedHere)}
-   {option('everything','Delete everything',`The entry, its files${size?` (${bytes(size)})`:''}, saved copies, covers, copy records, metadata and import history are deleted for good. Use this for an entry imported by mistake. Works, editions and lists it appeared in are kept.`)}
+   {option('hide','Hide it',hideDetail)}
+   {option('files','Delete its files, keep the entry',`Its original files${size?` (${bytes(size)})`:''}, extra formats and check results are deleted for good. The entry and its physical copy records stay, for example after giving a copy away.`,item.captures.length===0||!!removedHere)}
+   {option('everything','Delete everything',`The entry, its files${size?` (${bytes(size)})`:''}, extra formats, covers, copy records, names and details, and import history are deleted for good. Use this for an entry imported by mistake. Works, editions and lists it appeared in are kept.`)}
   </div>}
   {choice!=='hide'&&<p className="notice">This can’t be undone.{item.merge_group?` ${combinedNote}`:''}</p>}
   {error&&<p role="alert" className="notice error">{error}</p>}
@@ -88,7 +91,7 @@ export function RemoveEntryDialog({item,onClose,onDone,onSessionExpired}:{item:I
 // Deletes one original (a disc or a purchase) from an entry that stays. The
 // physical copy it came from keeps its record unless the box is ticked, and
 // only when no other original of that copy remains.
-export function DeleteFilesDialog({item,captureId,title,onClose,onDone,onSessionExpired}:{item:Item;captureId:string;title:string;onClose:()=>void;onDone:(freed:number)=>void;onSessionExpired:()=>void}){
+export function DeleteFilesDialog({item,captureId,title,onClose,onDone,onSessionExpired}:{item:Item;captureId:string;title:string;onClose:()=>void;onDone:(result:{freed:number;later:boolean})=>void;onSessionExpired:()=>void}){
  const [removeCopy,setRemoveCopy]=useState(false);
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState('');
@@ -103,7 +106,7 @@ export function DeleteFilesDialog({item,captureId,title,onClose,onDone,onSession
   try{
    let current=item;
    const result=await withRetry(()=>api<Purge>(`/items/${item.id}/files/purge`,{method:'POST',body:JSON.stringify({expected_revision:current.revision,captures:[captureId],remove_copies:removeCopy})}),async()=>{current=await api<Item>(`/items/${item.id}`);});
-   onDone(result.freed_bytes);
+   onDone({freed:result.freed_bytes,later:result.cleanup_pending});
   }catch(failure){
    if(isApiRequestError(failure)&&failure.code==='unauthenticated'){onSessionExpired();return;}
    setError(requestErrorMessage(failure));
@@ -112,7 +115,7 @@ export function DeleteFilesDialog({item,captureId,title,onClose,onDone,onSession
  return <div className="modal-backdrop"><section ref={dialog.ref} className="modal remove-entry" role="dialog" aria-modal="true" aria-labelledby="delete-files-title" aria-busy={busy}>
   <button className="close" aria-label="Close" disabled={busy} onClick={dialog.dismiss}>×</button>
   <h2 id="delete-files-title">Delete {title}?</h2>
-  <p>Its original files{size?` (${bytes(size)})`:''}, saved FLAC and Opus copies and check results are deleted for good. The rest of “{item.title}” stays.</p>
+  <p>Its original files{size?` (${bytes(size)})`:''}, extra formats and check results are deleted for good. The rest of “{item.title}” stays.</p>
   {copy&&!shared&&<label className={`remove-entry-option permanent ${removeCopy?'checked':''}`}>
    <input type="checkbox" checked={removeCopy} disabled={busy} onChange={event=>setRemoveCopy(event.target.checked)}/>
    <span><strong>Also delete the copy record “{copy.label}”</strong><small>Leave this clear if you gave the copy away or still own it, so your inventory keeps it. Tick it if this was the same disc imported twice.</small></span>
@@ -123,6 +126,55 @@ export function DeleteFilesDialog({item,captureId,title,onClose,onDone,onSession
   <div className="button-row">
    <button disabled={busy} onClick={dialog.dismiss}>Cancel</button>
    <button className="danger" disabled={busy} onClick={()=>void confirm()}>{busy?'Deleting…':'Delete files permanently'}</button>
+  </div>
+ </section></div>;
+}
+
+// Removes (hides) several entries ticked in the Library. It never deletes:
+// deleting for good is on each entry's page. Each entry is removed on its
+// own, so one that fails (changed elsewhere, say) leaves the others removed
+// and restorable, and the dialog says which.
+type Entry={id:string;title:string};
+// `already`: ticked entries someone else had removed before this ran; they
+// are not this action's to undo.
+export type RemovedEntries={removed:Item[];already:Entry[];failed:{entry:Entry;message:string}[]};
+export function RemoveEntriesDialog({entries,noun,onClose,onDone,onSessionExpired}:{entries:Entry[];noun:{one:string;many:string};onClose:()=>void;onDone:(result:RemovedEntries)=>void;onSessionExpired:()=>void}){
+ const [busy,setBusy]=useState(false);
+ const [done,setDone]=useState(0);
+ const [result,setResult]=useState<RemovedEntries>();
+ const finish=()=>{if(result)onDone(result);else onClose();};
+ const dialog=useDialogDismiss(()=>{if(!busy)finish();});
+ const count=entries.length;const name=count===1?`“${entries[0].title}”`:`${count} ${noun.many}`;
+ async function confirm(){
+  setBusy(true);
+  const removed:Item[]=[];const already:Entry[]=[];const failed:RemovedEntries['failed']=[];
+  for(const entry of entries){
+   try{
+    const current=await api<Item>(`/items/${encodeURIComponent(entry.id)}`);
+    if(current.deleted)already.push(entry);
+    else removed.push(await api<Item>(`/items/${encodeURIComponent(entry.id)}/remove`,{method:'POST',body:JSON.stringify({expected_revision:current.revision})}));
+   }catch(failure){
+    if(isApiRequestError(failure)&&failure.code==='unauthenticated'){setBusy(false);if(removed.length)onDone({removed,already,failed});onSessionExpired();return;}
+    failed.push({entry,message:requestErrorMessage(failure)});
+   }
+   setDone(value=>value+1);
+  }
+  setBusy(false);
+  if(!failed.length){onDone({removed,already,failed});return;}
+  setResult({removed,already,failed});
+ }
+ return <div className="modal-backdrop"><section ref={dialog.ref} className="modal remove-entry" role="dialog" aria-modal="true" aria-labelledby="remove-entries-title" aria-busy={busy}>
+  <button className="close" aria-label="Close" disabled={busy} onClick={dialog.dismiss}>×</button>
+  <h2 id="remove-entries-title">Remove {name}?</h2>
+  {count>1&&<ul className="remove-entries-list">{entries.slice(0,8).map(entry=><li key={entry.id}>{entry.title}</li>)}{count>8&&<li>and {count-8} more</li>}</ul>}
+  <p>{count===1?hideDetail:hideSeveralDetail}</p>
+  {busy&&<p role="status">Removing {Math.min(done+1,count)} of {count}…</p>}
+  {result&&<div role="alert" className="notice error"><p>Removed {result.removed.length} of {count}. {result.failed.length===1?'This one was':'These were'} not removed:</p><ul>{result.failed.map(({entry,message})=><li key={entry.id}><strong>{entry.title}</strong>: {message}</li>)}</ul></div>}
+  <div className="button-row">
+   {result?<button className="primary" onClick={finish}>Close</button>:<>
+    <button disabled={busy} onClick={dialog.dismiss}>Cancel</button>
+    <button className="primary" disabled={busy} onClick={()=>void confirm()}>{busy?'Removing…':count===1?'Remove entry':`Remove ${count} ${noun.many}`}</button>
+   </>}
   </div>
  </section></div>;
 }
