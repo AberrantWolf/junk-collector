@@ -365,6 +365,7 @@ fn a_rebuild_keeps_unlisted_evidence_only_for_the_entrys_own_files() {
         state,
         store,
         service,
+        collection,
         _root,
         ..
     } = fixture;
@@ -372,5 +373,13 @@ fn a_rebuild_keeps_unlisted_evidence_only_for_the_entrys_own_files() {
     drop(store);
     let reopened = Store::open(&archive, &state).unwrap();
     reopened.reindex().unwrap();
+    // Build the path again from the reopened store. On Linux the closed
+    // store's path went through its own folder handle, which is now closed,
+    // and another test may already have been given that handle's number.
+    let foreign_folder =
+        collection_path(&lock(&reopened.db).unwrap(), &reopened.archive, collection)
+            .unwrap()
+            .join("evidence")
+            .join(foreign.id.to_string());
     assert!(foreign_folder.join("revisions").exists());
 }
