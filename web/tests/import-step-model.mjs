@@ -99,13 +99,14 @@ assert.notEqual(activityImportStep({phase:'staging',source:'browser',guided:true
 for(const step of [copying,copyQueued,queuedSave,beforeSave,lookup])assert.equal(activityImportStep({phase:step.phase,source:step.source,task:step.work[0],guided:true,status:'active',active:true}),importStep(step));
 assert.equal(activityImportStep({phase:'analyzing',source:'browser',guided:false,status:'needs_input',active:false}),manualImportStep('analyzing','browser',false));
 
-// Every step card follows one rule: what is happening while the step runs
-// or waits, that it finished once it succeeded, and its name when it failed,
-// was skipped or was cancelled.
+// Every step card follows one rule: what is happening while the step runs,
+// that it finished once it succeeded, and its name when it hasn't started,
+// failed, was skipped or was cancelled.
 const cards=['staging','identification','preservation','metadata','artwork','preparation','accuraterip','workflow'];
 for(const card of cards){
  const running=importStepCard(card,'active','inbox'),done=importStepCard(card,'succeeded','inbox'),failed=importStepCard(card,'failed','inbox');
- assert.equal(importStepCard(card,'pending','inbox'),running,`${card}: waiting reads as happening`);
+ assert.equal(importStepCard(card,'pending','inbox'),failed,`${card}: a step that hasn't started shows its name, not words for it happening`);
+ assert.notEqual(importStepCard(card,'pending','inbox'),running);
  assert.equal(new Set([running,done,failed]).size,3,`${card}: running, finished and failed read differently (${running} / ${done} / ${failed})`);
  assert.equal(importStepCard(card,'skipped','inbox'),failed,`${card}: skipped and failed both show the name`);
 }

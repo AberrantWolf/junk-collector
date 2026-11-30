@@ -5,7 +5,9 @@ use collector_app::{WorkEntry, WorkHistoryAction, WorkHistoryCommand, WorkQuery,
 /// Review's import lists (`import_status_condition`): stopped is `failed`,
 /// waiting for a choice or an interrupted upload is `needs_input`, still
 /// working is `active` and finished is `completed`, so the two screens never
-/// disagree. Other imports and tasks keep their own rules.
+/// disagree. An import made by hand that is still receiving a browser upload is
+/// working; it needs the person only once the upload stopped, by the same
+/// rule. Other imports and tasks keep their own rules.
 static WORK: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
         r#"
@@ -24,7 +26,7 @@ WITH roots AS (
  WHEN EXISTS(SELECT 1 FROM private.jobs j WHERE json_extract(j.request,'$.import_id')=imports.id AND j.state IN ('queued','running','cancel_requested')) THEN 'active'
  WHEN imports.phase='cancelled' THEN 'cancelled'
  WHEN EXISTS(SELECT 1 FROM private.jobs j WHERE json_extract(j.request,'$.import_id')=imports.id AND j.state='failed' AND NOT (j.kind='import_staging' AND imports.phase NOT IN ('staging','cancelled') AND NOT EXISTS(SELECT 1 FROM json_each(imports.files) f WHERE json_extract(f.value,'$.received_bytes') IS NOT json_extract(f.value,'$.bytes') OR json_extract(f.value,'$.digest') IS NULL)) AND (j.kind<>'inbox_cleanup' OR EXISTS(SELECT 1 FROM private.inbox_cleanup latest WHERE latest.import_id=imports.id AND latest.job_id=j.id))) OR EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND (g.enrichment_error IS NOT NULL OR g.preparation_error IS NOT NULL OR g.cd_check_error IS NOT NULL)) THEN 'failed'
- WHEN imports.phase IN ('staging','awaiting_review') OR (imports.phase='analyzing' AND NOT EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=0 AND g.cancelled=0)) THEN 'needs_input'
+ WHEN imports.phase='awaiting_review' OR (imports.phase='staging' AND (imports.source_kind<>'browser' OR {interrupted})) OR (imports.phase='analyzing' AND NOT EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=0 AND g.cancelled=0)) THEN 'needs_input'
  WHEN imports.phase='published' AND NOT EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=imports.id AND g.settled=0 AND g.cancelled=0) THEN 'completed' ELSE 'active' END AS status,
  coalesce((SELECT sum(json_extract(value,'$.received_bytes')) FROM json_each(imports.files)),0) AS received_bytes,
  coalesce(cl.reclaimed_bytes,0) AS reclaimed_bytes,coalesce(cl.pending_bytes,0) AS pending_bytes,cl.error AS cleanup_error,

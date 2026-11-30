@@ -21,14 +21,14 @@ export function importPhaseStep(phase:string,source?:Source):string{
 }
 
 // A step card in an import's detail, by one rule for every card: what is
-// happening while the step runs or waits, that it finished once it
-// succeeded, and the step's name (with its state beside it) when it failed,
+// happening while the step runs, that it finished once it succeeded, and
+// the step's name (with its state beside it) when it hasn't started, failed,
 // was skipped, was cancelled or left something to look at. Card keys that
 // name a phase or task use that row of the step table.
 const cardKey:Record<string,string>={preservation:'publishing',accuraterip:'accuraterip_check'};
 export function importStepCard(step:string,state:S['IngestStepState'],source?:Source):string{
  const words=stepLabel(stepKey(cardKey[step]??step,source));
- if(words&&(state==='pending'||state==='active'))return words.doing;
+ if(words&&state==='active')return words.doing;
  if(words&&state==='succeeded')return words.done;
  return step==='staging'?presentationLabel(source==='inbox'?'import_staging':'upload_files'):presentationLabel(step);
 }

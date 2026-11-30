@@ -1845,11 +1845,9 @@ pub(crate) fn live_reasons(
             files_saved: (phase == "published").then_some(true),
             ..Default::default()
         };
-        if interrupted {
-            found.push((R::UPLOAD_INTERRUPTED, base));
-        } else if waiting {
-            found.push((R::IMPORT_WAITING, base));
-        } else if stopped {
+        // Failure first, as on every screen; then an interrupted upload, then
+        // a wait for a choice (`import_reason_condition` reads the same).
+        if stopped {
             let (work, cause, detail, retryable) = if let Some(error) = cd_check {
                 (
                     Some("Checking the disc".to_string()),
@@ -1889,6 +1887,10 @@ pub(crate) fn live_reasons(
                     ..base
                 },
             ));
+        } else if interrupted {
+            found.push((R::UPLOAD_INTERRUPTED, base));
+        } else if waiting {
+            found.push((R::IMPORT_WAITING, base));
         }
     }
     let work: Option<(String, String, Option<String>)> = db

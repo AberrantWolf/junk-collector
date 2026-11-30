@@ -503,7 +503,7 @@ pub fn playback_ways_out(
 
 impl CollectionService {
     /// The reasons of an import that never became an entry, from the table:
-    /// waiting for a choice, an interrupted upload, or stopped. An import
+    /// stopped, an interrupted upload, or waiting for a choice. An import
     /// whose entry exists carries none here; its entry carries them.
     /// `choice_made` is true when the choice is saved or the import is still
     /// working and makes it itself.
@@ -527,12 +527,13 @@ impl CollectionService {
             CollectionBinding::Assigned { module } => module.0,
             CollectionBinding::LegacyUnassigned => String::new(),
         };
-        let state = if summary.permissions.can_resume_upload && summary.upload_stopped {
+        // Failure first, as on every screen and in the store's reason order.
+        let state = if summary.outcome == IngestStepState::Failed {
+            Some(State::ImportStep(IngestStepState::Failed))
+        } else if summary.permissions.can_resume_upload && summary.upload_stopped {
             Some(State::UploadInterrupted)
         } else if summary.phase == ImportPhase::AwaitingReview && !choice_made {
             Some(State::ImportPhase(ImportPhase::AwaitingReview))
-        } else if summary.outcome == IngestStepState::Failed {
-            Some(State::ImportStep(IngestStepState::Failed))
         } else {
             None
         };

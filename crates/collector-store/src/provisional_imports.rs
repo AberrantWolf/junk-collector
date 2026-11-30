@@ -365,8 +365,9 @@ pub(crate) fn import_status_condition(status: &str) -> String {
     }
 }
 /// The one Review reason an import that needs the user carries, as a
-/// condition over `imports` and its intent `g`, in this order: an
-/// interrupted upload, then a wait for a choice, then a stopped step. `None`
+/// condition over `imports` and its intent `g`, in this order: a stopped
+/// step (failure comes first on every screen), then an interrupted upload,
+/// then a wait for a choice. `None`
 /// for a reason no import carries. Entry rows (through their imports) and
 /// rows of imports without an entry both use it, so they agree.
 pub(crate) fn import_reason_condition(
@@ -374,12 +375,12 @@ pub(crate) fn import_reason_condition(
 ) -> Option<String> {
     use collector_app::review_reasons as R;
     match reason {
-        R::UPLOAD_INTERRUPTED => Some(UPLOAD_INTERRUPTED_ROW.into()),
-        R::IMPORT_WAITING => Some(format!(
-            "{IMPORT_WAITING_ROW} AND NOT {UPLOAD_INTERRUPTED_ROW}"
+        R::IMPORT_FAILED => Some(IMPORT_NEEDS_YOU.into()),
+        R::UPLOAD_INTERRUPTED => Some(format!(
+            "{UPLOAD_INTERRUPTED_ROW} AND NOT {IMPORT_NEEDS_YOU}"
         )),
-        R::IMPORT_FAILED => Some(format!(
-            "{IMPORT_NEEDS_YOU} AND NOT {IMPORT_WAITING_ROW} AND NOT {UPLOAD_INTERRUPTED_ROW}"
+        R::IMPORT_WAITING => Some(format!(
+            "{IMPORT_WAITING_ROW} AND NOT {UPLOAD_INTERRUPTED_ROW} AND NOT {IMPORT_NEEDS_YOU}"
         )),
         _ => None,
     }

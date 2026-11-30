@@ -122,14 +122,15 @@ the step, and when it is queued the status says the step is waiting its turn
 ("Waiting to copy files from the server folder"). Activity gets the same first
 task for each working import. A row shows one status, not a list of tasks;
 the per-task lines stay on Add and in the import's detail, whose step cards
-follow one rule from the same words: what is happening while a step runs or
-waits, that it finished once it succeeded ("Files copied from the server
-folder"), and the step's name beside its state when it failed or was skipped.
-When an import both failed and stopped arriving, it reads as failed on every
-screen. A browser upload is "Uploading files" while it arrives
+follow one rule from the same words: what is happening while a step runs,
+that it finished once it succeeded ("Files copied from the server folder"),
+and the step's name beside its state when it hasn't started, failed or was
+skipped. When an import both failed and stopped arriving, it reads as failed
+on every screen and in its reasons. A browser upload is "Uploading files" while it arrives
 and "Waiting for files" once the server says it stopped (nothing arrived for a
 while), on Review, Add and Activity alike: the import summary's
-`upload_stopped` and Activity's status read the same server rule. It can be
+`upload_stopped` and Activity's status (for guided imports and imports made
+by hand alike) read the same server rule. It can be
 resumed either way.
 
 A guided import is working until it is settled, cancelled or stopped. Between

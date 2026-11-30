@@ -37833,14 +37833,66 @@ fn an_interrupted_upload_is_a_reason_until_the_files_arrive() {
     assert!(!summary().upload_stopped);
     assert!(summary().permissions.can_resume_upload);
     assert_eq!(activity(), "active");
+    // An import made by hand follows the same rule on Activity: working
+    // while its upload arrives, needing the person once it stopped.
+    let manual = service
+        .create_provisional_import(
+            &actor,
+            CreateImportCommand {
+                collection_id: collection.id,
+                source: ImportSourceSummary {
+                    kind: ImportSourceKind::Browser,
+                    label: None,
+                    package_name: "Half sent by hand".into(),
+                },
+                files: vec![
+                    UploadFile {
+                        visibility: Default::default(),
+                        name: "01.wav".into(),
+                        bytes: ByteLength(WAV.len() as u64),
+                        sha256: None,
+                    },
+                    UploadFile {
+                        visibility: Default::default(),
+                        name: "02.wav".into(),
+                        bytes: ByteLength(WAV.len() as u64),
+                        sha256: None,
+                    },
+                ],
+                association: CaptureAssociation::default(),
+                expected_item_revision: None,
+            },
+            &command(),
+        )
+        .unwrap()
+        .id;
+    service
+        .stage_provisional_import_chunk(&actor, manual, 0, 0, WAV)
+        .unwrap();
+    let manual_activity = || {
+        service
+            .work_history_entry(&actor, &collector_app::WorkTarget::Import(manual))
+            .unwrap()
+            .status
+    };
+    assert_eq!(
+        manual_activity(),
+        "active",
+        "a manual upload still arriving"
+    );
     // Ten minutes pass with nothing arriving.
     let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
     private
         .execute(
-            "UPDATE imports SET updated_at=updated_at-601 WHERE id=?",
-            [import.to_string()],
+            "UPDATE imports SET updated_at=updated_at-601 WHERE id IN (?,?)",
+            [import.to_string(), manual.to_string()],
         )
         .unwrap();
+    assert_eq!(
+        manual_activity(),
+        "needs_input",
+        "a manual upload that stopped"
+    );
     let row = listed().expect("an interrupted upload is listed");
     assert!(summary().upload_stopped);
     assert!(summary().permissions.can_resume_upload);
