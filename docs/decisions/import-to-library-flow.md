@@ -113,20 +113,30 @@ but as a filter ("show what came from this folder"), not as the main list.
 ### One status per entry, in plain words
 
 Status moves forward through these stages. While an entry is being saved, its
-row names the step it is on, in the same words Activity and the import panel
-use for that step (`import-step.ts` names them for every screen). The step
-comes from the server: the import's phase, where its files come from (an
+row names the step it is on, in words that say what is happening, the same
+words on Review rows, Activity and the import panel (`import-step.ts` picks
+the step for every screen; the words are in `presentation-labels.ts`). The
+step comes from the server: the import's phase, where its files come from (an
 upload or a server folder), and its tasks, running first. The first task names
-the step, so an import whose "save originals" task is queued says **Saving
-originals**, not **Needs you**. Activity gets the same first task for each
-working import. The browser never guesses a step, and a row shows one status,
-not a list of steps.
+the step, and when it is queued the status says the step is waiting its turn
+("Waiting to copy files from the server folder"). Activity gets the same first
+task for each working import. A row shows one status, not a list of tasks;
+the per-task lines stay on Add and in the import's detail.
+
+A guided import is working until it is settled, cancelled or stopped. Between
+its analysis and its save it passes through "awaiting review" on its own (the
+server fills in the choice and queues the save), so it is never **Needs you**
+there; it says "Waiting to save originals". Review's lists and counts, its
+rows and Activity's status column read the same server rule. The browser says
+**Needs you** only when the server lists the import's reasons. An import made
+by hand whose files are in waits for the person to choose **Check import**,
+and says so.
 
 1. **Waiting for files** – the upload stopped; reselect the folder to continue.
 2. Saving the originals, one step at a time: **Uploading files** (or copying
    from the server folder), **Analyzing files**, then **Saving originals**.
-3. The tasks that follow, each named as Activity names it: looking up names
-   and covers, making the extra format, checking with AccurateRip.
+3. The tasks that follow: looking up names and covers, making the extra
+   format, checking CD audio with AccurateRip.
 4. One of:
    - **Added** – nothing left to do.
    - **Needs you** – with the specific reasons.

@@ -1952,7 +1952,11 @@ impl CollectionService {
                 can_correct_association: can_write && view.phase == ImportPhase::Published,
             },
         };
-        summary.reasons = self.lone_import_reasons(&summary, intent.cancelled, view_reviewed)?;
+        // A guided import still working fills in its own choice and queues
+        // the save, so only one that stopped working waits for a choice (the
+        // store's `IMPORT_WAITING_ROW` reads the same).
+        summary.reasons =
+            self.lone_import_reasons(&summary, intent.cancelled, view_reviewed || !intent.settled)?;
         Ok(summary)
     }
 

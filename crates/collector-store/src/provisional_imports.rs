@@ -323,7 +323,8 @@ fn parse(row: StoredImport) -> Result<ImportRecord> {
 /// A copy job that failed after every file arrived and the import moved on
 /// (it lost its claim and a later attempt found the inbox changed) is not a
 /// stop: the import detail shows that copy as finished, so the list must too.
-/// Activity (`work_history.rs`) repeats this exception for its own alias.
+/// Activity (`work_history.rs`) uses this for guided imports and repeats the
+/// exception for imports made by hand.
 /// Superseded failures (a later run of the same step exists) and inbox
 /// cleanup (about the server folder, not the import) do not count. A disc
 /// check or cover fetch that stopped counts. The job condition names the
@@ -333,9 +334,13 @@ pub(crate) const IMPORT_NEEDS_YOU: &str = "(g.enrichment_error IS NOT NULL OR g.
 /// import status: `active` (still working), `attention` (needs the user),
 /// `attention_without_entry` (needs the user and never became a live entry)
 /// or `added` (finished cleanly). Reads private rows only.
-/// An import waiting for a choice (over a row named `imports`).
-pub(crate) const IMPORT_WAITING_ROW: &str =
-    "(imports.phase='awaiting_review' AND imports.review IS NULL)";
+/// An import waiting for a choice (over a row named `imports`). A guided
+/// import that is still working (not settled, not cancelled) passes through
+/// `awaiting_review` on its own: the guided advance fills in the choice and
+/// queues the save, and a failed advance is a stopped step
+/// (`IMPORT_NEEDS_YOU`). So only a guided import that stopped working, or a
+/// manual one, waits for a person here.
+pub(crate) const IMPORT_WAITING_ROW: &str = "(imports.phase='awaiting_review' AND imports.review IS NULL AND NOT EXISTS(SELECT 1 FROM private.guided_ingest_intents working WHERE working.import_id=imports.id AND working.settled=0 AND working.cancelled=0))";
 /// A browser upload that stopped: still staging, and nothing arrived for ten
 /// minutes, for it or for any other folder of its batch import. The browser
 /// uploads a batch's folders one after another, so a folder waiting its turn

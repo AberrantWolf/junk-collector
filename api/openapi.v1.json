@@ -23812,11 +23812,15 @@
                   "$ref": "#/components/schemas/WorkTarget"
                 },
                 "task": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "description": "For an import that is still working: the kind of the task it is on\n(running before waiting before queued, as the import's own summary\norders them), which names its step. None otherwise."
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/IngestWork",
+                      "description": "For an import that is still working: the task it is on (running\nbefore waiting before queued, as the import's own summary orders\nthem), which names its step and whether it is waiting its turn. None\notherwise."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "updated_at": {
                   "type": "integer",
@@ -27807,11 +27811,15 @@
             "$ref": "#/components/schemas/WorkTarget"
           },
           "task": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "For an import that is still working: the kind of the task it is on\n(running before waiting before queued, as the import's own summary\norders them), which names its step. None otherwise."
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IngestWork",
+                "description": "For an import that is still working: the task it is on (running\nbefore waiting before queued, as the import's own summary orders\nthem), which names its step and whether it is waiting its turn. None\notherwise."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "updated_at": {
             "type": "integer",

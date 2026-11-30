@@ -1,5 +1,5 @@
 import {presentationLabel} from './presentation-labels';
-import {importPhaseStep} from './import-step';
+import {manualImportStep} from './import-step';
 import {uploadPackage,type UploadProgress} from './package-upload';
 import {WorkProgress,UploadMeter} from './work-progress';
 import React,{useEffect,useState,useRef,api,isApiRequestError,requestErrorMessage} from '@collector/runtime';
@@ -119,7 +119,7 @@ export default function ImportWorkspace({initialImportId,item,onPublished,onErro
   {!record&&<p role="status">Loading saved import…</p>}
   {uploadProgress?<UploadMeter value={uploadProgress}/>:job&&!terminal.has(job.state)?<WorkProgress label={presentationLabel(job.phase)} completed={job.total_units?job.completed_units:undefined} total={job.total_units} detail="Processing continues when you close this window."/>:activity&&<WorkProgress label={activity}/>}
   {record&&<div className="import-docket">
-   <header><div><span className="docket-phase">{record.phase==='awaiting_review'&&record.review?'Choices saved · ready to save originals':importPhaseStep(record.phase,record.source.kind)}</span><strong className="docket-title">{record.source.package_name}</strong></div><span>Upload {percent(done,total)}%</span></header>
+   <header><div><span className="docket-phase">{record.phase==='awaiting_review'&&record.review?'Choices saved · ready to save originals':manualImportStep(record.phase,record.source.kind,!!record.analysis_job_id&&(!job||!terminal.has(job.state)))}</span><strong className="docket-title">{record.source.package_name}</strong></div><span>Upload {percent(done,total)}%</span></header>
    {record.phase==='analyzing'&&<p className="notice">{record.analysis_job_id&&(!job||!terminal.has(job.state))?'Analyzing files. You can close this panel and come back.':'Files uploaded but not attached yet. Choose Check import.'}</p>}
    {record.phase==='analyzing'&&analysisError&&<p role="alert">{analysisError} <button onClick={()=>setAnalysisPollRevision(value=>value+1)}>Refresh analysis status</button></p>}
    {record.phase==='awaiting_review'&&!record.review&&<p className="notice">Analysis done. Save your choices below, then choose Save originals.</p>}

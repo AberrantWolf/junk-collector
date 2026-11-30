@@ -17624,9 +17624,12 @@ fn manual_analysis_ownership_survives_guided_cancel_and_restart() {
         Some(collector_app::ImportSourceKind::Browser)
     );
     // A working import names the task it is on, as its Review summary does.
-    assert_eq!(shared_history.task.as_deref(), Some("import_analysis"));
     assert_eq!(
-        shared_history.task.as_deref(),
+        shared_history.task.as_ref().map(|work| work.kind.as_str()),
+        Some("import_analysis")
+    );
+    assert_eq!(
+        shared_history.task.as_ref().map(|work| work.kind.as_str()),
         service
             .ingest_detail(&actor, id)
             .unwrap()
@@ -37531,6 +37534,38 @@ fn a_waiting_import_is_a_reason_with_and_without_its_entry() {
             .items
     };
     wait(imports[1]);
+    // A guided import that is still working passes through this phase on
+    // its own (the server fills in the choice and queues the save), so it
+    // is working, not waiting for a person, on Review and on Activity.
+    let listed = |status| {
+        attention(status)
+            .iter()
+            .any(|row| row.import_id == imports[1])
+    };
+    assert!(!listed(IngestListStatus::Attention));
+    assert!(listed(IngestListStatus::Active));
+    assert!(
+        attention(IngestListStatus::Active)
+            .iter()
+            .find(|row| row.import_id == imports[1])
+            .unwrap()
+            .reasons
+            .is_empty(),
+        "a working import lists no reason"
+    );
+    let activity_status = || {
+        service
+            .work_history_entry(&actor, &collector_app::WorkTarget::Import(imports[1]))
+            .unwrap()
+            .status
+    };
+    assert_eq!(activity_status(), "active");
+    // Once it stopped working, the same state waits for a person.
+    let mut intent = store.guided_ingest_intent(imports[1]).unwrap().unwrap();
+    intent.settled = true;
+    store.save_guided_ingest_intent(intent).unwrap();
+    assert!(!listed(IngestListStatus::Active));
+    assert_eq!(activity_status(), "needs_input");
     let rows = attention(IngestListStatus::Attention);
     assert!(
         rows.iter().all(|row| row.import_id != imports[0]),

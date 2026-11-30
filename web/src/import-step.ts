@@ -1,40 +1,64 @@
 // The one name for the step an import is on. Review rows, Activity and the
-// import panel all call these, so the same step never gets two names. Every
-// step comes from what the server reports (the import's phase, where its
-// files come from, and the task it is running); nothing here guesses.
+// import panel all call these, so the same step never gets two names. The
+// words live in `presentation-labels.ts`; this file only picks which step,
+// from what the server reports (the import's phase, where its files come
+// from, its first task and whether that task runs or waits its turn).
+// Nothing here guesses a step or decides that an import needs the person.
 import type {components} from './generated/api';
-import {presentationLabel} from './presentation-labels';
+import {presentationLabel,stepLabel} from './presentation-labels';
 type S=components['schemas'];
+type Source=S['ImportSourceKind']|null|undefined;
+type Task=Pick<S['IngestWork'],'kind'|'state'|'phase'>;
 
-// The import's own phase. Copying the files in is named by where they come
-// from: a browser upload, or a copy from a server folder.
-export function importPhaseStep(phase:string,source?:S['ImportSourceKind']|null):string{
- return presentationLabel(phase==='staging'&&source==='inbox'?'staging_inbox':phase);
+// Copying the files in is named by where they come from: a browser upload,
+// or a copy from a server folder.
+const stepKey=(key:string,source:Source)=>key==='staging'&&source==='inbox'?'staging_inbox':key;
+
+// The import's own phase.
+export function importPhaseStep(phase:string,source?:Source):string{
+ const key=stepKey(phase,source);
+ return stepLabel(key)?.doing??presentationLabel(key);
+}
+
+// An import made by hand whose files are in but whose analysis is not
+// running waits for the person to choose Check import; the panel and
+// Activity's detail say so instead of naming a step that isn't happening.
+export function manualImportStep(phase:string,source:Source,analysisRunning:boolean):string{
+ return phase==='analyzing'&&!analysisRunning?presentationLabel('analysis_needed'):importPhaseStep(phase,source);
 }
 
 // The import's own tasks, and the phase each one carries out.
 const importTaskPhase:Record<string,S['ImportPhase']>={import_staging:'staging',import_analysis:'analyzing',import_publication:'publishing'};
 
-// The step of an import that is still working, from its phase and the first
-// task the server lists for it (running before waiting before queued). An
-// import task names its phase: a guided import waits in "awaiting review"
-// while its "save originals" task is queued, and is on that step. After the
-// originals are saved, the step is the task (looking up names, making the
-// extra format, checking with AccurateRip), named as Activity names tasks.
-export function workingImportStep(phase:string,source:S['ImportSourceKind']|null|undefined,task:string|null|undefined):string{
- const own=task?importTaskPhase[task]:undefined;
- if(own)return importPhaseStep(own,source);
- if(phase==='published')return task?presentationLabel(task,presentationLabel('finalizing')):presentationLabel('finalizing');
- return importPhaseStep(phase,source);
+// The step of an import the server says is still working, from its phase
+// and the first task the server lists for it (running before waiting before
+// queued). A queued task waits its turn; a task waiting for something (a
+// download, the files) says what for.
+export function workingImportStep(phase:string,source:Source,task:Task|null|undefined):string{
+ if(!task){
+  // No task yet: a browser upload arrives with no task, and the save
+  // follows the analysis by itself, so it waits its turn.
+  if(phase==='published')return presentationLabel('finalizing');
+  if(phase==='awaiting_review')return stepLabel('publishing')!.waiting;
+  if(phase==='analyzing')return stepLabel('analyzing')!.waiting;
+  return importPhaseStep(phase,source);
+ }
+ const words=stepLabel(stepKey(importTaskPhase[task.kind]??task.kind,source));
+ if(task.state==='cancelling')return presentationLabel('cancelling');
+ if(task.state==='queued')return words?.waiting??presentationLabel('pending');
+ const doing=words?.doing??presentationLabel(task.kind,presentationLabel('finalizing'));
+ if(task.state==='waiting')return `${doing} · ${presentationLabel(['staging','awaiting_source'].includes(task.phase)?'awaiting_source':task.phase,presentationLabel('pending'))}`;
+ return doing;
 }
 
-// The one status a Review row shows for an import: what it waits for, the
-// step it is on, or how it ended.
-export function importStep(summary:Pick<S['IngestSummary'],'phase'|'source'|'outcome'|'work'|'capture_revision'|'permissions'>):string{
+// The one status a Review row shows for an import: how it ended, that it
+// needs the person (only when the server lists its reasons), or the step
+// it is on.
+export function importStep(summary:Pick<S['IngestSummary'],'phase'|'source'|'outcome'|'work'|'capture_revision'|'permissions'|'reasons'>):string{
  if(summary.permissions.can_resume_upload)return 'Waiting for files';
- const task=summary.work[0]?.kind;
- if(summary.phase==='awaiting_review'&&!(task&&importTaskPhase[task]))return presentationLabel('awaiting_review');
  if(summary.outcome==='failed')return summary.capture_revision!=null?'Couldn’t finish':'Couldn’t import';
- if(summary.outcome==='active'&&summary.phase!=='cancelled')return workingImportStep(summary.phase,summary.source,task);
+ if(summary.outcome==='cancelled'||summary.phase==='cancelled')return presentationLabel('cancelled');
+ if(summary.reasons?.length)return presentationLabel('needs_input');
+ if(summary.outcome==='active')return workingImportStep(summary.phase,summary.source,summary.work[0]);
  return presentationLabel(summary.outcome);
 }

@@ -505,11 +505,13 @@ impl CollectionService {
     /// The reasons of an import that never became an entry, from the table:
     /// waiting for a choice, an interrupted upload, or stopped. An import
     /// whose entry exists carries none here; its entry carries them.
+    /// `choice_made` is true when the choice is saved or the import is still
+    /// working and makes it itself.
     pub(crate) fn lone_import_reasons(
         &self,
         summary: &IngestSummary,
         cancelled: bool,
-        reviewed: bool,
+        choice_made: bool,
     ) -> Result<Vec<ReviewReasonView>> {
         if cancelled || summary.phase == ImportPhase::Cancelled {
             return Ok(vec![]);
@@ -531,7 +533,7 @@ impl CollectionService {
                 .upload_interrupted(summary.import_id)?
         {
             Some(State::UploadInterrupted)
-        } else if summary.phase == ImportPhase::AwaitingReview && !reviewed {
+        } else if summary.phase == ImportPhase::AwaitingReview && !choice_made {
             Some(State::ImportPhase(ImportPhase::AwaitingReview))
         } else if summary.outcome == IngestStepState::Failed {
             Some(State::ImportStep(IngestStepState::Failed))

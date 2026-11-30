@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessag
 import {useBrowseScrollRestore,type BrowseRestore} from './browse-scroll-restore';
 import type {components} from './generated/api';
 import GuidedIngest from './guided-ingest';
-import IngestStatus from './ingest-status';
+import {IngestFormatNote} from './ingest-status';
 import {importStep} from './import-step';
 import {plainAccept,type ReviewReasonView} from './review-reasons';
 import BulkReview from './bulk-library-review';
@@ -98,7 +98,7 @@ function catalogWaitWords(){
 }
 
 function IngestRow({summary,selected,onOpen,action}:{summary:Ingest;selected:boolean;onOpen:()=>void;action?:React.ReactNode}){
- return <div className={`review-row ${selected?'selected':''}`}><button className="review-row-main" onClick={onOpen}><span className="care-cover-empty" aria-hidden="true">⇣</span><span className="row-text"><strong>{summary.package_name}</strong><small>{importStep(summary)} · {summary.file_count} {summary.file_count===1?'file':'files'} · {bytes(summary.total_bytes)}{summary.capture_revision!=null?' · originals saved ✓':''}</small><IngestStatus summary={summary}/></span></button>{action}</div>;
+ return <div className={`review-row ${selected?'selected':''}`}><button className="review-row-main" onClick={onOpen}><span className="care-cover-empty" aria-hidden="true">⇣</span><span className="row-text"><strong>{summary.package_name}</strong><small>{importStep(summary)} · {summary.file_count} {summary.file_count===1?'file':'files'} · {bytes(summary.total_bytes)}{summary.capture_revision!=null?' · originals saved ✓':''}</small><IngestFormatNote summary={summary}/></span></button>{action}</div>;
 }
 
 export default function Review({restore,navigationRevision,userId,collection,search,intake,tab:tabParam,reason,system,batchId,groupIds,ingestId,onScreen,onLeaveScreen,onLibrary,onOpenEntry,onOpenWork,onQuery,onChanged,onCounts,onSessionExpired,canAdminister,onOpenSettings}:Props){

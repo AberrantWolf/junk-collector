@@ -6626,12 +6626,7 @@ export interface components {
                 source?: components["schemas"]["ImportSourceKind"] | null;
                 status: string;
                 target: components["schemas"]["WorkTarget"];
-                /**
-                 * @description For an import that is still working: the kind of the task it is on
-                 *     (running before waiting before queued, as the import's own summary
-                 *     orders them), which names its step. None otherwise.
-                 */
-                task?: string | null;
+                task?: components["schemas"]["IngestWork"] | null;
                 /** Format: int64 */
                 updated_at: number;
             }[];
@@ -7688,12 +7683,7 @@ export interface components {
             source?: components["schemas"]["ImportSourceKind"] | null;
             status: string;
             target: components["schemas"]["WorkTarget"];
-            /**
-             * @description For an import that is still working: the kind of the task it is on
-             *     (running before waiting before queued, as the import's own summary
-             *     orders them), which names its step. None otherwise.
-             */
-            task?: string | null;
+            task?: components["schemas"]["IngestWork"] | null;
             /** Format: int64 */
             updated_at: number;
         };

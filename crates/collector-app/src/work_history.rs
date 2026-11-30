@@ -49,11 +49,12 @@ pub struct WorkEntry {
     /// step. None for a task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<crate::ImportSourceKind>,
-    /// For an import that is still working: the kind of the task it is on
-    /// (running before waiting before queued, as the import's own summary
-    /// orders them), which names its step. None otherwise.
+    /// For an import that is still working: the task it is on (running
+    /// before waiting before queued, as the import's own summary orders
+    /// them), which names its step and whether it is waiting its turn. None
+    /// otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task: Option<String>,
+    pub task: Option<crate::IngestWork>,
     pub status: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -224,8 +225,7 @@ impl CollectionService {
                     .import_work_records(id, actor.user_id)?,
             )
             .into_iter()
-            .next()
-            .map(|work| work.kind);
+            .next();
         }
         Ok(())
     }
