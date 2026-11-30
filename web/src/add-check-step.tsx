@@ -1,7 +1,7 @@
 import ImportFileTree from './import-file-tree';
 import {compareImportFiles} from './import-file-order';
 import {opusBitrates,type ImportPreparationChoice} from './audio-profiles';
-import React,{useEffect,useRef,useState,typeIdsWhere,typeName} from '@collector/runtime';
+import React,{useEffect,useRef,useState,typeIdsWhere,typeName,collectionType} from '@collector/runtime';
 import ActionMenu from './action-menu';
 import DestinationChooser from './destination-chooser';
 import {bytes} from './work-progress';
@@ -26,17 +26,20 @@ const plural=(count:number,one:string,many:string)=>`${count} ${count===1?one:ma
 // Types whose folders Add imports as playable albums: the ones that ask how
 // a folder is laid out.
 const albumTypes=typeIdsWhere(type=>type.add.asksFolderLayout);
+// What those types make, in their own words ("albums", "albums or audiobooks").
+const albumNouns=[...new Set(albumTypes.map(id=>collectionType(id).nouns.entry.many))].join(' or ');
 
 // Offers every collection of one album type the person can add to, through
 // the shared collection search (with More past the first page), not the
-// shell's first page of collections. The label names the type. With none
-// to offer, it says so and how to get one instead of an empty search.
+// shell's first page of collections. The label names the type, worded with
+// no article so any type's name reads right. With none to offer, it says so
+// and how to get one instead of an empty search.
 function SwitchCollection({module,disabled,onChoose,onSessionExpired}:{module:string;disabled:boolean;onChoose:(id:string)=>void;onSessionExpired:()=>void}){
  const choices=useCollectionSearch('',{minRole:1,module},undefined,onSessionExpired);
  const name=typeName(module)?.toLowerCase();
  const kind=name?`${name} collection`:'collection of this type';
  if(!choices.search&&!choices.loading&&!choices.error&&!choices.items.length)return <p>There’s no {kind} you can add to. An administrator can create one in Settings → Server → Collections, or give you access to one.</p>;
- return <CollectionChooser label={`Switch to a ${kind}`} value="" onChange={onChoose} choices={choices} disabled={disabled} selectable={item=>item.content_permissions.can_edit}/>;
+ return <CollectionChooser label={`${kind[0].toUpperCase()}${kind.slice(1)} to switch to`} value="" onChange={onChoose} choices={choices} disabled={disabled} selectable={item=>item.content_permissions.can_edit}/>;
 }
 
 // What switching does with this check, said before the person switches.
@@ -73,7 +76,7 @@ export function CheckStep({state}:{state:ImportsState}){
   <h2 id="check-step-heading">Check</h2>
   <p className="check-summary">{plural(packages.length,'folder','folders')} found{checked.skipped.length?`, ${checked.skipped.length} skipped`:''} · {plural(checked.files,'file','files')} · {bytes(checked.bytes)}{checked.skipped.length&&included?' to import':''}</p>
   {reviewingAudioOutsideMusic&&<div className="notice" role="region" aria-label="Audio import destination">
-   <p><strong>{currentCollection?.name??'This collection'}</strong> is not a music collection. To import these files as playable albums, switch to a music collection. {switchNote(carry.kind)}</p>
+   <p><strong>{currentCollection?.name??'This collection'}</strong> doesn’t make playable {albumNouns} from audio files. To import these files that way, switch collection. {switchNote(carry.kind)}</p>
    {albumTypes.map(module=><SwitchCollection key={module} module={module} disabled={reviewLocked||(carry.kind!=='files'&&carry.kind!=='inbox')} onChoose={switchCollection} onSessionExpired={onSessionExpired}/>)}
   </div>}
   <GroupingSuggestions state={state}/>

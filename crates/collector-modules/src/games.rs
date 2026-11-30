@@ -313,6 +313,8 @@ pub struct DatCatalogFileObservation {
     pub md5: Option<String>,
 }
 
+/// Matches from DAT catalogs uploaded to this server.
+pub const LOCAL_DAT_PROVIDER_ID: &str = "org.junk.providers.local-dat";
 pub const LOCAL_DAT_METADATA_PROVIDER_PRIORITY: u16 = 10;
 
 /// Materialize descriptive DAT rows selected by a catalog match result.

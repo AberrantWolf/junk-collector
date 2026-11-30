@@ -163,4 +163,22 @@ assert.equal(model.formatLength(3599500),'60:00');
  assert.equal(some.nothingToCompare,false);
 }
 
+// Identity tools come from what the server sends with the review, not from
+// the entry's type id: an online search and covers from another release only
+// where those providers apply, a System choice only when there are systems,
+// catalog identification only when offered. Nothing before the review loads.
+{
+ const provider=(id,availability)=>({id,availability,can_acquire:availability==='available',guidance:'',label:id});
+ const review=({providers=[],systems=[],catalogs=false})=>({providers,recognized_systems:systems,catalog_identification:catalogs});
+ const none={onlineSearch:false,otherReleaseCovers:false,systemChoice:false,catalogIdentification:false};
+ assert.deepEqual(model.identityTools(undefined),none);
+ // A type the server gives neither provider nor systems gets none of them.
+ assert.deepEqual(model.identityTools(review({})),none);
+ // An album type whose providers apply gets search and covers, even while the
+ // server isn't set up for them (the section says so instead of vanishing).
+ assert.deepEqual(model.identityTools(review({providers:[provider(model.onlineSearchProvider,'unconfigured'),provider(model.onlineCoverProvider,'available')]})),{...none,onlineSearch:true,otherReleaseCovers:true});
+ // Providers that don't apply to the type are as good as absent.
+ assert.deepEqual(model.identityTools(review({providers:[provider(model.onlineSearchProvider,'inapplicable'),provider(model.onlineCoverProvider,'inapplicable')],systems:[{id:'nes',name:'NES'}],catalogs:true})),{...none,systemChoice:true,catalogIdentification:true});
+}
+
 console.log('identity model checks passed');

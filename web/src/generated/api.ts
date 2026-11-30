@@ -5608,6 +5608,8 @@ export interface components {
             details: Record<string, never>;
             identity: components["schemas"]["MetadataCandidateIdentity"];
             music_layout?: components["schemas"]["MetadataMusicLayout"] | null;
+            /** @description What people call the match's source, such as "MusicBrainz". */
+            provider_label: string;
             /** Format: int32 */
             provider_priority: number;
             selected: boolean;
@@ -5748,6 +5750,11 @@ export interface components {
             album_playback_note?: string | null;
             authority: components["schemas"]["MetadataAuthority"];
             candidates: components["schemas"]["MetadataCandidateView"][];
+            /**
+             * @description Whether the entry can be identified against the collection's game
+             *     catalogs (`POST /items/{id}/identify-game`).
+             */
+            catalog_identification: boolean;
             catalog_sources: components["schemas"]["MetadataCatalogSourceView"][];
             digital_source_eligible: boolean;
             display: components["schemas"]["ResolvedMetadataDisplay"];
@@ -5759,6 +5766,10 @@ export interface components {
             proposed_candidate?: components["schemas"]["MetadataCandidateIdentity"] | null;
             providers: components["schemas"]["MetadataProviderView"][];
             read_revision: string;
+            /**
+             * @description Systems a person may choose for the entry. Empty for a type that has
+             *     no system.
+             */
             recognized_systems: components["schemas"]["StandardGameSystem"][];
             /**
              * @description Open reasons with their words and ways out, most urgent first: the
@@ -6477,6 +6488,12 @@ export interface components {
         Page_PresentedItem: {
             items: {
                 accuraterip?: components["schemas"]["PresentedAudioCheck"][] | null;
+                /**
+                 * @description Whether a track's FLAC extra format downloads with the album's
+                 *     names and cover written in (`/items/{id}/music-exports/...`).
+                 *     Otherwise the download is the plain file.
+                 */
+                album_downloads: boolean;
                 album_playback?: components["schemas"]["AlbumPlaybackReadiness"] | null;
                 /**
                  * @description When the album can't play as a whole: the ways out of the Review
@@ -6799,6 +6816,12 @@ export interface components {
         };
         PresentedItem: {
             accuraterip?: components["schemas"]["PresentedAudioCheck"][] | null;
+            /**
+             * @description Whether a track's FLAC extra format downloads with the album's
+             *     names and cover written in (`/items/{id}/music-exports/...`).
+             *     Otherwise the download is the plain file.
+             */
+            album_downloads: boolean;
             album_playback?: components["schemas"]["AlbumPlaybackReadiness"] | null;
             /**
              * @description When the album can't play as a whole: the ways out of the Review

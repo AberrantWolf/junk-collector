@@ -1,4 +1,4 @@
-import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage} from '@collector/runtime';
+import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,collectionType} from '@collector/runtime';
 import type {components} from './generated/api';
 import {uploadPackage,type UploadProgress} from './package-upload';
 import {UploadMeter} from './work-progress';
@@ -43,7 +43,7 @@ export default function CleanReimport({item,capture,source,busy,setBusy,onPublis
  try{if(id)onPublished(await api<Item>(`/items/${item.id}`,{signal}));}catch(error){if(!signal.aborted)onError(error);}
  setBusy(false);if(id&&!stopped)onClose();}
  const title=source==='retained'?'Run this import again':'Replace with new files';
- return <section className="guided-ingest" aria-label={title} data-unsaved={!importId&&(!!review||!!files.length)} data-uploading={!!progress}><h4>{title}</h4><p>{source==='retained'?'Reads the saved original files again and redoes the checks and lookups, with no upload.':'Uploads new original files in place of these.'} {item.domain.module==='org.junk.music'&&<>To fix album or track names, use the Identity tab instead. </>}The current files stay saved and playable until the replacement is stored.</p>
+ return <section className="guided-ingest" aria-label={title} data-unsaved={!importId&&(!!review||!!files.length)} data-uploading={!!progress}><h4>{title}</h4><p>{source==='retained'?'Reads the saved original files again and redoes the checks and lookups, with no upload.':'Uploads new original files in place of these.'} To fix the {collectionType(item.domain.module).nouns.entry.one}’s name, use the Identity tab instead. The current files stay saved and playable until the replacement is stored.</p>
  {importId?<>{progress?<UploadMeter value={progress}/>:busy?<p role="status">Starting the replacement…</p>:null}{!busy&&<button type="button" onClick={onClose}>Close</button>}</>:<>
  <fieldset disabled={busy||!!review}><legend>Options</legend>{source==='upload'&&<label>Replacement files<input type="file" multiple onChange={event=>setFiles(Array.from(event.target.files||[]))}/></label>}
  <label><input type="checkbox" checked={automatic} onChange={event=>setAutomatic(event.target.checked)}/>Analyze and look up the name automatically</label><label><input type="checkbox" checked={resetMetadata} onChange={event=>setResetMetadata(event.target.checked)}/>Clear the name and details I typed</label><label><input type="checkbox" checked={resetArtwork} onChange={event=>setResetArtwork(event.target.checked)}/>Clear my cover choice</label></fieldset>

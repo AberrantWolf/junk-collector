@@ -19620,6 +19620,7 @@
         "type": "object",
         "required": [
           "identity",
+          "provider_label",
           "title",
           "complete_identity",
           "strength",
@@ -19665,6 +19666,10 @@
                 "type": "null"
               }
             ]
+          },
+          "provider_label": {
+            "type": "string",
+            "description": "What people call the match's source, such as \"MusicBrainz\"."
           },
           "provider_priority": {
             "type": "integer",
@@ -20228,7 +20233,8 @@
           "catalog_sources",
           "permissions",
           "terms",
-          "recognized_systems"
+          "recognized_systems",
+          "catalog_identification"
         ],
         "properties": {
           "accepted_reasons": {
@@ -20253,6 +20259,10 @@
             "items": {
               "$ref": "#/components/schemas/MetadataCandidateView"
             }
+          },
+          "catalog_identification": {
+            "type": "boolean",
+            "description": "Whether the entry can be identified against the collection's game\ncatalogs (`POST /items/{id}/identify-game`)."
           },
           "catalog_sources": {
             "type": "array",
@@ -20314,7 +20324,8 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/StandardGameSystem"
-            }
+            },
+            "description": "Systems a person may choose for the entry. Empty for a type that has\nno system."
           },
           "review_reasons": {
             "type": "array",
@@ -23118,6 +23129,7 @@
               "required": [
                 "import_in_progress",
                 "supports_listening",
+                "album_downloads",
                 "digital_audio",
                 "workflow_generation",
                 "id",
@@ -23150,6 +23162,10 @@
                   "items": {
                     "$ref": "#/components/schemas/PresentedAudioCheck"
                   }
+                },
+                "album_downloads": {
+                  "type": "boolean",
+                  "description": "Whether a track's FLAC extra format downloads with the album's\nnames and cover written in (`/items/{id}/music-exports/...`).\nOtherwise the download is the plain file."
                 },
                 "album_playback": {
                   "oneOf": [
@@ -24483,6 +24499,7 @@
         "required": [
           "import_in_progress",
           "supports_listening",
+          "album_downloads",
           "digital_audio",
           "workflow_generation",
           "id",
@@ -24515,6 +24532,10 @@
             "items": {
               "$ref": "#/components/schemas/PresentedAudioCheck"
             }
+          },
+          "album_downloads": {
+            "type": "boolean",
+            "description": "Whether a track's FLAC extra format downloads with the album's\nnames and cover written in (`/items/{id}/music-exports/...`).\nOtherwise the download is the plain file."
           },
           "album_playback": {
             "oneOf": [

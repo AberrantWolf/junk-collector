@@ -215,6 +215,8 @@ pub struct MetadataLookupChoice {
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
 pub struct MetadataCandidateView {
     pub identity: MetadataCandidateIdentity,
+    /// What people call the match's source, such as "MusicBrainz".
+    pub provider_label: String,
     pub title: MetadataText,
     pub subtitle: Option<MetadataText>,
     pub artwork: Option<AssetId>,
@@ -792,7 +794,12 @@ pub struct MetadataReviewView {
     pub catalog_sources: Vec<MetadataCatalogSourceView>,
     pub permissions: MetadataPermissions,
     pub terms: collector_modules::MetadataTerms,
+    /// Systems a person may choose for the entry. Empty for a type that has
+    /// no system.
     pub recognized_systems: Vec<collector_modules::games::StandardGameSystem>,
+    /// Whether the entry can be identified against the collection's game
+    /// catalogs (`POST /items/{id}/identify-game`).
+    pub catalog_identification: bool,
     pub identification: Option<collector_modules::games::GameIdentification>,
 }
 
@@ -1891,6 +1898,9 @@ impl CollectionService {
                 music_layout: music_layout(&candidate),
                 accepted_automatically: view.authority.selected_candidate.is_none()
                     && view.display.candidate.as_ref() == Some(&candidate.identity),
+                provider_label: collector_modules::metadata_provider_label(
+                    &candidate.identity.provider.0,
+                ),
                 identity: candidate.identity,
                 title: candidate.title,
                 subtitle: candidate.subtitle,
@@ -2036,6 +2046,7 @@ impl CollectionService {
             } else {
                 vec![]
             },
+            catalog_identification: games,
             identification,
             item_id,
             revision: view.revision,

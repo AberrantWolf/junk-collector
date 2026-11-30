@@ -948,7 +948,7 @@ try{
  await openEntry(page,primaryId);
  await openExpert(page);
  
- const visibleDocket=cdCurator.getByRole('region',{name:'Music CD checks'}).locator('.import-docket').first();
+ const visibleDocket=cdCurator.getByRole('region',{name:'Album file checks'}).locator('.import-docket').first();
  await visibleDocket.waitFor();
  await page.evaluate(async importId=>{const jobs=await readCatalog('/api/v1/jobs?limit=1');sessionStorage.setItem('owner-import-id',importId||'');sessionStorage.setItem('owner-job-id',jobs.items[0].id);},openedImport);
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();

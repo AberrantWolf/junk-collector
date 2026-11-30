@@ -20368,6 +20368,14 @@ fn durable_metadata_resolution_preserves_language_receipts_manual_fields_and_reo
     );
     assert!(review.authority.selected_candidate.is_none());
     assert!(review.authority.automatic_candidate.is_some());
+    // An album offers no game tools, and its FLAC downloads carry its names.
+    assert!(!review.catalog_identification && review.recognized_systems.is_empty());
+    assert!(
+        service
+            .item_presented(&actor, saved.id)
+            .unwrap()
+            .album_downloads
+    );
     store.reindex().unwrap();
     assert_eq!(
         service
@@ -25239,6 +25247,15 @@ fn automatic_game_scan_recovers_later_pages_and_retains_direct_owners_and_manual
     );
     let review = service.metadata_review(&actor, game).unwrap();
     assert_eq!(review.display.title.value, "My deliberate title");
+    // A game is identified against game catalogs and has a system to choose;
+    // its soundtrack downloads are the plain files.
+    assert!(review.catalog_identification && !review.recognized_systems.is_empty());
+    assert!(
+        !service
+            .item_presented(&actor, game)
+            .unwrap()
+            .album_downloads
+    );
     assert_eq!(
         review.display.domain_fields["platform"].value,
         "Nintendo - Game Boy"

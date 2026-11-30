@@ -78,6 +78,19 @@ pub fn metadata_terms(module: &str) -> MetadataTerms {
         subtitle: subtitle.into(),
     }
 }
+/// What people call the source of a match, for the Identity tab. A
+/// provider this server doesn't know is named by its id.
+pub fn metadata_provider_label(provider: &str) -> String {
+    match provider {
+        music::FILE_TAGS_PROVIDER_ID => "Imported tags",
+        music::MUSICBRAINZ_PROVIDER_ID => "MusicBrainz",
+        music::COVER_ART_ARCHIVE_PROVIDER_ID => "Cover Art Archive",
+        games::LOCAL_DAT_PROVIDER_ID => "Game catalog",
+        other => other,
+    }
+    .into()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ModuleDescriptor {
     pub id: ModuleId,

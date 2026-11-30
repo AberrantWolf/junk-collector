@@ -16,6 +16,14 @@ impl Seek for ExportReader {
     }
 }
 impl CollectionService {
+    /// Whether a FLAC download of this entry's tracks gets the album's
+    /// names and cover written in. Entries of other types, or whose module
+    /// this server can't read, download the plain file.
+    pub(crate) fn album_downloads(&self, item: &Item) -> bool {
+        item.domain.module.0 == "org.junk.music"
+            && self.modules.has_module(&item.domain.module)
+            && self.modules.inspect(&item.domain).is_ok()
+    }
     pub fn export_music_flac(
         &self,
         actor: &Principal,
@@ -52,10 +60,7 @@ impl CollectionService {
         let mut original = self.representation(actor, item_id, representation_id, file_index)?;
         // Historical media remains readable without executable module/schema support.
         let core_item = self.reader.item(item_id)?;
-        if core_item.domain.module.0 != "org.junk.music"
-            || !self.modules.has_module(&core_item.domain.module)
-            || self.modules.inspect(&core_item.domain).is_err()
-        {
+        if !self.album_downloads(&core_item) {
             return Ok(original);
         }
         let mut tags = BTreeMap::new();

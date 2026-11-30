@@ -2602,6 +2602,10 @@ pub struct PresentedItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detected_system: Option<String>,
     pub supports_listening: bool,
+    /// Whether a track's FLAC extra format downloads with the album's
+    /// names and cover written in (`/items/{id}/music-exports/...`).
+    /// Otherwise the download is the plain file.
+    pub album_downloads: bool,
     pub digital_audio: bool,
     pub workflow_generation: u64,
     pub merged_into: Option<ItemId>,
@@ -3416,6 +3420,7 @@ impl CollectionService {
             || !self
                 .music_track_availability_recorded(user, &item)?
                 .is_empty();
+        let album_downloads = self.album_downloads(&item);
         let files_only = crate::entry_missing_audio(&item).map(|(_, files)| files);
         let detected_system = if item.domain.module.0 == "org.junk.games" {
             self.detected_game_system(&item)?
@@ -3436,6 +3441,7 @@ impl CollectionService {
             files_only,
             detected_system,
             supports_listening,
+            album_downloads,
             digital_audio,
             workflow_generation: item.lifecycle.generation,
             merged_into: item.lifecycle.merged_into,

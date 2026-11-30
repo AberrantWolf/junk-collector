@@ -178,3 +178,16 @@ export function matchFacts(candidate:Pick<S['MetadataCandidateView'],'identity'|
  }
  return facts;
 }
+
+// Which identity tools an entry's type offers, from what the server sends
+// with the review, never from the type's id: an online album search and
+// covers from another release when those providers apply to the type, a
+// System choice when the type has systems to choose from, and
+// identification against game catalogs when the server offers it.
+export const onlineSearchProvider='org.junk.providers.musicbrainz';
+export const onlineCoverProvider='org.junk.providers.cover-art-archive';
+export type IdentityTools={onlineSearch:boolean;otherReleaseCovers:boolean;systemChoice:boolean;catalogIdentification:boolean};
+export function identityTools(review:Pick<S['MetadataReviewView'],'providers'|'recognized_systems'|'catalog_identification'>|undefined):IdentityTools{
+ const applies=(id:string)=>review?.providers.some(provider=>provider.id===id&&provider.availability!=='inapplicable')??false;
+ return {onlineSearch:applies(onlineSearchProvider),otherReleaseCovers:applies(onlineCoverProvider),systemChoice:!!review?.recognized_systems.length,catalogIdentification:!!review?.catalog_identification};
+}

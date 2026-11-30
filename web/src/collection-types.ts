@@ -64,6 +64,8 @@ export type CollectionTypeParts={
  filters:Choice<LibraryFilter>[];
  // What Library search matches besides the title, such as artist.
  searchFields:string[];
+ // Heading over an entry's playable tracks ("Tracks", or "Soundtrack" for a game).
+ trackList:string;
  // What a list holds when a whole entry is added, and when one of its parts is.
  lists:{whole:S['CollectionListKind'];parts:S['CollectionListKind']};
  // Physical copy part kinds this type offers, in order.
@@ -101,11 +103,11 @@ const allParts:Choice<S['ComponentKind']>[]=[{id:'cartridge',label:'Cartridge'},
 const parts=(...ids:S['ComponentKind'][])=>ids.map(id=>allParts.find(part=>part.id===id)!);
 const plainRowFacts=(row:LibraryRow)=>[row.subtitle,row.context].filter(Boolean);
 
-export const fallback:CollectionTypeParts={key:'other',nouns:{entry:{one:'entry',many:'entries'},parts:[{one:'part',many:'parts'}]},rowFacts:plainRowFacts,sorts:[],filters:[],searchFields:[],lists:{whole:'items',parts:'items'},partKinds:allParts,identifiedBy:'Named by hand or by an online match.',noDetails:'No details beyond the title',add:{asksFolderLayout:false},purchasesCreateEntries:false,components:{}};
+export const fallback:CollectionTypeParts={key:'other',nouns:{entry:{one:'entry',many:'entries'},parts:[{one:'part',many:'parts'}]},rowFacts:plainRowFacts,sorts:[],filters:[],searchFields:[],trackList:'Tracks',lists:{whole:'items',parts:'items'},partKinds:allParts,identifiedBy:'Named by hand or by an online match.',noDetails:'No details beyond the title',add:{asksFolderLayout:false},purchasesCreateEntries:false,components:{}};
 
 const registry=new Map<string,CollectionTypeParts>([
- ['org.junk.music',{key:'music',nouns:{entry:{one:'album',many:'albums'},parts:[{one:'disc',many:'discs'},{one:'track',many:'tracks'}]},rowFacts:plainRowFacts,sorts:[{id:'artist',label:'Artist'}],filters:[{id:'playable',label:'Playable audio'}],searchFields:['artist'],lists:{whole:'music_tracks',parts:'music_tracks'},partKinds:parts('optical_disc','tape','case','booklet','insert','other_physical'),identifiedBy:'Identified by an online lookup, the disc ID and the files’ tags.',noDetails:'No artist or edition details',add:{asksFolderLayout:true},albumGroups:true,purchasesCreateEntries:false,components:{}}],
- ['org.junk.games',{key:'games',nouns:{entry:{one:'game',many:'games'},parts:[{one:'cartridge or disc',many:'cartridges and discs'},{one:'track',many:'tracks'}]},rowFacts:plainRowFacts,sorts:[{id:'platform',label:'Platform'}],filters:[],searchFields:['platform'],lists:{whole:'items',parts:'music_tracks'},partKinds:allParts,identifiedBy:'Identified by checksums against your game catalogs.',noDetails:'No system or edition details',add:{asksFolderLayout:false},purchasesCreateEntries:true,components:{}}],
+ ['org.junk.music',{key:'music',nouns:{entry:{one:'album',many:'albums'},parts:[{one:'disc',many:'discs'},{one:'track',many:'tracks'}]},rowFacts:plainRowFacts,sorts:[{id:'artist',label:'Artist'}],filters:[{id:'playable',label:'Playable audio'}],searchFields:['artist'],trackList:'Tracks',lists:{whole:'music_tracks',parts:'music_tracks'},partKinds:parts('optical_disc','tape','case','booklet','insert','other_physical'),identifiedBy:'Identified by an online lookup, the disc ID and the files’ tags.',noDetails:'No artist or edition details',add:{asksFolderLayout:true},albumGroups:true,purchasesCreateEntries:false,components:{}}],
+ ['org.junk.games',{key:'games',nouns:{entry:{one:'game',many:'games'},parts:[{one:'cartridge or disc',many:'cartridges and discs'},{one:'track',many:'tracks'}]},rowFacts:plainRowFacts,sorts:[{id:'platform',label:'Platform'}],filters:[],searchFields:['platform'],trackList:'Soundtrack',lists:{whole:'items',parts:'music_tracks'},partKinds:allParts,identifiedBy:'Identified by checksums against your game catalogs.',noDetails:'No system or edition details',add:{asksFolderLayout:false},purchasesCreateEntries:true,components:{}}],
 ]);
 
 export function collectionType(id:string|undefined|null):CollectionTypeParts{return (id&&registry.get(id))||fallback;}

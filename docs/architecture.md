@@ -514,7 +514,7 @@ and the status heading it replaces from `collection-types.ts`.
 | E1 Overview | `entry-overview.tsx`, `curation-overview.tsx`, `type-overview-parts.tsx`, `music-tracks.tsx`, `music-tracks.css`, `track-edits.ts` | Also the header (Play, facts, problem strip parts) and L4's "game header like albums". |
 | E2 Identity | `entry-identity.tsx`, `identity-parts.tsx`, `curation-identity.tsx`, `metadata-review.tsx`, `identity-model.ts`, `identity-compare.tsx`, `identity-cover.tsx`, `details-form.tsx`, `digital-album-matching.tsx`, `musicbrainz-disc-submission.tsx` | |
 | E3 Copies | `entry-copies.tsx`, `curation-copies.tsx`, `inventory-editor.tsx`, `copies-model.ts`, `purchase-details.tsx`, `purchase-fields.tsx` | |
-| E4 Files | `entry-files.tsx`, `entry-stored-files.tsx`, `curation-files.tsx`, `entry-file-parts.tsx`, `type-files-parts.tsx`, `extra-formats.tsx`, `extra-formats-model.ts`, `processing-workspace.tsx`, `import-workspace.tsx`, `clean-reimport.tsx`, `accuraterip-check.tsx`, `saved-formats.tsx`, `library-preparation.tsx` | `import-workspace.tsx` is used only by Activity (an import left without an entry). `entry-stored-files.tsx` is the read-only Files tab for readers who cannot edit; it is in the main bundle. `entry-file-parts.tsx` holds what both Files tabs show (recorded checks, Add file to queue). |
+| E4 Files | `entry-files.tsx`, `entry-stored-files.tsx`, `curation-files.tsx`, `entry-file-parts.tsx`, `type-files-parts.tsx`, `extra-formats.tsx`, `extra-formats-model.ts`, `processing-workspace.tsx`, `file-checks.ts`, `import-workspace.tsx`, `clean-reimport.tsx`, `accuraterip-check.tsx`, `saved-formats.tsx`, `library-preparation.tsx` | `import-workspace.tsx` is used only by Activity (an import left without an entry). `entry-stored-files.tsx` is the read-only Files tab for readers who cannot edit; it is in the main bundle. `entry-file-parts.tsx` holds what both Files tabs show (recorded checks, Add file to queue). |
 | E5 Attachments | `entry-attachments.tsx`, `curation-attachments.tsx`, `asset-editor.tsx`, `asset-upload.tsx`, `document-attachments.tsx`, `attachments-model.ts`, `assets.css` | |
 | E6 Clean-up | `curation.tsx`, `curation-part.ts`, `remove-entry.tsx`, `deletion-notice.ts`, `entry-problems.ts` | `entry-problems.ts` decides what each problem strip button does. `deletion-notice.ts` words what a permanent deletion did, for the shell and the entry page alike. |
 | S1 Collections | `settings-collections.tsx`, `settings-collections-page.tsx` | The page loads from `curation.js`. |
@@ -556,14 +556,25 @@ What a type supplies (`CollectionTypeParts`):
   what needs fixing is Review's. A row's status is not a type part: the server
   marks a row that Review lists under Needs you (`needs_you`, curators only),
   and a healthy row shows nothing.
-- `partKinds` for physical copies, `identifiedBy`, `add` (whether Add asks for a
-  folder layout) and `purchasesCreateEntries`. The Review reasons a type can
+- `trackList` (the heading over an entry's playable tracks), `partKinds` for
+  physical copies, `identifiedBy`, `add` (whether Add asks for a folder layout)
+  and `purchasesCreateEntries`. The Review reasons a type can
   have, and their words, come from the server (`/review/reasons`), not from here.
 - `components`: `facts`, `HeaderActions` (such as Play) and `Overview`,
   attached by
   `type-overview-parts.tsx`; `FilesExtras`, by `type-files-parts.tsx`; and `settings` (sections under Settings → This
   collection, each with the role it `requires` and the Review ways out it
   `fixes`, which the entry page's problem strip opens it for), by `type-settings-parts.tsx`.
+
+What the server can do for a type is not a registry part: the web reads it
+from what the server sends. Identity shows an online search, covers from
+another release, a System choice and catalog identification only as the
+entry's review allows (`providers` that apply, `recognized_systems`,
+`catalog_identification`; `identityTools()` in `identity-model.ts`), names a
+match's source by its `provider_label`, offers the expert file checks the
+entry's `presentation.capabilities` list (`file-checks.ts`), and words a FLAC
+download as carrying album details only when the entry says
+`album_downloads`.
 
 Where type code may live: `collection-types.ts` (light data, safe for every
 bundle) and the `type-*-parts.tsx` files (components, `app.js` only), plus the type's
