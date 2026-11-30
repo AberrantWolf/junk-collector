@@ -45,6 +45,15 @@ pub struct WorkEntry {
     pub name: String,
     pub kind: String,
     pub phase: String,
+    /// For an import: where its files come from, which names its copying
+    /// step. None for a task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::ImportSourceKind>,
+    /// For an import that is still working: the kind of the task it is on
+    /// (running before waiting before queued, as the import's own summary
+    /// orders them), which names its step. None otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     pub status: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -191,6 +200,7 @@ impl CollectionService {
         let mut page = self.jobs.work_page(actor.user_id, &query)?;
         for entry in &mut page.items {
             self.present_work_actions(actor, entry);
+            self.present_import_task(actor, entry)?;
         }
         Ok(page)
     }
@@ -200,7 +210,24 @@ impl CollectionService {
             self.authorize(actor, id, Action::Curate)?;
         }
         self.present_work_actions(actor, &mut entry);
+        self.present_import_task(actor, &mut entry)?;
         Ok(entry)
+    }
+    /// Names the task a working import is on, read the same way as the
+    /// import's own summary on Review, so both screens name the same step.
+    fn present_import_task(&self, actor: &Principal, entry: &mut WorkEntry) -> Result<()> {
+        if let WorkTarget::Import(id) = entry.target
+            && entry.active
+        {
+            entry.task = crate::guided_ingest::current_import_work(
+                self.provisional_imports
+                    .import_work_records(id, actor.user_id)?,
+            )
+            .into_iter()
+            .next()
+            .map(|work| work.kind);
+        }
+        Ok(())
     }
     fn present_work_actions(&self, actor: &Principal, entry: &mut WorkEntry) {
         if entry

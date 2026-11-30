@@ -17617,6 +17617,24 @@ fn manual_analysis_ownership_survives_guided_cancel_and_restart() {
         .work_history_entry(&actor, &collector_app::WorkTarget::Import(id))
         .unwrap();
     assert!(shared_history.shared);
+    // An import says where its files come from, which names its copying
+    // step; a task has no source.
+    assert_eq!(
+        shared_history.source,
+        Some(collector_app::ImportSourceKind::Browser)
+    );
+    // A working import names the task it is on, as its Review summary does.
+    assert_eq!(shared_history.task.as_deref(), Some("import_analysis"));
+    assert_eq!(
+        shared_history.task.as_deref(),
+        service
+            .ingest_detail(&actor, id)
+            .unwrap()
+            .summary
+            .work
+            .first()
+            .map(|work| work.kind.as_str())
+    );
     assert!(
         !shared_history
             .actions
@@ -17638,6 +17656,7 @@ fn manual_analysis_ownership_survives_guided_cancel_and_restart() {
         .work_history_entry(&actor, &collector_app::WorkTarget::Job(direct))
         .unwrap();
     assert!(direct_history.shared);
+    assert_eq!(direct_history.source, None);
     let claim = store
         .claim_job("interrupted-shared-worker", 30)
         .unwrap()

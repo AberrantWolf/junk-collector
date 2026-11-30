@@ -1872,38 +1872,10 @@ impl CollectionService {
         } else {
             None
         };
-        let mut work = self
-            .provisional_imports
-            .import_work_records(view.id, actor.user_id)?
-            .into_iter()
-            .filter_map(|job| {
-                let state = match job.state {
-                    JobState::CancelRequested => IngestWorkState::Cancelling,
-                    JobState::Queued | JobState::Running
-                        if job.phase.starts_with("waiting_")
-                            || matches!(job.phase.as_str(), "awaiting_source" | "staging") =>
-                    {
-                        IngestWorkState::Waiting
-                    }
-                    JobState::Running => IngestWorkState::Running,
-                    JobState::Queued => IngestWorkState::Queued,
-                    _ => return None,
-                };
-                Some(IngestWork {
-                    shared: job.shared,
-                    state,
-                    kind: job.kind,
-                    phase: job.phase,
-                    jobs: job.jobs,
-                })
-            })
-            .collect::<Vec<_>>();
-        work.sort_by_key(|entry| match entry.state {
-            IngestWorkState::Running => 0,
-            IngestWorkState::Cancelling => 1,
-            IngestWorkState::Waiting => 2,
-            IngestWorkState::Queued => 3,
-        });
+        let work = current_import_work(
+            self.provisional_imports
+                .import_work_records(view.id, actor.user_id)?,
+        );
         let view_reviewed = view.review.is_some();
         let target_item_id = if view.phase == ImportPhase::Published {
             self.reader.capture(view.capture_id)?.association.item_id
@@ -1922,6 +1894,7 @@ impl CollectionService {
             import_id: view.id,
             collection_id: view.collection_id,
             package_name: view.source.package_name.clone(),
+            source: view.source.kind,
             file_count: view.files.len().try_into().unwrap_or(u32::MAX),
             total_bytes: ByteLength(view.files.iter().map(|file| file.bytes.0).sum()),
             target_item_id,
@@ -2588,6 +2561,43 @@ impl CollectionService {
         }
         self.ingest_detail(actor, id)
     }
+}
+
+/// An import's running, waiting and queued tasks, in the order every screen
+/// reads them: running first, then cancelling, waiting and queued. Review's
+/// rows and Activity both name the import's step from the first one.
+pub(crate) fn current_import_work(records: Vec<IngestWorkRecord>) -> Vec<IngestWork> {
+    let mut work = records
+        .into_iter()
+        .filter_map(|job| {
+            let state = match job.state {
+                JobState::CancelRequested => IngestWorkState::Cancelling,
+                JobState::Queued | JobState::Running
+                    if job.phase.starts_with("waiting_")
+                        || matches!(job.phase.as_str(), "awaiting_source" | "staging") =>
+                {
+                    IngestWorkState::Waiting
+                }
+                JobState::Running => IngestWorkState::Running,
+                JobState::Queued => IngestWorkState::Queued,
+                _ => return None,
+            };
+            Some(IngestWork {
+                shared: job.shared,
+                state,
+                kind: job.kind,
+                phase: job.phase,
+                jobs: job.jobs,
+            })
+        })
+        .collect::<Vec<_>>();
+    work.sort_by_key(|entry| match entry.state {
+        IngestWorkState::Running => 0,
+        IngestWorkState::Cancelling => 1,
+        IngestWorkState::Waiting => 2,
+        IngestWorkState::Queued => 3,
+    });
+    work
 }
 
 #[cfg(test)]

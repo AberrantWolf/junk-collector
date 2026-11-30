@@ -112,11 +112,21 @@ but as a filter ("show what came from this folder"), not as the main list.
 
 ### One status per entry, in plain words
 
-Status moves forward through these stages:
+Status moves forward through these stages. While an entry is being saved, its
+row names the step it is on, in the same words Activity and the import panel
+use for that step (`import-step.ts` names them for every screen). The step
+comes from the server: the import's phase, where its files come from (an
+upload or a server folder), and its tasks, running first. The first task names
+the step, so an import whose "save originals" task is queued says **Saving
+originals**, not **Needs you**. Activity gets the same first task for each
+working import. The browser never guesses a step, and a row shows one status,
+not a list of steps.
 
 1. **Waiting for files** – the upload stopped; reselect the folder to continue.
-2. **Saving originals** – copying and checking the files.
-3. **Identifying** – looking up names, tracks and artwork.
+2. Saving the originals, one step at a time: **Uploading files** (or copying
+   from the server folder), **Analyzing files**, then **Saving originals**.
+3. The tasks that follow, each named as Activity names it: looking up names
+   and covers, making the extra format, checking with AccurateRip.
 4. One of:
    - **Added** – nothing left to do.
    - **Needs you** – with the specific reasons.
@@ -541,7 +551,8 @@ Show: [All ▾]  Format: [Any ▾]  Made by: [Anyone ▾]  Search: [          ]
 None of this changes how files or originals are stored.
 
 1. **One status per entry, with reasons.** A summary the server builds from the
-   import records (whether originals were saved, failed steps, upload stopped)
+   import records (the step it is on, whether originals were saved, failed
+   steps, upload stopped)
    and the existing metadata flags, plus failed audio preparation. Imports that
    failed before an entry existed need a row too. List rows include the reasons
    and their level. This is read from the existing databases, without reading

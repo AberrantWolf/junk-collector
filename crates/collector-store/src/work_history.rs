@@ -5,7 +5,7 @@ const WORK: &str = r#"
 WITH roots AS (
  SELECT 'import:'||i.id AS key, 'import' AS target_kind,i.id,user_id,i.collection_id,
  CASE WHEN i.phase='published' THEN json_extract(c.record,'$.association.item_id') ELSE i.item_id END AS item_id,
- i.package_name AS name,'import' AS kind,i.phase,i.created_at,i.updated_at,i.revision,
+ i.package_name AS name,'import' AS kind,i.phase,i.source_kind AS source,i.created_at,i.updated_at,i.revision,
  EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=i.id) AS guided,
  (EXISTS(SELECT 1 FROM private.jobs j WHERE json_extract(j.request,'$.import_id')=i.id AND j.state IN ('queued','running','cancel_requested')) OR (i.phase IN ('analyzing','publishing','published') AND EXISTS(SELECT 1 FROM private.guided_ingest_intents g WHERE g.import_id=i.id AND g.settled=0 AND g.cancelled=0))) AS active,
  EXISTS(SELECT 1 FROM private.jobs j JOIN private.scan_requests r ON r.job_id=j.id WHERE json_extract(j.request,'$.import_id')=i.id AND r.kind='direct' AND j.state IN ('queued','running','cancel_requested')) AS shared,
@@ -20,7 +20,7 @@ WITH roots AS (
  FROM private.imports i LEFT JOIN captures c ON c.id=i.capture_id LEFT JOIN private.import_cleanup cl ON cl.import_id=i.id
  UNION ALL
  SELECT 'job:'||j.id,'job',j.id,j.user_id,j.collection_id,j.item_id,
- replace(j.kind,'_',' '),j.kind,j.phase,j.created_at,j.updated_at,NULL,0,
+ replace(j.kind,'_',' '),j.kind,j.phase,NULL,j.created_at,j.updated_at,NULL,0,
  j.state IN ('queued','running','cancel_requested'),
  (EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.jobs b ON b.id=m.batch_id WHERE m.job_id=j.id AND b.state IN ('queued','running','cancel_requested')) OR EXISTS(SELECT 1 FROM private.scan_requests sr WHERE sr.job_id=j.id AND sr.kind='import')),
  CASE WHEN j.state IN ('queued','running','cancel_requested') THEN 'active' ELSE j.state END,
@@ -38,7 +38,7 @@ WITH roots AS (
  LEFT JOIN private.work_history h ON h.user_id=r.user_id AND h.target=r.key
 )
 SELECT json_object('target',json_object('kind',target_kind,'id',id),'collection_id',collection_id,'collection_name',collection_name,
- 'item_id',item_id,'item_title',item_title,'name',name,'kind',kind,'phase',phase,'status',status,'created_at',created_at,'updated_at',updated_at,
+ 'item_id',item_id,'item_title',item_title,'name',name,'kind',kind,'phase',phase,'source',source,'status',status,'created_at',created_at,'updated_at',updated_at,
  'archived',json(CASE WHEN archived THEN 'true' ELSE 'false' END),'clear_pending',json(CASE WHEN clear_pending THEN 'true' ELSE 'false' END),
  'clear_error',clear_error,'received_bytes',received_bytes,'reclaimed_bytes',reclaimed_bytes,'pending_bytes',pending_bytes,'cleanup_error',cleanup_error,
  'revision',revision,'guided',json(CASE WHEN guided THEN 'true' ELSE 'false' END),'active',json(CASE WHEN active OR status='active' THEN 'true' ELSE 'false' END),'shared',json(CASE WHEN shared THEN 'true' ELSE 'false' END))

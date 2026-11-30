@@ -1002,6 +1002,10 @@ pub struct IngestSummary {
     pub import_id: ImportId,
     pub collection_id: CollectionId,
     pub package_name: String,
+    /// Where the files come from: a browser upload or a server folder. The
+    /// copying step is named by it ("Uploading files" or copying from the
+    /// server folder).
+    pub source: ImportSourceKind,
     pub file_count: u32,
     pub total_bytes: ByteLength,
     pub target_item_id: Option<ItemId>,

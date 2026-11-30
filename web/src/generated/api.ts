@@ -4902,6 +4902,12 @@ export interface components {
              *     (an entry's import is a reason on the entry).
              */
             reasons?: components["schemas"]["ReviewReasonView"][];
+            /**
+             * @description Where the files come from: a browser upload or a server folder. The
+             *     copying step is named by it ("Uploading files" or copying from the
+             *     server folder).
+             */
+            source: components["schemas"]["ImportSourceKind"];
             target_item_id?: components["schemas"]["ItemId"] | null;
             total_bytes: components["schemas"]["ByteLength"];
             /** Format: date-time */
@@ -6298,6 +6304,12 @@ export interface components {
                  *     (an entry's import is a reason on the entry).
                  */
                 reasons?: components["schemas"]["ReviewReasonView"][];
+                /**
+                 * @description Where the files come from: a browser upload or a server folder. The
+                 *     copying step is named by it ("Uploading files" or copying from the
+                 *     server folder).
+                 */
+                source: components["schemas"]["ImportSourceKind"];
                 target_item_id?: components["schemas"]["ItemId"] | null;
                 total_bytes: components["schemas"]["ByteLength"];
                 /** Format: date-time */
@@ -6611,8 +6623,15 @@ export interface components {
                 /** Format: int64 */
                 revision?: number | null;
                 shared: boolean;
+                source?: components["schemas"]["ImportSourceKind"] | null;
                 status: string;
                 target: components["schemas"]["WorkTarget"];
+                /**
+                 * @description For an import that is still working: the kind of the task it is on
+                 *     (running before waiting before queued, as the import's own summary
+                 *     orders them), which names its step. None otherwise.
+                 */
+                task?: string | null;
                 /** Format: int64 */
                 updated_at: number;
             }[];
@@ -7666,8 +7685,15 @@ export interface components {
             /** Format: int64 */
             revision?: number | null;
             shared: boolean;
+            source?: components["schemas"]["ImportSourceKind"] | null;
             status: string;
             target: components["schemas"]["WorkTarget"];
+            /**
+             * @description For an import that is still working: the kind of the task it is on
+             *     (running before waiting before queued, as the import's own summary
+             *     orders them), which names its step. None otherwise.
+             */
+            task?: string | null;
             /** Format: int64 */
             updated_at: number;
         };

@@ -17003,6 +17003,7 @@
           "import_id",
           "collection_id",
           "package_name",
+          "source",
           "file_count",
           "total_bytes",
           "capture_id",
@@ -17090,6 +17091,10 @@
               "$ref": "#/components/schemas/ReviewReasonView"
             },
             "description": "For an import that needs the user and never became an entry: its\nreasons, in the same words as reasons on entries. Empty otherwise\n(an entry's import is a reason on the entry)."
+          },
+          "source": {
+            "$ref": "#/components/schemas/ImportSourceKind",
+            "description": "Where the files come from: a browser upload or a server folder. The\ncopying step is named by it (\"Uploading files\" or copying from the\nserver folder)."
           },
           "target_item_id": {
             "oneOf": [
@@ -22362,6 +22367,7 @@
                 "import_id",
                 "collection_id",
                 "package_name",
+                "source",
                 "file_count",
                 "total_bytes",
                 "capture_id",
@@ -22449,6 +22455,10 @@
                     "$ref": "#/components/schemas/ReviewReasonView"
                   },
                   "description": "For an import that needs the user and never became an entry: its\nreasons, in the same words as reasons on entries. Empty otherwise\n(an entry's import is a reason on the entry)."
+                },
+                "source": {
+                  "$ref": "#/components/schemas/ImportSourceKind",
+                  "description": "Where the files come from: a browser upload or a server folder. The\ncopying step is named by it (\"Uploading files\" or copying from the\nserver folder)."
                 },
                 "target_item_id": {
                   "oneOf": [
@@ -23784,11 +23794,29 @@
                 "shared": {
                   "type": "boolean"
                 },
+                "source": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ImportSourceKind",
+                      "description": "For an import: where its files come from, which names its copying\nstep. None for a task."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "status": {
                   "type": "string"
                 },
                 "target": {
                   "$ref": "#/components/schemas/WorkTarget"
+                },
+                "task": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "For an import that is still working: the kind of the task it is on\n(running before waiting before queued, as the import's own summary\norders them), which names its step. None otherwise."
                 },
                 "updated_at": {
                   "type": "integer",
@@ -27761,11 +27789,29 @@
           "shared": {
             "type": "boolean"
           },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ImportSourceKind",
+                "description": "For an import: where its files come from, which names its copying\nstep. None for a task."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "status": {
             "type": "string"
           },
           "target": {
             "$ref": "#/components/schemas/WorkTarget"
+          },
+          "task": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For an import that is still working: the kind of the task it is on\n(running before waiting before queued, as the import's own summary\norders them), which names its step. None otherwise."
           },
           "updated_at": {
             "type": "integer",

@@ -3,7 +3,7 @@ import {useBrowseScrollRestore,type BrowseRestore} from './browse-scroll-restore
 import type {components} from './generated/api';
 import GuidedIngest from './guided-ingest';
 import IngestStatus from './ingest-status';
-import {presentationLabel} from './presentation-labels';
+import {importStep} from './import-step';
 import {plainAccept,type ReviewReasonView} from './review-reasons';
 import BulkReview from './bulk-library-review';
 import AlbumGrouping from './album-grouping';
@@ -97,19 +97,8 @@ function catalogWaitWords(){
  return {noun:collectionType(undefined).nouns.entry,place:'Settings → This collection'};
 }
 
-function ingestState(summary:Ingest){
- if(summary.permissions.can_resume_upload)return 'Waiting for files';
- // One status per entry (docs/decisions/import-to-library-flow.md): copying
- // and checking the files is all "Saving originals".
- if(summary.phase==='staging'||summary.phase==='analyzing'||summary.phase==='publishing')return 'Saving originals';
- if(summary.phase==='awaiting_review')return 'Needs you';
- if(summary.outcome==='failed')return summary.capture_revision!=null?'Couldn’t finish':'Couldn’t import';
- if(summary.phase==='published'&&summary.outcome==='active')return 'Identifying';
- return presentationLabel(summary.outcome);
-}
-
 function IngestRow({summary,selected,onOpen,action}:{summary:Ingest;selected:boolean;onOpen:()=>void;action?:React.ReactNode}){
- return <div className={`review-row ${selected?'selected':''}`}><button className="review-row-main" onClick={onOpen}><span className="care-cover-empty" aria-hidden="true">⇣</span><span className="row-text"><strong>{summary.package_name}</strong><small>{ingestState(summary)} · {summary.file_count} {summary.file_count===1?'file':'files'} · {bytes(summary.total_bytes)}{summary.capture_revision!=null?' · originals saved ✓':''}</small><IngestStatus summary={summary}/></span></button>{action}</div>;
+ return <div className={`review-row ${selected?'selected':''}`}><button className="review-row-main" onClick={onOpen}><span className="care-cover-empty" aria-hidden="true">⇣</span><span className="row-text"><strong>{summary.package_name}</strong><small>{importStep(summary)} · {summary.file_count} {summary.file_count===1?'file':'files'} · {bytes(summary.total_bytes)}{summary.capture_revision!=null?' · originals saved ✓':''}</small><IngestStatus summary={summary}/></span></button>{action}</div>;
 }
 
 export default function Review({restore,navigationRevision,userId,collection,search,intake,tab:tabParam,reason,system,batchId,groupIds,ingestId,onScreen,onLeaveScreen,onLibrary,onOpenEntry,onOpenWork,onQuery,onChanged,onCounts,onSessionExpired,canAdminister,onOpenSettings}:Props){
