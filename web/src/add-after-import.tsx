@@ -20,6 +20,8 @@ export function SavedImports({collection,onOpen,onReview,onSessionExpired}:{coll
  const [loading,setLoading]=useState(true);
  const [error,setError]=useState('');
  const request=useRef<AbortController|null>(null);
+ // How many imports the first page held, to tell whether more were loaded.
+ const firstPage=useRef(0);
 
  async function load(cursor?:string){
   if(request.current)return;
@@ -31,6 +33,7 @@ export function SavedImports({collection,onOpen,onReview,onSessionExpired}:{coll
   setLoading(true);setError('');
   try{
    const next=await api<IntakePage<Session>>(`/intakes?${params}`,{signal});
+   if(!cursor)firstPage.current=next.items.length;
    setPage(previous=>({items:cursor?[...(previous?.items||[]),...next.items]:next.items,next_cursor:next.next_cursor}));
   }catch(error){
    if(signal.aborted)return;
@@ -46,6 +49,15 @@ export function SavedImports({collection,onOpen,onReview,onSessionExpired}:{coll
   return()=>{request.current?.abort();request.current=null;};
  },[]);
  const unfinished=page?.items.filter(session=>!['completed','cancelled'].includes(session.state));
+ // An import listed here finishes on its own, so read the list again while
+ // any is still running; otherwise a finished import stays listed. Only the
+ // first page is read again, so this waits while older pages are shown.
+ const running=!!unfinished?.length&&!loading&&!error&&page?.items.length===firstPage.current;
+ useEffect(()=>{
+  if(!running)return;
+  const timer=setTimeout(()=>void load(),3000);
+  return()=>clearTimeout(timer);
+ },[page,running]);
  return <section aria-label="Unfinished imports">
   <h2>Unfinished imports</h2>
   {page&&!unfinished?.length&&<p className="muted">{page.next_cursor?'None of the newest imports are still running; older ones may be.':'No imports are still running.'} <button onClick={onReview}>See finished imports in Review</button></p>}
