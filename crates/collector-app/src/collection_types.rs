@@ -299,6 +299,14 @@ impl CollectionService {
         {
             return Err(Error::Forbidden);
         }
+        self.collection_content_writable(collection_id)
+    }
+    /// Whether the collection's content can be changed at all (its type is
+    /// assigned and installed), whoever asks.
+    pub(super) fn collection_content_writable(
+        &self,
+        collection_id: CollectionId,
+    ) -> Result<ContentWriteEligibility> {
         let collection = self.reader.collection(collection_id)?;
         let owner = match &collection.binding {
             CollectionBinding::Assigned { module } => module.clone(),

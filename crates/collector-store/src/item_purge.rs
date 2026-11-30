@@ -967,6 +967,10 @@ impl Store {
     /// saved formats, covers and check results. `remove_copies` also deletes
     /// the physical copy records those originals came from, when no remaining
     /// original belongs to them.
+    ///
+    /// With `retry_only` (someone allowed only because they asked for an
+    /// earlier deletion of these originals) it never starts a new deletion:
+    /// it refuses if any of them is still on the entry.
     pub(crate) fn purge_item_files(
         &self,
         id: ItemId,
@@ -974,6 +978,7 @@ impl Store {
         captures: &[CaptureId],
         remove_copies: bool,
         requester: UserId,
+        retry_only: bool,
     ) -> Result<ItemPurgeResult> {
         self.finish_old_plan_naming(id)?;
         let finished = self.settle_saved_purge(id)?;
@@ -1005,6 +1010,10 @@ impl Store {
             if let Some((plans, _)) = found {
                 return self.sweep_finished_file_deletions(id, plans);
             }
+        }
+        if retry_only {
+            // The person may not delete files here now.
+            return Err(Error::Forbidden);
         }
         if item.revision != expected {
             return Err(Error::Conflict);
@@ -1679,10 +1688,12 @@ impl Store {
         };
         // The detail (paths, database text) is in the server log only.
         self.sweep(id, record.collection_id, record.plan, Sweep::WholeEntry)
-            .map_err(|_| {
-                Error::Unavailable(
+            .map_err(|error| match error {
+                // Already worded for people.
+                Error::Busy(_) => error,
+                _ => Error::Unavailable(
                     "The entry is deleted, but some of what it left behind couldn't be removed yet. Try again later; the server log says why.".into(),
-                )
+                ),
             })
     }
 
@@ -1704,10 +1715,12 @@ impl Store {
         for plan in plans {
             let swept = self
                 .sweep(id, plan.collection_id, Some(plan), Sweep::ChosenFiles)
-                .map_err(|_| {
-                    Error::Unavailable(
+                .map_err(|error| match error {
+                    // Already worded for people.
+                    Error::Busy(_) => error,
+                    _ => Error::Unavailable(
                         "These files are deleted, but some of what they left behind couldn't be removed yet. Try again later; the server log says why.".into(),
-                    )
+                    ),
                 })?;
             total.freed_bytes += swept.freed_bytes;
         }
@@ -2252,6 +2265,33 @@ impl Store {
     /// the moved-aside folders, which a rebuild never reads, for the next
     /// retry. The caller holds the archive writer.
     fn remove_leftovers(&self, id: ItemId, leftovers: &Leftovers) -> Result<ItemPurgeResult> {
+        // The `.purge` folders this uses and removes. Checked under the same
+        // writer hold that removes them: an entry that stays can have a new
+        // deletion saved since the caller last looked (it released the
+        // writer in between), and that deletion's folder may hold the
+        // entry's live originals until it is undone.
+        let trashes = leftovers
+            .rows
+            .items
+            .iter()
+            .cloned()
+            .chain([id.to_string()])
+            .collect::<BTreeSet<_>>();
+        let names = |plan: &ItemPurgePlan| {
+            trashes.contains(&plan.item_id.to_string())
+                || plan.items.iter().any(|item| trashes.contains(item))
+        };
+        let saved = runs(&*lock(&self.db)?, None)?
+            .iter()
+            .any(|run| names(&run.plan))
+            || old_plans(&self.state)?
+                .iter()
+                .any(|(_, plan, _)| names(plan));
+        if saved {
+            return Err(Error::Busy(
+                "Another permanent deletion of this entry is still being settled, so nothing more was removed. Try again later.".into(),
+            ));
+        }
         let trash = self.archive.join(TRASH).join(id.to_string());
         if !leftovers.folders.is_empty() {
             fs::create_dir_all(&trash).map_err(|error| fs_error("create", &trash, error))?;
@@ -2286,14 +2326,7 @@ impl Store {
         }
         let mut freed = 0;
         // Each folder only a saved deletion of that entry uses, and none is
-        // saved: the caller found none and holds the writer.
-        let trashes = leftovers
-            .rows
-            .items
-            .iter()
-            .cloned()
-            .chain([id.to_string()])
-            .collect::<BTreeSet<_>>();
+        // saved: checked above, under this writer hold.
         for item in &trashes {
             let trash = self.archive.join(TRASH).join(item);
             if trash.try_exists().map_err(storage)? {
@@ -3828,7 +3861,7 @@ mod tests {
         let item = Catalog::item(&store, id).unwrap();
         faults::arm(&[(point, 1, mode)]);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            store.purge_item_files(id, item.revision, &[capture], false, UserId::new())
+            store.purge_item_files(id, item.revision, &[capture], false, UserId::new(), false)
         }));
         assert!(faults::disarm().contains(&point), "{point} was not reached");
         let whole = before_rows(point);
@@ -4638,6 +4671,129 @@ mod tests {
         assert!(!trash.exists());
     }
 
+    #[test]
+    fn a_retry_never_removes_the_folder_of_a_deletion_saved_since_it_last_looked() {
+        let root = tempfile::tempdir().unwrap();
+        let (archive, state) = (root.path().join("archive"), root.path().join("state"));
+        let (store, service, owner, item) = two_disc_entry(&archive, &state);
+        let (gone, live) = (item.captures[0].id, item.captures[1].id);
+        delete_files(&service, &owner, &item, gone).unwrap();
+        let (plans, _) =
+            finished_file_deletions(&lock(&store.db).unwrap(), item.id, &BTreeSet::from([gone]))
+                .unwrap()
+                .unwrap();
+        // Between the retry's first look and its clean-up, another request
+        // started deleting the other disc, moved its files aside, then
+        // failed and couldn't undo: the person was told nothing was
+        // deleted, and the files wait in `.purge/<entry>` to be moved back.
+        let mut parked = plans[0].clone();
+        parked.captures = vec![live.to_string()];
+        save_run(&state, &parked, Phase::Moved);
+        let file = archive
+            .join(TRASH)
+            .join(item.id.to_string())
+            .join("0")
+            .join("track.bin");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, b"the other disc's exact original").unwrap();
+        // The retry's clean-up, under the writer as the request holds it.
+        let swept = {
+            let _writer = lock(&store.writer).unwrap();
+            store.sweep_finished_file_deletions(item.id, plans)
+        };
+        assert!(matches!(swept, Err(Error::Busy(_))), "{swept:?}");
+        assert_eq!(fs::read(&file).unwrap(), b"the other disc's exact original");
+    }
+
+    #[test]
+    fn the_store_never_starts_a_new_deletion_for_someone_only_allowed_to_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let (archive, state) = (root.path().join("archive"), root.path().join("state"));
+        let (store, _service, owner, item) = two_disc_entry(&archive, &state);
+        let still_there = item.captures[1].id;
+        assert!(matches!(
+            store.purge_item_files(
+                item.id,
+                item.revision,
+                &[still_there],
+                false,
+                owner.user_id,
+                true
+            ),
+            Err(Error::Forbidden)
+        ));
+        assert_eq!(
+            Catalog::item(store.as_ref(), item.id)
+                .unwrap()
+                .captures
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn retries_refuse_on_a_read_only_collection_whoever_asks() {
+        // Whole entry.
+        let pair = combined_pair();
+        let store = Arc::new(pair.open());
+        delete_finished(&pair, &store, &service(&store));
+        let trash = pair.archive.join(TRASH).join(pair.right.to_string());
+        fs::create_dir_all(&trash).unwrap();
+        // With the collection's type not installed, its content is read-only.
+        let read_only = CollectionService::new(
+            store.clone(),
+            Arc::new(collector_modules::Registry::default()),
+        );
+        assert!(matches!(
+            read_only.purge_item(&pair.owner, pair.right, Revision(0)),
+            Err(Error::Unavailable(_))
+        ));
+        assert!(trash.exists());
+
+        // Chosen files, retried by the person who asked, who lost the role.
+        let root = tempfile::tempdir().unwrap();
+        let (archive, state) = (root.path().join("archive"), root.path().join("state"));
+        let (store, service, _owner, item) = two_disc_entry(&archive, &state);
+        store
+            .create_user("asker", "a long test password", false)
+            .unwrap();
+        let asker = store
+            .login("asker", "a long test password", "test")
+            .unwrap()
+            .1
+            .principal;
+        Catalog::grant(
+            store.as_ref(),
+            item.collection_id,
+            asker.user_id,
+            Role::Curator,
+        )
+        .unwrap();
+        let gone = item.captures[0].id;
+        delete_files(&service, &asker, &item, gone).unwrap();
+        Catalog::grant(
+            store.as_ref(),
+            item.collection_id,
+            asker.user_id,
+            Role::Viewer,
+        )
+        .unwrap();
+        let trash = archive.join(TRASH).join(item.id.to_string());
+        fs::create_dir_all(&trash).unwrap();
+        let read_only = CollectionService::new(
+            store.clone(),
+            Arc::new(collector_modules::Registry::default()),
+        );
+        assert!(matches!(
+            delete_files(&read_only, &asker, &item, gone),
+            Err(Error::Unavailable(_))
+        ));
+        assert!(trash.exists());
+        // With the type installed, the same retry works.
+        assert!(delete_files(&service, &asker, &item, gone).is_ok());
+        assert!(!trash.exists());
+    }
+
     /// An entry with two uploaded originals, its owner and a service.
     fn two_disc_entry(
         archive: &Path,
@@ -4916,6 +5072,7 @@ mod tests {
                 &[item.captures[0].id],
                 false,
                 UserId::new(),
+                false,
             )
             .unwrap();
         faults::disarm();

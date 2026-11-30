@@ -176,6 +176,8 @@ pub trait Catalog: Send + Sync {
     ) -> Result<ItemPurgeResult>;
     /// Permanently delete chosen originals of an entry that stays, and with
     /// `remove_copies` the copy records they alone came from.
+    /// With `retry_only` it only finishes or cleans up after an earlier
+    /// deletion of them, and refuses if any is still on the entry.
     fn purge_item_files(
         &self,
         id: ItemId,
@@ -183,6 +185,7 @@ pub trait Catalog: Send + Sync {
         captures: &[CaptureId],
         remove_copies: bool,
         requester: UserId,
+        retry_only: bool,
     ) -> Result<ItemPurgeResult>;
     /// Entries with a saved permanent deletion that isn't settled yet.
     fn unfinished_entry_deletions(&self) -> Result<Vec<ItemId>>;
@@ -316,6 +319,8 @@ pub trait CollectionWritePort: Send + Sync {
     ) -> Result<ItemPurgeResult>;
     /// Permanently delete chosen originals of an entry that stays, and with
     /// `remove_copies` the copy records they alone came from.
+    /// With `retry_only` it only finishes or cleans up after an earlier
+    /// deletion of them, and refuses if any is still on the entry.
     fn purge_item_files(
         &self,
         id: ItemId,
@@ -323,6 +328,7 @@ pub trait CollectionWritePort: Send + Sync {
         captures: &[CaptureId],
         remove_copies: bool,
         requester: UserId,
+        retry_only: bool,
     ) -> Result<ItemPurgeResult>;
     /// Entries with a saved permanent deletion that isn't settled yet.
     fn unfinished_entry_deletions(&self) -> Result<Vec<ItemId>>;
@@ -2033,8 +2039,17 @@ impl<T: Catalog + ?Sized> CollectionWritePort for T {
         captures: &[CaptureId],
         remove_copies: bool,
         requester: UserId,
+        retry_only: bool,
     ) -> Result<ItemPurgeResult> {
-        Catalog::purge_item_files(self, id, expected, captures, remove_copies, requester)
+        Catalog::purge_item_files(
+            self,
+            id,
+            expected,
+            captures,
+            remove_copies,
+            requester,
+            retry_only,
+        )
     }
     fn unfinished_entry_deletions(&self) -> Result<Vec<ItemId>> {
         Catalog::unfinished_entry_deletions(self)

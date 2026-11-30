@@ -82,6 +82,9 @@ impl CollectionService {
                 if saved.requested_by != Some(actor.user_id) && !curator {
                     return Err(Error::NotFound);
                 }
+                // Finishing or cleaning up still changes the collection, so
+                // a read-only one refuses it, whoever asks.
+                self.collection_content_writable(saved.collection_id)?;
                 return self.writer.purge_removed_item(id, expected, actor.user_id);
             }
             other => other?,
@@ -121,6 +124,10 @@ impl CollectionService {
         let allowed = self
             .authorize(actor, item.collection_id, Action::Curate)
             .and_then(|_| self.content_write_eligibility(actor, item.collection_id));
+        // Someone let through only because they asked for the earlier
+        // deletion: the store then only finishes or cleans up after it, and
+        // refuses if any of these originals is still on the entry.
+        let retry_only = allowed.is_err();
         if let Err(error) = allowed {
             let asked = self
                 .reader
@@ -129,6 +136,8 @@ impl CollectionService {
             if !asked {
                 return Err(error);
             }
+            // A read-only collection refuses it, whoever asks.
+            self.collection_content_writable(item.collection_id)?;
         }
         self.writer.purge_item_files(
             id,
@@ -136,6 +145,7 @@ impl CollectionService {
             &command.captures,
             command.remove_copies,
             actor.user_id,
+            retry_only,
         )
     }
 }

@@ -201,8 +201,17 @@ Schema version constants live in `collector-store`.
   that entry looks for the same leftovers, except that the entry, and
   anything named by its id, stays; it answers success whatever revision of
   the entry the request names. The person who asked may retry it, and so
-  may anyone who may delete files there now. Deleting the collection
+  may anyone who may delete files there now; someone allowed only because
+  they asked is refused if any named original is back on the entry, so the
+  store never starts a new deletion for them. Deleting the collection
   removes these rows.
+
+  Both kinds of retry refuse on a read-only collection, whoever asks. Under
+  the same writer hold that removes a `.purge` folder, a retry checks that
+  no deletion of that entry is saved (a row or an older release's plan
+  file): an entry that stays may have had one started since the retry
+  last looked, and its folder holds live originals until it is undone. If
+  one is saved, the retry removes nothing and asks to try again later.
 - Deleting one attachment deletes its catalog row and saves its plan
   (`private.asset_purges`) in one transaction, then removes its files. A
   failure removing them answers success with `cleanup_pending`; asking

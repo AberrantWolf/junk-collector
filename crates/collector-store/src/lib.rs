@@ -4151,8 +4151,17 @@ impl Catalog for Store {
         captures: &[CaptureId],
         remove_copies: bool,
         requester: UserId,
+        retry_only: bool,
     ) -> Result<collector_app::ItemPurgeResult> {
-        Store::purge_item_files(self, id, expected, captures, remove_copies, requester)
+        Store::purge_item_files(
+            self,
+            id,
+            expected,
+            captures,
+            remove_copies,
+            requester,
+            retry_only,
+        )
     }
     fn entry_deletion_access(
         &self,
