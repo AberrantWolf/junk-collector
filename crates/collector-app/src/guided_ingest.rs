@@ -1566,9 +1566,11 @@ impl CollectionService {
                 if intent.preparation_skipped {
                     self.remove_skipped_preparation_files(&intent, record.view.capture_id)?;
                     // The removal settles its own record; keep this pass's
-                    // copy from writing an older one back.
+                    // copy from writing an older one back, and see whether
+                    // copies are still left to remove.
                     if let Some(current) = self.provisional_imports.guided_ingest_intent(id)? {
                         intent.preparation_error = current.preparation_error;
+                        intent.preparation_skipped_copies = current.preparation_skipped_copies;
                     }
                 }
                 let current_item = self.reader.item(intent.target_item_id)?;
@@ -1587,7 +1589,10 @@ impl CollectionService {
                                     .into(),
                             );
                         }
-                        intent.settled = true;
+                        // Copies a skipped step still has to remove keep the
+                        // import open, so a later pass removes them.
+                        intent.settled = !(intent.preparation_skipped
+                            && intent.preparation_skipped_copies.is_some());
                         intent.updated_at = self.authentication.now();
                         return self.provisional_imports.save_guided_ingest_intent(intent);
                     }
@@ -1609,10 +1614,11 @@ impl CollectionService {
                         }
                     }
                 };
-                let preparation_done = if !intent.prepare_music
-                    || intent.preparation_skipped
-                    || intent.preparation_error.is_some()
-                {
+                let preparation_done = if intent.preparation_skipped {
+                    // Not done while copies are recorded for removal: the
+                    // import stays open so a later pass tries again.
+                    intent.preparation_skipped_copies.is_none()
+                } else if !intent.prepare_music || intent.preparation_error.is_some() {
                     true
                 } else {
                     if intent.preparation_batch_id.is_none() {
@@ -2174,10 +2180,21 @@ impl CollectionService {
             && intent.enrichment_error.is_none()
             && record.view.phase == ImportPhase::Published
         {
-            // The import finished without a lookup: either this server has
-            // no MusicBrainz lookup set up, or the files gave nothing to look
-            // up (no single album named in their tags). It isn't waiting.
-            let reason = if self
+            // The import finished without a lookup: it has no audio, this
+            // server has no MusicBrainz lookup set up, or the files gave
+            // nothing to look up (no single album named in their tags). It
+            // isn't waiting.
+            let names = record
+                .view
+                .files
+                .iter()
+                .map(|file| file.name.as_str())
+                .collect::<Vec<_>>();
+            let reason = if collector_modules::review::missing_playable("org.junk.music", &names)
+                .is_some()
+            {
+                "Nothing to look up: this import has no audio files. Original files are kept."
+            } else if self
                 .streaming_providers
                 .contains_key(collector_modules::music::MUSICBRAINZ_PROVIDER_ID)
             {
@@ -2408,10 +2425,16 @@ impl CollectionService {
                 step.step != "preparation" && step.step != "metadata" && step.step != "accuraterip"
             });
         }
+        // A skipped step whose removal failed can be skipped again, which
+        // tries the removal now instead of waiting for the next try.
+        let removal_failed = intent.preparation_skipped
+            && intent.preparation_error.is_some()
+            && intent.preparation_skipped_copies.is_some();
         for step in &mut steps {
             step.skippable = !intent.cancelled
-                && step.state == IngestStepState::Failed
-                && optional_ingest_step(&step.step);
+                && optional_ingest_step(&step.step)
+                && (step.state == IngestStepState::Failed
+                    || (step.step == "preparation" && removal_failed));
         }
         Ok(IngestDetail {
             inbox_cleanup: self.provisional_imports.inbox_cleanup_status(id)?,
@@ -2612,6 +2635,10 @@ impl CollectionService {
             self.execute_command(actor, context, "ingest.skip", &(id, &command), |effects| {
                 effects.skip_guided_preparation(id, actor.user_id, &copies)
             })?;
+        } else if intent.preparation_skipped_copies.is_some() {
+            // Asked again after a removal failed: try it now.
+            self.provisional_imports
+                .hasten_skipped_preparation_removal(id)?;
         }
         // Runs on a repeated request too, so a crash after the skip was
         // saved still removes the files.
@@ -2666,6 +2693,13 @@ impl CollectionService {
         let Some(recorded) = intent.preparation_skipped_copies.clone() else {
             return Ok(());
         };
+        // After a failure, wait before trying again; the wait grows.
+        if !self
+            .provisional_imports
+            .skipped_preparation_removal_due(intent.import_id)?
+        {
+            return Ok(());
+        }
         let outcome = (|| -> Result<()> {
             let batch = intent.preparation_batch_id.ok_or(Error::Conflict)?;
             let Some(FrozenJobInput::DerivativeBatch(frozen)) =
@@ -2732,7 +2766,7 @@ impl CollectionService {
                 intent.import_id,
                 Some(
                     format!(
-                        "Removing this step's extra formats didn't finish ({error}). It is tried again shortly; the originals are kept."
+                        "Removing this step's extra formats didn't finish ({error}). It is tried again later, or now with Skip this step; the originals are kept."
                     )
                     .chars()
                     .take(512)
@@ -2798,19 +2832,30 @@ impl CollectionService {
     /// per process start. A failure saved by an older version can name
     /// tracks it no longer counts (32-bit float WAVs that can't have FLAC
     /// copies), and it would otherwise stay failed forever. One import that
-    /// can't be read keeps its saved text and doesn't stop the others.
+    /// can't be read keeps its saved text and doesn't stop the others. If
+    /// the list of failures can't be read (the database is busy at start),
+    /// a later pass tries the whole re-check again.
     fn refresh_guided_preparation_failures(&self) -> Result<()> {
+        use std::sync::atomic::Ordering;
         if self
             .preparation_failures_checked
-            .swap(true, std::sync::atomic::Ordering::SeqCst)
+            .swap(true, Ordering::SeqCst)
         {
             return Ok(());
         }
         let mut after = None;
         loop {
-            let ids = self
+            let ids = match self
                 .provisional_imports
-                .guided_preparation_failures(after, 256)?;
+                .guided_preparation_failures(after, 256)
+            {
+                Ok(ids) => ids,
+                Err(error) => {
+                    self.preparation_failures_checked
+                        .store(false, Ordering::SeqCst);
+                    return Err(error);
+                }
+            };
             if ids.is_empty() {
                 return Ok(());
             }

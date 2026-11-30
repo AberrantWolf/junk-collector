@@ -1409,14 +1409,43 @@ impl ProvisionalImportPort for Store {
         error: Option<String>,
     ) -> Result<()> {
         let removed = error.is_none();
+        // A failed removal is tried again after a wait that doubles with each
+        // failure, from 5 seconds up to an hour, so a lasting problem (a
+        // folder the server may not change) isn't retried every few seconds.
         lock(&self.db)?
             .execute(
                 "UPDATE private.guided_ingest_intents
-                 SET preparation_error=?,
-                     preparation_skipped_copies=CASE WHEN ? THEN NULL ELSE preparation_skipped_copies END,
-                     updated_at=?
-                 WHERE import_id=? AND preparation_skipped=1",
+                 SET preparation_error=?1,
+                     preparation_skipped_copies=CASE WHEN ?2 THEN NULL ELSE preparation_skipped_copies END,
+                     preparation_removal_due_at=CASE WHEN ?2 THEN NULL
+                         ELSE ?3 + min(5 * (1 << min(preparation_removal_attempts, 10)), 3600) END,
+                     preparation_removal_attempts=CASE WHEN ?2 THEN 0 ELSE preparation_removal_attempts + 1 END,
+                     updated_at=?3
+                 WHERE import_id=?4 AND preparation_skipped=1",
                 params![error, removed, self.clock.now().timestamp(), id.to_string()],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    fn skipped_preparation_removal_due(&self, id: ImportId) -> Result<bool> {
+        Ok(lock(&self.db)?
+            .query_row(
+                "SELECT coalesce(preparation_removal_due_at, 0) <= ? FROM private.guided_ingest_intents WHERE import_id=?",
+                params![self.clock.now().timestamp(), id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?
+            .unwrap_or(false))
+    }
+
+    fn hasten_skipped_preparation_removal(&self, id: ImportId) -> Result<()> {
+        lock(&self.db)?
+            .execute(
+                "UPDATE private.guided_ingest_intents SET preparation_removal_due_at=NULL
+                 WHERE import_id=? AND preparation_skipped=1 AND preparation_skipped_copies IS NOT NULL",
+                params![id.to_string()],
             )
             .map_err(storage)?;
         Ok(())
@@ -1463,7 +1492,8 @@ impl ProvisionalImportPort for Store {
         // Left unsettled so the next pass removes the files the step made.
         tx.execute(
             "UPDATE private.guided_ingest_intents
-             SET preparation_skipped=1,preparation_error=NULL,preparation_skipped_copies=?,settled=0,updated_at=?
+             SET preparation_skipped=1,preparation_error=NULL,preparation_skipped_copies=?,
+                 preparation_removal_attempts=0,preparation_removal_due_at=NULL,settled=0,updated_at=?
              WHERE import_id=? AND user_id=?",
             params![serde_json::to_string(copies).map_err(storage)?, now, id.to_string(), user.to_string()],
         )

@@ -9555,6 +9555,98 @@ fn skipping_a_failed_extra_format_step_removes_what_it_made_and_keeps_originals(
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_skipped_step_whose_removal_failed_tries_again_and_then_settles() {
+    use std::os::unix::fs::PermissionsExt;
+    let clock = Arc::new(TestClock::new(chrono::Utc::now().timestamp()));
+    let (root, store, actor, service, collection) = setup_with_clock(Some(clock.clone()));
+    disable_automatic_cd_checks(&service, &actor, collection.id);
+    let encoder = Arc::new(DerivativeFixtureEncoder::new());
+    let service = service.with_audio_converter(encoder.clone());
+    let preparation = |detail: &collector_app::IngestDetail| {
+        detail
+            .steps
+            .iter()
+            .find(|step| step.step == "preparation")
+            .unwrap()
+            .clone()
+    };
+    let id = start_two_track_prepared_import(&service, &actor, collection.id, "Stuck.cue");
+    for phase in [
+        "analysis",
+        "publication",
+        "album-admission",
+        "track-success",
+    ] {
+        assert!(service.run_next_job(phase).unwrap());
+    }
+    encoder.broken.store(true, Ordering::SeqCst);
+    assert!(service.run_next_job("track-failure").unwrap());
+    encoder.broken.store(false, Ordering::SeqCst);
+    service.resume_guided_ingests().unwrap();
+    let capture_id = service
+        .ingest_detail(&actor, id)
+        .unwrap()
+        .summary
+        .capture_id;
+    let made = store
+        .capture(capture_id)
+        .unwrap()
+        .representations
+        .into_iter()
+        .find(|r| r.role != RepresentationRole::PreservationMaster)
+        .unwrap()
+        .id;
+    let folder = files_under(&root.path().join("archive"))
+        .into_keys()
+        .find(|path| {
+            path.components().any(|c| c.as_os_str() == "payload")
+                && path
+                    .parent()
+                    .is_some_and(|parent| parent.ends_with(made.to_string()))
+        })
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .expect("the copy's folder");
+
+    // The copy's files can't be deleted for now.
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let skipped = service
+        .skip_ingest_step(
+            &actor,
+            id,
+            collector_app::SkipIngestStepCommand {
+                step: "preparation".into(),
+            },
+            &command(),
+        )
+        .unwrap();
+    let step = preparation(&skipped);
+    assert_eq!(step.state, collector_app::IngestStepState::Skipped);
+    // The person can ask for the removal again instead of waiting.
+    assert!(step.skippable, "{step:?}");
+    assert!(folder.exists());
+
+    // Once the problem is gone, a later pass removes the files and the
+    // import settles.
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // It waits before trying again, rather than trying on every pass.
+    service.resume_guided_ingests().unwrap();
+    assert!(folder.exists());
+    clock.advance(3600);
+    service.resume_guided_ingests().unwrap();
+    assert!(!folder.exists(), "the copy's files were removed");
+    let settled = service.ingest_detail(&actor, id).unwrap();
+    let step = preparation(&settled);
+    assert_eq!(step.state, collector_app::IngestStepState::Skipped);
+    assert!(!step.skippable);
+    assert_eq!(
+        settled.summary.outcome,
+        collector_app::IngestStepState::Succeeded
+    );
+    assert!(settled.summary.reasons.is_empty());
+}
+
 #[test]
 fn skipping_keeps_copies_a_later_album_request_made_or_reused() {
     let (_root, store, actor, service, collection) = setup();

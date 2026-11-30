@@ -1255,9 +1255,16 @@ pub trait ProvisionalImportPort: Send + Sync {
     ) -> Result<()>;
     /// After the next pass tried to remove a skipped step's copies: with no
     /// error they are gone and nothing is left to remove; with an error the
-    /// step says so and the next pass tries again.
+    /// step says so and a later pass tries again, after a wait that grows
+    /// with each failure.
     fn settle_skipped_preparation_removal(&self, id: ImportId, error: Option<String>)
     -> Result<()>;
+    /// Whether a skipped step's failed removal has waited long enough to be
+    /// tried again.
+    fn skipped_preparation_removal_due(&self, id: ImportId) -> Result<bool>;
+    /// Let the next pass try a skipped step's removal straight away, when the
+    /// person asks for it again.
+    fn hasten_skipped_preparation_removal(&self, id: ImportId) -> Result<()>;
     /// Replace an import's saved extra-format failure, only while it still
     /// reads `old` and the step isn't skipped, so it can't undo a skip or
     /// overwrite a newer result.

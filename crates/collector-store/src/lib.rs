@@ -3301,6 +3301,8 @@ fn migrate_databases(db: &mut Connection) -> Result<()> {
         ("preparation_error", "TEXT"),
         ("preparation_skipped", "INTEGER NOT NULL DEFAULT 0"),
         ("preparation_skipped_copies", "TEXT"),
+        ("preparation_removal_attempts", "INTEGER NOT NULL DEFAULT 0"),
+        ("preparation_removal_due_at", "INTEGER"),
         ("anchor_file_index", "INTEGER"),
         ("created_item", "INTEGER NOT NULL DEFAULT 1"),
         ("analysis", "TEXT NOT NULL DEFAULT 'automatic'"),
