@@ -19130,16 +19130,30 @@ struct FailNthAt {
     point: collector_store::PublicationFaultPoint,
 }
 
+impl FailNthAt {
+    /// Counts down one hit and says whether it was the last one. Written as a
+    /// compare-and-swap loop because `fetch_update` is deprecated on newer Rust
+    /// and its replacement doesn't exist on older stable releases.
+    fn take_one(&self) -> bool {
+        let mut left = self.remaining.load(Ordering::SeqCst);
+        loop {
+            let Some(next) = left.checked_sub(1) else {
+                return false;
+            };
+            match self
+                .remaining
+                .compare_exchange(left, next, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return left == 1,
+                Err(current) => left = current,
+            }
+        }
+    }
+}
+
 impl collector_store::PublicationFaultInjector for FailNthAt {
     fn check(&self, point: collector_store::PublicationFaultPoint) -> Result<()> {
-        if point == self.point
-            && self
-                .remaining
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                    left.checked_sub(1)
-                })
-                == Ok(1)
-        {
+        if point == self.point && self.take_one() {
             return Err(Error::Storage("injected publication failure".into()));
         }
         Ok(())
