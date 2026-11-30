@@ -64,7 +64,7 @@ pub use guided_ingest::{is_inbox_cleanup_directory, is_intake_housekeeping};
 pub use inbox_cleanup::*;
 mod item_lifecycle;
 pub use item_lifecycle::{
-    ItemPurgeResult, PurgeItemFiles, UnfinishedPurge, prepare_clean_reimport,
+    EntryDeletionAccess, ItemPurgeResult, PurgeItemFiles, prepare_clean_reimport,
 };
 mod cd_checks;
 pub use cd_checks::*;
@@ -153,8 +153,9 @@ pub trait Catalog: Send + Sync {
         query: MusicSearchQuery,
     ) -> Result<Page<MusicSearchRecord>>;
     fn item(&self, id: ItemId) -> Result<Item>;
-    /// A permanent deletion of this entry that is past deleting its rows.
-    fn unfinished_purge(&self, id: ItemId) -> Result<Option<UnfinishedPurge>>;
+    /// Who may finish or retry a permanent deletion of this entry that is
+    /// past deleting its rows, whether it is still being cleaned up or done.
+    fn entry_deletion_access(&self, id: ItemId) -> Result<Option<EntryDeletionAccess>>;
     fn save(&self, item: Item, expected: Revision) -> Result<Item>;
     fn set_item_removed(&self, id: ItemId, expected: Revision, removed: bool) -> Result<Item>;
     /// Permanently delete a removed entry and the data it owns, recording
@@ -218,8 +219,9 @@ pub trait CollectionReadPort: Send + Sync {
         query: MusicSearchQuery,
     ) -> Result<Page<MusicSearchRecord>>;
     fn item(&self, id: ItemId) -> Result<Item>;
-    /// A permanent deletion of this entry that is past deleting its rows.
-    fn unfinished_purge(&self, id: ItemId) -> Result<Option<UnfinishedPurge>>;
+    /// Who may finish or retry a permanent deletion of this entry that is
+    /// past deleting its rows, whether it is still being cleaned up or done.
+    fn entry_deletion_access(&self, id: ItemId) -> Result<Option<EntryDeletionAccess>>;
     fn work(&self, id: WorkId) -> Result<Work>;
     fn edition(&self, id: EditionId) -> Result<Edition>;
     fn capture(&self, id: CaptureId) -> Result<Capture>;
@@ -261,8 +263,8 @@ impl<T: Catalog + ?Sized> CollectionReadPort for T {
     fn item(&self, id: ItemId) -> Result<Item> {
         Catalog::item(self, id)
     }
-    fn unfinished_purge(&self, id: ItemId) -> Result<Option<UnfinishedPurge>> {
-        Catalog::unfinished_purge(self, id)
+    fn entry_deletion_access(&self, id: ItemId) -> Result<Option<EntryDeletionAccess>> {
+        Catalog::entry_deletion_access(self, id)
     }
     fn work(&self, id: WorkId) -> Result<Work> {
         Catalog::work(self, id)

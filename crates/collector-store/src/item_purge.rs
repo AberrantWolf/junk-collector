@@ -19,7 +19,7 @@
 //! Shared data stays: works, editions, snapshots, list entries (they show as a
 //! removed entry), and analysis results that another dump's records point at.
 use super::*;
-use collector_app::{ItemPurgeResult, UnfinishedPurge};
+use collector_app::{EntryDeletionAccess, ItemPurgeResult};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
@@ -292,7 +292,75 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
            phase TEXT NOT NULL CHECK(phase IN ('planned','moved','rows_deleted','files_removed')),
            plan TEXT NOT NULL, hidden INTEGER NOT NULL DEFAULT 0, failure TEXT, updated_at INTEGER NOT NULL);",
     )
-    .map_err(storage)
+    .map_err(storage)?;
+    // A finished deletion keeps who asked for it and its plan, so a later
+    // retry can check access and look for leftovers. Rows written before
+    // these columns existed keep them empty: a retry then looks by the
+    // entry's id alone.
+    let columns = db
+        .prepare("PRAGMA private.table_info(purged_items)")
+        .map_err(storage)?
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(storage)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(storage)?;
+    for (column, declaration) in [("requested_by", "TEXT"), ("plan", "TEXT")] {
+        if !columns.iter().any(|name| name == column) {
+            db.execute_batch(&format!(
+                "ALTER TABLE private.purged_items ADD COLUMN {column} {declaration};"
+            ))
+            .map_err(storage)?;
+        }
+    }
+    Ok(())
+}
+
+/// Who asked for a finished deletion, and its plan, as its
+/// `private.purged_items` row keeps them. None when the entry was never
+/// deleted for good.
+fn purged_record(db: &Connection, id: ItemId) -> Result<Option<PurgedRecord>> {
+    let row = db
+        .query_row(
+            "SELECT collection_id,requested_by,plan FROM private.purged_items WHERE item_id=?",
+            [id.to_string()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(storage)?;
+    let Some((collection, requested_by, plan)) = row else {
+        return Ok(None);
+    };
+    let plan = plan.and_then(|plan| match serde_json::from_str::<ItemPurgePlan>(&plan) {
+        Ok(plan) => Some(plan),
+        Err(error) => {
+            // Looked for by the entry's id alone instead.
+            tracing::warn!(item = %id, %error, "the saved plan of a finished permanent deletion can't be read");
+            None
+        }
+    });
+    Ok(Some(PurgedRecord {
+        collection_id: collection.parse().map_err(storage)?,
+        requested_by: requested_by
+            .map(|user| user.parse())
+            .transpose()
+            .map_err(storage)?,
+        plan,
+    }))
+}
+
+/// A finished deletion's `private.purged_items` row.
+struct PurgedRecord {
+    collection_id: CollectionId,
+    /// Absent for deletions finished before it was recorded.
+    requested_by: Option<UserId>,
+    /// Absent for deletions finished before it was recorded, or unreadable.
+    plan: Option<ItemPurgePlan>,
 }
 
 /// A permanently deleted entry's id must never be published again, for
@@ -763,8 +831,16 @@ impl Store {
         let _publication_gate = lock(&self.job_publication_gate)?;
         self.archive_guard.check()?;
         let item = match Catalog::item(self, id) {
-            // A retried request whose deletion only had to be finished.
-            Err(Error::NotFound) => return finished.ok_or(Error::NotFound),
+            Err(Error::NotFound) => {
+                return match finished {
+                    // A retried request whose deletion only had to be finished.
+                    Some(result) => Ok(result),
+                    // A retry after the deletion finished (by the first
+                    // request, the background worker or a restart): remove
+                    // anything it left behind.
+                    None => self.sweep_finished_deletion(id),
+                };
+            }
             other => other?,
         };
         refuse_while_cleaning_up(finished.as_ref())?;
@@ -924,16 +1000,20 @@ impl Store {
     }
 
     /// What a request needs to check access to a deletion whose entry's rows
-    /// are already gone, so it can finish it. None when there is no such
-    /// deletion.
-    pub(crate) fn unfinished_purge(&self, id: ItemId) -> Result<Option<UnfinishedPurge>> {
-        Ok(runs(&*lock(&self.db)?, Some(id))?
-            .pop()
-            .filter(|run| !run.phase.undoable())
-            .map(|run| UnfinishedPurge {
+    /// are already gone, so it can finish it or, once it is finished, look
+    /// for leftovers. None when the entry was never deleted for good.
+    pub(crate) fn entry_deletion_access(&self, id: ItemId) -> Result<Option<EntryDeletionAccess>> {
+        let db = lock(&self.db)?;
+        if let Some(run) = runs(&db, Some(id))?.pop() {
+            return Ok((!run.phase.undoable()).then_some(EntryDeletionAccess {
                 collection_id: run.plan.collection_id,
                 requested_by: run.plan.requested_by,
-            }))
+            }));
+        }
+        Ok(purged_record(&db, id)?.map(|record| EntryDeletionAccess {
+            collection_id: record.collection_id,
+            requested_by: record.requested_by,
+        }))
     }
 
     /// Save the plan as a new deletion and run it. The caller holds the
@@ -1432,6 +1512,566 @@ impl Store {
     }
 }
 
+/// What a finished deletion left behind that provably belongs to the
+/// entries it deleted.
+struct Leftovers {
+    /// The rows to delete, as plan lists. Its `folders` are the archive
+    /// folders whose catalog file records are forgotten.
+    rows: ItemPurgePlan,
+    /// Archive folders that still exist, to move aside and remove.
+    folders: Vec<String>,
+    /// Scratch folders under the state folder.
+    scratch: Vec<PathBuf>,
+    /// What was found but can't be shown to be the deleted entries' own, so
+    /// it stays. Logged.
+    kept: Vec<String>,
+}
+
+impl Store {
+    /// A retry of a deletion that has already finished: look in the
+    /// database and on disk for anything it left behind (a bug, an older
+    /// release, or a crash), remove what provably belongs to the deleted
+    /// entries, and answer success.
+    ///
+    /// What belongs to them: anything named by a deleted entry's id, which
+    /// can never be used again; and rows and folders whose catalog row names
+    /// a deleted entry or one of its originals. Some attachment, check result
+    /// and job ids are worked out from their inputs, so another entry could
+    /// have one with the same id: those are kept when another entry or an
+    /// open import or running job uses them, and their folders are only
+    /// removed when their own row says they are the deleted entry's.
+    /// Anything kept is logged.
+    ///
+    /// A deletion saved by an older release that kept no plan is looked for
+    /// by the entry's id alone. Reads only catalog rows, folder names and
+    /// upload records, never file contents. The caller holds the archive
+    /// writer and the job publication gate, has checked the archive guard,
+    /// and has checked the person may retry this deletion.
+    fn sweep_finished_deletion(&self, id: ItemId) -> Result<ItemPurgeResult> {
+        let found = {
+            let db = lock(&self.db)?;
+            let Some(record) = purged_record(&db, id)? else {
+                return Err(Error::NotFound);
+            };
+            // A placeholder deleted with its combined album is finished by
+            // that album's own saved deletion, which the server retries.
+            if runs(&db, None)?
+                .iter()
+                .any(|run| run.plan.items.contains(&id.to_string()))
+            {
+                return Ok(ItemPurgeResult {
+                    freed_bytes: 0,
+                    cleanup_pending: true,
+                });
+            }
+            self.find_leftovers(&db, id, record.collection_id, record.plan)
+        };
+        let swept = found.and_then(|mut leftovers| {
+            // Reading an upload's record takes the database lock itself.
+            self.find_leftover_uploads(&mut leftovers)?;
+            self.remove_leftovers(id, &leftovers)
+        });
+        swept.map_err(|error| {
+            tracing::warn!(item = %id, %error, "could not remove everything a finished permanent deletion left behind");
+            Error::Unavailable(format!(
+                "The entry is deleted, but some of what it left behind couldn't be removed yet: {error}. Try again later."
+            ))
+        })
+    }
+
+    fn find_leftovers(
+        &self,
+        db: &Connection,
+        id: ItemId,
+        collection_id: CollectionId,
+        plan: Option<ItemPurgePlan>,
+    ) -> Result<Leftovers> {
+        let plan = plan.unwrap_or_else(|| ItemPurgePlan {
+            item_id: id,
+            collection_id,
+            items: vec![id.to_string()],
+            folders: vec![],
+            groups: vec![],
+            captures: vec![],
+            assets: vec![],
+            evidence: vec![],
+            recipes: vec![],
+            processing: vec![],
+            processing_groups: vec![],
+            imports: vec![],
+            jobs: vec![],
+            edit: None,
+            requested_by: None,
+        });
+        let mut kept = Vec::new();
+        // Only entries this deletion recorded as deleted for good: their ids
+        // are never used again.
+        let mut items = BTreeSet::from([id.to_string()]);
+        for item in &plan.items {
+            if was_purged(db, item.parse().map_err(storage)?)? {
+                items.insert(item.clone());
+            }
+        }
+        let items_json = json(&items)?;
+        // Gone with the collection when it was deleted; that deletion
+        // removes its folders.
+        let collection = match collection_path(db, &self.archive, collection_id) {
+            Ok(path) => Some(path),
+            Err(Error::NotFound) => None,
+            Err(error) => return Err(error),
+        };
+        let in_collection = |kind: &str, id: &str| -> Result<Option<String>> {
+            collection
+                .as_ref()
+                .map(|path| relative(&self.archive, &path.join(kind).join(id)))
+                .transpose()
+        };
+        let mut owned_folders = Vec::new();
+
+        // The entries' own folders, named by their ids.
+        if let Some(collection) = &collection {
+            let entries = collection.join("items");
+            if entries.try_exists().map_err(storage)? {
+                for entry in fs::read_dir(&entries).map_err(storage)? {
+                    let entry = entry.map_err(storage)?;
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if items
+                        .iter()
+                        .any(|id| name == *id || name.ends_with(&format!("--{id}")))
+                    {
+                        owned_folders.push(relative(&self.archive, &entry.path())?);
+                    }
+                }
+            }
+            for item in &items {
+                owned_folders.push(relative(
+                    &self.archive,
+                    &collection.join("metadata_authorities").join(item),
+                )?);
+            }
+        }
+        let migrations = self.archive.join(".archive-migrations");
+        if migrations.try_exists().map_err(storage)? {
+            for step in fs::read_dir(&migrations).map_err(storage)? {
+                let records = step.map_err(storage)?.path().join("records");
+                if !records.is_dir() {
+                    continue;
+                }
+                for marker in fs::read_dir(&records).map_err(storage)? {
+                    let marker = marker.map_err(storage)?.path();
+                    let name = marker
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if name.ends_with(".done")
+                        && items.iter().any(|id| name.starts_with(&format!("{id}-")))
+                    {
+                        owned_folders.push(relative(&self.archive, &marker)?);
+                    }
+                }
+            }
+        }
+
+        // Originals: their ids are made new for each import, so a row that
+        // is gone can't belong to anything else.
+        let mut capture_ids = plan.captures.iter().cloned().collect::<BTreeSet<_>>();
+        capture_ids.extend(strings(
+            db,
+            "SELECT id FROM captures WHERE item_id IN (SELECT value FROM json_each(?1))",
+            &items_json,
+        )?);
+        let mut captures = Vec::new();
+        for capture in capture_ids {
+            let owner: Option<Option<String>> = db
+                .query_row(
+                    "SELECT item_id FROM captures WHERE id=?",
+                    [&capture],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(storage)?;
+            match owner {
+                None => {}
+                Some(Some(owner)) if items.contains(&owner) => {}
+                _ => {
+                    kept.push(format!(
+                        "original {capture}, which the catalog doesn't show as the deleted entry's"
+                    ));
+                    continue;
+                }
+            }
+            if let Some(folder) = in_collection("captures", &capture)? {
+                owned_folders.push(folder);
+            }
+            captures.push(capture);
+        }
+
+        // Attachments: one's id can be worked out from its inputs, so its
+        // folder goes only when its row names a deleted entry or original.
+        let mut asset_ids = plan.assets.iter().cloned().collect::<BTreeSet<_>>();
+        let mut asset_rows = BTreeMap::new();
+        {
+            let mut statement = db
+                .prepare("SELECT id,record FROM assets WHERE collection_id=?")
+                .map_err(storage)?;
+            let rows = statement
+                .query_map([collection_id.to_string()], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(storage)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(storage)?;
+            for (asset, record) in rows {
+                let record: archive_v3::AssetRecordV3 =
+                    serde_json::from_str(&record).map_err(storage)?;
+                let owned = match &record.asset.subject {
+                    AssetSubject::Item { item_id } => items.contains(&item_id.to_string()),
+                    AssetSubject::Capture { capture_id } => {
+                        captures.contains(&capture_id.to_string())
+                    }
+                    _ => false,
+                };
+                if owned {
+                    asset_ids.insert(asset.clone());
+                }
+                asset_rows.insert(asset, owned);
+            }
+        }
+        let mut assets = Vec::new();
+        for asset in asset_ids {
+            // A row in another collection is someone else's.
+            let elsewhere: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM assets WHERE id=?1 AND collection_id<>?2)",
+                    params![asset, collection_id.to_string()],
+                    |row| row.get(0),
+                )
+                .map_err(storage)?;
+            match asset_rows.get(&asset) {
+                Some(true) if !elsewhere => {
+                    if let Some(folder) = in_collection("assets", &asset)? {
+                        owned_folders.push(folder);
+                    }
+                }
+                None if !elsewhere => {}
+                _ => {
+                    kept.push(format!("attachment {asset}, which another entry uses"));
+                    continue;
+                }
+            }
+            assets.push(asset);
+        }
+
+        // Check results: the same rule as attachments.
+        let mut evidence_ids = plan.evidence.iter().cloned().collect::<BTreeSet<_>>();
+        evidence_ids.extend(strings(
+            db,
+            "SELECT id FROM evidence WHERE item_id IN (SELECT value FROM json_each(?1))",
+            &items_json,
+        )?);
+        let mut evidence = Vec::new();
+        for record in evidence_ids {
+            let owner: Option<Option<String>> = db
+                .query_row(
+                    "SELECT item_id FROM evidence WHERE id=?",
+                    [&record],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(storage)?;
+            match owner {
+                None => {}
+                Some(Some(owner)) if items.contains(&owner) => {
+                    if let Some(folder) = in_collection("evidence", &record)? {
+                        owned_folders.push(folder);
+                    }
+                }
+                _ => {
+                    kept.push(format!("check result {record}, which another entry uses"));
+                    continue;
+                }
+            }
+            evidence.push(record);
+        }
+
+        // Saved-format recipes and analysis results name no entry, so only
+        // rows the deletion already removed are forgotten again; any that
+        // exist now stay.
+        let mut gone = |table: &str, ids: &[String], what: &str| -> Result<Vec<String>> {
+            let mut left = Vec::new();
+            for value in ids {
+                let exists: bool = db
+                    .query_row(
+                        &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id=?)"),
+                        [value],
+                        |row| row.get(0),
+                    )
+                    .map_err(storage)?;
+                if exists {
+                    kept.push(format!("{what} {value}, which is in use"));
+                } else {
+                    left.push(value.clone());
+                }
+            }
+            Ok(left)
+        };
+        let recipes = gone("conversion_recipes", &plan.recipes, "saved-format recipe")?;
+        let processing = gone(
+            "processing_observations",
+            &plan.processing,
+            "analysis result",
+        )?;
+        let processing = gone("processing_members", &processing, "analysis result")?;
+        let processing_groups = gone(
+            "processing_groups",
+            &plan.processing_groups,
+            "analysis group",
+        )?;
+
+        // Imports: an id is made new for each, so a gone row can't belong to
+        // anything else. One that is still open stays.
+        let mut import_ids = plan.imports.iter().cloned().collect::<BTreeSet<_>>();
+        {
+            let mut statement = db
+                .prepare(
+                    "SELECT id FROM private.imports WHERE item_id IN (SELECT value FROM json_each(?1))
+                       OR capture_id IN (SELECT value FROM json_each(?2))
+                     UNION SELECT import_id FROM private.guided_ingest_intents
+                       WHERE target_item_id IN (SELECT value FROM json_each(?1))",
+                )
+                .map_err(storage)?;
+            import_ids.extend(
+                statement
+                    .query_map(params![items_json, json(&captures)?], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .map_err(storage)?
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .map_err(storage)?,
+            );
+        }
+        let mut imports = Vec::new();
+        for import in import_ids {
+            let row: Option<(Option<String>, String, String)> = db
+                .query_row(
+                    "SELECT item_id,capture_id,phase FROM private.imports WHERE id=?",
+                    [&import],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(storage)?;
+            if let Some((item, capture, phase)) = row {
+                let owned =
+                    item.is_some_and(|item| items.contains(&item)) || captures.contains(&capture);
+                if !owned || !matches!(phase.as_str(), "published" | "cancelled") {
+                    kept.push(format!("import {import}, which is open or another entry's"));
+                    continue;
+                }
+            }
+            imports.push(import);
+        }
+
+        // Jobs: some ids are worked out from their inputs, so a job that
+        // exists now stays unless it is about a deleted entry, has stopped,
+        // and shares no scan with other work.
+        let mut job_ids = plan.jobs.iter().cloned().collect::<BTreeSet<_>>();
+        job_ids.extend(strings(
+            db,
+            "SELECT id FROM private.jobs WHERE item_id IN (SELECT value FROM json_each(?1))",
+            &items_json,
+        )?);
+        let mut jobs = Vec::new();
+        for job in job_ids {
+            let row: Option<(Option<String>, String)> = db
+                .query_row(
+                    "SELECT item_id,state FROM private.jobs WHERE id=?",
+                    [&job],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(storage)?;
+            let shared: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM private.scan_requests WHERE job_id=?1
+                       AND owner NOT IN (SELECT value FROM json_each(?2))
+                       AND owner NOT IN (SELECT value FROM json_each(?3)))",
+                    params![job, items_json, json(&imports)?],
+                    |row| row.get(0),
+                )
+                .map_err(storage)?;
+            let owned = match row {
+                None => true,
+                Some((item, state)) => {
+                    item.is_some_and(|item| items.contains(&item))
+                        && !matches!(state.as_str(), "queued" | "running" | "cancel_requested")
+                }
+            };
+            if !owned || shared {
+                kept.push(format!("job {job}, which is running or other work's"));
+                continue;
+            }
+            jobs.push(job);
+        }
+
+        // Archive folders: those found to be the deleted entries' own, and
+        // any the plan lists that are already gone, whose file records in
+        // the catalog are stale either way.
+        let mut index_folders = owned_folders.clone();
+        for folder in &plan.folders {
+            publication::validate_relative_path(folder)?;
+            if !self.archive.join(folder).try_exists().map_err(storage)? {
+                index_folders.push(folder.clone());
+            }
+        }
+        let mut seen = BTreeSet::new();
+        index_folders.retain(|folder| seen.insert(folder.clone()));
+        let mut folders = Vec::new();
+        for folder in &owned_folders {
+            publication::validate_relative_path(folder)?;
+            if self.archive.join(folder).try_exists().map_err(storage)? {
+                folders.push(folder.clone());
+            }
+        }
+        // A folder inside another one that goes needs no move of its own.
+        let all = folders.clone();
+        folders.retain(|folder| !under(folder, &all));
+
+        let mut scratch = Vec::new();
+        for import in &imports {
+            let path = self.state.join("imports").join(import);
+            if path.try_exists().map_err(storage)? {
+                scratch.push(path);
+            }
+        }
+        for job in &jobs {
+            let path = self.state.join("uploads").join(job);
+            if path.try_exists().map_err(storage)? {
+                scratch.push(path);
+            }
+        }
+        Ok(Leftovers {
+            rows: ItemPurgePlan {
+                item_id: id,
+                collection_id,
+                items: items.into_iter().collect(),
+                folders: index_folders,
+                groups: vec![],
+                captures,
+                assets,
+                evidence,
+                recipes,
+                processing,
+                processing_groups,
+                imports,
+                jobs,
+                edit: None,
+                requested_by: None,
+            },
+            folders,
+            scratch,
+            kept,
+        })
+    }
+
+    /// Upload folders whose own record names a deleted entry. An upload's
+    /// job id can be worked out from its inputs, so its record decides.
+    fn find_leftover_uploads(&self, leftovers: &mut Leftovers) -> Result<()> {
+        let uploads = self.state.join("uploads");
+        if !uploads.try_exists().map_err(storage)? {
+            return Ok(());
+        }
+        for entry in fs::read_dir(&uploads).map_err(storage)? {
+            let path = entry.map_err(storage)?.path();
+            let Some(job) = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.parse::<JobId>().ok())
+            else {
+                continue;
+            };
+            if leftovers.scratch.contains(&path) || !path.join("upload.json").is_file() {
+                continue;
+            }
+            match self.upload_record(job) {
+                Ok(upload) if leftovers.rows.items.contains(&upload.item_id.to_string()) => {
+                    leftovers.scratch.push(path);
+                }
+                Ok(_) => {}
+                Err(error) => leftovers.kept.push(format!(
+                    "upload {job}, whose record can't be read ({error})"
+                )),
+            }
+        }
+        Ok(())
+    }
+
+    /// Move the leftover folders aside, delete the leftover rows in one
+    /// transaction, then remove what was moved aside and the scratch
+    /// folders. A crash part way leaves only the deleted entries' rows or
+    /// the moved-aside folders, which a rebuild never reads, for the next
+    /// retry. The caller holds the archive writer.
+    fn remove_leftovers(&self, id: ItemId, leftovers: &Leftovers) -> Result<ItemPurgeResult> {
+        let trash = self.archive.join(TRASH).join(id.to_string());
+        if !leftovers.folders.is_empty() {
+            fs::create_dir_all(&trash).map_err(|error| fs_error("create", &trash, error))?;
+            let mut next = 0;
+            for folder in &leftovers.folders {
+                let target = loop {
+                    let target = trash.join(format!("left-{next}"));
+                    next += 1;
+                    if !target.try_exists().map_err(storage)? {
+                        break target;
+                    }
+                };
+                faults::point("entry.sweep_move")?;
+                move_path(&self.archive.join(folder), &target)?;
+            }
+            sync_directory(&trash)?;
+        }
+        {
+            let mut db = lock(&self.db)?;
+            let archive_name = self
+                .archive
+                .canonicalize()
+                .map_err(storage)?
+                .to_string_lossy()
+                .into_owned();
+            let was_current = index_checkpoint::current(&db, &archive_name)?;
+            let tx = db.transaction().map_err(storage)?;
+            faults::point("entry.sweep_rows")?;
+            delete_entry_rows(&tx, &leftovers.rows)?;
+            index_checkpoint::reseal_if_current(&tx, &archive_name, was_current)?;
+            tx.commit().map_err(storage)?;
+        }
+        let mut freed = 0;
+        for item in &leftovers.rows.items {
+            let trash = self.archive.join(TRASH).join(item);
+            if trash.try_exists().map_err(storage)? {
+                freed += derivatives::directory_bytes(&trash)?;
+                faults::point("entry.sweep_trash")?;
+                fs::remove_dir_all(&trash).map_err(|error| fs_error("remove", &trash, error))?;
+            }
+        }
+        remove_empty_trash_root(&self.archive)?;
+        for scratch in &leftovers.scratch {
+            if scratch.try_exists().map_err(storage)? {
+                freed += derivatives::directory_bytes(scratch)?;
+                fs::remove_dir_all(scratch).map_err(|error| fs_error("remove", scratch, error))?;
+            }
+        }
+        for what in &leftovers.kept {
+            tracing::info!(item = %id, "a finished permanent deletion's retry left {what}");
+        }
+        if freed > 0 {
+            tracing::info!(item = %id, freed, "removed what a finished permanent deletion left behind");
+        }
+        Ok(ItemPurgeResult {
+            freed_bytes: freed,
+            cleanup_pending: false,
+        })
+    }
+}
+
 fn under(path: &str, folders: &[String]) -> bool {
     folders
         .iter()
@@ -1731,6 +2371,70 @@ fn unlist(db: &mut Connection, archive: &Path, plan: &ItemPurgePlan) -> Result<(
         .to_string_lossy()
         .into_owned();
     let was_current = index_checkpoint::current(db, &archive_name)?;
+    let tx = db.transaction().map_err(storage)?;
+    delete_entry_rows(&tx, plan)?;
+    if plan.edit.is_some() {
+        // The surviving entry's track list and summaries no longer include
+        // the deleted files.
+        music_search::refresh(&tx, plan.item_id)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO private.library_dirty(item_id) VALUES(?)",
+            [plan.item_id.to_string()],
+        )
+        .map_err(storage)?;
+    }
+    for record in &plan.groups {
+        let path = archive.join(record);
+        if path.try_exists().map_err(storage)? {
+            tx.execute(
+                "UPDATE archive_index_files SET stamp=? WHERE path=?",
+                params![index_checkpoint::stamp(&path)?, record],
+            )
+            .map_err(storage)?;
+        } else {
+            tx.execute("DELETE FROM archive_index_files WHERE path=?", [record])
+                .map_err(storage)?;
+        }
+    }
+    // Kept after the deletion's own row goes, so a retry can still check
+    // access and look for leftovers.
+    let saved_plan = json(plan)?;
+    for item in &plan.items {
+        tx.execute(
+            "INSERT OR IGNORE INTO private.purged_items(item_id,collection_id,purged_at,requested_by,plan)
+             VALUES(?,?,?,?,?)",
+            params![
+                item,
+                plan.collection_id.to_string(),
+                Utc::now().timestamp(),
+                plan.requested_by.map(|user| user.to_string()),
+                saved_plan
+            ],
+        )
+        .map_err(storage)?;
+    }
+    // The point of no return, in the same transaction as the rows. An older
+    // release's plan has no row yet, so it is written here.
+    tx.execute(
+        "INSERT INTO private.item_purge_runs(item_id,collection_id,phase,plan,updated_at) VALUES(?1,?2,?3,?4,?5)
+         ON CONFLICT(item_id) DO UPDATE SET phase=excluded.phase,updated_at=excluded.updated_at",
+        params![
+            plan.item_id.to_string(),
+            plan.collection_id.to_string(),
+            Phase::RowsDeleted.name(),
+            saved_plan,
+            Utc::now().timestamp()
+        ],
+    )
+    .map_err(storage)?;
+    index_checkpoint::reseal_if_current(&tx, &archive_name, was_current)?;
+    tx.commit().map_err(storage)
+}
+
+/// Delete the rows naming what the plan lists, and the catalog's record of
+/// the files under its folders. Every statement deletes by id, so running
+/// it again finds nothing more to delete.
+fn delete_entry_rows(tx: &Connection, plan: &ItemPurgePlan) -> Result<()> {
     let values = [
         (":items", json(&plan.items)?),
         (":captures", json(&plan.captures)?),
@@ -1748,7 +2452,6 @@ fn unlist(db: &mut Connection, archive: &Path, plan: &ItemPurgePlan) -> Result<(
             json(&roots)?
         }),
     ];
-    let tx = db.transaction().map_err(storage)?;
     let run = |sql: &str| -> Result<()> {
         // Bind only the names this statement uses; SQLite rejects the rest.
         let bound = values
@@ -1761,16 +2464,6 @@ fn unlist(db: &mut Connection, archive: &Path, plan: &ItemPurgePlan) -> Result<(
     };
     for sql in entry_row_statements() {
         run(&sql)?;
-    }
-    if plan.edit.is_some() {
-        // The surviving entry's track list and summaries no longer include
-        // the deleted files.
-        music_search::refresh(&tx, plan.item_id)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO private.library_dirty(item_id) VALUES(?)",
-            [plan.item_id.to_string()],
-        )
-        .map_err(storage)?;
     }
     for folder in &plan.folders {
         tx.execute(
@@ -1785,42 +2478,7 @@ fn unlist(db: &mut Connection, archive: &Path, plan: &ItemPurgePlan) -> Result<(
         )
         .map_err(storage)?;
     }
-    for record in &plan.groups {
-        let path = archive.join(record);
-        if path.try_exists().map_err(storage)? {
-            tx.execute(
-                "UPDATE archive_index_files SET stamp=? WHERE path=?",
-                params![index_checkpoint::stamp(&path)?, record],
-            )
-            .map_err(storage)?;
-        } else {
-            tx.execute("DELETE FROM archive_index_files WHERE path=?", [record])
-                .map_err(storage)?;
-        }
-    }
-    for item in &plan.items {
-        tx.execute(
-            "INSERT OR IGNORE INTO private.purged_items VALUES(?,?,?)",
-            params![item, plan.collection_id.to_string(), Utc::now().timestamp()],
-        )
-        .map_err(storage)?;
-    }
-    // The point of no return, in the same transaction as the rows. An older
-    // release's plan has no row yet, so it is written here.
-    tx.execute(
-        "INSERT INTO private.item_purge_runs(item_id,collection_id,phase,plan,updated_at) VALUES(?1,?2,?3,?4,?5)
-         ON CONFLICT(item_id) DO UPDATE SET phase=excluded.phase,updated_at=excluded.updated_at",
-        params![
-            plan.item_id.to_string(),
-            plan.collection_id.to_string(),
-            Phase::RowsDeleted.name(),
-            json(plan)?,
-            Utc::now().timestamp()
-        ],
-    )
-    .map_err(storage)?;
-    index_checkpoint::reseal_if_current(&tx, &archive_name, was_current)?;
-    tx.commit().map_err(storage)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2067,7 +2725,7 @@ mod tests {
             lock(&store.db)
                 .unwrap()
                 .execute(
-                    "INSERT INTO private.purged_items VALUES(?,?,0)",
+                    "INSERT INTO private.purged_items(item_id,collection_id,purged_at) VALUES(?,?,0)",
                     params![purged.to_string(), CollectionId::new().to_string()],
                 )
                 .unwrap();
@@ -2321,7 +2979,7 @@ mod tests {
             lock(&store.db)
                 .unwrap()
                 .execute(
-                    "INSERT INTO private.purged_items VALUES(?,?,0)",
+                    "INSERT INTO private.purged_items(item_id,collection_id,purged_at) VALUES(?,?,0)",
                     params![purged.to_string(), CollectionId::new().to_string()],
                 )
                 .unwrap();
@@ -3283,11 +3941,329 @@ mod tests {
         assert!(!finished.cleanup_pending);
         assert!(finished.freed_bytes > 0);
         pair.clean();
-        // Once it is finished, the entry is simply not found for anyone.
+        // Once it is finished, the asker may still retry and is told it is
+        // done; others still learn nothing.
+        assert!(
+            !service
+                .purge_item(&asker, pair.right, Revision(0))
+                .unwrap()
+                .cleanup_pending
+        );
+        for other in [&stranger, &viewer] {
+            assert!(matches!(
+                service.purge_item(other, pair.right, Revision(0)),
+                Err(Error::NotFound)
+            ));
+        }
+    }
+
+    /// Delete Right as the owner, all the way through.
+    fn delete_finished(pair: &Pair, store: &Store, service: &CollectionService) {
+        let revision = Catalog::item(store, pair.right).unwrap().revision;
+        let result = service
+            .purge_item(&pair.owner, pair.right, revision)
+            .unwrap();
+        assert!(!result.cleanup_pending);
+        pair.gone(store);
+        pair.clean();
+    }
+
+    /// Every file under the archive with the hash of its bytes.
+    fn archive_files(archive: &Path) -> BTreeMap<PathBuf, String> {
+        fn visit(path: &Path, found: &mut BTreeMap<PathBuf, String>) {
+            for entry in fs::read_dir(path).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, found);
+                } else {
+                    found.insert(path.clone(), Digest::sha256(&fs::read(&path).unwrap()).hex);
+                }
+            }
+        }
+        let mut found = BTreeMap::new();
+        visit(archive, &mut found);
+        found
+    }
+
+    fn collection_folder(store: &Store) -> String {
+        lock(&store.db)
+            .unwrap()
+            .query_row("SELECT path FROM collections", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn count(store: &Store, sql: &str, value: &str) -> i64 {
+        lock(&store.db)
+            .unwrap()
+            .query_row(sql, [value], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_retry_after_the_deletion_finished_answers_done() {
+        let pair = combined_pair();
+        let store = Arc::new(pair.open());
+        let service = service(&store);
+        let curator = person(&store, &pair, "curator", Some(Role::Curator));
+        let stranger = person(&store, &pair, "stranger", None);
+        let viewer = person(&store, &pair, "viewer", Some(Role::Viewer));
+        delete_finished(&pair, &store, &service);
+        // The first answer was lost, so the person asks again; so does a
+        // curator from another tab.
+        for actor in [&pair.owner, &curator] {
+            let again = service.purge_item(actor, pair.right, Revision(0)).unwrap();
+            assert!(!again.cleanup_pending);
+            assert_eq!(again.freed_bytes, 0);
+        }
+        pair.gone(&store);
+        pair.clean();
+        // Nobody else learns the entry existed, and an id never deleted is
+        // simply not found.
+        for other in [&stranger, &viewer] {
+            assert!(matches!(
+                service.purge_item(other, pair.right, Revision(0)),
+                Err(Error::NotFound)
+            ));
+        }
         assert!(matches!(
-            service.purge_item(&asker, pair.right, Revision(0)),
+            service.purge_item(&pair.owner, ItemId::new(), Revision(0)),
             Err(Error::NotFound)
         ));
+        // After a restart too.
+        drop(service);
+        drop(store);
+        let store = Arc::new(pair.open());
+        let again = super::tests::service(&store)
+            .purge_item(&pair.owner, pair.right, Revision(0))
+            .unwrap();
+        assert!(!again.cleanup_pending);
+    }
+
+    #[test]
+    fn a_retry_after_the_deletion_finished_removes_what_it_left() {
+        let pair = combined_pair();
+        let store = Arc::new(pair.open());
+        let service = service(&store);
+        delete_finished(&pair, &store, &service);
+        // The imports and jobs the deletion covered, as its record keeps them.
+        let plan: ItemPurgePlan = serde_json::from_str(
+            &lock(&store.db)
+                .unwrap()
+                .query_row(
+                    "SELECT plan FROM private.purged_items WHERE item_id=?",
+                    [pair.right.to_string()],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let mut scratch = plan
+            .imports
+            .iter()
+            .map(|id| pair.state.join("imports").join(id))
+            .chain(
+                plan.jobs
+                    .iter()
+                    .map(|id| pair.state.join("uploads").join(id)),
+            )
+            .collect::<Vec<_>>();
+        assert!(!scratch.is_empty());
+        scratch.truncate(2);
+        // What a bug or an older release could leave: a moved-aside folder,
+        // an entry folder, an import's scratch folder, an original's row and
+        // folder, and a row naming the entry.
+        let collection = collection_folder(&store);
+        let right = pair.right.to_string();
+        let trash = pair.archive.join(TRASH).join(&right);
+        fs::create_dir_all(trash.join("0")).unwrap();
+        fs::write(trash.join("0/track.flac"), b"left in the trash").unwrap();
+        let entry = pair
+            .archive
+            .join(&collection)
+            .join("items")
+            .join(format!("right--{right}"));
+        fs::create_dir_all(entry.join("revisions/9")).unwrap();
+        fs::write(entry.join("revisions/9/item.json"), b"{}").unwrap();
+        for folder in &scratch {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("staged.flac"), b"staged").unwrap();
+        }
+        let capture = CaptureId::new().to_string();
+        let capture_folder = pair
+            .archive
+            .join(&collection)
+            .join("captures")
+            .join(&capture);
+        fs::create_dir_all(&capture_folder).unwrap();
+        fs::write(capture_folder.join("payload.flac"), b"stray original").unwrap();
+        {
+            let db = lock(&store.db).unwrap();
+            db.execute(
+                "INSERT INTO captures(id,collection_id,revision,item_id,record) VALUES(?,?,1,?,'{}')",
+                params![capture, pair.collection.to_string(), right],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT OR IGNORE INTO private.library_dirty(item_id) VALUES(?)",
+                [&right],
+            )
+            .unwrap();
+        }
+        let result = service
+            .purge_item(&pair.owner, pair.right, Revision(0))
+            .unwrap();
+        assert!(!result.cleanup_pending);
+        assert!(result.freed_bytes > 0);
+        pair.gone(&store);
+        pair.clean();
+        assert!(!entry.exists());
+        assert!(scratch.iter().all(|folder| !folder.exists()));
+        assert!(!capture_folder.exists());
+        assert_eq!(
+            count(&store, "SELECT COUNT(*) FROM captures WHERE id=?", &capture),
+            0
+        );
+        assert_eq!(
+            count(
+                &store,
+                "SELECT COUNT(*) FROM private.library_dirty WHERE item_id=?",
+                &right
+            ),
+            0
+        );
+        // The entry stays recorded as deleted for good.
+        assert!(was_purged(&lock(&store.db).unwrap(), pair.right).unwrap());
+    }
+
+    #[test]
+    fn a_retry_of_an_old_deletion_with_no_saved_plan_looks_by_the_entry_alone() {
+        let pair = combined_pair();
+        let store = Arc::new(pair.open());
+        let service = service(&store);
+        let curator = person(&store, &pair, "curator", Some(Role::Curator));
+        let stranger = person(&store, &pair, "stranger", None);
+        delete_finished(&pair, &store, &service);
+        let right = pair.right.to_string();
+        // As an older release recorded it: no requester, no plan.
+        lock(&store.db)
+            .unwrap()
+            .execute(
+                "UPDATE private.purged_items SET requested_by=NULL,plan=NULL WHERE item_id=?",
+                [&right],
+            )
+            .unwrap();
+        let trash = pair.archive.join(TRASH).join(&right);
+        fs::create_dir_all(&trash).unwrap();
+        fs::write(trash.join("left"), b"left").unwrap();
+        lock(&store.db)
+            .unwrap()
+            .execute(
+                "INSERT OR IGNORE INTO private.library_dirty(item_id) VALUES(?)",
+                [&right],
+            )
+            .unwrap();
+        assert!(matches!(
+            service.purge_item(&stranger, pair.right, Revision(0)),
+            Err(Error::NotFound)
+        ));
+        assert!(trash.exists());
+        let result = service
+            .purge_item(&curator, pair.right, Revision(0))
+            .unwrap();
+        assert!(!result.cleanup_pending);
+        pair.clean();
+        assert_eq!(
+            count(
+                &store,
+                "SELECT COUNT(*) FROM private.library_dirty WHERE item_id=?",
+                &right
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn a_retry_after_the_deletion_finished_never_touches_another_entry() {
+        let pair = combined_pair();
+        let store = Arc::new(pair.open());
+        let service = service(&store);
+        delete_finished(&pair, &store, &service);
+        // As if an id the deletion recorded were now another entry's: its
+        // saved plan names Left's original, Left's attachment and Left's
+        // folders.
+        let left = Catalog::item(store.as_ref(), pair.left).unwrap();
+        let capture = left.captures[0].id.to_string();
+        let collection = collection_folder(&store);
+        let left_folder: String = lock(&store.db)
+            .unwrap()
+            .query_row(
+                "SELECT path FROM items WHERE id=?",
+                [pair.left.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let asset: Option<String> = lock(&store.db)
+            .unwrap()
+            .query_row(
+                "SELECT id FROM assets WHERE collection_id=? LIMIT 1",
+                [pair.collection.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        {
+            let db = lock(&store.db).unwrap();
+            db.execute(
+                "UPDATE private.purged_items SET plan=json_insert(plan,
+                   '$.captures[#]',?2,
+                   '$.folders[#]',?3,
+                   '$.folders[#]',?4,
+                   '$.assets[#]',?5)
+                 WHERE item_id=?1",
+                params![
+                    pair.right.to_string(),
+                    capture,
+                    format!("{collection}/captures/{capture}"),
+                    left_folder,
+                    asset.clone().unwrap_or_default()
+                ],
+            )
+            .unwrap();
+        }
+        let before = archive_files(&pair.archive);
+        let rows = |store: &Store| {
+            (
+                count(store, "SELECT COUNT(*) FROM captures WHERE id=?", &capture),
+                count(
+                    store,
+                    "SELECT COUNT(*) FROM assets WHERE id=?",
+                    asset.as_deref().unwrap_or(""),
+                ),
+                count(
+                    store,
+                    "SELECT COUNT(*) FROM archive_index_files WHERE path LIKE ?||'/%'",
+                    &left_folder,
+                ),
+            )
+        };
+        let rows_before = rows(&store);
+        assert_eq!(rows_before.0, 1);
+        assert!(
+            !service
+                .purge_item(&pair.owner, pair.right, Revision(0))
+                .unwrap()
+                .cleanup_pending
+        );
+        assert_eq!(archive_files(&pair.archive), before);
+        assert_eq!(rows(&store), rows_before);
+        let left = Catalog::item(store.as_ref(), pair.left).unwrap();
+        assert_eq!(left.captures.len(), 1);
+        // And Left still opens whole after a restart.
+        drop(service);
+        drop(store);
+        let store = pair.open();
+        assert!(Catalog::item(&store, pair.left).is_ok());
+        assert!(stored(&pair.archive, b"Left"));
     }
 
     #[test]
@@ -3356,10 +4332,8 @@ mod tests {
         };
         let retried = store.purge_removed_item(pair.right, Revision(0), pair.owner.user_id);
         assert!(background.join().unwrap());
-        assert!(
-            matches!(&retried, Ok(result) if !result.cleanup_pending)
-                || matches!(retried, Err(Error::NotFound))
-        );
+        // Whichever finished it, the retry is told it is done.
+        assert!(!retried.unwrap().cleanup_pending);
         pair.gone(&store);
         pair.clean();
         assert!(store.saved_purges().unwrap().is_empty());

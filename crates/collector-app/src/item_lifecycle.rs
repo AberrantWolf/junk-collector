@@ -56,11 +56,13 @@ impl CollectionService {
     /// undone. Entries that were part of a combined album are refused; they
     /// can only stay removed.
     ///
-    /// A retry after the entry's rows are gone finishes the deletion. With no
-    /// entry left to check access against, the deletion's own record decides:
-    /// the person who asked for it may finish it, and so may anyone who can
-    /// curate its collection now. Anyone else is told it was not found, as
-    /// for any entry that doesn't exist, so they don't learn it existed.
+    /// A retry after the entry's rows are gone finishes the deletion, or, when
+    /// it is already finished, looks for anything it left behind, removes
+    /// that and answers success. With no entry left to check access against,
+    /// the deletion's own record decides: the person who asked for it may
+    /// retry, and so may anyone who can curate its collection now. Anyone
+    /// else is told it was not found, as for any entry that doesn't exist,
+    /// so they don't learn it existed.
     pub fn purge_item(
         &self,
         actor: &Principal,
@@ -69,7 +71,10 @@ impl CollectionService {
     ) -> Result<ItemPurgeResult> {
         let item = match self.reader.item(id) {
             Err(Error::NotFound) => {
-                let saved = self.reader.unfinished_purge(id)?.ok_or(Error::NotFound)?;
+                let saved = self
+                    .reader
+                    .entry_deletion_access(id)?
+                    .ok_or(Error::NotFound)?;
                 let curator = self
                     .reader
                     .role(actor.user_id, saved.collection_id)
@@ -144,11 +149,13 @@ pub struct ItemPurgeResult {
     pub cleanup_pending: bool,
 }
 
-/// What an access check needs for a deletion whose entry's rows are gone.
+/// What an access check needs for a deletion whose entry's rows are gone,
+/// whether it is still being cleaned up or finished.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UnfinishedPurge {
+pub struct EntryDeletionAccess {
     pub collection_id: CollectionId,
-    /// Absent for deletions saved before the requester was recorded.
+    /// Absent for deletions saved or finished before the requester was
+    /// recorded.
     pub requested_by: Option<UserId>,
 }
 

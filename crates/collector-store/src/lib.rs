@@ -4154,8 +4154,11 @@ impl Catalog for Store {
     ) -> Result<collector_app::ItemPurgeResult> {
         Store::purge_item_files(self, id, expected, captures, remove_copies, requester)
     }
-    fn unfinished_purge(&self, id: ItemId) -> Result<Option<collector_app::UnfinishedPurge>> {
-        Store::unfinished_purge(self, id)
+    fn entry_deletion_access(
+        &self,
+        id: ItemId,
+    ) -> Result<Option<collector_app::EntryDeletionAccess>> {
+        Store::entry_deletion_access(self, id)
     }
     fn unfinished_entry_deletions(&self) -> Result<Vec<ItemId>> {
         self.saved_purges()

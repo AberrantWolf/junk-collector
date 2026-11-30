@@ -167,6 +167,24 @@ Schema version constants live in `collector-store`.
   are what a retry is checked against: the person who asked may finish it,
   and so may anyone who can curate that collection now. Anyone else gets the
   same "not found" as for an entry that never existed.
+
+  When the deletion is done, `private.purged_items` keeps each deleted
+  entry's id, its collection, who asked and the plan, so the same check
+  still applies to a retry after that, for example when the first answer
+  was lost. Such a retry looks for anything the deletion left behind and
+  removes it under the archive writer, then answers success: the entry's
+  `.purge` folder, folders named by a deleted entry's id, import and upload
+  scratch folders, and rows about the deleted entries. Something goes only
+  when it provably belongs to them: it is named by a deleted entry's id
+  (never used again), or its catalog row names a deleted entry or one of its
+  originals. Some attachment, check result and job ids are worked out from
+  their inputs, so anything another entry, an open import or a running job
+  uses stays, and is logged. Leftover folders are moved into `.purge` before
+  their rows are deleted, so a crash part way never leaves a folder a
+  rebuild would read back. A deletion finished by an older release kept no
+  plan, so a retry looks by the entry's id alone. If a step fails, the
+  retry says the entry is deleted but some leftovers couldn't be removed
+  yet, and asking again tries again.
 - Deleting one attachment deletes its catalog row and saves its plan
   (`private.asset_purges`) in one transaction, then removes its files. A
   failure removing them answers success with `cleanup_pending`; asking

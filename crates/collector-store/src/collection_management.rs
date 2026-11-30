@@ -1508,7 +1508,7 @@ fn unlist(
     }
     let now = Utc::now().timestamp();
     tx.execute(
-        "INSERT OR IGNORE INTO private.purged_items SELECT id,?,? FROM temp.purge_items",
+        "INSERT OR IGNORE INTO private.purged_items(item_id,collection_id,purged_at) SELECT id,?,? FROM temp.purge_items",
         params![id, now],
     )
     .map_err(storage)?;
