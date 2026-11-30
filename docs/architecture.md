@@ -185,6 +185,15 @@ Schema version constants live in `collector-store`.
   plan, so a retry looks by the entry's id alone. If a step fails, the
   retry says the entry is deleted but some leftovers couldn't be removed
   yet, and asking again tries again.
+
+  Deleting chosen originals of an entry that stays works the same way:
+  `private.purged_captures` keeps, for each deleted original, its entry,
+  who asked and the plan. A retry naming only originals already gone from
+  that entry looks for the same leftovers, except that the entry, and
+  anything named by its id, stays; it answers success whatever revision of
+  the entry the request names. The person who asked may retry it, and so
+  may anyone who may delete files there now. Deleting the collection
+  removes these rows.
 - Deleting one attachment deletes its catalog row and saves its plan
   (`private.asset_purges`) in one transaction, then removes its files. A
   failure removing them answers success with `cleanup_pending`; asking

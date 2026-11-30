@@ -156,6 +156,13 @@ pub trait Catalog: Send + Sync {
     /// Who may finish or retry a permanent deletion of this entry that is
     /// past deleting its rows, whether it is still being cleaned up or done.
     fn entry_deletion_access(&self, id: ItemId) -> Result<Option<EntryDeletionAccess>>;
+    /// Who may finish or retry a permanent deletion of these originals of an
+    /// entry that stays, once all of them are gone from it.
+    fn file_deletion_access(
+        &self,
+        item: ItemId,
+        captures: &[CaptureId],
+    ) -> Result<Option<EntryDeletionAccess>>;
     fn save(&self, item: Item, expected: Revision) -> Result<Item>;
     fn set_item_removed(&self, id: ItemId, expected: Revision, removed: bool) -> Result<Item>;
     /// Permanently delete a removed entry and the data it owns, recording
@@ -222,6 +229,13 @@ pub trait CollectionReadPort: Send + Sync {
     /// Who may finish or retry a permanent deletion of this entry that is
     /// past deleting its rows, whether it is still being cleaned up or done.
     fn entry_deletion_access(&self, id: ItemId) -> Result<Option<EntryDeletionAccess>>;
+    /// Who may finish or retry a permanent deletion of these originals of an
+    /// entry that stays, once all of them are gone from it.
+    fn file_deletion_access(
+        &self,
+        item: ItemId,
+        captures: &[CaptureId],
+    ) -> Result<Option<EntryDeletionAccess>>;
     fn work(&self, id: WorkId) -> Result<Work>;
     fn edition(&self, id: EditionId) -> Result<Edition>;
     fn capture(&self, id: CaptureId) -> Result<Capture>;
@@ -265,6 +279,13 @@ impl<T: Catalog + ?Sized> CollectionReadPort for T {
     }
     fn entry_deletion_access(&self, id: ItemId) -> Result<Option<EntryDeletionAccess>> {
         Catalog::entry_deletion_access(self, id)
+    }
+    fn file_deletion_access(
+        &self,
+        item: ItemId,
+        captures: &[CaptureId],
+    ) -> Result<Option<EntryDeletionAccess>> {
+        Catalog::file_deletion_access(self, item, captures)
     }
     fn work(&self, id: WorkId) -> Result<Work> {
         Catalog::work(self, id)

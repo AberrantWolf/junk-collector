@@ -27368,8 +27368,16 @@ fn rows_mentioning(root: &std::path::Path, id: &str) -> Vec<String> {
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap();
         for table in tables {
-            // The deletion's own guard and command receipts name the entry on purpose.
-            if ["purged_items", "command_receipts", "command_outcomes"].contains(&table.as_str()) {
+            // The deletion's own records (kept so a retry can find
+            // leftovers) and command receipts name the entry on purpose.
+            if [
+                "purged_items",
+                "purged_captures",
+                "command_receipts",
+                "command_outcomes",
+            ]
+            .contains(&table.as_str())
+            {
                 continue;
             }
             let columns = db
@@ -27954,9 +27962,10 @@ fn a_later_deletion_finishes_an_earlier_one_that_stopped_part_way() {
     };
     assert!(delete(current.revision).unwrap().cleanup_pending);
     assert!(deletion_saved(&root, album));
-    // The next deletion on this entry saves the earlier one's new revision
-    // first, so its plan is never replaced while it still has work left.
-    assert!(matches!(delete(current.revision), Err(Error::Conflict)));
+    // Asking again finishes the earlier deletion first, saving the entry's
+    // new revision, so its plan is never replaced while it still has work
+    // left; since that was the whole request, it answers done.
+    assert!(!delete(current.revision).unwrap().cleanup_pending);
     assert!(!deletion_saved(&root, album));
     let saved = Catalog::item(faulty.as_ref(), album).unwrap();
     assert!(saved.revision > current.revision);

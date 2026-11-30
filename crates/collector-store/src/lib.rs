@@ -4160,6 +4160,13 @@ impl Catalog for Store {
     ) -> Result<Option<collector_app::EntryDeletionAccess>> {
         Store::entry_deletion_access(self, id)
     }
+    fn file_deletion_access(
+        &self,
+        item: ItemId,
+        captures: &[CaptureId],
+    ) -> Result<Option<collector_app::EntryDeletionAccess>> {
+        Store::file_deletion_access(self, item, captures)
+    }
     fn unfinished_entry_deletions(&self) -> Result<Vec<ItemId>> {
         self.saved_purges()
     }

@@ -106,6 +106,11 @@ impl CollectionService {
     /// Permanently delete chosen originals of an entry, keeping the entry. Used
     /// when a disc was given away, or imported twice by mistake. This can't be
     /// undone; combines that included these files can no longer be undone.
+    ///
+    /// A retry once those files are gone finishes the deletion, or, when it
+    /// is already finished, removes anything it left behind and answers
+    /// success. As for a whole entry, the person who asked may retry it even
+    /// without the role to delete files now; anyone else needs that role.
     pub fn purge_item_files(
         &self,
         actor: &Principal,
@@ -113,8 +118,18 @@ impl CollectionService {
         command: PurgeItemFiles,
     ) -> Result<ItemPurgeResult> {
         let item = self.reader.item(id)?;
-        self.authorize(actor, item.collection_id, Action::Curate)?;
-        self.content_write_eligibility(actor, item.collection_id)?;
+        let allowed = self
+            .authorize(actor, item.collection_id, Action::Curate)
+            .and_then(|_| self.content_write_eligibility(actor, item.collection_id));
+        if let Err(error) = allowed {
+            let asked = self
+                .reader
+                .file_deletion_access(id, &command.captures)?
+                .is_some_and(|saved| saved.requested_by == Some(actor.user_id));
+            if !asked {
+                return Err(error);
+            }
+        }
         self.writer.purge_item_files(
             id,
             command.expected_revision,

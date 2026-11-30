@@ -312,7 +312,68 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
             .map_err(storage)?;
         }
     }
-    Ok(())
+    // The same for a finished deletion of chosen originals of an entry that
+    // stays, one row per original. Deletions finished before it existed
+    // have none, so a retry of one is still not found.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS private.purged_captures(capture_id TEXT PRIMARY KEY,
+           item_id TEXT NOT NULL, collection_id TEXT NOT NULL, purged_at INTEGER NOT NULL,
+           requested_by TEXT, plan TEXT NOT NULL);",
+    )
+    .map_err(storage)
+}
+
+/// The finished deletions that covered every one of these originals of this
+/// entry, and who may retry them: None unless each original was deleted
+/// from this entry by a finished deletion, and all by one person (or, for
+/// some, nobody recorded).
+fn finished_file_deletions(
+    db: &Connection,
+    item: ItemId,
+    captures: &BTreeSet<CaptureId>,
+) -> Result<Option<(Vec<ItemPurgePlan>, EntryDeletionAccess)>> {
+    let mut plans = BTreeMap::new();
+    let mut collection = None;
+    let mut asked = BTreeSet::new();
+    for capture in captures {
+        let row = db
+            .query_row(
+                "SELECT collection_id,requested_by,plan FROM private.purged_captures
+                 WHERE capture_id=? AND item_id=?",
+                params![capture.to_string(), item.to_string()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(storage)?;
+        let Some((collection_id, requested_by, plan)) = row else {
+            return Ok(None);
+        };
+        collection = Some(collection_id.parse().map_err(storage)?);
+        asked.insert(requested_by);
+        let plan: ItemPurgePlan = serde_json::from_str(&plan).map_err(storage)?;
+        plans.insert(json(&plan.captures)?, plan);
+    }
+    let Some(collection) = collection else {
+        return Ok(None);
+    };
+    // Only one person may be named as having asked for all of them.
+    let requested_by = match asked.into_iter().collect::<Vec<_>>().as_slice() {
+        [Some(user)] => Some(user.parse().map_err(storage)?),
+        _ => None,
+    };
+    Ok(Some((
+        plans.into_values().collect(),
+        EntryDeletionAccess {
+            collection_id: collection,
+            requested_by,
+        },
+    )))
 }
 
 /// Who asked for a finished deletion, and its plan, as its
@@ -920,15 +981,6 @@ impl Store {
         let _publication_gate = lock(&self.job_publication_gate)?;
         self.archive_guard.check()?;
         let item = Catalog::item(self, id)?;
-        if item.revision != expected {
-            return Err(Error::Conflict);
-        }
-        if item.lifecycle.merged_into.is_some() {
-            return Err(Error::Invalid(
-                "This entry was merged into another album. Delete its files from that album."
-                    .into(),
-            ));
-        }
         let chosen = captures.iter().copied().collect::<BTreeSet<_>>();
         if chosen.is_empty() {
             return Err(Error::Invalid("Choose the files to delete.".into()));
@@ -938,16 +990,33 @@ impl Store {
             "SELECT id FROM captures WHERE item_id=?1",
             &id.to_string(),
         )?;
+        // A retry whose files are already gone deletes nothing more, so the
+        // entry's revision, which finishing changed, doesn't matter.
+        if chosen
+            .iter()
+            .all(|capture| !owned.contains(&capture.to_string()))
+        {
+            // Its deletion only had to be finished.
+            if let Some(result) = finished {
+                return Ok(result);
+            }
+            // It was already finished: remove anything it left behind.
+            let found = finished_file_deletions(&*lock(&self.db)?, id, &chosen)?;
+            if let Some((plans, _)) = found {
+                return self.sweep_finished_file_deletions(id, plans);
+            }
+        }
+        if item.revision != expected {
+            return Err(Error::Conflict);
+        }
+        if item.lifecycle.merged_into.is_some() {
+            return Err(Error::Invalid(
+                "This entry was merged into another album. Delete its files from that album."
+                    .into(),
+            ));
+        }
         let mut specimens = BTreeSet::new();
         let mut components = BTreeSet::new();
-        // A retried request whose deletion only had to be finished.
-        if let Some(result) = &finished
-            && chosen
-                .iter()
-                .all(|capture| !owned.contains(&capture.to_string()))
-        {
-            return Ok(result.clone());
-        }
         refuse_while_cleaning_up(finished.as_ref())?;
         for capture in &chosen {
             if !owned.contains(&capture.to_string()) {
@@ -1014,6 +1083,35 @@ impl Store {
             collection_id: record.collection_id,
             requested_by: record.requested_by,
         }))
+    }
+
+    /// What a request needs to check access to a deletion of chosen
+    /// originals of an entry that stays, once those originals are gone, so
+    /// it can finish it or, once it is finished, look for leftovers. None
+    /// unless every one of them was deleted from this entry that way.
+    pub(crate) fn file_deletion_access(
+        &self,
+        item: ItemId,
+        captures: &[CaptureId],
+    ) -> Result<Option<EntryDeletionAccess>> {
+        let chosen = captures.iter().copied().collect::<BTreeSet<_>>();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        let db = lock(&self.db)?;
+        if let Some(run) = runs(&db, Some(item))?.pop()
+            && run.plan.edit.is_some()
+            && !run.phase.undoable()
+            && chosen
+                .iter()
+                .all(|capture| run.plan.captures.contains(&capture.to_string()))
+        {
+            return Ok(Some(EntryDeletionAccess {
+                collection_id: run.plan.collection_id,
+                requested_by: run.plan.requested_by,
+            }));
+        }
+        Ok(finished_file_deletions(&db, item, &chosen)?.map(|(_, access)| access))
     }
 
     /// Save the plan as a new deletion and run it. The caller holds the
@@ -1512,6 +1610,16 @@ impl Store {
     }
 }
 
+/// What a finished deletion deleted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sweep {
+    /// A whole entry (with any placeholders merged into it).
+    WholeEntry,
+    /// Chosen originals of an entry that stays: the entry, and anything
+    /// named by its id, stay.
+    ChosenFiles,
+}
+
 /// What a finished deletion left behind that provably belongs to the
 /// entries it deleted.
 struct Leftovers {
@@ -1548,7 +1656,7 @@ impl Store {
     /// writer and the job publication gate, has checked the archive guard,
     /// and has checked the person may retry this deletion.
     fn sweep_finished_deletion(&self, id: ItemId) -> Result<ItemPurgeResult> {
-        let found = {
+        let record = {
             let db = lock(&self.db)?;
             let Some(record) = purged_record(&db, id)? else {
                 return Err(Error::NotFound);
@@ -1564,19 +1672,62 @@ impl Store {
                     cleanup_pending: true,
                 });
             }
-            self.find_leftovers(&db, id, record.collection_id, record.plan)
+            record
         };
-        let swept = found.and_then(|mut leftovers| {
-            // Reading an upload's record takes the database lock itself.
-            self.find_leftover_uploads(&mut leftovers)?;
-            self.remove_leftovers(id, &leftovers)
-        });
-        swept.map_err(|error| {
-            tracing::warn!(item = %id, %error, "could not remove everything a finished permanent deletion left behind");
-            Error::Unavailable(format!(
-                "The entry is deleted, but some of what it left behind couldn't be removed yet: {error}. Try again later."
-            ))
-        })
+        self.sweep(id, record.collection_id, record.plan, Sweep::WholeEntry)
+            .map_err(|error| {
+                Error::Unavailable(format!(
+                    "The entry is deleted, but some of what it left behind couldn't be removed yet: {error}. Try again later."
+                ))
+            })
+    }
+
+    /// A retry of a finished deletion of chosen originals of an entry that
+    /// stays: the same search for leftovers as for a whole entry, for each
+    /// deletion that covered them, except that the entry itself and
+    /// anything named by its id stay. The caller holds the archive writer
+    /// and the job publication gate, has checked the archive guard, and has
+    /// checked the person may retry this deletion.
+    fn sweep_finished_file_deletions(
+        &self,
+        id: ItemId,
+        plans: Vec<ItemPurgePlan>,
+    ) -> Result<ItemPurgeResult> {
+        let mut total = ItemPurgeResult {
+            freed_bytes: 0,
+            cleanup_pending: false,
+        };
+        for plan in plans {
+            let swept = self
+                .sweep(id, plan.collection_id, Some(plan), Sweep::ChosenFiles)
+                .map_err(|error| {
+                    Error::Unavailable(format!(
+                        "These files are deleted, but some of what they left behind couldn't be removed yet: {error}. Try again later."
+                    ))
+                })?;
+            total.freed_bytes += swept.freed_bytes;
+        }
+        Ok(total)
+    }
+
+    /// Find and remove one finished deletion's leftovers. Logs a failure.
+    fn sweep(
+        &self,
+        id: ItemId,
+        collection_id: CollectionId,
+        plan: Option<ItemPurgePlan>,
+        scope: Sweep,
+    ) -> Result<ItemPurgeResult> {
+        let found = self.find_leftovers(&*lock(&self.db)?, id, collection_id, plan, scope);
+        found
+            .and_then(|mut leftovers| {
+                // Reading an upload's record takes the database lock itself.
+                self.find_leftover_uploads(&mut leftovers)?;
+                self.remove_leftovers(id, &leftovers)
+            })
+            .inspect_err(|error| {
+                tracing::warn!(item = %id, %error, "could not remove everything a finished permanent deletion left behind");
+            })
     }
 
     fn find_leftovers(
@@ -1585,6 +1736,7 @@ impl Store {
         id: ItemId,
         collection_id: CollectionId,
         plan: Option<ItemPurgePlan>,
+        scope: Sweep,
     ) -> Result<Leftovers> {
         let plan = plan.unwrap_or_else(|| ItemPurgePlan {
             item_id: id,
@@ -1605,8 +1757,11 @@ impl Store {
         });
         let mut kept = Vec::new();
         // Only entries this deletion recorded as deleted for good: their ids
-        // are never used again.
-        let mut items = BTreeSet::from([id.to_string()]);
+        // are never used again. An entry that stays is never among them.
+        let mut items = match scope {
+            Sweep::WholeEntry => BTreeSet::from([id.to_string()]),
+            Sweep::ChosenFiles => BTreeSet::new(),
+        };
         for item in &plan.items {
             if was_purged(db, item.parse().map_err(storage)?)? {
                 items.insert(item.clone());
@@ -2044,7 +2199,16 @@ impl Store {
             tx.commit().map_err(storage)?;
         }
         let mut freed = 0;
-        for item in &leftovers.rows.items {
+        // Each folder only a saved deletion of that entry uses, and none is
+        // saved: the caller found none and holds the writer.
+        let trashes = leftovers
+            .rows
+            .items
+            .iter()
+            .cloned()
+            .chain([id.to_string()])
+            .collect::<BTreeSet<_>>();
+        for item in &trashes {
             let trash = self.archive.join(TRASH).join(item);
             if trash.try_exists().map_err(storage)? {
                 freed += derivatives::directory_bytes(&trash)?;
@@ -2412,6 +2576,23 @@ fn unlist(db: &mut Connection, archive: &Path, plan: &ItemPurgePlan) -> Result<(
             ],
         )
         .map_err(storage)?;
+    }
+    if plan.edit.is_some() {
+        for capture in &plan.captures {
+            tx.execute(
+                "INSERT OR IGNORE INTO private.purged_captures(capture_id,item_id,collection_id,purged_at,requested_by,plan)
+                 VALUES(?,?,?,?,?,?)",
+                params![
+                    capture,
+                    plan.item_id.to_string(),
+                    plan.collection_id.to_string(),
+                    Utc::now().timestamp(),
+                    plan.requested_by.map(|user| user.to_string()),
+                    saved_plan
+                ],
+            )
+            .map_err(storage)?;
+        }
     }
     // The point of no return, in the same transaction as the rows. An older
     // release's plan has no row yet, so it is written here.
@@ -4264,6 +4445,198 @@ mod tests {
         let store = pair.open();
         assert!(Catalog::item(&store, pair.left).is_ok());
         assert!(stored(&pair.archive, b"Left"));
+    }
+
+    /// An entry with two uploaded originals, its owner and a service.
+    fn two_disc_entry(
+        archive: &Path,
+        state: &Path,
+    ) -> (Arc<Store>, CollectionService, Principal, Item) {
+        let (store, first) = uploaded_entry(archive, state);
+        let actor = store
+            .login("owner", "a long test password", "test")
+            .unwrap()
+            .1
+            .principal;
+        let service = service(&store);
+        let bytes = b"second disc bytes";
+        let upload = service
+            .create_upload(
+                &actor,
+                first.id,
+                first.revision,
+                vec![collector_app::UploadFile {
+                    visibility: Default::default(),
+                    name: "disc2.bin".into(),
+                    bytes: ByteLength(bytes.len() as u64),
+                    sha256: Some(Digest::sha256(bytes).hex),
+                }],
+                &context(),
+            )
+            .unwrap()
+            .id;
+        collector_app::ImportPort::upload_chunk(store.as_ref(), upload, 0, 0, bytes).unwrap();
+        let item = service.commit_upload(&actor, upload, &context()).unwrap();
+        assert_eq!(item.captures.len(), 2);
+        (store, service, actor, item)
+    }
+
+    fn delete_files(
+        service: &CollectionService,
+        actor: &Principal,
+        item: &Item,
+        capture: CaptureId,
+    ) -> Result<ItemPurgeResult> {
+        service.purge_item_files(
+            actor,
+            item.id,
+            collector_app::PurgeItemFiles {
+                expected_revision: item.revision,
+                captures: vec![capture],
+                remove_copies: false,
+            },
+        )
+    }
+
+    #[test]
+    fn a_retry_after_deleting_chosen_files_finished_answers_done() {
+        let root = tempfile::tempdir().unwrap();
+        let (archive, state) = (root.path().join("archive"), root.path().join("state"));
+        let (store, service, owner, item) = two_disc_entry(&archive, &state);
+        let gone = item.captures[0].id;
+        store
+            .create_user("asker", "a long test password", false)
+            .unwrap();
+        let asker = store
+            .login("asker", "a long test password", "test")
+            .unwrap()
+            .1
+            .principal;
+        Catalog::grant(
+            store.as_ref(),
+            item.collection_id,
+            asker.user_id,
+            Role::Curator,
+        )
+        .unwrap();
+        let first = delete_files(&service, &asker, &item, gone).unwrap();
+        assert!(!first.cleanup_pending);
+        assert_eq!(saved_run(&state, item.id), None);
+        // The first answer was lost; the same request comes again, with the
+        // revision the person saw before the deletion.
+        let again = delete_files(&service, &asker, &item, gone).unwrap();
+        assert!(!again.cleanup_pending);
+        assert_eq!(again.freed_bytes, 0);
+        // The asker may retry after losing the role to delete files, and a
+        // curator may retry someone else's.
+        Catalog::grant(
+            store.as_ref(),
+            item.collection_id,
+            asker.user_id,
+            Role::Viewer,
+        )
+        .unwrap();
+        assert!(delete_files(&service, &asker, &item, gone).is_ok());
+        assert!(delete_files(&service, &owner, &item, gone).is_ok());
+        let current = Catalog::item(store.as_ref(), item.id).unwrap();
+        let other = current.captures[0].id;
+        assert_ne!(other, gone);
+        // A stranger learns nothing.
+        store
+            .create_user("stranger", "a long test password", false)
+            .unwrap();
+        let stranger = store
+            .login("stranger", "a long test password", "test")
+            .unwrap()
+            .1
+            .principal;
+        assert!(matches!(
+            delete_files(&service, &stranger, &item, gone),
+            Err(Error::NotFound)
+        ));
+        // An original never deleted from it is still not found.
+        assert!(matches!(
+            delete_files(&service, &owner, &current, CaptureId::new()),
+            Err(Error::NotFound)
+        ));
+        // After a restart too.
+        drop(service);
+        drop(store);
+        let store = Arc::new(Store::open(&archive, &state).unwrap());
+        assert!(
+            !delete_files(&super::tests::service(&store), &owner, &item, gone)
+                .unwrap()
+                .cleanup_pending
+        );
+        assert_eq!(
+            Catalog::item(store.as_ref(), item.id)
+                .unwrap()
+                .captures
+                .iter()
+                .map(|capture| capture.id)
+                .collect::<Vec<_>>(),
+            vec![other]
+        );
+    }
+
+    #[test]
+    fn a_retry_after_deleting_chosen_files_removes_leftovers_and_keeps_the_entry_s_other_files() {
+        let root = tempfile::tempdir().unwrap();
+        let (archive, state) = (root.path().join("archive"), root.path().join("state"));
+        let (store, service, owner, item) = two_disc_entry(&archive, &state);
+        let gone = item.captures[0].id;
+        let kept = item.captures[1].id;
+        delete_files(&service, &owner, &item, gone).unwrap();
+        let before = archive_files(&archive);
+        let entry = Catalog::item(store.as_ref(), item.id).unwrap();
+        // Leftovers: the moved-aside folder, the deleted original's folder
+        // and a stray row about it.
+        let collection = collection_folder(&store);
+        let trash = archive.join(TRASH).join(item.id.to_string());
+        fs::create_dir_all(trash.join("0")).unwrap();
+        fs::write(trash.join("0/track.bin"), b"left in the trash").unwrap();
+        let capture_folder = archive
+            .join(&collection)
+            .join("captures")
+            .join(gone.to_string());
+        fs::create_dir_all(&capture_folder).unwrap();
+        fs::write(capture_folder.join("track.bin"), b"stray original").unwrap();
+        lock(&store.db)
+            .unwrap()
+            .execute(
+                "INSERT OR IGNORE INTO private.library_dirty_captures(capture_id) VALUES(?)",
+                [gone.to_string()],
+            )
+            .unwrap();
+        let result = delete_files(&service, &owner, &item, gone).unwrap();
+        assert!(!result.cleanup_pending);
+        assert!(result.freed_bytes > 0);
+        assert!(!archive.join(TRASH).exists());
+        assert_eq!(
+            count(
+                &store,
+                "SELECT COUNT(*) FROM private.library_dirty_captures WHERE capture_id=?",
+                &gone.to_string()
+            ),
+            0
+        );
+        // Everything else, the entry and its other original included, is
+        // exactly as it was.
+        assert_eq!(archive_files(&archive), before);
+        let after = Catalog::item(store.as_ref(), item.id).unwrap();
+        assert_eq!(after.revision, entry.revision);
+        assert_eq!(
+            after
+                .captures
+                .iter()
+                .map(|capture| capture.id)
+                .collect::<Vec<_>>(),
+            vec![kept]
+        );
+        drop(service);
+        drop(store);
+        let store = Store::open(&archive, &state).unwrap();
+        assert_eq!(Catalog::item(&store, item.id).unwrap().captures.len(), 1);
     }
 
     #[test]

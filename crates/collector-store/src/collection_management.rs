@@ -1362,6 +1362,8 @@ const COLLECTION_ROWS: &[&str] = &[
     "DELETE FROM library_entry_versions WHERE item_id IN (SELECT id FROM temp.purge_items)",
     // Attachment deletions: their folders go with the collection's.
     "DELETE FROM private.asset_purges WHERE collection_id=?1",
+    // Finished deletions of chosen files: their entries go with it.
+    "DELETE FROM private.purged_captures WHERE collection_id=?1",
     // Private rows: imports, their work and history.
     "DELETE FROM private.guided_ingest_intents WHERE target_item_id IN (SELECT id FROM temp.purge_items) OR import_id IN (SELECT id FROM temp.purge_imports)",
     "DELETE FROM private.item_import_generations WHERE import_id IN (SELECT id FROM temp.purge_imports)",
@@ -1925,6 +1927,10 @@ mod tests {
             "remembers deleted entry ids so they are never published again",
         ),
         ("purged_collections", "remembers deleted collection ids"),
+        (
+            "purged_captures",
+            "an entry deletion of chosen files writes it so a retry can find its leftovers; a collection deletion removes its rows",
+        ),
         (
             "collection_purges",
             "holds the plan until the folder is gone",
