@@ -13,6 +13,9 @@ use collector_store::{Store, UploadFile};
 use std::sync::Arc;
 use tower::ServiceExt;
 
+#[path = "support/encoders.rs"]
+mod encoders;
+
 struct AbsentFixtureModule;
 struct StampWebFixtureModule;
 impl collector_modules::CollectionModule for AbsentFixtureModule {
@@ -203,6 +206,19 @@ fn test_authentication(principal: &Principal) -> AuthenticatedPrincipal {
         credential_kind: CredentialKind::TestLocal,
         authenticated_at: chrono::Utc::now(),
     }
+}
+/// For tests about something else that also meet a refusal: someone who can
+/// see the collection but whose role doesn't allow the action is told so.
+/// The rule itself is tested in
+/// `viewer_item_dto_omits_private_fields_and_admin_without_grant_is_denied`,
+/// `direct_grant_api_matches_owner_policy_and_removal_is_immediate` and
+/// `viewer_media_follows_the_role_and_revocation_answers_as_missing`.
+fn assert_role_refused(status: StatusCode) {
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a role that doesn't allow this is told so"
+    );
 }
 fn state() -> (tempfile::TempDir, AppState) {
     let root = tempfile::tempdir().unwrap();
@@ -2303,7 +2319,7 @@ async fn people_changes_are_written_to_the_security_audit_log() {
     )
     .await
     .unwrap();
-    assert_eq!(not_owner.status(), StatusCode::FORBIDDEN);
+    assert_role_refused(not_owner.status());
     let last_owner = send(
         "DELETE",
         &owner_token,
@@ -2784,11 +2800,23 @@ fn range_boundaries() {
     assert_eq!(parse_range("bytes=0-0", 0), None);
 }
 
-#[tokio::test]
-async fn music_derivative_http_availability_preparation_ranges_revocation_and_restart() {
-    if std::env::var_os("COLLECTOR_TEST_FLAC").is_none() {
-        return;
-    }
+/// A music entry with one published cue/bin capture, owned by `owner` and
+/// viewable by `viewer`, plus an entry in a second collection.
+struct PublishedDisc {
+    root: tempfile::TempDir,
+    state: AppState,
+    store: Arc<Store>,
+    owner: UserId,
+    viewer: UserId,
+    actor: Principal,
+    collection: Collection,
+    item: Item,
+    other_item_id: ItemId,
+    pcm: Vec<u8>,
+    published: collector_app::ImportView,
+}
+
+fn published_disc() -> PublishedDisc {
     let (root, mut state) = state();
     state.exposure.public_curation = true;
     let store = state.store.clone();
@@ -2995,11 +3023,134 @@ async fn music_derivative_http_availability_preparation_ranges_revocation_and_re
         .service
         .provisional_import(&actor, created.id)
         .unwrap();
+    PublishedDisc {
+        root,
+        state,
+        store,
+        owner,
+        viewer,
+        actor,
+        collection,
+        item,
+        other_item_id,
+        pcm,
+        published,
+    }
+}
+
+/// A viewer plays an entry's stored media and live stream but can't prepare
+/// extra formats. Once their role is removed, the same requests answer exactly
+/// as for an entry that doesn't exist. Needs no encoder: the original stream
+/// is served as WAV.
+#[tokio::test]
+async fn viewer_media_follows_the_role_and_revocation_answers_as_missing() {
+    let PublishedDisc {
+        root: _root,
+        state,
+        store,
+        viewer,
+        collection,
+        item,
+        published,
+        ..
+    } = published_disc();
+    let (viewer_token, _) = store.issue_session(viewer, "viewer browser").unwrap();
+    let app = router(state);
+    let get = |path: String| {
+        let app = app.clone();
+        let token = viewer_token.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (status, body)
+        }
+    };
+    let representation = published.representation_id;
+    let media = |item: ItemId| format!("/api/v1/items/{item}/representations/{representation}/0");
+    let live = |item: ItemId| {
+        format!("/api/v1/items/{item}/music-stream/{representation}?track=1&mode=original")
+    };
+
+    assert_eq!(get(media(item.id)).await.0, StatusCode::OK);
+    assert_eq!(get(live(item.id)).await.0, StatusCode::OK);
+    let prepare = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/v1/items/{}/captures/{}/music-tracks/1/prepare",
+                    item.id, published.capture_id
+                ))
+                .header("origin", "https://collector.example")
+                .header("authorization", format!("Bearer {viewer_token}"))
+                .header("idempotency-key", "viewer-cannot-prepare")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "source_representation_id": representation,
+                        "profile": {"codec": "flac"}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(prepare.status(), StatusCode::FORBIDDEN);
+
+    collector_app::AccessPort::set_grant(
+        store.as_ref(),
+        UserId::new(),
+        collection.id,
+        viewer,
+        Revision(1),
+        None,
+    )
+    .unwrap();
+    let missing = ItemId::new();
+    for path in [&media as &dyn Fn(ItemId) -> String, &live] {
+        let revoked = get(path(item.id)).await;
+        assert_eq!(revoked.0, StatusCode::NOT_FOUND);
+        assert_eq!(revoked, get(path(missing)).await);
+    }
+}
+
+#[tokio::test]
+async fn music_derivative_http_availability_preparation_ranges_and_restart() {
+    let Some(flac) = encoders::flac() else {
+        return;
+    };
+    let PublishedDisc {
+        root,
+        mut state,
+        store,
+        owner,
+        viewer,
+        actor,
+        item,
+        other_item_id,
+        pcm,
+        published,
+        ..
+    } = published_disc();
     let tool = collector_providers::ConfiguredEncoder::probe(
         collector_providers::EncoderKind::Flac,
-        "flac",
+        &flac,
     )
-    .expect("COLLECTOR_TEST_FLAC requires flac");
+    .unwrap();
     state.service = state.service.clone().with_audio_converter(Arc::new(
         collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap(),
     ));
@@ -3040,6 +3191,10 @@ wait
         stalled.live_audio_ffmpeg = tool;
         router(stalled)
     };
+    let ffmpeg = encoders::ffmpeg();
+    if let Some(ffmpeg) = &ffmpeg {
+        state.live_audio_ffmpeg = ffmpeg.clone();
+    }
     let app = router(state);
     let live_path = format!(
         "/api/v1/items/{}/music-stream/{}",
@@ -3139,7 +3294,7 @@ wait
         .await
         .expect("disconnect should terminate and reap the live encoder");
     }
-    if std::env::var_os("COLLECTOR_TEST_FFMPEG").is_some() {
+    if ffmpeg.is_some() {
         // Both listeners encode independently without running a durable job.
         let request = |query| {
             app.clone()
@@ -3172,7 +3327,7 @@ wait
         );
         let encoded = root.path().join("live-audio.flac");
         std::fs::write(&encoded, &lossless).unwrap();
-        let decoded = std::process::Command::new("flac")
+        let decoded = std::process::Command::new(&flac)
             .args([
                 "-d",
                 "-c",
@@ -3309,22 +3464,6 @@ wait
         .await
         .unwrap();
     assert_eq!(cross_collection_prepare.status(), StatusCode::NOT_FOUND);
-    let denied = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(&prepare_path)
-                .header("origin", "https://collector.example")
-                .header("authorization", format!("Bearer {viewer_token}"))
-                .header("idempotency-key", "viewer-cannot-prepare")
-                .header("content-type", "application/json")
-                .body(Body::from(prepare_body.clone()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
     let accepted = app
         .clone()
         .oneshot(
@@ -3625,36 +3764,6 @@ wait
         unsatisfiable.headers()["content-range"],
         format!("bytes */{length}")
     );
-
-    collector_app::AccessPort::set_grant(
-        store.as_ref(),
-        UserId::new(),
-        collection.id,
-        viewer,
-        Revision(1),
-        None,
-    )
-    .unwrap();
-    let revoked = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(&media_path)
-                .header("authorization", format!("Bearer {viewer_token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    // With no role left in the collection, its media answers as for a
-    // missing entry, so a former viewer can't tell what still exists.
-    assert_eq!(revoked.status(), StatusCode::NOT_FOUND);
-    let revoked_live = app
-        .clone()
-        .oneshot(live_request(live_flac, Some(&viewer_token), None))
-        .await
-        .unwrap();
-    assert_eq!(revoked_live.status(), StatusCode::NOT_FOUND);
 
     drop(app);
     drop(service);
@@ -7117,10 +7226,7 @@ async fn review_routes_return_the_types_reasons_with_words_and_ways_out() {
         format!("/api/v1/review/counts?collection_id={}", music.id),
         format!("/api/v1/review/done?collection_id={}", music.id),
     ] {
-        assert_eq!(
-            get(uri, viewer_token.clone()).await.0,
-            StatusCode::FORBIDDEN
-        );
+        assert_role_refused(get(uri, viewer_token.clone()).await.0);
     }
 }
 

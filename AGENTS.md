@@ -34,7 +34,7 @@ cargo build -p collector-server
 python3 scripts/check_architecture.py               # layering + doc links
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
-COLLECTOR_TEST_FLAC="$(command -v flac)" COLLECTOR_TEST_FFMPEG=1 cargo test --workspace
+cargo test --workspace                              # needs flac and ffmpeg; see testing
 python3 -m unittest discover -s scripts -p 'test_*.py'
 npm --prefix web run check
 ```

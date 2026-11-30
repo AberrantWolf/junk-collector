@@ -30,6 +30,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{io::Write, net::TcpListener, thread, time::Duration};
 
+#[path = "support/encoders.rs"]
+mod encoders;
+
 struct TestClock {
     seconds: std::sync::atomic::AtomicI64,
     millis: std::sync::atomic::AtomicU64,
@@ -16264,14 +16267,14 @@ fn derivative_cancellation_at_every_publication_phase_is_atomic() {
 
 #[test]
 fn derivative_real_flac_publication_uses_independent_pcm_validation() {
-    if std::env::var_os("COLLECTOR_TEST_FLAC").is_none() {
+    let Some(flac) = encoders::flac() else {
         return;
-    }
+    };
     let tool = collector_providers::ConfiguredEncoder::probe(
         collector_providers::EncoderKind::Flac,
-        "flac",
+        &flac,
     )
-    .expect("COLLECTOR_TEST_FLAC requires real flac");
+    .unwrap();
     let version = tool.version().to_string();
     let converter = collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap();
     let (_root, store, actor, service, collection) = setup();
@@ -32400,10 +32403,9 @@ fn digital_album_matching_uses_real_audio_and_applies_reviewed_tracks_without_re
 }
 #[test]
 fn wav_completion_matching_uses_original_pcm_and_retains_retry_apply_workflow() {
-    if std::env::var_os("COLLECTOR_TEST_FLAC").is_none() {
-        return;
+    if encoders::flac().is_some() {
+        digital_matching_full_workflow(true, false, DigitalDiscoveryScenario::Normal);
     }
-    digital_matching_full_workflow(true, false, DigitalDiscoveryScenario::Normal);
 }
 #[test]
 fn digital_album_partial_recognition_accepts_only_complete_reviewed_assignments() {
@@ -32436,7 +32438,8 @@ fn digital_matching_full_workflow(wav: bool, manual: bool, scenario: DigitalDisc
     let flac = include_bytes!("fixtures/digital-matching/01.flac");
     let decoded;
     let (first_name, first_bytes) = if wav {
-        let output = std::process::Command::new("flac")
+        let flac = encoders::flac().expect("only called when flac is present");
+        let output = std::process::Command::new(flac)
             .args(["--decode", "--stdout", "--silent"])
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -33154,13 +33157,13 @@ fn archive_loss_after_encoding_retains_master_and_durable_request_for_restart() 
 #[test]
 fn wav_digital_originals_prepare_native_flac_without_reencoding_mp3_or_flac() {
     use collector_app::MusicTrackAvailabilityState;
-    if std::env::var_os("COLLECTOR_TEST_FLAC").is_none() {
+    let Some(flac) = encoders::flac() else {
         return;
-    }
+    };
     let (_root, store, actor, service, collection) = setup();
     let tool = collector_providers::ConfiguredEncoder::probe(
         collector_providers::EncoderKind::Flac,
-        "flac",
+        &flac,
     )
     .unwrap();
     let service = service.with_audio_converter(Arc::new(
@@ -33508,13 +33511,13 @@ fn wav_preparation_cancellation_and_changed_source_never_publish_success() {
 
 #[test]
 fn wav_completion_tagged_original_artwork_native_flac_and_portable_export() {
-    if std::env::var_os("COLLECTOR_TEST_FLAC").is_none() {
+    let Some(flac) = encoders::flac() else {
         return;
-    }
+    };
     let (_root, store, actor, service, collection) = setup();
     let tool = collector_providers::ConfiguredEncoder::probe(
         collector_providers::EncoderKind::Flac,
-        "flac",
+        &flac,
     )
     .unwrap();
     let service = service.with_audio_converter(Arc::new(
@@ -34020,14 +34023,14 @@ fn retry_skipped_identification_uses_saved_wavs_and_disc_assignments() {
 #[test]
 fn preserved_file_analysis_retry_rejects_changed_archived_bytes() {
     preserved_file_analysis_retry(true, false);
-    if std::env::var_os("COLLECTOR_TEST_FLAC").is_some() {
+    if encoders::flac().is_some() {
         preserved_file_analysis_retry(true, true);
     }
 }
 
 #[test]
 fn preserved_file_analysis_retry_resumes_requested_wav_preparation() {
-    if std::env::var_os("COLLECTOR_TEST_FLAC").is_some() {
+    if encoders::flac().is_some() {
         preserved_file_analysis_retry(false, true);
     }
 }
@@ -34046,7 +34049,7 @@ fn preserved_file_analysis_retry(corrupt: bool, prepare: bool) {
     let converter = prepare.then(|| {
         let tool = collector_providers::ConfiguredEncoder::probe(
             collector_providers::EncoderKind::Flac,
-            "flac",
+            encoders::flac().expect("only called when flac is present"),
         )
         .unwrap();
         Arc::new(collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap())

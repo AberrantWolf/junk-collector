@@ -38,13 +38,16 @@ brew install opus-tools flac ffmpeg                  # macOS
 sudo apt-get install -y opus-tools flac ffmpeg       # Debian or Ubuntu
 ```
 
-Some Rust tests use real encoders, and skip themselves unless
-`COLLECTOR_TEST_FLAC` (the path to `flac`) and `COLLECTOR_TEST_FFMPEG=1` are set. CI
-sets both, so set them for a local run that matches it:
+Some Rust tests run real `flac` and `ffmpeg`. They find them on `PATH`, so a plain
+`cargo test --workspace` runs them wherever the tools are installed. To use a
+particular copy, set `COLLECTOR_TEST_FLAC` or `COLLECTOR_TEST_FFMPEG` to its path.
 
-```sh
-COLLECTOR_TEST_FLAC="$(command -v flac)" COLLECTOR_TEST_FFMPEG=1 cargo test --workspace
-```
+When a tool is missing, what happens depends on `CI`:
+
+- With `CI` set (CI sets it), the test fails, so CI can't pass without the tools.
+- Without it, the test skips the part that needs the tool and prints
+  `SKIPPED: <test> needs flac, ...` in the `cargo test` output. The test still
+  reports `ok`, so look for those lines; a run that prints none ran everything.
 
 Documentation-only changes need only the architecture check (it validates relative
 links in `README.md`, `AGENTS.md` and `docs/`).
