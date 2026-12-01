@@ -292,7 +292,8 @@ try{
  const wavImport=await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items[0].import.import_id,wavIntake);
  const wavLimitations=(await page.evaluate(async id=>(await readCatalog(`/api/v1/ingests/${id}`)),wavImport)).import.limitations;
  assert.equal(wavLimitations.length,1);
- const wavSteps=wavReview.locator('.ingest-steps p');
+ // The one limitation shows once, on its step (other steps may carry their own notes).
+ const wavSteps=wavReview.locator('.ingest-steps p',{hasText:wavLimitations[0]});
  await expect(wavSteps).toHaveCount(1);
  await page.reload();
  await expect(wavSteps).toHaveCount(1);
