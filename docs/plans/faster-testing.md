@@ -40,15 +40,9 @@ Done:
   `run-suite.mjs` runs `COLLECTOR_TEST_JOBS` at a time (default half the cores),
   with timing and audio journeys in a one-at-a-time group afterwards.
 - Phase 4 pacing: see the corrected section below.
-- Not in the original plan: building `collector-server` now rebuilds `web/dist`
-  when `web/src` changed (or refuses, with the command to run, when it can't), so
-  a server can't be built with old screens. The container build copies `web/src`
-  for the same check, so an image can't ship old screens either.
-
-- Not in the original plan: Rust tests. `collector-store/tests/archive.rs` (344
-  tests) was about 290 s of `cargo test --workspace`, mostly waiting on disk
-  flushes on macOS. `scripts/test-tmpdir.sh` puts scratch data in memory, and
-  debug builds now optimize third-party crates. Together: about 70 s.
+- Not in the original plan: Rust tests. Debug builds now optimize third-party
+  crates (`[profile.dev.package."*"]` in `Cargo.toml`), including the bundled
+  SQLite, while keeping workspace crates unoptimized.
 
 Left: Phase 1 item 7; Phase 2 snapshots; the Phase 3 splits that need
 snapshots; replacing refresh-timer waits.

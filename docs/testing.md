@@ -17,13 +17,8 @@ npm --prefix web run test:models                            # screen rules in pl
 npm --prefix web run build && git diff --exit-code -- web/dist
 ```
 
-The server embeds `web/dist`, so commit the rebuilt assets with any web change.
-`web/build.mjs` records a fingerprint of `web/src` (and the build scripts) in
-`web/dist/source-digest`. Building `collector-server` recomputes it: if `web/src`
-changed and `web/node_modules` is installed, the build rebuilds `web/dist` itself
-(well under a second); otherwise it stops with the command to run. So a server
-built from a checkout always serves the screens in that checkout. Set
-`COLLECTOR_SKIP_WEB_BUILD=1` to get the refusal instead of the automatic rebuild.
+The server embeds `web/dist`, so commit the rebuilt assets with any web change and
+rebuild the server binary afterwards.
 
 ## Model tests
 
@@ -153,23 +148,7 @@ These use fake redumper and HTTP inputs; they never open a drive or contact Musi
 
 ## Faster local runs
 
-On macOS each durable write the store makes is a full flush to the physical disk,
-and most of the store and browser tests' time goes to waiting on those flushes.
-Point their scratch folders at memory instead:
-
-```sh
-TMPDIR="$(scripts/test-tmpdir.sh)" cargo test --workspace
-TMPDIR="$(scripts/test-tmpdir.sh)" npm --prefix web test
-```
-
-The script creates a RAM disk once on macOS (it lasts until a restart, or
-`diskutil eject JunkCollectorTests`) and uses `/dev/shm` on Linux. It changes where
-test data is written, not what the code does. `collector-store`'s `archive.rs`
-tests took about 290 s on an SSD and about 70 s this way. Crash-recovery tests
-stop the process; they don't simulate power loss, so they don't depend on the
-flushes reaching the disk.
-
-Debug builds also optimize third-party crates (`[profile.dev.package."*"]` in
+Debug builds optimize third-party crates (`[profile.dev.package."*"]` in
 `Cargo.toml`), including the bundled SQLite. Workspace crates stay unoptimized.
 The first build after cleaning `target/` takes longer; later builds don't.
 
