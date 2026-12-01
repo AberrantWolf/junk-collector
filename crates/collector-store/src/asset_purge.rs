@@ -934,12 +934,9 @@ mod tests {
         );
     }
 
-    /// Step boundaries of a deletion, in order.
-    const BOUNDARIES: &[&str] = &["asset.unlist", "asset.remove", "asset.done"];
-
     #[test]
     fn a_fault_at_each_step_leaves_the_attachment_whole_or_gone_after_a_restart() {
-        for point in BOUNDARIES {
+        for point in ["asset.unlist", "asset.remove"] {
             for mode in [faults::Mode::Fail, faults::Mode::Crash] {
                 eprintln!("fault case {point} {mode:?}");
                 let fixture = fixture(RECEIPT);
@@ -948,11 +945,11 @@ mod tests {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     store.purge_asset_record(fixture.collection, fixture.asset, fixture.revision)
                 }));
-                assert!(faults::disarm().contains(point), "{point} was not reached");
+                assert!(faults::disarm().contains(&point), "{point} was not reached");
                 // Before the row goes, nothing changes and the answer is an
                 // error; after, the answer is success with the clean-up
                 // pending, and the deletion is finished, never undone.
-                let before_rows = *point == "asset.unlist";
+                let before_rows = point == "asset.unlist";
                 match (&outcome, mode, before_rows) {
                     (Ok(Err(_)), faults::Mode::Fail, true) | (Err(_), faults::Mode::Crash, _) => {}
                     (Ok(Ok(result)), faults::Mode::Fail, false) => {

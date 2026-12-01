@@ -1,11 +1,20 @@
 use collector_app::{
     Catalog, CollectionListChange, CollectionListPort, CollectionService, CommandContext,
-    CreateCollectionList, UpdateCollectionList,
+    CreateAssetCommand, CreateCollectionCommand, CreateCollectionList, SaveItemCommand,
+    UpdateCollectionList, UploadFile,
 };
 use collector_core::*;
 use collector_modules::Registry;
 use collector_store::Store;
 use std::{fs, io::Write, path::Path, process::Command, sync::Arc};
+
+const TINY_PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+    0x44, 0xae, 0x42, 0x60, 0x82,
+];
 
 fn invoke(config: &Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_collector-server"))
@@ -23,18 +32,6 @@ fn success(output: std::process::Output) -> String {
     );
     String::from_utf8(output.stdout).unwrap()
 }
-fn copy_tree(source: &Path, destination: &Path) {
-    fs::create_dir(destination).unwrap();
-    for entry in fs::read_dir(source).unwrap() {
-        let entry = entry.unwrap();
-        let target = destination.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), target).unwrap();
-        }
-    }
-}
 
 #[test]
 fn archive_export_cli_preserves_history_unknown_data_artwork_and_lists_with_fresh_access() {
@@ -42,27 +39,103 @@ fn archive_export_cli_preserves_history_unknown_data_artwork_and_lists_with_fres
     let archive = root.path().join("original");
     let state = root.path().join("original-state");
     let config = root.path().join("original.toml");
-    copy_tree(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../collector-store/tests/fixtures/schema-1"),
-        &archive,
-    );
     fs::write(
         &config,
         format!("archive = {archive:?}\nstate = {state:?}\n"),
     )
     .unwrap();
-    let collection_id: CollectionId = "018f0000-0000-7000-8000-000000000001".parse().unwrap();
-    let item_id: ItemId = "018f0000-0000-7000-8000-000000000010".parse().unwrap();
     let original = Arc::new(Store::open(&archive, &state).unwrap());
-    let user = original
+    let _user = original
         .create_user("original-owner", "an original long password", true)
         .unwrap();
-    Catalog::grant(&*original, collection_id, user, Role::Owner).unwrap();
     let (_, authenticated) = original
         .login(
             "original-owner",
             "an original long password",
             "export source",
+        )
+        .unwrap();
+    let service = CollectionService::new(original.clone(), Arc::new(Registry::builtins()));
+    let collection = service
+        .create_collection(
+            &authenticated,
+            CreateCollectionCommand {
+                name: "Export shelf".into(),
+                module: ModuleId("org.junk.games".into()),
+            },
+            &CommandContext::new("create-export-collection").unwrap(),
+        )
+        .unwrap();
+    let collection_id = collection.id;
+    let item_id = ItemId::new();
+    let saved = service
+        .save_item(
+            &authenticated.principal,
+            item_id,
+            SaveItemCommand {
+                collection_id,
+                title: "Exported Game".into(),
+                subtitle: String::new(),
+                identity_link: ItemIdentityLink::None,
+                domain: ModuleData {
+                    module: ModuleId("org.junk.games".into()),
+                    schema_version: 1,
+                    payload: RawJson::from_json(r#"{"z":1e+02,"a":null,"ordered":[3,2,1]}"#)
+                        .unwrap(),
+                },
+                identity: IdentityState::Unidentified,
+                translations: vec![],
+                identifiers: vec![],
+                wishlist: false,
+            },
+            Revision(0),
+            &CommandContext::new("save-export-item").unwrap(),
+        )
+        .unwrap();
+    let upload_bytes = b"disc-one\n";
+    let upload = service
+        .create_upload(
+            &authenticated.principal,
+            item_id,
+            saved.revision,
+            vec![UploadFile {
+                visibility: Default::default(),
+                name: "disc-1.bin".into(),
+                bytes: ByteLength(upload_bytes.len() as u64),
+                sha256: Some(Digest::sha256(upload_bytes).hex),
+            }],
+            &CommandContext::new("upload-export-file").unwrap(),
+        )
+        .unwrap();
+    service
+        .upload_chunk(&authenticated.principal, upload.id, 0, 0, upload_bytes)
+        .unwrap();
+    service
+        .commit_upload(
+            &authenticated.principal,
+            upload.id,
+            &CommandContext::new("commit-export-file").unwrap(),
+        )
+        .unwrap();
+    service
+        .create_asset(
+            &authenticated.principal,
+            CreateAssetCommand {
+                collection_id,
+                subject: AssetSubject::Item { item_id },
+                kind: AssetKind::Cover,
+                visibility: Visibility::Shared,
+                alt_text: "Exported cover".into(),
+            },
+            TINY_PNG,
+            &CommandContext::new("create-export-cover").unwrap(),
+        )
+        .unwrap();
+    service
+        .verify_integrity(
+            &authenticated.principal,
+            item_id,
+            &CommandContext::new("verify-export-item").unwrap(),
         )
         .unwrap();
     let identity = original.server_id().unwrap();
@@ -80,7 +153,6 @@ fn archive_export_cli_preserves_history_unknown_data_artwork_and_lists_with_fres
     fs::create_dir(archive.join("unknown-empty")).unwrap();
     let unknown = b"{\"z\":1e+02,\"a\":null,\"ordered\":[3,2,1]}";
     fs::write(archive.join("future-record.json"), unknown).unwrap();
-    let service = CollectionService::new(original.clone(), Arc::new(Registry::builtins()));
     let list = service
         .create_collection_list(
             &authenticated.principal,

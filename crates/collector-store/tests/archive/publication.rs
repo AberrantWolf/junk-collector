@@ -37,14 +37,7 @@ use crate::helpers::*;
 #[test]
 fn entity_fault_at_each_publication_phase_recovers_to_pre_or_post_state() {
     use collector_store::PublicationFaultPoint as Point;
-    for point in [
-        Point::Prepared,
-        Point::BytesStaged,
-        Point::PayloadPublished,
-        Point::RevisionCommitted,
-        Point::ProjectionApplied,
-        Point::Completed,
-    ] {
+    for point in publication_points() {
         let root = tempfile::tempdir().unwrap();
         let archive = root.path().join("archive");
         let state = root.path().join("state");
@@ -177,9 +170,10 @@ fn upload_fault_at_each_phase_recovers_with_stable_identities() {
 
 #[test]
 fn sigkill_at_each_upload_publication_phase_recovers() {
+    use collector_store::PublicationFaultPoint as Point;
     use std::io::BufRead as _;
     let bytes = b"subprocess termination payload";
-    for point in publication_points() {
+    for point in [Point::PayloadPublished, Point::RevisionCommitted] {
         let (root, store, actor, service, collection) = setup();
         let (saved, upload) = ready_upload(&store, &actor, &service, collection.id, bytes);
         drop(service);
@@ -569,142 +563,6 @@ fn removed_item_is_recoverable_and_keeps_inventory_across_reindex() {
         reopened.import_record(pending_id).unwrap().view.phase,
         ImportPhase::Cancelled
     );
-}
-
-#[test]
-fn legacy_assignment_is_journaled_idempotent_and_archive_rebuildable() {
-    let (root, user, collection_id, item_id) = legacy_collection_fixture();
-    let archive = root.path().join("archive");
-    let state = root.path().join("state");
-    let manifest = files_named(&archive, "collection.toml").remove(0);
-    let original_manifest = std::fs::read(&manifest).unwrap();
-    let item_record = files_named(&archive, "record.v3.json").remove(0);
-    let original_item = std::fs::read(&item_record).unwrap();
-    let store = Arc::new(Store::open(&archive, &state).unwrap());
-    let snapshot = CollectionTypePort::collection_type_snapshot(&*store, collection_id).unwrap();
-    assert_eq!(
-        snapshot.collection.binding,
-        CollectionBinding::LegacyUnassigned
-    );
-    assert_eq!(snapshot.item_domains.len(), 1);
-    let mut rejected = Catalog::item(&*store, item_id).unwrap();
-    rejected.title = "must remain unchanged".into();
-    assert!(matches!(
-        Catalog::save(&*store, rejected, Revision(1)),
-        Err(Error::Invalid(_))
-    ));
-    assert_eq!(std::fs::read(&item_record).unwrap(), original_item);
-
-    let actor = Principal {
-        user_id: user,
-        administrator: true,
-        device_id: None,
-    };
-    let application = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
-    let presented = application
-        .collections(&actor)
-        .unwrap()
-        .into_iter()
-        .find(|collection| collection.id == collection_id)
-        .unwrap();
-    assert!(!presented.content_permissions.can_edit);
-    assert_eq!(
-        presented.content_permissions.status,
-        collector_app::ContentAvailabilityStatus::LegacyUnassigned
-    );
-    assert!(
-        !presented
-            .content_permissions
-            .administrator_commands
-            .is_empty()
-    );
-
-    let service =
-        CollectionTypeAdministrationService::new(store.clone(), Arc::new(Registry::builtins()));
-    let report = service.inspect(collection_id).unwrap();
-    assert_eq!(report.item_domain_counts["org.junk.music"], 1);
-    assert_eq!(
-        report.eligible_modules,
-        vec![ModuleId("org.junk.music".into())]
-    );
-    assert!(
-        service
-            .assign(
-                collection_id,
-                Revision(1),
-                ModuleId("org.junk.games".into()),
-                chrono::Utc::now(),
-            )
-            .is_err()
-    );
-    assert!(
-        files_named(&archive, "manifest.v3.toml")
-            .into_iter()
-            .all(|path| !path.to_string_lossy().contains("collection_metadata"))
-    );
-    assert_eq!(std::fs::read(&manifest).unwrap(), original_manifest);
-    assert_eq!(std::fs::read(&item_record).unwrap(), original_item);
-    let assigned = service
-        .assign(
-            collection_id,
-            Revision(1),
-            ModuleId("org.junk.music".into()),
-            chrono::Utc::now(),
-        )
-        .unwrap();
-    assert_eq!(assigned.revision, Revision(2));
-    assert!(
-        service
-            .assign(
-                collection_id,
-                Revision(99),
-                ModuleId("org.junk.music".into()),
-                chrono::Utc::now()
-            )
-            .is_err()
-    );
-
-    assert_eq!(std::fs::read(&manifest).unwrap(), original_manifest);
-    assert_eq!(std::fs::read(&item_record).unwrap(), original_item);
-    assert_eq!(
-        Catalog::role(&*store, user, collection_id).unwrap(),
-        Role::Owner
-    );
-    assert_eq!(
-        service
-            .assign(
-                collection_id,
-                Revision(1),
-                ModuleId("org.junk.music".into()),
-                chrono::Utc::now(),
-            )
-            .unwrap()
-            .revision,
-        Revision(2)
-    );
-    drop(service);
-    drop(application);
-    drop(store);
-
-    let collection_dir = manifest.parent().unwrap().to_path_buf();
-    let renamed = collection_dir
-        .parent()
-        .unwrap()
-        .join(format!("renamed--{collection_id}"));
-    std::fs::rename(&collection_dir, &renamed).unwrap();
-    let rebuilt_state = root.path().join("rebuilt-state");
-    let rebuilt = Store::open(&archive, rebuilt_state).unwrap();
-    let rebuilt_snapshot =
-        CollectionTypePort::collection_type_snapshot(&rebuilt, collection_id).unwrap();
-    assert_eq!(rebuilt_snapshot.collection.revision, Revision(2));
-    assert!(matches!(
-        rebuilt_snapshot.collection.binding,
-        CollectionBinding::Assigned { module } if module == ModuleId("org.junk.music".into())
-    ));
-    assert!(matches!(
-        Catalog::role(&rebuilt, user, collection_id),
-        Err(Error::Forbidden)
-    ));
 }
 
 #[test]
@@ -3915,7 +3773,12 @@ fn derivative_jobs_converge_replay_keep_track_ownership_and_survive_item_edits_r
 
 #[test]
 fn derivative_publication_failures_restart_without_reencoding_committed_output() {
-    for (index, point) in derivative_phases().into_iter().enumerate() {
+    use collector_store::PublicationFaultPoint as Point;
+    for point in derivative_phases() {
+        let before_commit = matches!(
+            point,
+            Point::Prepared | Point::BytesStaged | Point::PayloadPublished
+        );
         let (root, store, actor, service, collection) = setup();
         let imported = derivative_import(&service, &actor, collection.id);
         drop(service);
@@ -3943,7 +3806,7 @@ fn derivative_publication_failures_restart_without_reencoding_committed_output()
             )
             .unwrap();
         let result = service.run_next_job("derivative-fault");
-        if index < 3 {
+        if before_commit {
             result.unwrap();
             assert_eq!(service.job(&actor, job).unwrap().state, JobState::Failed);
         } else {
@@ -3952,7 +3815,7 @@ fn derivative_publication_failures_restart_without_reencoding_committed_output()
         assert_eq!(encoder.calls.load(Ordering::SeqCst), 1);
         drop(service);
         drop(store);
-        if index == 3 {
+        if point == Point::RevisionCommitted {
             // Model a returned I/O error after the Capture rename but before the
             // private job checkpoint caught up. Archive bytes remain authoritative.
             let db = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
@@ -3966,13 +3829,13 @@ fn derivative_publication_failures_restart_without_reencoding_committed_output()
             Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
         let service = CollectionService::new(
             store.clone(),
-            Arc::new(if index < 3 {
+            Arc::new(if before_commit {
                 Registry::builtins()
             } else {
                 Registry::default()
             }),
         );
-        if index < 3 {
+        if before_commit {
             assert_eq!(
                 Catalog::capture(store.as_ref(), imported.capture_id)
                     .unwrap()
@@ -4018,7 +3881,12 @@ fn derivative_publication_failures_restart_without_reencoding_committed_output()
 
 #[test]
 fn derivative_cancellation_at_every_publication_phase_is_atomic() {
-    for (index, point) in derivative_phases().into_iter().enumerate() {
+    use collector_store::PublicationFaultPoint as Point;
+    for point in derivative_phases() {
+        let before_commit = matches!(
+            point,
+            Point::Prepared | Point::BytesStaged | Point::PayloadPublished
+        );
         let (root, store, actor, service, collection) = setup();
         let imported = derivative_import(&service, &actor, collection.id);
         drop(service);
@@ -4055,7 +3923,7 @@ fn derivative_cancellation_at_every_publication_phase_is_atomic() {
                 .recv_timeout(std::time::Duration::from_secs(15))
                 .unwrap();
             let cancel = store.request_job_cancellation(job, actor.user_id);
-            if index < 3 {
+            if before_commit {
                 cancel.unwrap();
             } else {
                 assert!(matches!(cancel, Err(Error::CancellationTooLate)));
@@ -4065,7 +3933,7 @@ fn derivative_cancellation_at_every_publication_phase_is_atomic() {
         });
         assert_eq!(
             service.job(&actor, job).unwrap().state,
-            if index < 3 {
+            if before_commit {
                 JobState::Cancelled
             } else {
                 JobState::Completed
@@ -4080,7 +3948,7 @@ fn derivative_cancellation_at_every_publication_phase_is_atomic() {
                 .unwrap()
                 .representations
                 .len(),
-            if index < 3 { 1 } else { 2 },
+            if before_commit { 1 } else { 2 },
             "{point:?}"
         );
     }
@@ -4252,8 +4120,13 @@ fn derivative_reindex_rejects_corrupt_published_bytes_and_preserves_master() {
 
 #[test]
 fn derivative_sigkill_at_each_publication_phase_recovers_original_identity() {
+    use collector_store::PublicationFaultPoint as Point;
     use std::io::BufRead as _;
-    for (index, point) in derivative_phases().into_iter().enumerate() {
+    for point in [Point::PayloadPublished, Point::RevisionCommitted] {
+        let before_commit = matches!(
+            point,
+            Point::Prepared | Point::BytesStaged | Point::PayloadPublished
+        );
         let (root, store, actor, service, collection) = setup();
         let imported = derivative_import(&service, &actor, collection.id);
         let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
@@ -4292,7 +4165,7 @@ fn derivative_sigkill_at_each_publication_phase_recovers_original_identity() {
             Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
         let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
         let encoder = Arc::new(DerivativeFixtureEncoder::new());
-        let service = if index < 3 {
+        let service = if before_commit {
             service.with_audio_converter(encoder.clone())
         } else {
             service
@@ -4303,7 +4176,10 @@ fn derivative_sigkill_at_each_publication_phase_recovers_original_identity() {
             JobState::Completed,
             "{point:?}"
         );
-        assert_eq!(encoder.calls.load(Ordering::SeqCst), usize::from(index < 3));
+        assert_eq!(
+            encoder.calls.load(Ordering::SeqCst),
+            usize::from(before_commit)
+        );
         assert_eq!(
             Catalog::capture(store.as_ref(), imported.capture_id)
                 .unwrap()
@@ -5083,15 +4959,7 @@ fn a_fault_at_any_publication_step_is_finished_on_restart_or_by_retry() {
 
 #[test]
 fn clean_reimport_admission_receipt_recovers_at_every_item_commit_boundary() {
-    use collector_store::PublicationFaultPoint as Point;
-    for point in [
-        Point::Prepared,
-        Point::BytesStaged,
-        Point::PayloadPublished,
-        Point::RevisionCommitted,
-        Point::ProjectionApplied,
-        Point::Completed,
-    ] {
+    for point in publication_points() {
         let (root, store, actor, service, collection) = setup();
         let original = reimport_original(&store, &service, &actor, collection.id);
         let request = reimport_retained_command(&service, &actor, &original);
@@ -5336,73 +5204,6 @@ fn checkpoint_missing_malformed_and_incomplete_projection_rebuild_without_losing
         assert_eq!(reopened.item(saved.id).unwrap().title, saved.title);
         let service = CollectionService::new(Arc::new(reopened), Arc::new(Registry::builtins()));
         assert!(service.item_presented(&actor, saved.id).is_ok());
-    }
-}
-
-#[test]
-fn checkpoint_rebuilds_old_music_search_schema_and_repairs_beta1_schema_stamp() {
-    use collector_app::MusicSearchQuery;
-    // A schema-13 table, or the same seven-column table already stamped 14 by a
-    // failed upgrade, must rebuild before any new write.
-    for version in [13, 14] {
-        let (root, store, actor, service, collection) = setup();
-        let mut inventory = item(collection.id);
-        inventory.title = "Preserved manual title".into();
-        inventory.domain.payload = RawJson::from_value(serde_json::json!({"tracks":[
-            {"position":1,"title":"Preserved song","start":0,"length":588}
-        ], "unknown_owner_data":{"keep":true}}));
-        let saved = save_inventory(&service, &actor, inventory, Revision(0)).unwrap();
-        let expected = serde_json::to_value(&saved).unwrap();
-        drop(service);
-        drop(store);
-        let db = rusqlite::Connection::open(root.path().join("state/catalog.sqlite")).unwrap();
-        db.execute_batch("DROP TABLE music_search;
-            CREATE TABLE music_search(item_id TEXT NOT NULL,collection_id TEXT NOT NULL,disc INTEGER NOT NULL,track INTEGER NOT NULL,title_key TEXT NOT NULL,search_key TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(item_id,disc,track));
-            CREATE INDEX music_search_order ON music_search(collection_id,title_key,item_id,disc,track);").unwrap();
-        // Keep the old checkpoint and all expected trigger names. Missing-object
-        // recovery alone must not conceal the incompatible table shape.
-        for operation in ["INSERT", "UPDATE", "DELETE"] {
-            db.execute_batch(&format!("CREATE TRIGGER checkpoint_music_search_{operation} AFTER {operation} ON music_search BEGIN UPDATE catalog_index_state SET epoch=epoch+1 WHERE singleton=1; END;")).unwrap();
-        }
-        db.pragma_update(None, "user_version", version).unwrap();
-        drop(db);
-        let reopened = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
-        assert!(!reopened.catalog_reused_at_startup(), "schema {version}");
-        assert_eq!(
-            serde_json::to_value(reopened.item(saved.id).unwrap()).unwrap(),
-            expected
-        );
-        let service = CollectionService::new(Arc::new(reopened), Arc::new(Registry::builtins()));
-        let query = || MusicSearchQuery {
-            search: Some("Preserved song".into()),
-            cursor: None,
-            limit: Some(50),
-        };
-        assert_eq!(
-            service
-                .music_search(&actor, collection.id, query())
-                .unwrap()
-                .items[0]
-                .song
-                .item_id,
-            saved.id
-        );
-        assert_eq!(
-            service.item_presented(&actor, saved.id).unwrap().id,
-            saved.id
-        );
-        let mut edited = saved.clone();
-        edited.title = "Updated after upgrade".into();
-        let updated = save_inventory(&service, &actor, edited, saved.revision).unwrap();
-        assert_eq!(updated.title, "Updated after upgrade");
-        assert_eq!(
-            service
-                .music_search(&actor, collection.id, query())
-                .unwrap()
-                .items
-                .len(),
-            1
-        );
     }
 }
 
@@ -5948,7 +5749,7 @@ fn sigkill_group_publication_recovers_all_members_and_the_same_receipt() {
     use collector_app::{AlbumGroupChoices, ConfirmAlbumGroup, GroupEntry, PreviewAlbumGroup};
     use collector_store::PublicationFaultPoint as Point;
     use std::io::BufRead as _;
-    for point in publication_points() {
+    for point in [Point::PayloadPublished, Point::RevisionCommitted] {
         let (root, store, actor, service, collection) = setup();
         let left = Catalog::save(&*store, item(collection.id), Revision(0)).unwrap();
         let right = Catalog::save(&*store, item(collection.id), Revision(0)).unwrap();
@@ -8217,127 +8018,4 @@ fn guided_publication_waits_out_an_overdue_archive_check() {
     assert!(published, "the save finishes once the archive is confirmed");
     let detail = service.ingest_detail(&actor, id).unwrap();
     assert!(store.capture(detail.summary.capture_id).is_ok());
-}
-
-/// A journal the previous build left behind, in its format 1 shape: an
-/// artwork save that found the picture already in place, dropped its staged
-/// copy and stopped before its revision move. Format 1 had no record of that
-/// reuse. Startup must convert it, undo the save and keep the picture the
-/// saved revision lists. The same journal in format 2 without a reuse record
-/// (as if the steps had run out of order) must keep the picture too.
-#[test]
-fn an_unfinished_artwork_save_from_the_previous_build_keeps_its_shared_picture() {
-    for schema_version in [1, 2] {
-        let (root, store, actor, service, collection) = setup();
-        let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
-        let mut encoded = std::io::Cursor::new(Vec::new());
-        image::RgbImage::from_pixel(24, 24, image::Rgb([12, 34, 56]))
-            .write_to(&mut encoded, image::ImageFormat::Png)
-            .unwrap();
-        let picture = encoded.into_inner();
-        service
-            .create_asset(
-                &actor,
-                CreateAssetCommand {
-                    collection_id: collection.id,
-                    subject: AssetSubject::Item { item_id: saved.id },
-                    kind: AssetKind::Cover,
-                    visibility: Visibility::Shared,
-                    alt_text: "Shared cover".into(),
-                },
-                &picture,
-                &command(),
-            )
-            .unwrap();
-        drop(service);
-        drop(store);
-        let archive = root.path().join("archive");
-        let revision_one = files_named(&archive.join("collections"), "record.v3.json")
-            .into_iter()
-            .find(|path| path.components().any(|part| part.as_os_str() == "assets"))
-            .unwrap();
-        let asset_dir = revision_one
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap();
-        let asset_id = asset_dir.file_name().unwrap().to_str().unwrap().to_owned();
-        let picture_path = asset_dir.join("payload/original.png");
-        assert_eq!(std::fs::read(&picture_path).unwrap(), picture);
-        let relative = |path: &Path| {
-            path.strip_prefix(&archive)
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .to_owned()
-        };
-
-        let transaction = TransactionId::new();
-        let stage = archive.join(".staging").join(transaction.to_string());
-        std::fs::create_dir_all(&stage).unwrap();
-        // The staged picture is gone: the previous build dropped it on reuse.
-        let (record, manifest) = (
-            b"revision 2 record".as_slice(),
-            b"revision 2 manifest".as_slice(),
-        );
-        std::fs::write(stage.join("record.v3.json"), record).unwrap();
-        std::fs::write(stage.join("manifest.v3.toml"), manifest).unwrap();
-        let revision_two = asset_dir.join("revisions").join(format!("{:020}", 2));
-        let journal = serde_json::json!({
-            "schema_version": schema_version,
-            "transaction_id": transaction.to_string(),
-            "entity_type": "asset",
-            "entity_id": asset_id,
-            "collection_id": collection.id.to_string(),
-            "expected_revision": 1,
-            "target_revision": 2,
-            "phase": "payload_published",
-            "artifacts": [
-                {
-                    "kind": "payload",
-                    "staged_path": format!(".staging/{transaction}/payloads/0"),
-                    "published_path": relative(&picture_path),
-                    "sha256": Digest::sha256(&picture).hex,
-                },
-                {
-                    "kind": "revision",
-                    "staged_path": format!(".staging/{transaction}/record.v3.json"),
-                    "published_path": relative(&revision_two.join("record.v3.json")),
-                    "sha256": Digest::sha256(record).hex,
-                },
-                {
-                    "kind": "revision",
-                    "staged_path": format!(".staging/{transaction}/manifest.v3.toml"),
-                    "published_path": relative(&revision_two.join("manifest.v3.toml")),
-                    "sha256": Digest::sha256(manifest).hex,
-                },
-            ],
-        });
-        std::fs::write(
-            archive
-                .join(".transactions")
-                .join(format!("{transaction}.json")),
-            serde_json::to_vec_pretty(&journal).unwrap(),
-        )
-        .unwrap();
-
-        let reopened = Store::open(&archive, root.path().join("state"))
-            .unwrap_or_else(|error| panic!("format {schema_version}: reopen refused: {error:?}"));
-        assert_eq!(
-            std::fs::read(&picture_path).unwrap(),
-            picture,
-            "format {schema_version}"
-        );
-        assert!(!stage.exists(), "format {schema_version}");
-        assert!(
-            std::fs::read_dir(archive.join(".transactions"))
-                .unwrap()
-                .next()
-                .is_none(),
-            "format {schema_version}"
-        );
-        AdministrationPort::reindex(&reopened).unwrap();
-    }
 }

@@ -1000,56 +1000,6 @@ mod tests {
         );
     }
 
-    /// A format 1 import publication that found the import's files already
-    /// in the capture's folder dropped its staged copies without recording
-    /// it. Converting it must count those files as reused, so undoing it
-    /// keeps them.
-    #[test]
-    fn a_format_one_import_publication_keeps_files_it_found_in_place() {
-        let (root, store) = setup();
-        let transaction = TransactionId::new();
-        let published = "collections/test/captures/one/payload/rep/track.flac";
-        fs::create_dir_all(root.path().join(published).parent().unwrap()).unwrap();
-        fs::write(root.path().join(published), b"original").unwrap();
-        let revision = artifact(transaction, b"revision 1");
-        let staged_revision = root.path().join(&revision.staged_path);
-        fs::create_dir_all(staged_revision.parent().unwrap()).unwrap();
-        fs::write(&staged_revision, b"revision 1").unwrap();
-        let journal = serde_json::json!({
-            "schema_version": 1,
-            "transaction_id": transaction.to_string(),
-            "entity_type": "capture_import",
-            "entity_id": "one",
-            "expected_revision": 0,
-            "target_revision": 1,
-            "phase": "payload_published",
-            "artifacts": [
-                {
-                    "kind": "payload",
-                    "staged_path": format!(".staging/{transaction}/payload/track.flac"),
-                    "published_path": published,
-                    "sha256": Digest::sha256(b"original").hex,
-                },
-                revision,
-            ],
-        });
-        fs::write(
-            root.path()
-                .join(".transactions")
-                .join(format!("{transaction}.json")),
-            serde_json::to_vec(&journal).unwrap(),
-        )
-        .unwrap();
-        let report = store.inspect_and_reconcile().unwrap();
-        assert_eq!(report.pending, vec![transaction]);
-        assert_eq!(
-            store.read_transaction(transaction).unwrap().reused,
-            vec![published.to_owned()]
-        );
-        store.abort(transaction).unwrap();
-        assert_eq!(fs::read(root.path().join(published)).unwrap(), b"original");
-    }
-
     #[test]
     fn completion_is_durable_and_removes_known_scratch() {
         let (root, store) = setup();

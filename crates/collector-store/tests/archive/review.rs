@@ -77,25 +77,6 @@ fn review_cannot_move_another_users_capture() {
 }
 
 #[test]
-fn review_incomplete_migration_record_is_recoverable() {
-    let root = tempfile::tempdir().unwrap();
-    let archive = root.path().join("archive");
-    copy_tree(
-        Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/schema-1"
-        )),
-        &archive,
-    );
-    let partial = archive.join("collections/synthetic--018f0000-0000-7000-8000-000000000001/items/two-disc--018f0000-0000-7000-8000-000000000010/revisions/00000000000000000001/record.v2.json");
-    std::fs::write(&partial, b"{\"item\":").unwrap();
-    assert!(
-        Store::open(&archive, root.path().join("state")).is_ok(),
-        "an interrupted uncommitted migration cannot recover"
-    );
-}
-
-#[test]
 fn review_same_specimen_cannot_belong_to_two_items() {
     let (_root, store, _actor, _service, collection) = setup();
     let mut first = item(collection.id);

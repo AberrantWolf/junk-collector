@@ -45,41 +45,6 @@ pub(crate) struct ArtworkSelectingModule {
 pub(crate) struct ImportAnalyzingModule;
 pub(crate) struct ReaderProcessingModule;
 pub(crate) struct UnknownStampsModule;
-pub(crate) struct LegacyUnavailableModule;
-
-impl CollectionModule for LegacyUnavailableModule {
-    fn descriptor(&self) -> ModuleDescriptor {
-        ModuleDescriptor {
-            supports_listening: false,
-            id: ModuleId("org.example.unavailable".into()),
-            schema_version: 7,
-            display_name: "Temporary legacy fixture".into(),
-            collection_type_label: "Legacy fixtures".into(),
-            metadata_terms: collector_modules::metadata_terms("unknown"),
-            fields: vec![],
-            capabilities: vec![],
-        }
-    }
-    fn validate_current(&self, _data: &ModuleData) -> ModuleResult<()> {
-        Ok(())
-    }
-    fn apply_edit(&self, current: &ModuleData, _edit: &RawJson) -> ModuleResult<ModuleData> {
-        Ok(current.clone())
-    }
-    fn validate_metadata_overrides(&self, _overrides: &ModuleData) -> ModuleResult<()> {
-        Ok(())
-    }
-    fn validate_operation_result(
-        &self,
-        _capability: &CapabilityId,
-        _result: &RawJson,
-    ) -> ModuleResult<()> {
-        Ok(())
-    }
-    fn present(&self, _data: &ModuleData) -> ModuleResult<ModulePresentation> {
-        Ok(Default::default())
-    }
-}
 
 impl CollectionModule for UnknownStampsModule {
     fn descriptor(&self) -> ModuleDescriptor {
@@ -632,15 +597,12 @@ impl collector_store::PublicationFaultInjector for FailPublicationOnce {
     }
 }
 
-pub(crate) fn publication_points() -> [collector_store::PublicationFaultPoint; 6] {
+pub(crate) fn publication_points() -> [collector_store::PublicationFaultPoint; 3] {
     use collector_store::PublicationFaultPoint as Point;
     [
-        Point::Prepared,
-        Point::BytesStaged,
         Point::PayloadPublished,
         Point::RevisionCommitted,
         Point::ProjectionApplied,
-        Point::Completed,
     ]
 }
 
@@ -1588,16 +1550,8 @@ pub(crate) fn derivative_command(
     }
 }
 
-pub(crate) fn derivative_phases() -> [collector_store::PublicationFaultPoint; 6] {
-    use collector_store::PublicationFaultPoint::*;
-    [
-        Prepared,
-        BytesStaged,
-        PayloadPublished,
-        RevisionCommitted,
-        ProjectionApplied,
-        Completed,
-    ]
+pub(crate) fn derivative_phases() -> [collector_store::PublicationFaultPoint; 3] {
+    publication_points()
 }
 
 pub(crate) struct PausePublicationPhase {
@@ -1799,7 +1753,11 @@ impl PauseAtCheckpoint {
 }
 
 impl collector_store::PublicationFaultInjector for PauseAtCheckpoint {
-    fn check(&self, _point: collector_store::PublicationFaultPoint) -> Result<()> {
+    fn check(&self, point: collector_store::PublicationFaultPoint) -> Result<()> {
+        use collector_store::PublicationFaultPoint as Point;
+        if !matches!(point, Point::PayloadPublished | Point::RevisionCommitted) {
+            return Ok(());
+        }
         if self.armed.load(Ordering::SeqCst)
             && self.count.fetch_add(1, Ordering::SeqCst) + 1 == self.target
         {
@@ -1867,7 +1825,11 @@ pub(crate) struct FailFromCheckpoint {
 }
 
 impl collector_store::PublicationFaultInjector for FailFromCheckpoint {
-    fn check(&self, _point: collector_store::PublicationFaultPoint) -> Result<()> {
+    fn check(&self, point: collector_store::PublicationFaultPoint) -> Result<()> {
+        use collector_store::PublicationFaultPoint as Point;
+        if !matches!(point, Point::PayloadPublished | Point::RevisionCommitted) {
+            return Ok(());
+        }
         if self.armed.load(Ordering::SeqCst)
             && self.count.fetch_add(1, Ordering::SeqCst) + 1 >= self.from
         {

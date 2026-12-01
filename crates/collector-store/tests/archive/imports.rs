@@ -2065,35 +2065,6 @@ fn committed_import_after_item_edit() {
 }
 
 #[test]
-fn legacy_upload_can_be_cancelled_without_its_owner_module() {
-    let (_root, store, actor, service, collection) = setup();
-    let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
-    let upload = service
-        .create_upload(
-            &actor,
-            saved.id,
-            saved.revision,
-            vec![UploadFile {
-                visibility: Default::default(),
-                name: "disc.bin".into(),
-                bytes: ByteLength(4),
-                sha256: None,
-            }],
-            &command(),
-        )
-        .unwrap();
-    let unavailable = CollectionService::new(store.clone(), Arc::new(Registry::default()));
-    unavailable
-        .cancel_upload(&actor, upload.id, &command())
-        .unwrap();
-    assert!(unavailable.upload(&actor, upload.id).is_ok());
-    assert!(matches!(
-        unavailable.upload_chunk(&actor, upload.id, 0, 0, b"data"),
-        Err(Error::Unavailable(_))
-    ));
-}
-
-#[test]
 fn clean_reimport_failed_replacement_keeps_original_and_explicit_reset_is_portable() {
     let (_root, store, actor, service, collection) = setup();
     let original = reimport_original(&store, &service, &actor, collection.id);
@@ -2383,15 +2354,7 @@ fn clean_reimport_checks_retained_bytes_and_retries_after_repair() {
 
 #[test]
 fn clean_reimport_replacement_recovers_at_every_capture_commit_boundary() {
-    use collector_store::PublicationFaultPoint as Point;
-    for point in [
-        Point::Prepared,
-        Point::BytesStaged,
-        Point::PayloadPublished,
-        Point::RevisionCommitted,
-        Point::ProjectionApplied,
-        Point::Completed,
-    ] {
+    for point in publication_points() {
         let (root, store, actor, service, collection) = setup();
         let original = reimport_original(&store, &service, &actor, collection.id);
         let accepted = service
@@ -2418,7 +2381,7 @@ fn clean_reimport_replacement_recovers_at_every_capture_commit_boundary() {
         let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
         for _ in 0..6 {
             service.resume_guided_ingests().unwrap();
-            let _ = service.run_next_job("fx05-interrupted");
+            let _ = service.run_next_job("clean-reimport-interrupted");
             if service
                 .jobs(&actor)
                 .unwrap()

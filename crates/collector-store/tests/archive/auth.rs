@@ -1035,51 +1035,6 @@ fn enrollment_terminal_states_wrong_user_and_issuance_race_are_enforced() {
 }
 
 #[test]
-fn schema_one_migration_rejects_identity_reuse_across_collections() {
-    let root = tempfile::tempdir().unwrap();
-    let archive = root.path().join("archive");
-    copy_tree(
-        Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/schema-1"
-        )),
-        &archive,
-    );
-    let source = archive.join("collections/synthetic--018f0000-0000-7000-8000-000000000001");
-    let duplicate = archive.join("collections/duplicate--018f0000-0000-7000-8000-000000000002");
-    copy_tree(&source, &duplicate);
-    let old = "018f0000-0000-7000-8000-000000000001";
-    let new = "018f0000-0000-7000-8000-000000000002";
-    let collection = duplicate.join("collection.toml");
-    std::fs::write(
-        &collection,
-        std::fs::read_to_string(&collection)
-            .unwrap()
-            .replace(old, new),
-    )
-    .unwrap();
-    let revisions =
-        duplicate.join("items/two-disc--018f0000-0000-7000-8000-000000000010/revisions");
-    for revision in std::fs::read_dir(revisions).unwrap() {
-        let record = revision.unwrap().path().join("record.json");
-        rewrite_record(&record, |value| {
-            value["item"]["collection_id"] = serde_json::json!(new)
-        });
-        let manifest = record.parent().unwrap().join("manifest.toml");
-        std::fs::write(
-            &manifest,
-            std::fs::read_to_string(&manifest)
-                .unwrap()
-                .replace(old, new),
-        )
-        .unwrap();
-    }
-    assert!(matches!(
-        Store::open(&archive, root.path().join("state")),
-        Err(Error::Invalid(_))
-    ));
-}
-#[test]
 fn revisions_recover_unknown_module_data_and_do_not_restore_grants() {
     let root = tempfile::tempdir().unwrap();
     let store =
@@ -4582,61 +4537,6 @@ fn stopped_account_lookup_and_username_recovery_preserve_authority_without_archi
         ),
         Err(Error::Unavailable(_))
     ));
-}
-
-#[test]
-fn schema18_enrollment_conversion_preserves_bound_requests_native_credentials_and_grants() {
-    let root = tempfile::tempdir().unwrap();
-    let archive = root.path().join("archive");
-    let state = root.path().join("state");
-    let store = Store::open(&archive, &state).unwrap();
-    let user = store
-        .create_user("owner", "a sufficiently long password", true)
-        .unwrap();
-    let pending = store
-        .start_enrollment(Some(user), "Existing pending", "/pair")
-        .unwrap();
-    let issued = store
-        .start_enrollment(Some(user), "Existing issued", "/pair")
-        .unwrap();
-    store.approve_enrollment(user, &issued.user_code).unwrap();
-    let credential = store
-        .complete_enrollment(issued.id, &issued.completion_secret)
-        .unwrap();
-    drop(store);
-    let db = rusqlite::Connection::open(state.join("private.sqlite")).unwrap();
-    db.execute_batch("BEGIN; ALTER TABLE enrollments RENAME TO enrollments_new; DROP INDEX enrollments_active_user_code;
-        CREATE TABLE enrollments (id TEXT PRIMARY KEY,user_id TEXT NOT NULL,completion_secret_hash TEXT NOT NULL,user_code TEXT NOT NULL,requested_label TEXT NOT NULL,verification_url TEXT NOT NULL,phase TEXT NOT NULL,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,approved_at INTEGER,issued_at INTEGER,cancelled_at INTEGER);
-        INSERT INTO enrollments SELECT * FROM enrollments_new;DROP TABLE enrollments_new;CREATE UNIQUE INDEX enrollments_active_user_code ON enrollments(user_code) WHERE phase IN ('pending_approval','approved');PRAGMA user_version=18;COMMIT;").unwrap();
-    drop(db);
-    let store = Store::open(&archive, &state).unwrap();
-    assert_eq!(store.default_user_id().unwrap(), user);
-    assert!(store.authenticate_native(&credential.credential).is_ok());
-    assert_eq!(
-        store
-            .enrollment_status(pending.id, &pending.completion_secret, false)
-            .unwrap()
-            .user_id,
-        Some(user)
-    );
-    store.approve_enrollment(user, &pending.user_code).unwrap();
-    assert_eq!(
-        store
-            .complete_enrollment(pending.id, &pending.completion_secret)
-            .unwrap()
-            .user_id,
-        user
-    );
-    let new = store
-        .start_enrollment(None, "Unbound after conversion", "/pair")
-        .unwrap();
-    assert_eq!(
-        store
-            .enrollment_status(new.id, &new.completion_secret, false)
-            .unwrap()
-            .user_id,
-        None
-    );
 }
 
 #[test]

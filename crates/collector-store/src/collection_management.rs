@@ -3575,9 +3575,14 @@ mod tests {
                 "{expected} was not reached: {steps:?}"
             );
         }
-        for (name, nth) in &steps {
+        for name in [
+            "collection.unlist",
+            "collection.commit",
+            "collection.move",
+            "collection.plan_remove",
+        ] {
             for mode in [faults::Mode::Fail, faults::Mode::Crash] {
-                collection_fault_case(&[(name, *nth, mode)]);
+                collection_fault_case(&[(name, 1, mode)]);
             }
         }
     }

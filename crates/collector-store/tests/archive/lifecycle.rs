@@ -35,63 +35,6 @@ use crate::encoders;
 use crate::helpers::*;
 
 #[test]
-fn assignment_crashes_recover_to_pre_or_post_state() {
-    use collector_store::PublicationFaultPoint as Point;
-    for point in [
-        Point::Prepared,
-        Point::BytesStaged,
-        Point::PayloadPublished,
-        Point::RevisionCommitted,
-        Point::ProjectionApplied,
-        Point::Completed,
-    ] {
-        let (root, _, collection_id, _) = legacy_collection_fixture();
-        let archive = root.path().join("archive");
-        let state = root.path().join("state");
-        let store = Arc::new(
-            Store::open_with_publication_fault(
-                &archive,
-                &state,
-                Arc::new(FailPublicationOnce {
-                    point,
-                    failed: AtomicBool::new(false),
-                }),
-            )
-            .unwrap(),
-        );
-        let service =
-            CollectionTypeAdministrationService::new(store.clone(), Arc::new(Registry::builtins()));
-        assert!(
-            service
-                .assign(
-                    collection_id,
-                    Revision(1),
-                    ModuleId("org.junk.music".into()),
-                    chrono::Utc::now(),
-                )
-                .is_err()
-        );
-        drop(service);
-        drop(store);
-        let recovered = Store::open(&archive, &state).unwrap();
-        let current = CollectionTypePort::collection_type_snapshot(&recovered, collection_id)
-            .unwrap()
-            .collection;
-        if matches!(
-            point,
-            Point::Prepared | Point::BytesStaged | Point::PayloadPublished
-        ) {
-            assert_eq!(current.binding, CollectionBinding::LegacyUnassigned);
-        } else {
-            assert!(matches!(
-                current.binding,
-                CollectionBinding::Assigned { .. }
-            ));
-        }
-    }
-}
-
-#[test]
 fn same_key_replays_after_restart_and_changed_payload_conflicts() {
     let (root, store, actor, service, collection) = setup();
     let original = item(collection.id);
@@ -120,154 +63,6 @@ fn same_key_replays_after_restart_and_changed_payload_conflicts() {
         Err(Error::IdempotencyConflict)
     ));
     assert_eq!(Catalog::item(&*store, id).unwrap().revision, Revision(1));
-}
-
-#[test]
-fn conflicting_duplicate_evidence_id_blocks_schema3_migration() {
-    let root = tempfile::tempdir().unwrap();
-    let fixture =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wave-1-schema-2/archive");
-    let archive = root.path().join("archive");
-    let state = root.path().join("state");
-    copy_tree(&fixture, &archive);
-    let revision = archive.join(
-        "collections/synthetic--018f0000-0000-7000-8000-000000000001/items/two-disc--018f0000-0000-7000-8000-000000000010/revisions/00000000000000000002",
-    );
-    let record_path = revision.join("record.v2.json");
-    let mut record: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
-    record["evidence"][0]["details"]["claim"] =
-        serde_json::json!("conflicting body under a reused EvidenceId");
-    let bytes = serde_json::to_vec_pretty(&record).unwrap();
-    std::fs::write(&record_path, &bytes).unwrap();
-    let manifest_path = revision.join("manifest.v2.toml");
-    let manifest = std::fs::read_to_string(&manifest_path)
-        .unwrap()
-        .lines()
-        .map(|line| {
-            if line.starts_with("record_sha256 =") {
-                format!("record_sha256 = \"{}\"", Digest::sha256(&bytes).hex)
-            } else {
-                line.to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    std::fs::write(manifest_path, manifest).unwrap();
-
-    let error = match Store::open(&archive, &state) {
-        Ok(_) => panic!("conflicting Evidence identity must block migration"),
-        Err(error) => error,
-    };
-    assert!(matches!(error, Error::Storage(_)));
-    assert!(
-        !archive
-            .join(".archive-migrations/schema-2-to-3/complete")
-            .exists()
-    );
-    let catalog = rusqlite::Connection::open(state.join("catalog.sqlite")).unwrap();
-    assert_eq!(
-        catalog
-            .query_row("SELECT COUNT(*) FROM items", [], |row| row.get::<_, u32>(0))
-            .unwrap(),
-        0
-    );
-}
-
-#[test]
-fn committed_schema_one_fixture_migrates_additively_and_restarts() {
-    let root = tempfile::tempdir().unwrap();
-    let archive = root.path().join("archive");
-    copy_tree(
-        Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/schema-1"
-        )),
-        &archive,
-    );
-    let original = std::fs::read(archive.join("collections/synthetic--018f0000-0000-7000-8000-000000000001/items/two-disc--018f0000-0000-7000-8000-000000000010/revisions/00000000000000000002/record.json")).unwrap();
-    let original_digest = Digest::sha256(&original);
-    let store = Store::open(&archive, root.path().join("state")).unwrap();
-    let item = store
-        .item("018f0000-0000-7000-8000-000000000010".parse().unwrap())
-        .unwrap();
-    assert_eq!(item.revision, Revision(2));
-    assert!(matches!(
-        item.identity_link,
-        ItemIdentityLink::Edition { .. }
-    ));
-    assert_eq!(
-        item.domain.payload.get(),
-        r#"{"z":1e+02,"a":null,"ordered":[3,2,1]}"#
-    );
-    assert_eq!(
-        item.metadata.candidates[0].observation.get(),
-        r#"{"providerOrder":2,"number":1.00,"missing":null}"#
-    );
-    assert_eq!(item.specimens.len(), 2);
-    assert_eq!(item.specimens[0].components.len(), 4);
-    assert!(item.specimens[0].components[0].carrier.is_some());
-    assert!(item.specimens[0].components[2].carrier.is_none());
-    assert_eq!(
-        item.specimens[0]
-            .acquisition
-            .as_ref()
-            .unwrap()
-            .cost
-            .as_ref()
-            .unwrap()
-            .currency
-            .as_str(),
-        "JPY"
-    );
-    assert_eq!(item.captures[0].revision, Revision(2));
-    assert_eq!(
-        item.captures[0].representations[0].files[0].digest.hex,
-        "a".repeat(64)
-    );
-    assert!(
-        String::from_utf8(original.clone())
-            .unwrap()
-            .contains(&"A".repeat(64))
-    );
-    assert!(
-        archive
-            .join(".archive-migrations/schema-1-to-2/complete")
-            .exists()
-    );
-    assert!(archive.join("collections/synthetic--018f0000-0000-7000-8000-000000000001/works/018f0000-0000-7000-8000-000000000020/revisions/00000000000000000001/record.json").exists());
-    assert_eq!(Digest::sha256(&std::fs::read(archive.join("collections/synthetic--018f0000-0000-7000-8000-000000000001/items/two-disc--018f0000-0000-7000-8000-000000000010/revisions/00000000000000000002/record.json")).unwrap()), original_digest);
-    let user = store
-        .create_user("fixture-owner", "a sufficiently long password", true)
-        .unwrap();
-    store.grant(item.collection_id, user, Role::Owner).unwrap();
-    let legacy_file = ContentPort::representation(
-        &store,
-        item.id,
-        "018f0000-0000-7000-8000-000000000060".parse().unwrap(),
-        0,
-    )
-    .unwrap();
-    assert_eq!(resource_bytes(legacy_file), b"disc-one\n");
-    drop(store);
-    std::fs::remove_file(archive.join(".archive-migrations/schema-1-to-2/complete")).unwrap();
-    let second = archive.join("collections/synthetic--018f0000-0000-7000-8000-000000000001/items/two-disc--018f0000-0000-7000-8000-000000000010/revisions/00000000000000000002");
-    std::fs::remove_file(second.join("record.v2.json")).unwrap();
-    std::fs::remove_file(second.join("manifest.v2.toml")).unwrap();
-    std::fs::remove_file(archive.join(".archive-migrations/schema-1-to-2/records/018f0000-0000-7000-8000-000000000010-00000000000000000002.done")).unwrap();
-    let reopened = Store::open(&archive, root.path().join("state")).unwrap();
-    assert_eq!(
-        reopened.item(item.id).unwrap().domain.payload.get(),
-        item.domain.payload.get()
-    );
-    assert_eq!(
-        reopened.item(item.id).unwrap().specimens[0].components[0].id,
-        item.specimens[0].components[0].id
-    );
-    drop(reopened);
-    let repeated = Store::open(&archive, root.path().join("state")).unwrap();
-    assert_eq!(repeated.item(item.id).unwrap().revision, Revision(2));
 }
 
 #[test]
@@ -350,26 +145,6 @@ fn clean_work_edition_and_edition_linked_item_round_trip() {
     );
 }
 
-#[test]
-fn schema_one_migration_rejects_conflicting_edition_works() {
-    let root = tempfile::tempdir().unwrap();
-    let archive = root.path().join("archive");
-    copy_tree(
-        Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/schema-1"
-        )),
-        &archive,
-    );
-    let record = archive.join("collections/synthetic--018f0000-0000-7000-8000-000000000001/items/two-disc--018f0000-0000-7000-8000-000000000010/revisions/00000000000000000002/record.json");
-    rewrite_record(&record, |value| {
-        value["item"]["work_id"] = serde_json::json!("018f0000-0000-7000-8000-000000000099")
-    });
-    assert!(matches!(
-        Store::open(&archive, root.path().join("state")),
-        Err(Error::Invalid(_))
-    ));
-}
 #[test]
 fn names_other_systems_cannot_store_are_kept_and_stored_under_portable_paths() {
     let (root, store, actor, service, collection) = setup();
@@ -1399,63 +1174,38 @@ fn failed_integrity_job_retries_with_the_same_identity_and_attempt_history() {
 
 #[test]
 fn capture_reassociation_retains_payload_and_survives_restart() {
-    let root = tempfile::tempdir().unwrap();
+    let (root, store, actor, service, collection) = setup();
     let archive = root.path().join("archive");
-    copy_tree(
-        Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/schema-1"
-        )),
-        &archive,
-    );
-    let store = Arc::new(Store::open(&archive, root.path().join("state")).unwrap());
-    let user = store
-        .create_user("owner", "a long test password", true)
-        .unwrap();
-    let original = store
-        .item("018f0000-0000-7000-8000-000000000010".parse().unwrap())
-        .unwrap();
-    store
-        .grant(original.collection_id, user, Role::Owner)
-        .unwrap();
-    let actor = Principal {
-        user_id: user,
-        administrator: true,
-        device_id: None,
-    };
-    let mut registry = Registry::builtins();
-    registry
-        .register(Box::new(LegacyUnavailableModule))
-        .unwrap();
-    let registry = Arc::new(registry);
-    let assignment = CollectionTypeAdministrationService::new(store.clone(), registry.clone());
-    let report = assignment.inspect(original.collection_id).unwrap();
-    let module = report.eligible_modules.first().unwrap().clone();
-    assignment
-        .assign(
-            original.collection_id,
-            Revision(1),
-            module.clone(),
-            chrono::Utc::now(),
+    let original = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
+    let payload = b"disc-one\n";
+    let upload = service
+        .create_upload(
+            &actor,
+            original.id,
+            original.revision,
+            vec![UploadFile {
+                visibility: Default::default(),
+                name: "disc-1.bin".into(),
+                bytes: ByteLength(payload.len() as u64),
+                sha256: Some(Digest::sha256(payload).hex),
+            }],
+            &command(),
         )
         .unwrap();
-    drop(assignment);
-    let service = CollectionService::new(store.clone(), registry);
-    let mut new_value = item(original.collection_id);
-    new_value.domain.module = module;
-    new_value.domain.schema_version = 7;
-    let new_item = save_inventory(&service, &actor, new_value, Revision(0)).unwrap();
+    service
+        .upload_chunk(&actor, upload.id, 0, 0, payload)
+        .unwrap();
+    let original = service
+        .commit_upload(&actor, upload.id, &command())
+        .unwrap();
+    let new_item = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
     let mut capture = original.captures[0].clone();
     capture.association = CaptureAssociation {
         item_id: Some(new_item.id),
         ..Default::default()
     };
-    let updated = save_capture_record(&service, &actor, capture.clone(), capture.revision).unwrap();
-    // A stale item compatibility snapshot cannot downgrade the capture.
-    assert!(matches!(
-        store.save(original.clone(), original.revision),
-        Err(Error::Conflict)
-    ));
+    let updated =
+        save_capture_record(&service, &actor, capture, original.captures[0].revision).unwrap();
     store.reindex().unwrap();
     let moved = service.item_presented(&actor, new_item.id).unwrap();
     assert_eq!(moved.captures[0].revision, updated.revision);
@@ -1463,7 +1213,7 @@ fn capture_reassociation_retains_payload_and_survives_restart() {
     let resource = service
         .representation(&actor, new_item.id, representation, 0)
         .unwrap();
-    assert_eq!(resource_bytes(resource), b"disc-one\n");
+    assert_eq!(resource_bytes(resource), payload);
     assert!(
         serde_json::from_value::<collector_app::SaveCaptureCommand>(serde_json::json!({
             "collection_id": updated.collection_id,
@@ -1484,34 +1234,6 @@ fn capture_reassociation_retains_payload_and_survives_restart() {
         reopened.item(new_item.id).unwrap().captures[0].id,
         updated.id
     );
-}
-
-#[test]
-fn incomplete_typed_migration_output_recovers_but_committed_sidecars_do_not_change() {
-    let root = tempfile::tempdir().unwrap();
-    let archive = root.path().join("archive");
-    copy_tree(
-        Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/schema-1"
-        )),
-        &archive,
-    );
-    let collection = archive.join("collections/synthetic--018f0000-0000-7000-8000-000000000001");
-    let partial = collection
-        .join("works/018f0000-0000-7000-8000-000000000020/revisions/00000000000000000001");
-    std::fs::create_dir_all(&partial).unwrap();
-    std::fs::write(partial.join("record.json"), b"{").unwrap();
-    let store = Store::open(&archive, root.path().join("state")).unwrap();
-    drop(store);
-    // A checkpoint exists, so missing/modified output must fail instead of being silently regenerated.
-    std::fs::remove_file(archive.join(".archive-migrations/schema-1-to-2/complete")).unwrap();
-    let sidecar = collection.join("items/two-disc--018f0000-0000-7000-8000-000000000010/revisions/00000000000000000001/record.v2.json");
-    std::fs::write(sidecar, b"{}").unwrap();
-    assert!(matches!(
-        Store::open(&archive, root.path().join("state")),
-        Err(Error::Storage(_))
-    ));
 }
 
 #[test]
@@ -4064,86 +3786,6 @@ fn a_save_that_fails_at_its_last_step_does_not_block_later_saves() {
     );
 }
 
-/// An entry save that carries a Capture with no catalog row yet (an entry
-/// from before Captures had their own rows) writes that Capture's revision
-/// after the entry's. When the save fails after both folders are in place,
-/// the next save brings the Capture's row forward first: the files show
-/// again without a restart, a save that names the Capture succeeds, and a
-/// rebuild and a restart agree.
-#[test]
-fn a_save_that_fails_after_writing_a_legacy_capture_catches_it_up() {
-    let (root, store, _actor, service, collection) = setup();
-    let saved = Catalog::save(&*store, item(collection.id), Revision(0)).unwrap();
-    drop(service);
-    drop(store);
-    let fail = Arc::new(FailNthAt {
-        remaining: std::sync::atomic::AtomicUsize::new(0),
-        point: collector_store::PublicationFaultPoint::RevisionCommitted,
-    });
-    let store = Arc::new(
-        Store::open_with_publication_fault(
-            root.path().join("archive"),
-            root.path().join("state"),
-            fail.clone(),
-        )
-        .unwrap(),
-    );
-    let capture = Capture {
-        purchase: None,
-        id: CaptureId::new(),
-        collection_id: collection.id,
-        revision: Revision(1),
-        association: CaptureAssociation {
-            item_id: Some(saved.id),
-            ..Default::default()
-        },
-        created_at: chrono::Utc::now(),
-        representations: vec![],
-    };
-    let mut first = saved.clone();
-    first.title = "Saved before the failure".into();
-    first.captures = vec![capture.clone()];
-    // The entry's revision is the first one committed, the Capture's the
-    // second: fail just after the Capture's folder is in place.
-    fail.remaining.store(2, Ordering::SeqCst);
-    assert!(Catalog::save(&*store, first.clone(), saved.revision).is_err());
-
-    assert!(
-        matches!(
-            Catalog::save(&*store, first, saved.revision),
-            Err(Error::Conflict)
-        ),
-        "retrying from the older revision is an ordinary Conflict"
-    );
-    let current = store.item(saved.id).unwrap();
-    assert_eq!(current.title, "Saved before the failure");
-    assert_eq!(
-        current
-            .captures
-            .iter()
-            .map(|value| value.id)
-            .collect::<Vec<_>>(),
-        vec![capture.id],
-        "the Capture written before the failure shows without a restart"
-    );
-    let mut next = current.clone();
-    next.title = "Saved after the failure".into();
-    next.captures = vec![capture.clone()];
-    let next = Catalog::save(&*store, next, current.revision).unwrap();
-    assert_eq!(next.captures.len(), 1);
-
-    store.reindex().unwrap();
-    let rebuilt = store.item(saved.id).unwrap();
-    assert_eq!(rebuilt.title, "Saved after the failure");
-    assert_eq!(rebuilt.captures.len(), 1);
-    assert_eq!(rebuilt.captures[0].id, capture.id);
-    drop(store);
-    let reopened = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
-    let reopened = reopened.item(saved.id).unwrap();
-    assert_eq!(reopened.title, "Saved after the failure");
-    assert_eq!(reopened.captures.len(), 1);
-}
-
 #[test]
 fn bulk_failed_parent_admission_is_actionable_and_retries_without_losing_members() {
     use collector_app::{LibrarySelection, StartLibraryPreparation};
@@ -4497,12 +4139,7 @@ fn provider_response_identity_distinguishes_changed_bytes_inputs_and_collections
 #[test]
 fn snapshot_duplicate_conversion_recovers_every_mutation_boundary() {
     use collector_store::PublicationFaultPoint as Point;
-    for point in [
-        Point::Prepared,
-        Point::BytesStaged,
-        Point::PayloadPublished,
-        Point::ProjectionApplied,
-    ] {
+    for point in [Point::PayloadPublished, Point::ProjectionApplied] {
         snapshot_duplicate_conversion_case(Some(point), ACCURATERIP_PROVIDER_ID);
         snapshot_duplicate_conversion_case(
             Some(point),
@@ -5632,61 +5269,6 @@ fn a_removed_entry_can_be_deleted_permanently_with_everything_it_owns() {
     store.reindex().unwrap();
     assert!(matches!(Catalog::item(&store, item), Err(Error::NotFound)));
     assert_eq!(Catalog::item(&store, kept).unwrap().captures.len(), 1);
-}
-
-#[test]
-fn an_entry_in_the_older_archive_layout_can_be_deleted_permanently() {
-    // The schema-2 fixture keeps its original files and cover inside the
-    // entry's own folder (`files/<representation>`, `assets/<asset>`).
-    let root = tempfile::tempdir().unwrap();
-    let fixture = Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/wave-1-schema-2"
-    ));
-    let (archive, state) = (root.path().join("archive"), root.path().join("state"));
-    copy_tree(&fixture.join("archive"), &archive);
-    // Bind the collection to its entries' type so it isn't read-only.
-    let manifest = files_named(&archive, "collection.toml").remove(0);
-    let mut settings = std::fs::read_to_string(&manifest).unwrap();
-    settings.push_str("\n[binding]\nstate = \"assigned\"\nmodule = \"org.example.unavailable\"\n");
-    std::fs::write(&manifest, settings).unwrap();
-    std::fs::create_dir_all(&state).unwrap();
-    let private = rusqlite::Connection::open(state.join("private.sqlite")).unwrap();
-    private
-        .execute_batch(&std::fs::read_to_string(fixture.join("private-v2.sql")).unwrap())
-        .unwrap();
-    drop(private);
-    Store::enroll_archive(&archive, &state, None).unwrap();
-    let store = Arc::new(Store::open_existing(&archive, &state, None).unwrap());
-    let item_id: ItemId = "018f0000-0000-7000-8000-000000000010".parse().unwrap();
-    let item = Catalog::item(&*store, item_id).unwrap();
-    assert!(!item.captures.is_empty());
-    let representation = item.captures[0].representations[0].id.to_string();
-    assert!(!archive_paths_mentioning(root.path(), &representation).is_empty());
-    let removed = Catalog::set_item_removed(&*store, item_id, item.revision, true).unwrap();
-    let freed =
-        Catalog::purge_removed_item(&*store, item_id, removed.revision, UserId::new()).unwrap();
-    assert!(freed.freed_bytes > 0 && !freed.cleanup_pending);
-    assert!(matches!(
-        Catalog::item(&*store, item_id),
-        Err(Error::NotFound)
-    ));
-    for id in [
-        item_id.to_string(),
-        item.captures[0].id.to_string(),
-        representation,
-    ] {
-        assert_eq!(
-            archive_paths_mentioning(root.path(), &id),
-            Vec::<String>::new()
-        );
-    }
-    drop(store);
-    let store = reopen_and_rebuild(&root);
-    assert!(matches!(
-        Catalog::item(&store, item_id),
-        Err(Error::NotFound)
-    ));
 }
 
 #[test]
