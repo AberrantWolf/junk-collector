@@ -195,8 +195,9 @@ opus = "${wrapper}"
  const bitrate=preparation.getByLabel('Opus bitrate',{exact:true});
  await bitrate.selectOption('96');
  await expect(cdRow).toBeVisible();await expect(digitalRow).toHaveCount(0);
- const filtered=await request(page,`/library-care/music-preparation?collection_id=${collection}&needs_attention=true&limit=1&opus_bitrate_kbps=96`);
- assert.deepEqual(filtered.items.map(row=>row.item.id),[cdImport.target_item_id]);
+ // The list can lag the page while extra-format summaries are rebuilt; wait for it.
+ let filtered;
+ await expect.poll(async()=>{filtered=await request(page,`/library-care/music-preparation?collection_id=${collection}&needs_attention=true&limit=1&opus_bitrate_kbps=96`);return filtered.items.map(row=>row.item.id);},{timeout:30000}).toEqual([cdImport.target_item_id]);
  assert.equal(filtered.next_cursor,null);
  await bitrate.selectOption('128');
  await expect(digitalRow).toBeVisible();await expect(cdRow).toBeVisible();
