@@ -6,7 +6,7 @@ import { build } from 'esbuild';
 import assert from 'node:assert/strict';
 const source = fileURLToPath(new URL('../src/', import.meta.url));
 const result = await build({
-  entryPoints: [source + 'track-edits.ts'],
+  entryPoints: [source + 'entry/track-edits.ts'],
   bundle: true,
   write: false,
   format: 'esm',

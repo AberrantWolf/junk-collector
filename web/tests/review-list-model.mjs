@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import assert from 'node:assert/strict';
 const result = await build({
-  entryPoints: [fileURLToPath(new URL('../src/review-list.ts', import.meta.url))],
+  entryPoints: [fileURLToPath(new URL('../src/review/review-list.ts', import.meta.url))],
   bundle: true,
   write: false,
   format: 'esm',
@@ -135,7 +135,7 @@ assert.equal(niceToHaveOnly([]), false, 'a row still updating is not marked');
 // a cursor naming the last row a page held (so, as on the server, a row that
 // leaves the list does not shift a cursor), and a request log.
 const queue = await build({
-  entryPoints: [fileURLToPath(new URL('../src/review-queue.ts', import.meta.url))],
+  entryPoints: [fileURLToPath(new URL('../src/review/review-queue.ts', import.meta.url))],
   bundle: true,
   write: false,
   format: 'esm',

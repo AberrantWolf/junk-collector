@@ -6,7 +6,7 @@ import path from 'node:path';
 const web = path.resolve(import.meta.dirname, '..');
 const bundled = await build({
   stdin: {
-    contents: `import React,{useState} from './src/runtime';import {createRoot} from 'react-dom/client';import ActionMenu from './src/action-menu';import {useDialogDismiss} from './src/dialog';function App(){const [open,setOpen]=useState(true),[count,setCount]=useState(0);const dialog=useDialogDismiss(()=>setOpen(false),open);return <><p role="status">Actions: {count}</p>{open&&<section role="dialog" aria-label="Editor" ref={dialog.ref}><button className="close" onClick={()=>setOpen(false)}>Close</button><ActionMenu label="Track actions"><button onClick={()=>setCount(value=>value+1)}>Add to queue</button></ActionMenu></section>}</>;}createRoot(document.getElementById('root')).render(<App/>);`,
+    contents: `import React,{useState} from './src/shared/runtime';import {createRoot} from 'react-dom/client';import ActionMenu from './src/shared/action-menu';import {useDialogDismiss} from './src/shared/dialog';function App(){const [open,setOpen]=useState(true),[count,setCount]=useState(0);const dialog=useDialogDismiss(()=>setOpen(false),open);return <><p role="status">Actions: {count}</p>{open&&<section role="dialog" aria-label="Editor" ref={dialog.ref}><button className="close" onClick={()=>setOpen(false)}>Close</button><ActionMenu label="Track actions"><button onClick={()=>setCount(value=>value+1)}>Add to queue</button></ActionMenu></section>}</>;}createRoot(document.getElementById('root')).render(<App/>);`,
     resolveDir: web,
     loader: 'tsx',
   },

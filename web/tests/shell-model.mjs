@@ -8,16 +8,16 @@ const source = fileURLToPath(new URL('../src/', import.meta.url));
 const result = await build({
   stdin: {
     contents: `
- export * from './browse-navigation';
- export {runningLabel,progressingImports} from './running-work';
- export {startUpload,updateUpload,finishUpload,failUpload,dismissUpload,runningUploads,uploadsRunning} from './uploads';
- export {allowed} from './settings-sections';
- export {collectionSections} from './settings-collection';
- export {serverSections} from './settings-server';
- export {collectionsSection,collectionsSectionShown} from './settings-collections';
- export {sameName,deletionLosses} from './settings-collections-page';
- export {headerPlayback} from './album-playback';
- import './type-settings-parts';
+ export * from './shell/browse-navigation';
+ export {runningLabel,progressingImports} from './shell/running-work';
+ export {startUpload,updateUpload,finishUpload,failUpload,dismissUpload,runningUploads,uploadsRunning} from './shared/uploads';
+ export {allowed} from './settings/settings-sections';
+ export {collectionSections} from './settings/settings-collection';
+ export {serverSections} from './settings/settings-server';
+ export {collectionsSection,collectionsSectionShown} from './settings/settings-collections';
+ export {sameName,deletionLosses} from './settings/settings-collections-page';
+ export {headerPlayback} from './player/album-playback';
+ import './settings/type-settings-parts';
 `,
     resolveDir: source,
     loader: 'ts',
@@ -28,7 +28,7 @@ const result = await build({
   platform: 'neutral',
   mainFields: ['module', 'main'],
   define: { 'process.env.NODE_ENV': '"production"' },
-  alias: { '@collector/runtime': source + 'runtime.ts' },
+  alias: { '@collector/runtime': source + 'shared/runtime.ts' },
 });
 // A minimal browser: the address, and a page with or without a draft.
 let address = new URL('http://host.example/');

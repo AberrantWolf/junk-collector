@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 const source = fileURLToPath(new URL('../src/', import.meta.url));
 const result = await build({
   stdin: {
-    contents: `export {checkFolder,checkSummary,folderFacts,folderDestination,flacOutcome,folderKey,withFolderIds} from './add-model';`,
+    contents: `export {checkFolder,checkSummary,folderFacts,folderDestination,flacOutcome,folderKey,withFolderIds} from './imports/add-model';`,
     resolveDir: source,
     loader: 'ts',
   },
@@ -17,7 +17,7 @@ const result = await build({
   platform: 'neutral',
   mainFields: ['module', 'main'],
   define: { 'process.env.NODE_ENV': '"production"' },
-  alias: { '@collector/runtime': source + 'runtime.ts' },
+  alias: { '@collector/runtime': source + 'shared/runtime.ts' },
 });
 const model = await import(
   'data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64')

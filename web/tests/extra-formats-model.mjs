@@ -20,7 +20,7 @@ const runtime = {
   },
 };
 const result = await build({
-  entryPoints: [source + 'extra-formats-model.ts'],
+  entryPoints: [source + 'entry/extra-formats-model.ts'],
   bundle: true,
   write: false,
   format: 'esm',

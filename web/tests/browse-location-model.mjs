@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadSource } from './support/load-source.mjs';
-const { readLocation, browseUrl, placeOf } = await loadSource('browse-location');
+const { readLocation, browseUrl, placeOf } = await loadSource('shell/browse-location');
 const at = (url) => readLocation(new URL(url, 'https://collector.example'));
 
 test('a shared link opens the same view it was copied from', () => {

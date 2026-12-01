@@ -23,13 +23,17 @@ FORBIDDEN_IN_DOMAIN = {"tokio", "reqwest", "axum", "rusqlite", "sqlx", "slint", 
 # registry (web/src/collection-types.ts) and must never name a type id, or a
 # new type would need edits all over the shell.
 SHELL_FILES = [
-    "app.tsx", "sidebar.tsx", "browse-navigation.ts", "browse-location.ts", "browse-scroll-restore.ts",
-    "work-navigation.ts", "running-work.tsx", "sign-in.tsx", "lazy-management.ts",
-    "album-playback.ts", "entry-page.tsx", "entry-tab.ts", "entry-parts.tsx",
-    "settings-page.tsx", "settings-sections.tsx", "action-menu.tsx", "more-button.tsx",
-    "info-help.tsx", "dialog.ts", "authentication-coordinator.ts", "operation-scope.ts",
-    "use-operation-scope.ts", "work-progress.tsx", "collection-chooser.tsx", "selected-collection-model.ts",
-    "grant-command.ts",
+    "shell/app.tsx", "shell/sidebar.tsx", "shell/browse-navigation.ts",
+    "shell/browse-location.ts", "shell/browse-scroll-restore.ts",
+    "shell/work-navigation.ts", "shell/running-work.tsx", "shell/sign-in.tsx",
+    "shared/lazy-management.ts", "player/album-playback.ts",
+    "entry/entry-page.tsx", "entry/entry-tab.ts", "entry/entry-parts.tsx",
+    "settings/settings-page.tsx", "settings/settings-sections.tsx",
+    "shared/action-menu.tsx", "shared/more-button.tsx", "shared/info-help.tsx",
+    "shared/dialog.ts", "shared/authentication-coordinator.ts",
+    "shared/operation-scope.ts", "shared/use-operation-scope.ts",
+    "shared/work-progress.tsx", "shared/collection-chooser.tsx",
+    "shared/selected-collection-model.ts", "shared/grant-command.ts",
 ]
 TYPE_ID = re.compile(r"org\.junk\.[a-z]")
 

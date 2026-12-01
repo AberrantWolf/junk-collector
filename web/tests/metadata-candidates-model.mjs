@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadSource } from './support/load-source.mjs';
-const { resumableLookup } = await loadSource('metadata-candidates');
+const { resumableLookup } = await loadSource('entry/metadata-candidates');
 const music = 'org.junk.music';
 const candidate = (id, extra = {}) => ({
   identity: {

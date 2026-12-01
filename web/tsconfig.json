@@ -10,7 +10,7 @@
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "baseUrl": ".",
-    "paths": { "@collector/runtime": ["src/runtime.ts"] }
+    "paths": { "@collector/runtime": ["src/shared/runtime.ts"] }
   },
   "include": ["src"]
 }

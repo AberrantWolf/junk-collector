@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 const source = fileURLToPath(new URL('../src/', import.meta.url));
 const result = await build({
   stdin: {
-    contents: `export * from './selected-collection-model';`,
+    contents: `export * from './shared/selected-collection-model';`,
     resolveDir: source,
     loader: 'ts',
   },

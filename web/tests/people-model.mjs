@@ -5,7 +5,11 @@ import { build } from 'esbuild';
 import assert from 'node:assert/strict';
 const source = fileURLToPath(new URL('../src/', import.meta.url));
 const result = await build({
-  stdin: { contents: `export * from './people-changes';`, resolveDir: source, loader: 'ts' },
+  stdin: {
+    contents: `export * from './settings/people-changes';`,
+    resolveDir: source,
+    loader: 'ts',
+  },
   bundle: true,
   write: false,
   format: 'esm',

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 const source = fileURLToPath(new URL('../src/', import.meta.url));
 const result = await build({
   stdin: {
-    contents: `export {readFailed,readSucceeded,readAlert} from './read-alerts';`,
+    contents: `export {readFailed,readSucceeded,readAlert} from './shared/read-alerts';`,
     resolveDir: source,
     loader: 'ts',
   },
@@ -15,7 +15,7 @@ const result = await build({
   platform: 'neutral',
   mainFields: ['module', 'main'],
   define: { 'process.env.NODE_ENV': '"production"' },
-  alias: { '@collector/runtime': source + 'runtime.ts' },
+  alias: { '@collector/runtime': source + 'shared/runtime.ts' },
 });
 const { readFailed, readSucceeded, readAlert } = await import(
   'data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64')

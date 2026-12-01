@@ -12,7 +12,7 @@ const bundle = await build({
     contents: `
  import React,{useState} from 'react';
  import {createRoot} from 'react-dom/client';
- import Chooser from './src/collection-list-chooser';
+ import Chooser from './src/library/collection-list-chooser';
  function Harness(){const [open,setOpen]=useState(false);return <><button onClick={()=>setOpen(true)}>Open chooser</button>{open&&<Chooser userId="owner" collectionId="c" itemId="i" label="Album" onClose={()=>setOpen(false)} onOpen={()=>{}} onSessionExpired={()=>{}}/>}</>;}
  createRoot(document.getElementById('root')).render(<Harness/>);
 `,

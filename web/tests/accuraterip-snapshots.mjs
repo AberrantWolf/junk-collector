@@ -12,7 +12,7 @@ const web = path.resolve(import.meta.dirname, '..'),
   artifacts = await mkdtemp(path.join(tmpdir(), 'collector-cd-check-ui-'));
 const bundled = await build({
   stdin: {
-    contents: `import React,{useState} from './src/runtime';import {createRoot} from 'react-dom/client';import Check from './src/accuraterip-check';function App(){const [open,setOpen]=useState(true);return <><button onClick={()=>setOpen(v=>!v)}>Toggle checks</button>{open&&['a','b'].map(source=><article key={source} aria-label={'Disc '+source}><Check itemId="album" sourceId={source}/></article>)}</>;}createRoot(document.getElementById('root')).render(<App/>);`,
+    contents: `import React,{useState} from './src/shared/runtime';import {createRoot} from 'react-dom/client';import Check from './src/entry/accuraterip-check';function App(){const [open,setOpen]=useState(true);return <><button onClick={()=>setOpen(v=>!v)}>Toggle checks</button>{open&&['a','b'].map(source=><article key={source} aria-label={'Disc '+source}><Check itemId="album" sourceId={source}/></article>)}</>;}createRoot(document.getElementById('root')).render(<App/>);`,
     resolveDir: web,
     loader: 'tsx',
   },
@@ -27,7 +27,7 @@ const bundled = await build({
       name: 'runtime',
       setup(b) {
         b.onResolve({ filter: /^@collector\/runtime$/ }, () => ({
-          path: path.join(web, 'src/runtime.ts'),
+          path: path.join(web, 'src/shared/runtime.ts'),
         }));
       },
     },

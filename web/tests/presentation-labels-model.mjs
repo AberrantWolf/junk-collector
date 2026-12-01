@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { loadSource } from './support/load-source.mjs';
 
 test('presentation labels preserve uncertainty and task meaning', async () => {
-  const { presentationLabel } = await loadSource('presentation-labels');
+  const { presentationLabel } = await loadSource('shared/presentation-labels');
   const outcomes = [
     'verified',
     'incomplete_search',

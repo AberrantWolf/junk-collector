@@ -12,7 +12,7 @@ const deferred = () => {
 const alice = { user_id: 'alice', device_id: 'old' };
 
 test('an operation scope drops stale, detached and disposed callbacks', async () => {
-  const { OperationScope } = await loadSource('operation-scope');
+  const { OperationScope } = await loadSource('shared/operation-scope');
   const scope = new OperationScope('A');
   const old = deferred();
   const callbacks = [];
@@ -55,7 +55,7 @@ test('an operation scope drops stale, detached and disposed callbacks', async ()
 });
 
 test('authentication waiters share one prompt and cancel independently', async () => {
-  const { AuthenticationCoordinator } = await loadSource('authentication-coordinator');
+  const { AuthenticationCoordinator } = await loadSource('shared/authentication-coordinator');
   const prompts = [];
   const coordinator = new AuthenticationCoordinator((request) => {
     const gate = deferred();
@@ -100,7 +100,7 @@ test('authentication waiters share one prompt and cancel independently', async (
 test('the runtime retries commands unchanged after recent authentication', async () => {
   // The shared browser runtime emits identity-change events even in this Node test.
   globalThis.window = new EventTarget();
-  const runtime = await loadSource('runtime', { allow: ['runtime', 'react'] });
+  const runtime = await loadSource('shared/runtime', { allow: ['runtime', 'react'] });
   runtime.setApiIdentity(alice);
   const prompt = deferred(),
     promptStarted = deferred();
@@ -150,7 +150,7 @@ test('the runtime retries commands unchanged after recent authentication', async
 
 test('only typed transient read contention retries; cancellation and account changes stop it', async () => {
   globalThis.window ??= new EventTarget();
-  const runtime = await loadSource('runtime', { allow: ['runtime', 'react'] });
+  const runtime = await loadSource('shared/runtime', { allow: ['runtime', 'react'] });
   runtime.setApiIdentity(alice);
   const busy = () =>
     Response.json({ error: { code: 'catalog_busy', message: 'Busy' } }, { status: 503 });

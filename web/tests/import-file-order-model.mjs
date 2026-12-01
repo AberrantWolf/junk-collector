@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadSource } from './support/load-source.mjs';
 const { audioFormat, compareImportFiles, automaticTrackNumbers, freezeTrackOrder, orderGroup } =
-  await loadSource('import-file-order');
+  await loadSource('imports/import-file-order');
 const track = (file_name, extra = {}) => ({
   file_name,
   disc_position: null,

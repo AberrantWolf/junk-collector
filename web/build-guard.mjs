@@ -10,15 +10,15 @@ import { fileURLToPath } from 'node:url';
 // resolving, so './sub/../runtime' or '../src/runtime.ts' is caught too.
 const source = path.dirname(fileURLToPath(import.meta.url)) + '/src';
 const shared = [
-  'runtime',
-  'collection-types',
-  'music-queue',
-  'uploads',
-  'playback-preference',
-  'digital-submissions',
-  'operation-scope',
-  'use-operation-scope',
-  'lazy-management',
+  'shared/runtime',
+  'shared/collection-types',
+  'player/music-queue',
+  'shared/uploads',
+  'player/playback-preference',
+  'player/digital-submissions',
+  'shared/operation-scope',
+  'shared/use-operation-scope',
+  'shared/lazy-management',
 ].map((name) => path.join(source, name));
 // React itself and React DOM hold state, so a second copy breaks hooks.
 // The JSX helpers (react/jsx-runtime) hold none and may be bundled.

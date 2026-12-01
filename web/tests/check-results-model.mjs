@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadSource } from './support/load-source.mjs';
-const { resultLabel } = await loadSource('check-results');
+const { resultLabel } = await loadSource('entry/check-results');
 const unit = (algorithm) => ({ digest: { algorithm } });
 const catalog = (match, units) => ({
   result: {

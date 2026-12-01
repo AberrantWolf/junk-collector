@@ -6,7 +6,7 @@ import { build } from 'esbuild';
 import assert from 'node:assert/strict';
 const sourceDir = fileURLToPath(new URL('../src/', import.meta.url));
 const result = await build({
-  entryPoints: [sourceDir + 'file-checks.ts'],
+  entryPoints: [sourceDir + 'entry/file-checks.ts'],
   bundle: true,
   write: false,
   format: 'esm',

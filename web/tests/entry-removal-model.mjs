@@ -10,7 +10,7 @@ const {
   originalBytes,
   copyRecordChoice,
   withConflictRetry,
-} = await loadSource('entry-removal');
+} = await loadSource('entry/entry-removal');
 const fresh = { alreadyRemoved: false, removedHere: false };
 const capture = (id, specimen, bytes = [10]) => ({
   id,

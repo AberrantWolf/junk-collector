@@ -2,7 +2,7 @@ import { build } from 'esbuild';
 import { readFile, writeFile } from 'node:fs/promises';
 import { sharedRuntimeGuard } from './build-guard.mjs';
 await build({
-  entryPoints: ['src/app.tsx'],
+  entryPoints: ['src/shell/app.tsx'],
   bundle: true,
   minify: true,
   format: 'esm',
@@ -10,7 +10,7 @@ await build({
   define: { 'process.env.NODE_ENV': '"production"' },
 });
 await build({
-  entryPoints: ['src/playback-sw.ts'],
+  entryPoints: ['src/player/playback-sw.ts'],
   bundle: true,
   minify: true,
   format: 'iife',
@@ -18,19 +18,20 @@ await build({
 });
 // Lazily loaded entrypoints use the React instance and shared state that
 // app.js exports (see build-guard.mjs).
-for (const entry of [
-  'curation',
-  'administration',
-  'security',
-  'collection-access',
-  'library-metadata',
-  'library-imports',
-  'library-preparation',
-  'library-activity',
-  'purchase-inbox',
-])
+const lazyEntries = {
+  curation: 'src/entry/curation.tsx',
+  administration: 'src/settings/administration.tsx',
+  security: 'src/settings/security.tsx',
+  'collection-access': 'src/settings/collection-access.tsx',
+  'library-metadata': 'src/review/library-metadata.tsx',
+  'library-imports': 'src/imports/library-imports.tsx',
+  'library-preparation': 'src/library/library-preparation.tsx',
+  'library-activity': 'src/library/library-activity.tsx',
+  'purchase-inbox': 'src/imports/purchase-inbox.tsx',
+};
+for (const [entry, source] of Object.entries(lazyEntries))
   await build({
-    entryPoints: [`src/${entry}.tsx`],
+    entryPoints: [source],
     bundle: true,
     minify: true,
     format: 'esm',
@@ -40,8 +41,16 @@ for (const entry of [
     jsxFragment: 'React.Fragment',
     jsx: 'transform',
   });
-const styles = ['app', 'assets', 'imports', 'jobs', 'music-tracks', 'metadata-review', 'dialog'];
+const styles = [
+  'src/shared/app.css',
+  'src/entry/assets.css',
+  'src/imports/imports.css',
+  'src/library/jobs.css',
+  'src/entry/music-tracks.css',
+  'src/entry/metadata-review.css',
+  'src/shared/dialog.css',
+];
 await writeFile(
   'dist/app.css',
-  (await Promise.all(styles.map((name) => readFile(`src/${name}.css`, 'utf8')))).join('\n'),
+  (await Promise.all(styles.map((file) => readFile(file, 'utf8')))).join('\n'),
 );

@@ -6,7 +6,7 @@ globalThis.localStorage = {
   getItem: (key) => values.get(key) ?? null,
   setItem: (key, value) => values.set(key, value),
 };
-const model = await loadSource('playback-preference', { allow: ['react'] });
+const model = await loadSource('player/playback-preference', { allow: ['react'] });
 
 test('each account keeps its own playback format', () => {
   model.setPlaybackPreferenceUser('alice');

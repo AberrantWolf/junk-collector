@@ -6,7 +6,7 @@ import { build } from 'esbuild';
 import assert from 'node:assert/strict';
 const sourceDir = fileURLToPath(new URL('../src/', import.meta.url));
 const result = await build({
-  entryPoints: [sourceDir + 'identity-model.ts'],
+  entryPoints: [sourceDir + 'entry/identity-model.ts'],
   bundle: true,
   write: false,
   format: 'esm',

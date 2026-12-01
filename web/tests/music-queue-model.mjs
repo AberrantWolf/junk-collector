@@ -5,7 +5,7 @@ import { loadSource } from './support/load-source.mjs';
 import { randomUUID } from 'node:crypto';
 
 test('personal queue isolation, ordering, storage limits and sign-out', async () => {
-  const model = await loadSource('music-queue', { allow: ['react'] });
+  const model = await loadSource('player/music-queue', { allow: ['react'] });
   const values = new Map();
   globalThis.localStorage = {
     getItem: (key) => values.get(key) || null,

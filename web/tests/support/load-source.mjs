@@ -40,7 +40,7 @@ async function bundle(name, allow) {
       input.startsWith('forbidden:') ||
       input.endsWith('.tsx') ||
       (!allow.has('react') && /(^|\/)node_modules\/(react|react-dom|scheduler)\//.test(input)) ||
-      (!allow.has('runtime') && /(^|\/)src\/runtime\.ts$/.test(input)),
+      (!allow.has('runtime') && /(^|\/)src\/shared\/runtime\.ts$/.test(input)),
   );
   if (forbidden.length)
     throw Error(

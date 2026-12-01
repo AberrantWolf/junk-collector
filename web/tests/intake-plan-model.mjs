@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadSource } from './support/load-source.mjs';
-const { intakeBatches, intakeBatchLimits: limits, albumRoot } = await loadSource('intake-plan');
+const {
+  intakeBatches,
+  intakeBatchLimits: limits,
+  albumRoot,
+} = await loadSource('imports/intake-plan');
 const sized = (count, files = 1, bytes = 1) =>
   Array.from({ length: count }, () => ({ files, bytes }));
 const measure = (value) => value;

@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import assert from 'node:assert/strict';
 const result = await build({
-  entryPoints: [fileURLToPath(new URL('../src/entry-problems.ts', import.meta.url))],
+  entryPoints: [fileURLToPath(new URL('../src/entry/entry-problems.ts', import.meta.url))],
   bundle: true,
   write: false,
   format: 'esm',

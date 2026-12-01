@@ -43,15 +43,15 @@ assert.ok(
 // Every shared file is guarded, however its import is spelled.
 import { existsSync } from 'node:fs';
 for (const shared of [
-  'runtime',
-  'collection-types',
-  'music-queue',
-  'uploads',
-  'playback-preference',
-  'digital-submissions',
-  'operation-scope',
-  'use-operation-scope',
-  'lazy-management',
+  'shared/runtime',
+  'shared/collection-types',
+  'player/music-queue',
+  'shared/uploads',
+  'player/playback-preference',
+  'player/digital-submissions',
+  'shared/operation-scope',
+  'shared/use-operation-scope',
+  'shared/lazy-management',
 ]) {
   for (const spelling of [
     `../../../src/${shared}`,
