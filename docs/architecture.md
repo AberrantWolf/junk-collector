@@ -31,7 +31,7 @@ The rules:
 - Frontends do not reimplement domain logic, importers or authorization.
 - Parsing, hashing, decoding, normalization and audio algorithms go in narrow
   shared crates. Most live in the sibling [`junk-libs`](https://github.com/AberrantWolf/junk-libs)
-  workspace, pinned by Git revision in `Cargo.toml`; no sibling checkout is
+  workspace, pinned by Git revision in `Cargo.lock`; no sibling checkout is
   needed to build. When extracting shared code, check the other consumers of
   that crate. Do not copy application orchestration from older projects.
 - Blocking storage and CPU work runs outside async executor threads.

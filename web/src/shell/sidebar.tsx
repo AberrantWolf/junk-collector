@@ -80,7 +80,7 @@ export default function Sidebar({
   // Escape closes the collection picker, then the phone menu. Clicking
   // outside the picker closes it.
   useEffect(() => {
-    function escape(event: KeyboardEvent) {
+    function onEscape(event: KeyboardEvent) {
       if (event.key !== 'Escape' || document.querySelector('[role="dialog"], :popover-open'))
         return;
       if (picker.current?.open) {
@@ -100,10 +100,10 @@ export default function Sidebar({
       if (current?.open && event.target instanceof Node && !current.contains(event.target))
         current.open = false;
     }
-    document.addEventListener('keydown', escape);
+    document.addEventListener('keydown', onEscape);
     document.addEventListener('pointerdown', outside);
     return () => {
-      document.removeEventListener('keydown', escape);
+      document.removeEventListener('keydown', onEscape);
       document.removeEventListener('pointerdown', outside);
     };
   }, [menuOpen]);

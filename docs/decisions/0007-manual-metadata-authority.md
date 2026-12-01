@@ -21,4 +21,4 @@ choices must survive refreshes, retries and rebuilds.
   override is an explicit action.
 
 See: [authority model](../../crates/collector-core/src/metadata.rs),
-[update policy](../../crates/collector-app/src/metadata.rs).
+[update policy](../../crates/collector-app/src/metadata/mod.rs).

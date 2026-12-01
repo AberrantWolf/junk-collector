@@ -1,0 +1,819 @@
+/* Entry page */
+.entry-page {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+}
+.entry-return {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+}
+.entry-return button {
+  border: 0;
+  padding: 6px 0;
+  color: var(--link);
+}
+.entry-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 24px;
+  align-items: start;
+}
+.entry-header .artwork {
+  width: 120px;
+  height: 128px;
+}
+.entry-heading h1 {
+  font-size: 36px;
+  overflow-wrap: anywhere;
+}
+.entry-heading h1:focus {
+  outline: none;
+}
+.entry-facts {
+  color: var(--muted);
+  margin: 8px 0 0;
+}
+.entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+  max-width: 360px;
+}
+.entry-playback-message {
+  flex-basis: 100%;
+  order: 1;
+  text-align: right;
+  font-size: 13px;
+  margin: 0;
+}
+.entry-problems {
+  border-left: 3px solid var(--warning-line);
+  background: var(--warning-surface);
+  padding: 12px 16px;
+  font-size: 14px;
+}
+.entry-problems p {
+  margin: 0;
+}
+.entry-problems .notice {
+  margin: 0 0 8px;
+}
+.entry-problems:empty {
+  display: none;
+}
+.entry-problem-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.entry-problem-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.entry-problem-list li > span {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.entry-problem-list button {
+  padding: 5px 10px;
+  font-size: 13px;
+}
+
+.entry-tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  margin: 0;
+}
+.entry-tabs button {
+  flex: none;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  padding: 10px 16px;
+}
+.entry-tabs button[aria-current="page"] {
+  border-bottom-color: var(--action);
+  font-weight: 650;
+}
+.entry-tab {
+  min-width: 0;
+  display: grid;
+  gap: 24px;
+  align-content: start;
+}
+.entry-tab > section > h3,
+.entry-tab > details > summary {
+  font-size: 16px;
+  font-weight: 600;
+}
+.entry-expert {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.entry-check-line {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin: 0;
+}
+/* Files tab: one card per import, then one line per extra format. */
+.entry-import {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+  min-width: 0;
+}
+.entry-import > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.entry-import h4 {
+  margin: 0;
+  font-size: 15px;
+}
+.entry-import > header small,
+.entry-import-files li small,
+.extra-format-name small,
+.entry-import-history small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.entry-import .entry-check-line {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.entry-import .entry-check-line button,
+.extra-format-line button {
+  padding: 4px 12px;
+}
+.entry-import p,
+.accuraterip-check p {
+  margin: 0;
+}
+.entry-import-files ul,
+.extra-format-lines,
+.entry-import-history {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.entry-import-files li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.entry-import-files li a {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.entry-import-files li {
+  align-items: center;
+}
+.entry-import-files li a {
+  flex: 1;
+}
+.entry-import-files li button {
+  flex: none;
+  padding: 4px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.stored-check-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 6px;
+}
+.entry-import .guided-ingest {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.extra-format-line,
+.entry-import-history li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.extra-format-line .button-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.extra-format-failures,
+.extra-format-line > .notice {
+  flex-basis: 100%;
+  margin: 0;
+}
+.extra-format-unavailable {
+  flex-basis: 100%;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  color: var(--muted);
+}
+.extra-format-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+.extra-format-add .notice {
+  flex-basis: 100%;
+  margin: 0;
+}
+.extra-format-sources {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0;
+}
+.entry-add-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0;
+}
+
+@media (max-width: 700px) {
+  /* A phone shows the list of sections, or one section with a way back. */
+  .settings-page {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+  .settings-sections {
+    position: static;
+    display: block;
+  }
+  .settings-sections section {
+    margin-bottom: 18px;
+  }
+  .settings-sections button {
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+    padding: 12px 4px;
+    min-height: 44px;
+  }
+  .settings-page:not(.settings-chosen) .settings-content {
+    display: none;
+  }
+  .settings-page:not(.settings-chosen) .settings-sections button[aria-current="page"] {
+    background: none;
+    font-weight: inherit;
+  }
+  .settings-page.settings-chosen .settings-sections {
+    display: none;
+  }
+  .settings-back {
+    display: inline-block;
+    border: 0;
+    padding: 6px 0;
+    color: var(--link);
+    margin-bottom: 8px;
+  }
+  /* Tabs stay on one line and scroll; a fade at the edge shows there are more. */
+  .entry-tabs {
+    scrollbar-width: none;
+  }
+  .entry-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .entry-tabs[data-more-after="true"] {
+    mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent);
+  }
+  .entry-tabs[data-more-before="true"] {
+    mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent);
+  }
+  .entry-tabs[data-more-before="true"][data-more-after="true"] {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 48px,
+      #000 calc(100% - 48px),
+      transparent
+    );
+  }
+  .entry-tabs button {
+    padding: 10px 12px;
+  }
+  .entry-header {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 14px;
+  }
+  .entry-header .artwork {
+    width: 72px;
+    height: 78px;
+  }
+  .entry-heading h1 {
+    font-size: 26px;
+  }
+  .entry-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+    max-width: none;
+  }
+  .entry-playback-message {
+    text-align: left;
+  }
+}
+/* Copies tab (chunk E3) */
+.inventory-editor .section-heading p {
+  margin: 4px 0 0;
+}
+.copy-record > header .row-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.copy-loan-now {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border-left: 4px solid var(--warning-line);
+  background: var(--warning-surface);
+}
+.copy-loan-now p {
+  margin: 0;
+}
+.copy-loan-now button,
+.copy-gone-note button {
+  padding: 6px 10px;
+  font-size: 12px;
+  width: auto;
+}
+.copy-bought {
+  margin: 12px 0 0;
+  font-size: 13px;
+}
+.copy-record.copy-gone {
+  border-left-color: var(--line);
+  background: var(--surface-soft);
+}
+.copy-gone-note {
+  margin: 10px 0 0;
+  font-size: 13px;
+}
+.copies-past {
+  margin-top: 28px;
+}
+.copies-past > h4 {
+  margin: 0;
+}
+.copies-past > p {
+  margin: 4px 0 14px;
+}
+.component-list li.component-editing {
+  display: block;
+  padding: 0;
+  border-top: none;
+}
+.component-list li.component-editing .ledger-form {
+  margin: 10px 0;
+}
+.ledger-form fieldset {
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.ledger-form fieldset > label,
+.ledger-form fieldset > .form-grid {
+  margin-bottom: 14px;
+}
+.form-fact {
+  margin: 0;
+  font-size: 13px;
+}
+.form-fact span {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.gone-ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin-bottom: 14px;
+}
+.gone-ways label {
+  white-space: nowrap;
+  width: auto;
+}
+.embedded-panel > .inventory-editor {
+  border-top: none;
+  margin-top: 0;
+  padding-top: 8px;
+}
+.field-error {
+  display: block;
+  color: var(--danger);
+  font-size: 12px;
+  margin-top: 4px;
+}
+.import-purchases {
+  border-top: 1px solid var(--line);
+  margin-top: 28px;
+  padding-top: 28px;
+}
+.import-purchases h3 {
+  margin: 0;
+}
+.import-purchases > p {
+  margin: 4px 0 0;
+}
+.import-purchases > ul {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 0;
+}
+.import-purchase {
+  border-top: 1px dotted var(--line);
+  padding: 10px 0;
+}
+.import-purchase-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.import-purchase-row > div:first-child {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.import-purchase-row small {
+  color: var(--muted);
+}
+.import-purchase-url {
+  overflow-wrap: anywhere;
+}
+.import-purchase .row-actions button {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+@media (max-width: 700px) {
+  .copy-record > header .row-actions {
+    width: 100%;
+  }
+  .copy-record > header .row-actions button {
+    width: 100%;
+  }
+  .import-purchase-row {
+    flex-direction: column;
+  }
+}
+/* Review rows: the buttons that fix a row's first reason in one step, and
+   what happened when one ran. */
+.review-row-fixes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.4rem;
+  max-width: 22rem;
+  min-width: 0;
+}
+@container (max-width: 30rem) {
+  .review-row > .review-row-fixes {
+    justify-content: flex-start;
+    max-width: calc(100% - 3.2rem);
+  }
+}
+@media (max-width: 700px) {
+  .review-row > .review-row-fixes {
+    justify-content: flex-start;
+    max-width: calc(100% - 3.2rem);
+  }
+}
+.review-row-fixes small {
+  color: var(--muted);
+}
+.review-row-error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--danger);
+  font-size: 0.85rem;
+}
+
+/* Library ticks and the bar for the ticked entries (library-selection.tsx).
+   The bar and its notice sit after the last row and stick to the bottom of
+   the screen above the player (or the saved-queue buttons), so ticking a row
+   never pushes the rows down and the bar never covers the last row. */
+.row-tick {
+  flex: none;
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 0 2px 0 12px;
+  cursor: pointer;
+}
+.row-tick input {
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  min-height: 20px;
+  margin: 0;
+  cursor: pointer;
+}
+.collection-entry.ticked > .collection-entry-main {
+  background: var(--accent);
+}
+.library-selection-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  margin-top: 8px;
+  box-shadow: 0 -2px 8px var(--shadow);
+}
+.has-music-dock .library-selection-dock {
+  bottom: var(--music-dock-height, 140px);
+}
+body:has(.resume-queue) .library-selection-dock {
+  bottom: 68px;
+}
+.library-selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.library-selection strong {
+  font-size: 15px;
+}
+.library-selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.library-selection button {
+  padding: 6px 12px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.library-selection small {
+  flex-basis: 100%;
+}
+.library-selection-dock .library-selection-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.library-selection-notice > span {
+  flex: 1 1 16rem;
+}
+.selection-spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.remove-entries-list {
+  margin: 0.5rem 0;
+  padding-left: 1.2rem;
+  max-height: 12rem;
+  overflow: auto;
+}
+@media (max-width: 700px) {
+  .collection-entry-main.has-tick .collection-row {
+    flex-basis: calc(100% - 146px);
+  }
+  .collection-entry-main.has-tick .row-actions {
+    padding-left: 46px;
+  }
+  .row-tick {
+    padding-left: 10px;
+  }
+  .library-selection {
+    padding: 8px 10px;
+  }
+  .library-selection button {
+    padding: 6px 9px;
+  }
+}
+/* Library controls: search, Sort and show, Add in one row (L4). */
+.library-toolbar {
+  margin-bottom: 24px;
+}
+.library-toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.library-toolbar-row .search {
+  min-width: 0;
+  flex: 1;
+}
+.library-toolbar .browse-options {
+  margin: 14px 0 0;
+}
+.options-toggle {
+  display: none;
+}
+@media (max-width: 700px) {
+  .library-heading {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .library-toolbar {
+    margin-bottom: 16px;
+  }
+  .library-toolbar-row {
+    gap: 8px;
+  }
+  .library-toolbar-row .search {
+    padding: 0 10px;
+    gap: 8px;
+  }
+  .library-toolbar-row .search span {
+    font-size: 22px;
+  }
+  .library-toolbar-row > button {
+    flex: none;
+    align-self: stretch;
+  }
+  .options-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    position: relative;
+    padding: 8px 10px;
+    font-size: 15px;
+  }
+  .options-toggle > [aria-hidden="true"]:first-child {
+    display: none;
+  }
+  .library-toolbar-row > .primary {
+    padding: 8px 14px;
+  }
+  .options-toggle[aria-expanded="true"] {
+    background: var(--accent);
+  }
+  .options-dot {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--warning);
+  }
+  .library-toolbar:not(.options-open) .browse-options {
+    display: none;
+  }
+}
+/* Review queue bar on the entry page (queue mode). It sits in the page's top
+   row, in the flow, so it never covers the problem strip or the player. */
+.entry-return {
+  flex-wrap: wrap;
+}
+.review-queue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-left: auto;
+  min-width: 0;
+}
+.review-queue-position {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.review-queue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.entry-return .review-queue button {
+  border: 1px solid var(--line);
+  padding: 6px 12px;
+  color: inherit;
+  text-align: center;
+}
+.entry-return .review-queue button.primary {
+  color: var(--on-action);
+  border-color: var(--action);
+}
+.review-queue-end,
+.review-queue .notice {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 13px;
+}
+.review-work-through {
+  margin: 0 8px 8px 0;
+}
+/* On wider screens the bar stays in reach while the entry scrolls; on a phone it stays in the flow, so it never covers the strip. */
+@media (min-width: 701px) {
+  .entry-return:has(.review-queue) {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--paper);
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line);
+  }
+}
+.entry-return:has(.review-queue) {
+  align-items: flex-start;
+}
+.entry-return:has(.review-queue) > button {
+  padding: 7px 0;
+}
+@media (max-width: 700px) {
+  .review-queue {
+    margin-left: 0;
+    flex-basis: 100%;
+  }
+  .review-queue-actions {
+    width: 100%;
+  }
+  .review-queue-actions button {
+    flex: 1 1 auto;
+  }
+}
+/* R4: album grouping on the Identity tab, and each import's details under
+   its line in Import history on the Files tab. */
+.entry-grouping {
+  margin-top: 28px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  background: var(--surface-raised);
+  min-width: 0;
+}
+.entry-grouping > h4 {
+  margin: 0 0 14px;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.entry-grouping > h4:focus {
+  outline: none;
+}
+.entry-grouping h3 {
+  font-size: 15px;
+  margin: 0 0 6px;
+}
+.entry-grouping .care-review {
+  border: 0;
+  padding: 0;
+}
+@media (max-width: 700px) {
+  .entry-grouping {
+    padding: 14px;
+    margin-inline: -8px;
+  }
+}
+.entry-import-history li > .entry-import-details {
+  flex-basis: 100%;
+}
+.entry-import-details > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}

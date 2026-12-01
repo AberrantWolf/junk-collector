@@ -262,7 +262,7 @@ export default function LibraryPage(props: Props) {
     const timer = setTimeout(async () => {
       try {
         if (previous && background) {
-          let updated;
+          let updated: Awaited<ReturnType<typeof refreshRows>> | undefined;
           try {
             updated = await refreshRows(previous);
           } catch (error) {
@@ -280,7 +280,7 @@ export default function LibraryPage(props: Props) {
         }
         // Optional counts share the scope, but never gate the page request.
         const count = readCount();
-        let result;
+        let result: Awaited<ReturnType<typeof readPages>>;
         try {
           result = await readPages(append ? previous : undefined);
         } catch (error) {

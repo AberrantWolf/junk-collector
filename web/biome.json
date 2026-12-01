@@ -15,6 +15,24 @@
     }
   },
   "linter": {
-    "enabled": false
+    "enabled": true,
+    "rules": {
+      "a11y": "off",
+      "complexity": "off",
+      "performance": "off",
+      "style": "off",
+      "correctness": {
+        "noUnsafeFinally": "off",
+        "noUnusedFunctionParameters": "off",
+        "noUnusedImports": "off",
+        "useExhaustiveDependencies": "off"
+      },
+      "suspicious": {
+        "noArrayIndexKey": "off",
+        "noConfusingVoidType": "off",
+        "noExplicitAny": "off",
+        "noUselessEscapeInString": "off"
+      }
+    }
   }
 }

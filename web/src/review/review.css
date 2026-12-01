@@ -1,0 +1,421 @@
+/* Review: tabs with counts, and rows that say what is wrong. */
+.review-tabs {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: -1rem;
+  border-bottom: 1px solid var(--line);
+}
+.review-tabs button {
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  padding: 0.55rem 0.8rem;
+  color: var(--muted);
+  font-weight: 550;
+}
+.review-tabs button[aria-current="page"] {
+  color: var(--ink);
+  border-bottom-color: var(--action);
+}
+.review-group {
+  margin: 0.5rem 0 1.5rem;
+}
+.review-group > h2 {
+  font-size: 1rem;
+  margin: 0.75rem 0 0.25rem;
+}
+.review-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  border-bottom: 1px solid var(--line);
+}
+.review-row:nth-child(even) {
+  background: var(--row-stripe);
+}
+.review-row-main {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 0.8rem 0.5rem;
+  color: inherit;
+}
+.review-row-main .row-text {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+}
+.review-row-main small {
+  color: var(--muted);
+}
+.review-row .care-cover-empty,
+.review-row img {
+  width: 3.2rem;
+  height: 3.2rem;
+  object-fit: cover;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+}
+.review-select {
+  padding-inline: 0.5rem;
+}
+.review-action {
+  flex-shrink: 0;
+  margin-inline-end: 0.5rem;
+}
+.reason-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.reason-chip {
+  font-size: 0.72rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-soft);
+  color: var(--ink);
+}
+.reason-chip.level-blocked {
+  border-color: var(--danger-line);
+  color: var(--danger);
+}
+.reason-chip.level-decision {
+  border-color: var(--warning-line);
+  background: var(--warning-surface);
+}
+.reason-chip.level-polish,
+.reason-chip.level-setup {
+  color: var(--muted);
+}
+.review-empty {
+  color: var(--muted);
+  padding: 1rem 0.5rem;
+}
+.review-row.selected {
+  background: var(--accent);
+}
+.auto-more {
+  padding: 0.75rem 0.5rem;
+}
+.accepted-reason button {
+  padding: 0.2rem 0.5rem;
+  font-size: 0.75rem;
+}
+.accepted-reason {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-inline-end: 0.6rem;
+}
+.nav-badge {
+  margin-inline-start: auto;
+  align-self: center;
+  min-width: 1.4rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  background: var(--warning-surface);
+  color: var(--ink);
+  border: 1px solid var(--warning-line);
+  font-size: 0.72rem;
+  text-align: center;
+}
+/* Saved formats: totals, per-album formats and their actions. */
+.saved-format-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  list-style: none;
+  padding: 0;
+  margin: 0.75rem 0;
+}
+.saved-format-list {
+  display: grid;
+  gap: 0.4rem;
+  padding: 0.5rem;
+  min-width: 16rem;
+}
+.saved-format {
+  display: grid;
+  gap: 0.15rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.35rem;
+  background: var(--surface-soft);
+}
+.saved-format.partial {
+  border-color: var(--warning-line);
+  background: var(--warning-surface);
+}
+.saved-format small {
+  color: var(--muted);
+}
+.saved-format .button-row button {
+  padding: 0.2rem 0.5rem;
+  font-size: 0.75rem;
+}
+.saved-format-row {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.review-setup p {
+  margin: 0;
+}
+.review-setup ul {
+  margin: 0.4rem 0 0;
+  padding-left: 1.1rem;
+}
+.review-setup li {
+  margin: 0.25rem 0;
+}
+.review-setup li button {
+  margin-left: 0.5rem;
+}
+.review-setup li button[aria-current] {
+  font-weight: 600;
+}
+.album-suggestions {
+  margin: 0.75rem 0;
+  padding: 0.75rem;
+  border: 1px solid var(--line, #d8d8d8);
+  border-radius: 8px;
+}
+.album-suggestions h3 {
+  margin: 0 0 0.5rem;
+}
+.album-suggestions .suggestion-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.album-suggestions .row-text {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+.notice.review-setup li button {
+  float: none;
+  border: 1px solid var(--line);
+  padding: 2px 10px;
+}
+.reason-chip {
+  border-radius: 0.8rem;
+  white-space: nowrap;
+}
+/* Counts sit beside each Review tab name, and the nice-to-haves switch
+   beside the reason filter. */
+.review-tab-count {
+  margin-inline-start: 0.45rem;
+  padding: 0 0.45rem;
+  border-radius: 999px;
+  background: var(--surface-soft);
+  color: var(--ink);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.care-filters .review-polish-switch {
+  flex: none;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  align-self: end;
+  padding-block: 0.55rem;
+}
+.review-polish-switch input {
+  width: auto;
+  margin: 0;
+}
+.care-filters label:has(select[aria-label="Reason"]) {
+  max-width: 24rem;
+}
+/* With an import open in Review, or an album in Extra formats, the list
+   keeps a column of up to 26rem and the panel at least 25rem; where both
+   can't fit, the panel shows alone (as on a phone) and its Back button
+   returns. A narrow list puts each Review row's button under it. */
+@media (max-width: 1150px) {
+  .care-workspace.care-review-open {
+    display: block;
+  }
+  .care-review-open > .care-list {
+    display: none;
+  }
+  .care-review-open .care-review {
+    border: 0;
+    padding: 0;
+    margin-top: 1.5rem;
+  }
+}
+/* Review's fix panel for an entry: its way back and its way to the entry
+   page share a line. Beside the list it stays in view while the list
+   scrolls, and scrolls on its own. */
+.review-panel-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1rem;
+}
+.review-panel-nav .care-return {
+  margin: 0;
+}
+@media (min-width: 1151px) {
+  .care-review-open > .review-entry-panel {
+    position: sticky;
+    top: 1rem;
+    max-height: calc(100vh - 2rem);
+    overflow-y: auto;
+    padding: 0.25rem 1rem 0.5rem 2rem;
+  }
+}
+.review-entry-panel .entry-problems {
+  margin: 0 0 1.5rem;
+}
+.review-entry-fixes > section {
+  margin-block: 1.5rem;
+}
+.problem-leaves {
+  font-size: 0.85em;
+  color: var(--muted);
+}
+.review-row-open .link-button {
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+.review-divider {
+  margin: 1.25rem 0.5rem 0.35rem;
+  font-size: 0.85rem;
+  font-weight: 650;
+  color: var(--muted);
+}
+.review-row.nice-to-have .row-text strong {
+  font-weight: 550;
+}
+@media (max-width: 480px) {
+  .review-tabs {
+    gap: 0;
+  }
+  .review-tabs button {
+    padding: 0.55rem 0.5rem;
+  }
+}
+.care-rows {
+  container-type: inline-size;
+}
+@container (max-width: 30rem) {
+  .review-row {
+    flex-wrap: wrap;
+  }
+  .review-row-main {
+    flex: 1 1 calc(100% - 3rem);
+  }
+  .review-row > .review-action {
+    margin: 0 0 0.6rem 3.2rem;
+  }
+}
+@media (max-width: 700px) {
+  .review-row {
+    flex-wrap: wrap;
+  }
+  .review-row-main {
+    flex: 1 1 calc(100% - 3rem);
+  }
+  .review-row > .review-action {
+    margin: 0 0 0.6rem 3.2rem;
+  }
+}
+.grouping-proposal {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+.grouping-proposal .care-row {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+}
+.grouping-proposal .care-row small {
+  margin-left: 0.25rem;
+}
+/* Shell: the running-work line at the foot of the sidebar. */
+.sidebar .running-work {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  border: 0;
+  border-radius: 6px;
+  color: var(--sidebar-ink);
+  font-size: 13px;
+  padding: 10px 12px;
+  min-height: 44px;
+  text-align: left;
+}
+.sidebar .running-work:hover {
+  background: var(--sidebar-hover);
+}
+.running-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--sidebar-link);
+  flex: none;
+}
+.sidebar .account-navigation .sign-out {
+  padding-left: 12px;
+  text-align: left;
+  border: 0;
+}
+/* Shell: uploads that keep running across pages. */
+.upload-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin: 0 0 16px;
+  font-size: 14px;
+}
+.upload-bar progress {
+  flex: 1 1 120px;
+  max-width: 240px;
+}
+.upload-bar button:first-of-type {
+  margin-left: auto;
+}
+.upload-bar.error {
+  border-color: var(--danger-line);
+}
+.upload-bar-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.upload-bar-text small {
+  color: var(--muted);
+  font-size: 12px;
+}
+@media (max-width: 700px) {
+  .upload-bar-text {
+    flex: 1 1 60%;
+  }
+  .upload-bar progress {
+    order: 3;
+    flex-basis: 100%;
+    max-width: none;
+  }
+}

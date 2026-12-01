@@ -1,0 +1,199 @@
+/* A Library row: the whole entry's actions on the row, its tracks under it
+   when expanded. Short labels replace long ones on narrow screens. */
+div.collection-row {
+  cursor: pointer;
+}
+.row-chevron {
+  flex: 0 0 12px;
+  width: 12px;
+  height: 12px;
+  align-self: center;
+  color: var(--muted);
+}
+.row-chevron::before {
+  content: "";
+  display: block;
+  width: 6px;
+  height: 6px;
+  margin: 2px 0 0 2px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.12s;
+}
+.row-chevron.none::before {
+  content: none;
+}
+.collection-row[aria-expanded="true"] .row-chevron::before {
+  transform: rotate(45deg);
+  margin: 0 0 0 3px;
+}
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 0 10px 0 4px;
+}
+.row-actions button {
+  padding: 6px 12px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.narrow-label {
+  display: none;
+}
+.row-message {
+  margin: 0 10px 10px 38px;
+  font-size: 13px;
+}
+.row-message.error {
+  color: var(--danger);
+}
+.row-tracks {
+  padding: 4px 10px 14px 38px;
+}
+.row-tracks > p {
+  font-size: 13px;
+  margin: 6px 0;
+}
+.row-disc h3 {
+  font-size: 13px;
+  margin: 10px 0 4px;
+  color: var(--muted);
+}
+.row-disc ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.row-track {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.row-track:first-child {
+  border-top: 0;
+}
+.row-track-play {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+}
+.row-track-title {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.row-track-number {
+  display: inline-block;
+  min-width: 1.6em;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.row-track-length {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+.row-track-action {
+  flex: none;
+  padding: 4px 9px;
+  font-size: 12px;
+}
+@media (max-width: 700px) {
+  .collection-entry-main {
+    flex-wrap: wrap;
+  }
+  .collection-entry .collection-row {
+    flex-basis: calc(100% - 110px);
+  }
+  .row-actions {
+    flex-basis: 100%;
+    padding: 0 10px 10px 38px;
+    flex-wrap: wrap;
+  }
+  .wide-label {
+    display: none;
+  }
+  .narrow-label {
+    display: inline;
+  }
+  .row-mark {
+    padding: 4px;
+    margin-right: 10px;
+  }
+  .row-tracks,
+  .row-message {
+    padding-left: 10px;
+    margin-left: 10px;
+  }
+  .row-tracks {
+    padding-left: 0;
+  }
+  .row-track-length {
+    display: none;
+  }
+  .row-track-action {
+    padding: 4px 7px;
+  }
+}
+
+.album-import-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.album-import-status svg {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.page-spinner {
+  display: inline-block;
+  width: 0.85em;
+  height: 0.85em;
+  margin-inline-end: 0.55em;
+  border: 0.13em solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  vertical-align: -0.1em;
+  animation: page-spin 0.8s linear infinite;
+}
+@keyframes page-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-spinner {
+    animation: none;
+  }
+}
+
+:root {
+  --row-stripe: color-mix(in srgb, var(--paper) 65%, var(--accent));
+}
+.striped-rows > :nth-child(even) {
+  background: var(--row-stripe);
+}

@@ -201,7 +201,7 @@ export function albumCopies(
       copies.push(copy);
     }
     copy.sources.set(id, source);
-    source.discs.forEach((disc) => copy!.discs.add(disc));
+    for (const disc of source.discs) copy!.discs.add(disc);
     copy.files.push(id);
   }
   if (copies.length < 2) return [];

@@ -274,7 +274,6 @@ try {
       audio.currentSrc.includes('/read?grant=')
     );
   });
-  const player = page.getByRole('region', { name: 'Music player' });
   await page.waitForFunction(() => navigator.mediaSession.metadata?.title === 'FLAC original');
   assert.deepEqual(
     await page.evaluate(() => {

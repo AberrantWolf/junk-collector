@@ -6,7 +6,6 @@ import {
   type ImportPreparationChoice,
   type PreparationPreset,
 } from './preparation-presets';
-type S = components['schemas'];
 export * from './preparation-presets';
 
 export function PreparationFormat({

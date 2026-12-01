@@ -2,15 +2,18 @@
 // selected files; only review choices and immutable submitted inputs live here.
 let database: Promise<IDBDatabase> | undefined;
 function open() {
-  return (database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('collector-intake-drafts', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore('drafts');
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => {
-      database = undefined;
-      reject(request.error);
-    };
-  }));
+  if (!database) {
+    database = new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('collector-intake-drafts', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('drafts');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => {
+        database = undefined;
+        reject(request.error);
+      };
+    });
+  }
+  return database;
 }
 export async function loadDraft<T>(key: string): Promise<T | undefined> {
   const db = await open();

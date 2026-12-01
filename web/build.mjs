@@ -43,6 +43,10 @@ for (const [entry, source] of Object.entries(lazyEntries))
   });
 const styles = [
   'src/shared/app.css',
+  'src/library/library.css',
+  'src/review/review.css',
+  'src/settings/settings.css',
+  'src/entry/entry.css',
   'src/entry/assets.css',
   'src/imports/imports.css',
   'src/library/jobs.css',

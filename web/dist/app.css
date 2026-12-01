@@ -1691,6 +1691,7 @@ div.collection-row {
 .striped-rows > :nth-child(even) {
   background: var(--row-stripe);
 }
+
 /* Review: tabs with counts, and rows that say what is wrong. */
 .review-tabs {
   grid-column: 1 / -1;
@@ -2112,6 +2113,7 @@ div.collection-row {
     max-width: none;
   }
 }
+
 /* Settings page */
 .settings-page {
   display: grid;
@@ -2763,6 +2765,7 @@ div.collection-row {
   flex-wrap: wrap;
   margin-top: 6px;
 }
+
 /* Entry page */
 .entry-page {
   display: grid;

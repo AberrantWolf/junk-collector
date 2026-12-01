@@ -1998,7 +1998,7 @@ try {
         check.result?.discs.some((disc) => disc.status === 'verified'),
     ).length;
   // One command owns structure, acquisition and checksum comparison.
-  const checkSettings = await page.evaluate(async () => {
+  await page.evaluate(async () => {
     const id = new URL(location.href).searchParams.get('item') || location.pathname.split('/')[2];
     const item = await readCatalog('/api/v1/items/' + id);
     const value = await readCatalog(`/api/v1/collections/${item.collection_id}/cd-settings`);

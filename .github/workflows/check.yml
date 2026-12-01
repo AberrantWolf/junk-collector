@@ -29,6 +29,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: npm --prefix web ci
       - run: npm --prefix web run format:check
+      - run: npm --prefix web run lint
       - run: npm --prefix web run check
       - run: npm --prefix web run test:models
       - name: Web build matches committed web/dist

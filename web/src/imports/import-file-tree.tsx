@@ -325,14 +325,13 @@ function Branch(props: BranchProps) {
     const affected = new Set(node.audio.map((index) => files[index].name));
     const retained = tracks.filter((track) => !affected.has(track.file_name));
     if (include)
-      node.audio.forEach((index) =>
+      for (const index of node.audio)
         retained.push(
           selected.get(files[index].name) || {
             file_name: files[index].name,
             disc_position: pathDisc(files[index].name),
           },
-        ),
-      );
+        );
     onTracks(retained);
   }
   function assign(disc: number) {

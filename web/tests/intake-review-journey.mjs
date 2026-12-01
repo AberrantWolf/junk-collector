@@ -89,7 +89,7 @@ export async function intakeReviewJourney(page, { scratch, startProviderFixture,
   const inbox = path.join(scratch, 'inbox');
   const packageNames = ['Review disc 1', 'Review disc 2'];
   let cleanupFixture;
-  for (const [index, name] of packageNames.entries()) {
+  for (const name of packageNames) {
     const root = path.join(inbox, name);
     for (const dir of ['@eaDir/disc.bin', '#recycle/old', 'notes'])
       await mkdir(path.join(root, dir), { recursive: true });
@@ -123,7 +123,7 @@ export async function intakeReviewJourney(page, { scratch, startProviderFixture,
     for (const name of packageNames) await chooser.getByLabel(name, { exact: true }).check();
     await imports.getByRole('button', { name: 'Check folders', exact: true }).click();
     await imports.getByRole('button', { name: 'Start import', exact: true }).waitFor();
-    for (const [index, name] of packageNames.entries()) {
+    for (const name of packageNames) {
       const row = imports
         .locator('.check-folder')
         .filter({ has: page.getByText(name, { exact: true }) });
@@ -187,7 +187,7 @@ export async function intakeReviewJourney(page, { scratch, startProviderFixture,
       await group
         .getByLabel('Album title (optional)', { exact: true })
         .fill('My explicit review title');
-    for (const [index, name] of packageNames.entries()) {
+    for (const name of packageNames) {
       const row = group
         .locator('.check-folder')
         .filter({ has: page.getByText(name, { exact: true }) });

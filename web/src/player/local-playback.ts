@@ -21,7 +21,7 @@ interface TransportConstructor {
     options: { serverCertificateHashes: { algorithm: string; value: Uint8Array }[] },
   ): Transport;
 }
-const constructor = () =>
+const transportConstructor = () =>
   (globalThis as unknown as { WebTransport?: TransportConstructor }).WebTransport;
 let route: Transport | undefined;
 let descriptor: Descriptor | undefined;
@@ -110,7 +110,7 @@ async function select() {
     throw new Error(
       'Local network access is blocked. Allow it in this site’s permissions, then press Play again.',
     );
-  const WT = constructor();
+  const WT = transportConstructor();
   if (WT && advertised.endpoints.length) {
     // The first verified candidate wins. No credential is sent during the handshake.
     const candidates = advertised.endpoints.map(async (endpoint) => {

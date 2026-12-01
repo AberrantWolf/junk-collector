@@ -49,11 +49,15 @@ sounds, by how likely it is that a real user runs into it.
 npm --prefix web ci && npm --prefix web run build   # rebuild embedded web assets
 cargo build -p collector-server
 python3 scripts/check_architecture.py               # layering + doc links
+python3 scripts/api_contract.py                     # OpenAPI + web types drift
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace                              # needs flac and ffmpeg; see testing
 python3 -m unittest discover -s scripts -p 'test_*.py'
+npm --prefix web run format:check
+npm --prefix web run lint
 npm --prefix web run check
+npm --prefix web run test:models
 ```
 
 Rebuild the server after changing web assets; they are embedded in the binary.

@@ -61,7 +61,7 @@ async function sendChunk(
             reject(new DOMException('Upload stopped', 'AbortError'));
             return;
           }
-          let value;
+          let value: unknown;
           try {
             value = JSON.parse(xhr.responseText);
           } catch {
@@ -75,11 +75,12 @@ async function sendChunk(
             return;
           }
           if (xhr.status < 200 || xhr.status >= 300) {
+            const parsed = value as { error?: { code?: string; message?: string } } | null;
             reject(
               new ApiRequestError(
                 xhr.status,
-                value.error?.code || `http_${xhr.status}`,
-                value.error?.message || `Upload failed (${xhr.status})`,
+                parsed?.error?.code || `http_${xhr.status}`,
+                parsed?.error?.message || `Upload failed (${xhr.status})`,
               ),
             );
             return;

@@ -148,7 +148,6 @@ try {
       ]),
     ),
   );
-  const firstCollection = collectionIds['Empty collection'];
   const secondCollection = collectionIds['Second collection'];
   await expect(access.getByRole('combobox', { name: 'Role for owner', exact: true })).toBeVisible();
   let releaseGrants;
