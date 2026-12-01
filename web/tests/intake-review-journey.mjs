@@ -89,7 +89,7 @@ export async function intakeReviewJourney(page, { scratch, startProviderFixture,
   const inbox = path.join(scratch, 'inbox');
   const packageNames = ['Review disc 1', 'Review disc 2'];
   let cleanupFixture;
-  for (const name of packageNames) {
+  for (const [index, name] of packageNames.entries()) {
     const root = path.join(inbox, name);
     for (const dir of ['@eaDir/disc.bin', '#recycle/old', 'notes'])
       await mkdir(path.join(root, dir), { recursive: true });
