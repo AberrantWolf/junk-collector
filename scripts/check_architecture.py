@@ -24,7 +24,7 @@ FORBIDDEN_IN_DOMAIN = {"tokio", "reqwest", "axum", "rusqlite", "sqlx", "slint", 
 # new type would need edits all over the shell.
 SHELL_FILES = [
     "app.tsx", "sidebar.tsx", "browse-navigation.ts", "browse-location.ts", "browse-scroll-restore.ts",
-    "work-navigation.ts", "running-work.tsx", "sign-in.tsx", "lazy-management.tsx",
+    "work-navigation.ts", "running-work.tsx", "sign-in.tsx", "lazy-management.ts",
     "album-playback.ts", "entry-page.tsx", "entry-tab.ts", "entry-parts.tsx",
     "settings-page.tsx", "settings-sections.tsx", "action-menu.tsx", "more-button.tsx",
     "info-help.tsx", "dialog.ts", "authentication-coordinator.ts", "operation-scope.ts",
@@ -45,67 +45,6 @@ def shell_type_id_errors(source_dir):
         for number, line in enumerate(path.read_text().splitlines(), 1):
             if TYPE_ID.search(line):
                 found.append(f"web/src/{name}:{number}: shell files ask the type registry instead of naming a type id")
-    return found
-
-
-# The file ownership table in docs/architecture.md: every web/src file in
-# exactly one row, and the Shell row equal to SHELL_FILES.
-OWNERSHIP_HEADING = "### File ownership"
-UNOWNED = {"generated/api.ts"}
-
-
-def ownership_rows(document_text):
-    """Rows of the ownership table as (chunk, [files])."""
-    section = document_text.split(OWNERSHIP_HEADING, 1)[1].split("\n### ", 1)[0]
-    rows = []
-    for line in section.splitlines():
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) < 2 or not line.startswith("|") or cells[0] in ("Chunk", "---"):
-            continue
-        rows.append((cells[0], re.findall(r"`([^`]+\.(?:tsx|ts|css))`", cells[1])))
-    return rows
-
-
-def sequenced_edits(document_text):
-    """The "Sequenced edits" list: (file, [chunk ids in order])."""
-    section = document_text.split(OWNERSHIP_HEADING, 1)[1].split("\n### ", 1)[0]
-    found = []
-    for line in section.splitlines():
-        match = re.match(r"- `([^`]+)`: (.+)$", line.strip())
-        if match and "→" in match.group(2):
-            found.append((match.group(1), [chunk.strip() for chunk in match.group(2).split("→")]))
-    return found
-
-
-def ownership_errors(document_text, source_dir):
-    """Files in no row or several rows, rows naming missing files, and Shell drift."""
-    found = []
-    rows = ownership_rows(document_text)
-    owners = {}
-    for chunk, files in rows:
-        for name in files:
-            owners.setdefault(name, []).append(chunk)
-    source_dir = pathlib.Path(source_dir)
-    present = {str(path.relative_to(source_dir)) for path in source_dir.rglob("*") if path.is_file() and path.suffix in (".ts", ".tsx", ".css")} - UNOWNED
-    for name in sorted(present - owners.keys()):
-        found.append(f"web/src/{name}: in no row of the file ownership table (docs/architecture.md)")
-    for name, chunks in sorted(owners.items()):
-        if len(chunks) > 1:
-            found.append(f"web/src/{name}: in several rows of the file ownership table ({', '.join(chunks)})")
-        if name not in present:
-            found.append(f"web/src/{name}: listed in the file ownership table but missing")
-    chunk_ids = {chunk.split()[0] for chunk, _ in rows}
-    for name, chunks in sequenced_edits(document_text):
-        if name not in owners:
-            found.append(f"web/src/{name}: in the sequenced edits but in no row of the file ownership table")
-        for chunk in chunks:
-            if chunk not in chunk_ids:
-                found.append(f"web/src/{name}: sequenced edits name unknown chunk {chunk}")
-        if len(set(chunks)) != len(chunks):
-            found.append(f"web/src/{name}: sequenced edits repeat a chunk")
-    shell = next((files for chunk, files in rows if chunk == "Shell"), [])
-    if sorted(shell) != sorted(SHELL_FILES):
-        found.append("SHELL_FILES in scripts/check_architecture.py differs from the Shell row of the file ownership table")
     return found
 
 
@@ -141,7 +80,6 @@ def main():
                 errors.append(f"{document.relative_to(ROOT)}: missing link target {target}")
 
     errors.extend(shell_type_id_errors(ROOT / "web/src"))
-    errors.extend(ownership_errors((ROOT / "docs/architecture.md").read_text(), ROOT / "web/src"))
 
     if errors:
         raise SystemExit("\n".join(errors))

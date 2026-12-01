@@ -1,5 +1,5 @@
 import React,{useState,useEffect,api,isApiRequestError,requestErrorMessage} from './runtime';
-import LazyManagement from './lazy-management';
+import {LazyManagement} from '@collector/runtime';
 
 // The page an app opens to be approved (/pair?code=…). The form itself is
 // the one in Settings → Devices and apps.

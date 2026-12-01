@@ -1,6 +1,6 @@
 import React,{type CollectionTypeParts} from '@collector/runtime';
 import type {components} from './generated/api';
-import LazyManagement from './lazy-management';
+import {LazyManagement} from '@collector/runtime';
 
 // What an entry is called and how we know: the type's line on how its
 // entries are identified, then name, match, search and cover, then album

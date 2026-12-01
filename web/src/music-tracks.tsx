@@ -1,5 +1,5 @@
 import {profileLabel} from './audio-profiles';
-import LazyManagement from './lazy-management';
+import {LazyManagement} from '@collector/runtime';
 import ActionMenu from './action-menu';
 import InfoHelp from './info-help';
 import {importOrigin} from './import-origin';

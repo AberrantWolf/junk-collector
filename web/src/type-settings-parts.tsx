@@ -1,5 +1,5 @@
 import React,{registerTypeComponents,type CollectionSettingsProps} from './runtime';
-import LazyManagement from './lazy-management';
+import {LazyManagement} from '@collector/runtime';
 
 // Sections each collection type adds to Settings → This collection. Owned by
 // chunk S2. Each declares the role its server routes require, so a

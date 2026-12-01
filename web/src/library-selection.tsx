@@ -1,6 +1,6 @@
 import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,collectionType} from './runtime';
 import type {components} from './generated/api';
-import LazyManagement from './lazy-management';
+import {LazyManagement} from '@collector/runtime';
 import CollectionListChooser from './collection-list-chooser';
 import {counted,maxGrouped,moreToTick,prune,selectedRows,selectionActions,tickAll,tickable,toggle as toggleTick,maxSelected,type Ticks,type TypeFacts} from './library-selection-model';
 import type {BrowseLocation} from './browse-navigation';

@@ -112,6 +112,7 @@ export type {CollectionTypeParts,EntryPartProps,CollectionSettingsProps,Collecti
 export {useOperationScope} from './use-operation-scope';
 
 export {registerPasskey} from './passkeys';
+export {default as LazyManagement,type ManagementModule} from './lazy-management';
 
 
 async function waitForReadRetry(milliseconds:number,signal?:AbortSignal|null){

@@ -1,7 +1,7 @@
 import React,{useEffect,useState,collectionTypeOf} from '@collector/runtime';
 import InboxPackageChooser from './inbox-package-chooser';
 import ManualEntry from './manual-entry';
-import LazyManagement from './lazy-management';
+import {LazyManagement} from '@collector/runtime';
 import type {FolderLayout} from './add-model';
 import type {ImportsState} from './library-imports';
 import {readDrop,type DropEntry,type ReceiptFiles,type SourceChoice} from './add-sources-model';

@@ -1,7 +1,7 @@
 import React,{useEffect,useRef,useState,api,isApiRequestError,requestErrorMessage,collectionType,type EntryPartProps} from './runtime';
 import type {components} from './generated/api';
 import ActionMenu from './action-menu';
-import LazyManagement from './lazy-management';
+import {LazyManagement} from '@collector/runtime';
 import {actsHere,entryFixContext,problemFix,type EntryPlace,type ProblemFix,type FixContext} from './entry-problems';
 import ProblemStrip,{reachSection} from './problem-strip';
 import {requestTrackEditing} from './music-tracks';

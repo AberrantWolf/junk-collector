@@ -15,8 +15,8 @@ assert.ok(allowed.outputFiles[0].text.includes('/app.js'),'the runtime import st
 assert.ok(!allowed.outputFiles[0].text.includes('registerTypeComponents'),'no copy of the registry is bundled');
 // Every shared file is guarded, however its import is spelled.
 import {existsSync} from 'node:fs';
-for(const shared of ['runtime','collection-types','music-queue','uploads','playback-preference','digital-submissions','operation-scope','use-operation-scope']){
- for(const spelling of [`../../../src/${shared}`,`../../../src/${shared}.ts`,`../../../src/./${shared}`]){
+for(const shared of ['runtime','collection-types','music-queue','uploads','playback-preference','digital-submissions','operation-scope','use-operation-scope','lazy-management']){
+ for(const spelling of [`../../../src/${shared}`,`../../../src/${shared}.ts`,`../../../src/${shared}.tsx`,`../../../src/./${shared}`]){
   const resolved=await build({stdin:{contents:`import * as shared from '${spelling}';export default shared;`,resolveDir:fixture(''),loader:'ts'},bundle:true,write:false,format:'esm',logLevel:'silent',plugins:[sharedRuntimeGuard()]}).then(()=>true,()=>false);
   assert.equal(resolved,false,`${spelling} must fail the build`);
  }

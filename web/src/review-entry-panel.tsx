@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState,collectionType} from '@collector/runtime
 import type {components} from './generated/api';
 import {entryFixContext,leadsTo,openingPlace,panelFix,type EntryPlace,type ProblemFix} from './entry-problems';
 import ProblemStrip,{reachSection} from './problem-strip';
-import LazyManagement from './lazy-management';
+import {LazyManagement} from '@collector/runtime';
 import IdentityParts from './identity-parts';
 import {Thumbnail} from './album-grouping';
 

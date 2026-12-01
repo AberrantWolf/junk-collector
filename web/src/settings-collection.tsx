@@ -1,6 +1,6 @@
 import React,{collectionTypeOf,typeLabel,type CollectionSettingsProps} from './runtime';
 import type {components} from './generated/api';
-import LazyManagement from './lazy-management';
+import {LazyManagement} from '@collector/runtime';
 import {ActivityLink,type Section,type SectionContext} from './settings-sections';
 
 // Settings → This collection: the collection chosen in the sidebar, plus

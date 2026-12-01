@@ -1,6 +1,6 @@
 import React,{useEffect,useState,api} from './runtime';
 import type {components} from './generated/api';
-import LazyManagement from './lazy-management';
+import {LazyManagement} from '@collector/runtime';
 import type {Section,SectionContext} from './settings-sections';
 
 // Settings → Server → Collections: who gets the section, and the section

@@ -1,6 +1,6 @@
 import React,{useEffect,useState,api,isApiRequestError} from './runtime';
 import type {components} from './generated/api';
-import LazyManagement from './lazy-management';
+import {LazyManagement} from '@collector/runtime';
 import RemoteMediaTest from './remote-media-test';
 import type {Section,SectionContext} from './settings-sections';
 

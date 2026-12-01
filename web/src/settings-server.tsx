@@ -1,5 +1,5 @@
 import React from './runtime';
-import LazyManagement from './lazy-management';
+import {LazyManagement} from '@collector/runtime';
 import {ActivityLink,type Section,type SectionContext} from './settings-sections';
 import {collectionsSection} from './settings-collections';
 
