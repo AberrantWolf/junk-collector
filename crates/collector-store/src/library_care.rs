@@ -1979,29 +1979,7 @@ fn current_observation(
     representation: &Representation,
     operation: &str,
 ) -> Result<Option<collector_app::PortableProcessingRecord>> {
-    // An import with no files (older archives) has nothing observed.
-    if representation.files.is_empty() {
-        return Ok(None);
-    }
-    let fingerprint = crate::processing::representation_fingerprint(representation)?;
-    let source = PackageScope::Representation(representation.id);
-    let (scope, id) = crate::processing::scope_columns(source);
-    let mut statement = db
-        .prepare("SELECT record FROM processing_observations WHERE source_scope=? AND source_id=? AND operation=? ORDER BY created_at DESC,id DESC LIMIT 64")
-        .map_err(storage)?;
-    let records = statement
-        .query_map(params![scope, id, operation], |row| row.get::<_, String>(0))
-        .map_err(storage)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(storage)?;
-    for raw in records {
-        let record: collector_app::PortableProcessingRecord =
-            serde_json::from_str(&raw).map_err(storage)?;
-        if record.observation.source_fingerprint == fingerprint {
-            return Ok(Some(record));
-        }
-    }
-    Ok(None)
+    crate::processing::latest_representation_observation(db, representation, operation)
 }
 
 /// Latest game identification for the entry's current imports, if any.

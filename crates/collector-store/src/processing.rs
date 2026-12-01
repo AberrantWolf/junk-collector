@@ -83,6 +83,56 @@ pub(crate) fn scope_columns(scope: PackageScope) -> (&'static str, String) {
     }
 }
 
+/// The newest recorded result of `operation` on the representation's current
+/// files, if any. The `created_at` column holds whole seconds, so results
+/// recorded within the same second (an import's check and a re-check right
+/// after it) are told apart by the full time inside the record and then by the
+/// order they were written, never by their ids.
+pub(crate) fn latest_representation_observation(
+    db: &Connection,
+    representation: &Representation,
+    operation: &str,
+) -> Result<Option<PortableProcessingRecord>> {
+    // An import with no files (older archives) has nothing observed.
+    if representation.files.is_empty() {
+        return Ok(None);
+    }
+    let fingerprint = representation_fingerprint(representation)?;
+    let mut statement = db
+        .prepare(
+            "SELECT record FROM processing_observations WHERE source_scope='representation' AND source_id=? AND operation=? AND json_extract(record,'$.observation.source_fingerprint.digest.hex')=? ORDER BY created_at DESC,rowid DESC LIMIT 64",
+        )
+        .map_err(storage)?;
+    let records = statement
+        .query_map(
+            params![
+                representation.id.to_string(),
+                operation,
+                fingerprint.digest.hex
+            ],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(storage)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(storage)?;
+    let mut latest: Option<PortableProcessingRecord> = None;
+    for raw in records {
+        let record: PortableProcessingRecord = serde_json::from_str(&raw).map_err(storage)?;
+        if record.observation.source_fingerprint != fingerprint {
+            continue;
+        }
+        // Rows come newest second first, and newest written first within a
+        // second; only a later time inside the record moves past one.
+        if latest
+            .as_ref()
+            .is_none_or(|current| record.observation.created_at > current.observation.created_at)
+        {
+            latest = Some(record);
+        }
+    }
+    Ok(latest)
+}
+
 impl Store {
     pub(crate) fn publish_processing_record_under_writer(
         &self,
@@ -985,6 +1035,12 @@ impl ProcessingReadPort for Store {
         } else {
             None
         };
+        // The `created_at` column holds whole seconds, so results recorded in
+        // the same second (an import's check and a re-check right after it)
+        // come back in id order. Put them in the order they were recorded,
+        // newest first, as callers read the first one as the current result.
+        // The cursor above still names the row the next page continues from.
+        items.sort_by_key(|item| std::cmp::Reverse(item.created_at));
         Ok(Page { items, next_cursor })
     }
 }
