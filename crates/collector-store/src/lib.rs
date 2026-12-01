@@ -3450,10 +3450,13 @@ fn migrate_databases(db: &mut Connection) -> Result<()> {
               source_id TEXT NOT NULL,
               operation TEXT NOT NULL,
               created_at INTEGER NOT NULL,
+              created_at_nanos INTEGER NOT NULL DEFAULT 0,
               record TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS processing_observations_source
-              ON processing_observations(collection_id,source_scope,source_id,created_at,id);
+              ON processing_observations(collection_id,source_scope,source_id,created_at,created_at_nanos,id);
+            CREATE INDEX IF NOT EXISTS processing_observations_latest
+              ON processing_observations(source_scope,source_id,operation,created_at,created_at_nanos,id);
             CREATE TABLE IF NOT EXISTS snapshots (
               id TEXT PRIMARY KEY,
               collection_id TEXT NOT NULL,
