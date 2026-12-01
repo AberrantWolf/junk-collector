@@ -4900,6 +4900,64 @@
         }
       }
     },
+    "/api/v1/ingests/{id}/skip": {
+      "post": {
+        "operationId": "skip_ingest_step",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ImportId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkipIngestStepCommand"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "422": {
+            "description": "Unprocessable Entity"
+          }
+        }
+      }
+    },
     "/api/v1/intake-discoveries": {
       "post": {
         "operationId": "discover_bulk_intake",
@@ -16958,7 +17016,8 @@
         "required": [
           "step",
           "state",
-          "retryable"
+          "retryable",
+          "skippable"
         ],
         "properties": {
           "attempt": {
@@ -16987,6 +17046,10 @@
           },
           "retryable": {
             "type": "boolean"
+          },
+          "skippable": {
+            "type": "boolean",
+            "description": "The step is optional and failed, so the person may skip it instead\nof retrying. The server decides which steps are optional."
           },
           "state": {
             "$ref": "#/components/schemas/IngestStepState"
@@ -26845,6 +26908,19 @@
             "description": "Catalog names that would settle it; several when the bytes alone don't\nname one system, empty when no system could be told at all."
           }
         }
+      },
+      "SkipIngestStepCommand": {
+        "type": "object",
+        "required": [
+          "step"
+        ],
+        "properties": {
+          "step": {
+            "type": "string",
+            "description": "The step's name, as `IngestStepView::step` gives it."
+          }
+        },
+        "additionalProperties": false
       },
       "SnapshotId": {
         "type": "string",

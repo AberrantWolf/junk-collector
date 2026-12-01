@@ -9216,6 +9216,507 @@ fn guided_album_cancel_recovers_a_missing_intent_pointer_and_fences_retry() {
     );
 }
 
+/// Start a guided import of a two-track cue album that asks for FLAC extra
+/// formats, and upload its files.
+fn start_two_track_prepared_import(
+    service: &CollectionService,
+    actor: &Principal,
+    collection: CollectionId,
+    name: &str,
+) -> ImportId {
+    let cue = b"FILE \"disc.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 00:00:10\n";
+    let pcm = vec![0_u8; 2352 * 20];
+    let files = [("disc.cue", &cue[..]), ("disc.bin", &pcm[..])];
+    let plan = service
+        .plan_ingest(
+            actor,
+            PlanIngestCommand {
+                collection_id: collection,
+                packages: vec![IngestPackageSelection {
+                    album_tracks: None,
+                    purchase: None,
+                    anchor_file_index: Some(0),
+                    source: ImportSourceSummary {
+                        kind: ImportSourceKind::Browser,
+                        label: None,
+                        package_name: name.into(),
+                    },
+                    files: files
+                        .iter()
+                        .map(|(name, bytes)| UploadFile {
+                            visibility: Default::default(),
+                            name: (*name).into(),
+                            bytes: ByteLength(bytes.len() as u64),
+                            sha256: None,
+                        })
+                        .collect(),
+                }],
+            },
+        )
+        .unwrap();
+    let id = service
+        .start_ingest(
+            actor,
+            StartIngestCommand {
+                purchase: None,
+                clean_reimport: None,
+                plan,
+                analysis: collector_app::IngestAnalysisPolicy::Automatic,
+                enrichment: IngestEnrichmentPolicy::None,
+                prepare_music: true,
+                audio_preparation: None,
+                destination: None,
+            },
+            &command(),
+        )
+        .unwrap()
+        .imports[0]
+        .import_id;
+    for (index, (_, bytes)) in files.iter().enumerate() {
+        service
+            .stage_provisional_import_chunk(actor, id, index, 0, bytes)
+            .unwrap();
+    }
+    id
+}
+
+/// Every file under a folder, with its bytes.
+fn files_under(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                found.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_restart_reads_a_saved_extra_format_failure_again_under_todays_rules() {
+    let (root, old_store, actor, service, collection) = setup();
+    disable_automatic_cd_checks(&service, &actor, collection.id);
+    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
+    let id = start_two_track_prepared_import(&service, &actor, collection.id, "Album.cue");
+    while service.run_next_job("album").unwrap() {}
+    service.resume_guided_ingests().unwrap();
+    let state = |service: &CollectionService| {
+        service
+            .ingest_detail(&actor, id)
+            .unwrap()
+            .steps
+            .into_iter()
+            .find(|step| step.step == "preparation")
+            .unwrap()
+            .state
+    };
+    assert_eq!(state(&service), collector_app::IngestStepState::Succeeded);
+    // An older version saved a failure the batch no longer has.
+    rusqlite::Connection::open(root.path().join("state/private.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE guided_ingest_intents SET preparation_error='Old reason (1 other tracks need attention.)' WHERE import_id=?",
+            [id.to_string()],
+        )
+        .unwrap();
+    assert_eq!(state(&service), collector_app::IngestStepState::Failed);
+    // The re-check runs once per process start, not on every recovery pass.
+    service.resume_guided_ingests().unwrap();
+    assert_eq!(state(&service), collector_app::IngestStepState::Failed);
+    drop(service);
+    drop(old_store);
+    let store =
+        Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
+    let service = CollectionService::new(store, Arc::new(Registry::builtins()))
+        .with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
+    service.resume_guided_ingests().unwrap();
+    assert_eq!(state(&service), collector_app::IngestStepState::Succeeded);
+}
+
+#[test]
+fn skipping_a_failed_extra_format_step_removes_what_it_made_and_keeps_originals() {
+    let (root, store, actor, service, collection) = setup();
+    disable_automatic_cd_checks(&service, &actor, collection.id);
+    let encoder = Arc::new(DerivativeFixtureEncoder::new());
+    let service = service.with_audio_converter(encoder.clone());
+    let preparation = |detail: &collector_app::IngestDetail| {
+        detail
+            .steps
+            .iter()
+            .find(|step| step.step == "preparation")
+            .unwrap()
+            .clone()
+    };
+
+    // Another album whose extra formats were all made.
+    let other = start_two_track_prepared_import(&service, &actor, collection.id, "Other.cue");
+    while service.run_next_job("other-album").unwrap() {}
+    service.resume_guided_ingests().unwrap();
+    let other_detail = service.ingest_detail(&actor, other).unwrap();
+    assert_eq!(
+        preparation(&other_detail).state,
+        collector_app::IngestStepState::Succeeded
+    );
+    let other_capture = store.capture(other_detail.summary.capture_id).unwrap();
+    assert_eq!(other_capture.representations.len(), 3);
+
+    // This album's first track gets its extra format; the second fails.
+    let id = start_two_track_prepared_import(&service, &actor, collection.id, "Skipped.cue");
+    for phase in [
+        "analysis",
+        "publication",
+        "album-admission",
+        "track-success",
+    ] {
+        assert!(service.run_next_job(phase).unwrap());
+    }
+    encoder.broken.store(true, Ordering::SeqCst);
+    assert!(service.run_next_job("track-failure").unwrap());
+    encoder.broken.store(false, Ordering::SeqCst);
+    service.resume_guided_ingests().unwrap();
+    let failed = service.ingest_detail(&actor, id).unwrap();
+    let step = preparation(&failed);
+    assert_eq!(step.state, collector_app::IngestStepState::Failed);
+    assert!(step.retryable && step.skippable);
+    // Saving the originals is never optional.
+    assert!(
+        failed
+            .steps
+            .iter()
+            .filter(|step| step.step != "preparation")
+            .all(|step| !step.skippable)
+    );
+    assert_eq!(
+        failed.summary.outcome,
+        collector_app::IngestStepState::Failed
+    );
+    let capture_id = failed.summary.capture_id;
+    let before = store.capture(capture_id).unwrap();
+    assert_eq!(before.representations.len(), 2, "one track got its copy");
+    let original = before
+        .representations
+        .iter()
+        .find(|r| r.role == RepresentationRole::PreservationMaster)
+        .unwrap()
+        .clone();
+    let made = before
+        .representations
+        .iter()
+        .find(|r| r.role != RepresentationRole::PreservationMaster)
+        .unwrap()
+        .id;
+    let archive = root.path().join("archive");
+    let all_before = files_under(&archive);
+    let made_files = all_before
+        .keys()
+        .filter(|path| {
+            // The copy's audio, under the import's payload. Its recipe and
+            // check records stay, as when an extra format is removed.
+            path.components().any(|c| c.as_os_str() == "payload")
+                && path
+                    .components()
+                    .any(|c| c.as_os_str() == made.to_string().as_str())
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(!made_files.is_empty(), "the copy has files in the archive");
+
+    assert!(matches!(
+        service.skip_ingest_step(
+            &actor,
+            id,
+            collector_app::SkipIngestStepCommand {
+                step: "preservation".into()
+            },
+            &command()
+        ),
+        Err(Error::Invalid(_))
+    ));
+    let skipped = service
+        .skip_ingest_step(
+            &actor,
+            id,
+            collector_app::SkipIngestStepCommand {
+                step: "preparation".into(),
+            },
+            &command(),
+        )
+        .unwrap();
+    let step = preparation(&skipped);
+    assert_eq!(step.state, collector_app::IngestStepState::Skipped);
+    assert!(!step.retryable && !step.skippable);
+    assert_eq!(
+        skipped.summary.preparation,
+        Some(collector_app::IngestStepState::Skipped)
+    );
+    // The import no longer needs the person for this step.
+    assert_eq!(
+        skipped.summary.outcome,
+        collector_app::IngestStepState::Succeeded
+    );
+    assert!(skipped.summary.reasons.is_empty());
+
+    // The copy that succeeded is gone with its files; the originals and
+    // the other album are exactly as they were.
+    let after = store.capture(capture_id).unwrap();
+    assert_eq!(after.representations.len(), 1);
+    assert_eq!(after.representations[0].id, original.id);
+    assert_eq!(
+        serde_json::to_value(&after.representations[0]).unwrap(),
+        serde_json::to_value(&original).unwrap()
+    );
+    let all_after = files_under(&archive);
+    for path in &made_files {
+        assert!(!all_after.contains_key(path), "{} was left", path.display());
+    }
+    for (path, bytes) in &all_before {
+        if !made_files.contains(path) && !path.to_string_lossy().contains("journal") {
+            assert_eq!(
+                all_after.get(path),
+                Some(bytes),
+                "{} changed",
+                path.display()
+            );
+        }
+    }
+    assert_eq!(
+        serde_json::to_value(
+            store
+                .capture(other_detail.summary.capture_id)
+                .unwrap()
+                .representations
+        )
+        .unwrap(),
+        serde_json::to_value(&other_capture.representations).unwrap()
+    );
+    // The entry reads as having no extra formats; the other album keeps its.
+    let formats = service
+        .saved_formats(
+            &actor,
+            collector_app::SavedFormatsQuery {
+                collection_id: Some(collection.id),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        formats
+            .items
+            .iter()
+            .map(|album| album.item_id)
+            .collect::<Vec<_>>(),
+        vec![other_detail.summary.target_item_id.unwrap()]
+    );
+
+    // A restart leaves it skipped, and asking again changes nothing.
+    service.resume_guided_ingests().unwrap();
+    let again = service
+        .skip_ingest_step(
+            &actor,
+            id,
+            collector_app::SkipIngestStepCommand {
+                step: "preparation".into(),
+            },
+            &command(),
+        )
+        .unwrap();
+    assert_eq!(
+        preparation(&again).state,
+        collector_app::IngestStepState::Skipped
+    );
+    assert_eq!(store.capture(capture_id).unwrap().representations.len(), 1);
+
+    // The removal happened once: copies made again from the album page
+    // afterwards, with the same identities, stay through later passes.
+    service
+        .prepare_music_album(
+            &actor,
+            skipped.summary.target_item_id.unwrap(),
+            PrepareMusicAlbum {
+                profile: collector_core::ConversionProfile::Flac,
+                source_representation_ids: vec![original.id],
+            },
+            &command(),
+        )
+        .unwrap();
+    while service.run_next_job("album-again").unwrap() {}
+    for _ in 0..2 {
+        service.resume_guided_ingests().unwrap();
+    }
+    assert_eq!(store.capture(capture_id).unwrap().representations.len(), 3);
+    assert_eq!(
+        preparation(&service.ingest_detail(&actor, id).unwrap()).state,
+        collector_app::IngestStepState::Skipped
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_skipped_step_whose_removal_failed_tries_again_and_then_settles() {
+    use std::os::unix::fs::PermissionsExt;
+    let clock = Arc::new(TestClock::new(chrono::Utc::now().timestamp()));
+    let (root, store, actor, service, collection) = setup_with_clock(Some(clock.clone()));
+    disable_automatic_cd_checks(&service, &actor, collection.id);
+    let encoder = Arc::new(DerivativeFixtureEncoder::new());
+    let service = service.with_audio_converter(encoder.clone());
+    let preparation = |detail: &collector_app::IngestDetail| {
+        detail
+            .steps
+            .iter()
+            .find(|step| step.step == "preparation")
+            .unwrap()
+            .clone()
+    };
+    let id = start_two_track_prepared_import(&service, &actor, collection.id, "Stuck.cue");
+    for phase in [
+        "analysis",
+        "publication",
+        "album-admission",
+        "track-success",
+    ] {
+        assert!(service.run_next_job(phase).unwrap());
+    }
+    encoder.broken.store(true, Ordering::SeqCst);
+    assert!(service.run_next_job("track-failure").unwrap());
+    encoder.broken.store(false, Ordering::SeqCst);
+    service.resume_guided_ingests().unwrap();
+    let capture_id = service
+        .ingest_detail(&actor, id)
+        .unwrap()
+        .summary
+        .capture_id;
+    let made = store
+        .capture(capture_id)
+        .unwrap()
+        .representations
+        .into_iter()
+        .find(|r| r.role != RepresentationRole::PreservationMaster)
+        .unwrap()
+        .id;
+    let folder = files_under(&root.path().join("archive"))
+        .into_keys()
+        .find(|path| {
+            path.components().any(|c| c.as_os_str() == "payload")
+                && path
+                    .parent()
+                    .is_some_and(|parent| parent.ends_with(made.to_string()))
+        })
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .expect("the copy's folder");
+
+    // The copy's files can't be deleted for now.
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let skipped = service
+        .skip_ingest_step(
+            &actor,
+            id,
+            collector_app::SkipIngestStepCommand {
+                step: "preparation".into(),
+            },
+            &command(),
+        )
+        .unwrap();
+    let step = preparation(&skipped);
+    assert_eq!(step.state, collector_app::IngestStepState::Skipped);
+    // The person can ask for the removal again instead of waiting.
+    assert!(step.skippable, "{step:?}");
+    assert!(folder.exists());
+
+    // Once the problem is gone, a later pass removes the files and the
+    // import settles.
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // It waits before trying again, rather than trying on every pass.
+    service.resume_guided_ingests().unwrap();
+    assert!(folder.exists());
+    clock.advance(3600);
+    service.resume_guided_ingests().unwrap();
+    assert!(!folder.exists(), "the copy's files were removed");
+    let settled = service.ingest_detail(&actor, id).unwrap();
+    let step = preparation(&settled);
+    assert_eq!(step.state, collector_app::IngestStepState::Skipped);
+    assert!(!step.skippable);
+    assert_eq!(
+        settled.summary.outcome,
+        collector_app::IngestStepState::Succeeded
+    );
+    assert!(settled.summary.reasons.is_empty());
+}
+
+#[test]
+fn skipping_keeps_copies_a_later_album_request_made_or_reused() {
+    let (_root, store, actor, service, collection) = setup();
+    disable_automatic_cd_checks(&service, &actor, collection.id);
+    let encoder = Arc::new(DerivativeFixtureEncoder::new());
+    let service = service.with_audio_converter(encoder.clone());
+    let id = start_two_track_prepared_import(&service, &actor, collection.id, "Later.cue");
+    for phase in [
+        "analysis",
+        "publication",
+        "album-admission",
+        "track-success",
+    ] {
+        assert!(service.run_next_job(phase).unwrap());
+    }
+    encoder.broken.store(true, Ordering::SeqCst);
+    assert!(service.run_next_job("track-failure").unwrap());
+    encoder.broken.store(false, Ordering::SeqCst);
+    service.resume_guided_ingests().unwrap();
+    let failed = service.ingest_detail(&actor, id).unwrap();
+    let capture_id = failed.summary.capture_id;
+    let original = store
+        .capture(capture_id)
+        .unwrap()
+        .representations
+        .into_iter()
+        .find(|r| r.role == RepresentationRole::PreservationMaster)
+        .unwrap();
+    // Before anyone skips, the album page asks for the same format: it
+    // reuses track 1's copy and makes track 2's, with the identity the
+    // failed track would have had.
+    service
+        .prepare_music_album(
+            &actor,
+            failed.summary.target_item_id.unwrap(),
+            PrepareMusicAlbum {
+                profile: collector_core::ConversionProfile::Flac,
+                source_representation_ids: vec![original.id],
+            },
+            &command(),
+        )
+        .unwrap();
+    while service.run_next_job("album-page").unwrap() {}
+    let made = store.capture(capture_id).unwrap().representations;
+    assert_eq!(made.len(), 3, "both tracks now have a copy");
+    let skipped = service
+        .skip_ingest_step(
+            &actor,
+            id,
+            collector_app::SkipIngestStepCommand {
+                step: "preparation".into(),
+            },
+            &command(),
+        )
+        .unwrap();
+    assert!(
+        skipped.steps.iter().any(|step| step.step == "preparation"
+            && step.state == collector_app::IngestStepState::Skipped)
+    );
+    for _ in 0..2 {
+        service.resume_guided_ingests().unwrap();
+    }
+    // Both copies belong to the album page's request now, so both stay.
+    let after = store.capture(capture_id).unwrap().representations;
+    assert_eq!(
+        after.iter().map(|r| r.id).collect::<Vec<_>>(),
+        made.iter().map(|r| r.id).collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn guided_music_preparation_uses_the_album_batch_and_reuses_its_valid_output() {
     let (_root, store, actor, service, collection) = setup();
@@ -26595,6 +27096,15 @@ fn digital_purchases_preserve_native_originals_and_play_without_encoders() {
     service.resume_guided_ingests().unwrap();
     let detail = service.ingest_detail(&actor, id).unwrap();
     assert_eq!(detail.import.phase, ImportPhase::Published, "{detail:?}");
+    // No MusicBrainz lookup is set up here: the finished import says the
+    // lookup was skipped and why, instead of waiting forever.
+    let lookup = detail
+        .steps
+        .iter()
+        .find(|step| step.step == "metadata")
+        .unwrap();
+    assert_eq!(lookup.state, collector_app::IngestStepState::Skipped);
+    assert!(lookup.message.is_some() && !lookup.retryable && !lookup.skippable);
     let item = detail.summary.target_item_id.unwrap();
     let raw = store.item(item).unwrap();
     assert!(raw.specimens.is_empty());
