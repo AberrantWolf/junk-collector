@@ -39695,17 +39695,28 @@ fn game_identity_follows_the_catalog_and_its_reasons_clear() {
     service
         .identify_game_entry(&actor, game_gear, &command())
         .unwrap();
-    provider_drain(&service);
-    drain_imports_and_library(&service);
-    assert!(
-        reason_on(
+    // A job deferred by a busy database runs a moment later, after the drains
+    // have stopped, so keep draining until the reason clears.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        provider_drain(&service);
+        drain_imports_and_library(&service);
+        if reason_on(
             &service,
             &actor,
             game_gear,
-            collector_modules::games::NO_CATALOG
+            collector_modules::games::NO_CATALOG,
         )
         .is_none()
-    );
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the no-catalog reason did not clear after the catalog was loaded"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     assert_eq!(identity(game_gear), IdentityState::Tentative);
 }
 
