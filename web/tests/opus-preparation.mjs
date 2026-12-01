@@ -203,9 +203,16 @@ opus = "${wrapper}"
  assert.equal(detailReads,0,'Prepare audio list opened album detail or plans');
  await preparation.getByRole('button',{name:'Select all matching results'}).click();
  await writeFile(refuse,'refuse');
- const accepted=page.waitForResponse(response=>response.url().endsWith('/api/v1/bulk-library/music-preparation')&&response.request().method()==='POST');
- await preparation.getByRole('button',{name:'Make Opus 128 kbps extra formats'}).click();
- const queued=await (await accepted).json();
+ // The server refuses a needs-attention batch (503) while any album's extra-format
+ // summary is still being rebuilt; press again once it is current.
+ let queued;
+ for(let attempt=0;;attempt++){
+  const accepted=page.waitForResponse(response=>response.url().endsWith('/api/v1/bulk-library/music-preparation')&&response.request().method()==='POST');
+  await preparation.getByRole('button',{name:'Make Opus 128 kbps extra formats'}).click();
+  const response=await accepted;
+  if(response.status()!==503||attempt>=40){queued=await response.json();break;}
+  await page.waitForTimeout(500);
+ }
  assert.equal(queued.selected,2);
  assert.equal(queued.tracks,0,'Submission should return before track planning');
  const batch=preparation.getByRole('region',{name:'Work on several albums'});
