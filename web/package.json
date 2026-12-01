@@ -6,6 +6,8 @@
   "scripts": {
     "build": "node build.mjs",
     "check": "tsc --noEmit",
+    "format": "biome format --write",
+    "format:check": "biome format",
     "check:api": "python3 ../scripts/api_contract.py",
     "generate:api": "python3 ../scripts/api_contract.py --write",
     "test": "node tests/run-suite.mjs",
@@ -19,6 +21,7 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.9",
     "@playwright/test": "^1.63.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

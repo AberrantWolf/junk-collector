@@ -1,5 +1,5 @@
-import React,{registerTypeComponents,type CollectionSettingsProps} from './runtime';
-import {LazyManagement} from '@collector/runtime';
+import React, { registerTypeComponents, type CollectionSettingsProps } from './runtime';
+import { LazyManagement } from '@collector/runtime';
 
 // Sections each collection type adds to Settings → This collection. Owned by
 // chunk S2. Each declares the role its server routes require, so a
@@ -7,17 +7,46 @@ import {LazyManagement} from '@collector/runtime';
 // curator or administrator bundles. Only app.js loads this file.
 
 // Saving CD defaults requires managing the collection (owner).
-function ImportDefaults({collection,onSessionExpired}:CollectionSettingsProps){
- return <LazyManagement key={collection.id} name="curation" part="CdSettings" props={{collection:collection.id,onSessionExpired}}/>;
+function ImportDefaults({ collection, onSessionExpired }: CollectionSettingsProps) {
+  return (
+    <LazyManagement
+      key={collection.id}
+      name="curation"
+      part="CdSettings"
+      props={{ collection: collection.id, onSessionExpired }}
+    />
+  );
 }
-registerTypeComponents('org.junk.music',{
- settings:[{id:'import-defaults',label:'Import defaults',requires:'manage',Component:ImportDefaults}],
+registerTypeComponents('org.junk.music', {
+  settings: [
+    {
+      id: 'import-defaults',
+      label: 'Import defaults',
+      requires: 'manage',
+      Component: ImportDefaults,
+    },
+  ],
 });
 
 // Catalog uploads are server administration (game-catalogs.tsx).
-function GameCatalogs({collection,onSessionExpired}:CollectionSettingsProps){
- return <LazyManagement key={collection.id} name="administration" part="GameCatalogs" props={{collection:collection.id,onSessionExpired}}/>;
+function GameCatalogs({ collection, onSessionExpired }: CollectionSettingsProps) {
+  return (
+    <LazyManagement
+      key={collection.id}
+      name="administration"
+      part="GameCatalogs"
+      props={{ collection: collection.id, onSessionExpired }}
+    />
+  );
 }
-registerTypeComponents('org.junk.games',{
- settings:[{id:'catalogs',label:'Game catalogs',requires:'administer',fixes:['game_catalogs'],Component:GameCatalogs}],
+registerTypeComponents('org.junk.games', {
+  settings: [
+    {
+      id: 'catalogs',
+      label: 'Game catalogs',
+      requires: 'administer',
+      fixes: ['game_catalogs'],
+      Component: GameCatalogs,
+    },
+  ],
 });
