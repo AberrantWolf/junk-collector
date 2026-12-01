@@ -1,4 +1,5 @@
 import DigitalAlbumMatching from './digital-album-matching';
+import {resumableLookup} from './metadata-candidates';
 import IdentityCover from './identity-cover';
 import {MatchFit,useFileFacts} from './identity-compare';
 import {matchFacts,nameSource,sourceName,identityTools,onlineSearchProvider,onlineCoverProvider} from './identity-model';
@@ -108,7 +109,7 @@ export default function MetadataReview({userId,item,onChanged,onSessionExpired}:
   const generation=artworkGeneration.current;
   void request<Resolution[]>(`/items/${item.id}/metadata/resolutions`).then(values=>{
    if(generation!==artworkGeneration.current)return;
-   const active=values.find(value=>activeStates.has(value.job.state))??values.slice(0,1).find(value=>value.job.retryable&&!dismissedLookups.current.has(value.job.id));
+   const active=resumableLookup(values,dismissedLookups.current);
    if(active)rememberPending({jobId:active.job.id,stage:active.stage,commandKey:active.job.id});
    // The newest listing owns these choices, even while pending or when empty.
    const listing=values.find(value=>value.stage==='artwork_listing'||value.result?.artwork_options.length);

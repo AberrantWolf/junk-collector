@@ -112,3 +112,11 @@ for(const bad of ['0','-1','1.5','abc','65536','1e3'])assert.equal(edits.numberP
  assert.deepEqual([switched['p/1'],switched['p/2']],['exclude','exclude']);
 }
 console.log('track edits ok');
+// A CD set and a purchase of the same album are two copies: the rips (one
+// saved FLAC per disc) form one copy, listed first.
+{
+ const rip=(source,disc)=>row(source,1,{disc_position:disc,profile:{codec:'flac'}});
+ const copies=edits.albumCopies([rip('cd1',1),rip('cd2',2),row('shop',1,{disc_position:1,album_selection:'excluded'}),row('shop',2,{disc_position:2,album_selection:'excluded'})],id=>id);
+ assert.deepEqual(copies.map(copy=>[copy.key,copy.used]),[['discs',true],['shop',false]]);
+ assert.match(copies[0].label,/2 discs/);
+}

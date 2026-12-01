@@ -23,7 +23,7 @@ FORBIDDEN_IN_DOMAIN = {"tokio", "reqwest", "axum", "rusqlite", "sqlx", "slint", 
 # registry (web/src/collection-types.ts) and must never name a type id, or a
 # new type would need edits all over the shell.
 SHELL_FILES = [
-    "app.tsx", "sidebar.tsx", "browse-navigation.ts", "browse-scroll-restore.ts",
+    "app.tsx", "sidebar.tsx", "browse-navigation.ts", "browse-location.ts", "browse-scroll-restore.ts",
     "work-navigation.ts", "running-work.tsx", "sign-in.tsx", "lazy-management.tsx",
     "album-playback.ts", "entry-page.tsx", "entry-tab.ts", "entry-parts.tsx",
     "settings-page.tsx", "settings-sections.tsx", "action-menu.tsx", "more-button.tsx",

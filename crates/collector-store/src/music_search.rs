@@ -64,7 +64,6 @@ pub(super) fn project(
             .flat_map(|v| &v.representations)
             .filter(|v| v.role == RepresentationRole::PreservationMaster)
         {
-            let fingerprint = processing::representation_fingerprint(representation)?;
             for operation in [
                 "org.junk.games.cd-audio",
                 "org.junk.games.identify",
@@ -72,13 +71,10 @@ pub(super) fn project(
                 "org.junk.music.cd-structure",
                 "org.junk.music.import-analysis",
             ] {
-                let raw:Option<String>=db.query_row("SELECT record FROM processing_observations WHERE collection_id=? AND source_scope='representation' AND source_id=? AND operation=? AND json_extract(record,'$.observation.source_fingerprint.digest.hex')=? ORDER BY created_at DESC,id DESC LIMIT 1",params![item.collection_id.to_string(),representation.id.to_string(),operation,fingerprint.digest.hex],|r|r.get(0)).optional().map_err(storage)?;
-                if let Some(raw) = raw {
-                    let record: collector_app::PortableProcessingRecord =
-                        serde_json::from_str(&raw).map_err(storage)?;
-                    if record.observation.source_fingerprint == fingerprint {
-                        observations.push(record.observation);
-                    }
+                if let Some(record) =
+                    processing::latest_representation_observation(db, representation, operation)?
+                {
+                    observations.push(record.observation);
                 }
             }
         }

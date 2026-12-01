@@ -1,4 +1,5 @@
 import {audioFormat,freezeTrackOrder} from './import-file-order';
+import {albumRoot as isAlbumFolder,intakeBatches} from './intake-plan';
 import {importPreparation,type ImportPreparationChoice} from './audio-profiles';
 import IngestStatus from './ingest-status';
 import React,{useEffect,useRef,useState,api,requestErrorMessage,isApiRequestError,retainUnchanged,collectionTypeOf} from '@collector/runtime';
@@ -209,11 +210,7 @@ function useImportsPage({userId,collection,itemId,attach='',tab='',collections,s
    if(folder){
     const roots=new Set(selected.map(file=>file.webkitRelativePath.split('/')[0]));
     const [selectedDirectory]=roots;
-    const albumRoot=layout==='album'||layout==='auto'&&selected.some(file=>{
-     if(!/\.(flac|wav|mp3)$/i.test(file.name))return false;
-     const parts=file.webkitRelativePath.split('/');
-     return parts.length===2||/^(?:flac|wav|mp3|(?:disc|cd)[ _-]*[0-9]+)$/i.test(parts[1]||'');
-    });
+    const albumRoot=layout==='album'||layout==='auto'&&isAlbumFolder(selected.map(file=>file.webkitRelativePath));
     const discovery=await api<S['IntakeDiscovery']>('/intake-discoveries',{
      method:'POST',signal,
      body:JSON.stringify({collection_id:collection,directory:musicCollection&&roots.size===1&&!albumRoot?selectedDirectory:null,files:input}),
@@ -319,7 +316,7 @@ function useImportsPage({userId,collection,itemId,attach='',tab='',collections,s
    intent={key:crypto.randomUUID(),packages:included,automatic:automatic&&!preserveOnly,prepare:false,analysis:preserveOnly?'preserve_only':'automatic',audio_preparation:musicCollection&&!preserveOnly?importPreparation(audioChoice):undefined,reviewed_opus_import:musicCollection&&audioChoice==='default'&&!preserveOnly?opusDefault:undefined,receipt:receipt?.collection===collection?receipt:undefined};await saveDraft(pendingKey,intent);signal.throwIfAborted();setPending(intent);}
   let saved:Session=intent.id?await api<Session>(`/intakes/${intent.id}`,{signal}):await api<Session>('/intakes',{method:'POST',signal,headers:{'Idempotency-Key':intent.key},body:JSON.stringify({collection_id:collection,automatic_metadata:intent.automatic,analysis:intent.analysis??'automatic',prepare_music:intent.prepare,audio_preparation:intent.audio_preparation,reviewed_opus_import:intent.reviewed_opus_import,expected_packages:intent.packages.length,expected_files:intent.packages.reduce((n,p)=>n+p.package.files.length,0)})});
   intent={...intent,id:saved.id};await saveDraft(pendingKey,intent);signal.throwIfAborted();setPending(intent);onQuery({item:saved.id,attach:''});signal.throwIfAborted();setSession(saved);
-  if(saved.state==='draft'){for(let i=saved.package_count;i<intent.packages.length;){let end=i;let count=0;let size=0;while(end<intent.packages.length&&end-i<64){const p=intent.packages[end];const length=JSON.stringify(p).length;if(end>i&&(count+p.package.files.length>10000||size+length>12*1024*1024))break;count+=p.package.files.length;size+=length;end++;}saved=await api<Session>(`/intakes/${saved.id}/members`,{method:'POST',signal,headers:{'Idempotency-Key':intent.key+':'+i},body:JSON.stringify({expected_revision:saved.revision,packages:intent.packages.slice(i,end)})});signal.throwIfAborted();setSession(saved);i=end;}
+  if(saved.state==='draft'){for(const {start:i,end} of intakeBatches(intent.packages,saved.package_count,p=>({files:p.package.files.length,bytes:JSON.stringify(p).length}))){saved=await api<Session>(`/intakes/${saved.id}/members`,{method:'POST',signal,headers:{'Idempotency-Key':intent.key+':'+i},body:JSON.stringify({expected_revision:saved.revision,packages:intent.packages.slice(i,end)})});signal.throwIfAborted();setSession(saved);}
    saved=await api<Session>(`/intakes/${saved.id}/start`,{method:'POST',signal,headers:{'Idempotency-Key':intent.key+':start'},body:JSON.stringify({expected_revision:saved.revision})});signal.throwIfAborted();setSession(saved);
   }
   // A receipt moves to its own record before the manifest that carries it is

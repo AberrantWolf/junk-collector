@@ -83,6 +83,40 @@ pub(crate) fn scope_columns(scope: PackageScope) -> (&'static str, String) {
     }
 }
 
+/// The newest recorded result of `operation` on the representation's current
+/// files, if any.
+pub(crate) fn latest_representation_observation(
+    db: &Connection,
+    representation: &Representation,
+    operation: &str,
+) -> Result<Option<PortableProcessingRecord>> {
+    // An import with no files (older archives) has nothing observed.
+    if representation.files.is_empty() {
+        return Ok(None);
+    }
+    let fingerprint = representation_fingerprint(representation)?;
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT record FROM processing_observations WHERE source_scope='representation' AND source_id=? AND operation=? AND json_extract(record,'$.observation.source_fingerprint.digest.hex')=? ORDER BY created_at DESC,created_at_nanos DESC,id DESC LIMIT 1",
+            params![
+                representation.id.to_string(),
+                operation,
+                fingerprint.digest.hex
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage)?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let record: PortableProcessingRecord = serde_json::from_str(&raw).map_err(storage)?;
+    if record.observation.source_fingerprint != fingerprint {
+        return Ok(None);
+    }
+    Ok(Some(record))
+}
+
 impl Store {
     pub(crate) fn publish_processing_record_under_writer(
         &self,
@@ -830,8 +864,17 @@ fn project_processing(
     validate_processing_reference(tx, record)?;
     let (scope, id) = scope_columns(record.observation.source_fingerprint.source);
     tx.execute(
-        "INSERT INTO processing_observations(id,collection_id,source_scope,source_id,operation,created_at,record) VALUES(?,?,?,?,?,?,?)",
-        params![record.observation.id.to_string(),record.observation.collection_id.to_string(),scope,id,record.observation.operation.to_string(),record.observation.created_at.timestamp(),serde_json::to_string(record).map_err(storage)?],
+        "INSERT INTO processing_observations(id,collection_id,source_scope,source_id,operation,created_at,created_at_nanos,record) VALUES(?,?,?,?,?,?,?,?)",
+        params![
+            record.observation.id.to_string(),
+            record.observation.collection_id.to_string(),
+            scope,
+            id,
+            record.observation.operation.to_string(),
+            record.observation.created_at.timestamp(),
+            i64::from(record.observation.created_at.timestamp_subsec_nanos()),
+            serde_json::to_string(record).map_err(storage)?
+        ],
     ).map_err(storage)?;
     let key = collector_app::processing_result_key(record)?;
     let scan_key = record.inputs.as_ref().map(|v| v.key()).transpose()?;
@@ -905,8 +948,8 @@ impl ProcessingReadPort for Store {
         query.validate()?;
         let (scope, source) = scope_columns(query.source);
         let db = lock(&self.db)?;
-        let cursor=query.after.map(|id|db.query_row("SELECT o.created_at,o.id FROM processing_observations o JOIN processing_groups g ON o.id=g.id WHERE o.id=? AND o.collection_id=? AND o.source_scope=? AND o.source_id=? AND (? IS NULL OR o.operation=?)",params![id.to_string(),query.collection_id.to_string(),scope,source,query.operation.as_ref().map(|op|op.as_str()),query.operation.as_ref().map(|op|op.as_str())],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional().map_err(storage)?.ok_or(Error::NotFound)).transpose()?;
-        let mut stmt=db.prepare("SELECT o.record,g.first_checked_at,g.last_checked_at,g.occurrences FROM processing_observations o JOIN processing_groups g ON o.id=g.id WHERE o.collection_id=? AND o.source_scope=? AND o.source_id=? AND (? IS NULL OR o.operation=?) AND (? IS NULL OR (o.created_at,o.id)<(?,?)) ORDER BY o.created_at DESC,o.id DESC LIMIT ?").map_err(storage)?;
+        let cursor=query.after.map(|id|db.query_row("SELECT o.created_at,o.created_at_nanos,o.id FROM processing_observations o JOIN processing_groups g ON o.id=g.id WHERE o.id=? AND o.collection_id=? AND o.source_scope=? AND o.source_id=? AND (? IS NULL OR o.operation=?)",params![id.to_string(),query.collection_id.to_string(),scope,source,query.operation.as_ref().map(|op|op.as_str()),query.operation.as_ref().map(|op|op.as_str())],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).optional().map_err(storage)?.ok_or(Error::NotFound)).transpose()?;
+        let mut stmt=db.prepare("SELECT o.record,g.first_checked_at,g.last_checked_at,g.occurrences FROM processing_observations o JOIN processing_groups g ON o.id=g.id WHERE o.collection_id=? AND o.source_scope=? AND o.source_id=? AND (? IS NULL OR o.operation=?) AND (? IS NULL OR (o.created_at,o.created_at_nanos,o.id)<(?,?,?)) ORDER BY o.created_at DESC,o.created_at_nanos DESC,o.id DESC LIMIT ?").map_err(storage)?;
         let rows = stmt
             .query_map(
                 params![
@@ -917,7 +960,8 @@ impl ProcessingReadPort for Store {
                     query.operation.as_ref().map(ToString::to_string),
                     cursor.as_ref().map(|v| v.0),
                     cursor.as_ref().map(|v| v.0),
-                    cursor.as_ref().map(|v| v.1.as_str()),
+                    cursor.as_ref().map(|v| v.1),
+                    cursor.as_ref().map(|v| v.2.as_str()),
                     i64::from(query.limit) + 1
                 ],
                 read_group,
@@ -944,14 +988,14 @@ impl ProcessingReadPort for Store {
         let db = lock(&self.db)?;
         let cursor = query.after.map(|after| {
             db.query_row(
-                "SELECT created_at,id FROM processing_observations WHERE id=? AND collection_id=? AND source_scope=? AND source_id=? AND (? IS NULL OR operation=?)",
+                "SELECT created_at,created_at_nanos,id FROM processing_observations WHERE id=? AND collection_id=? AND source_scope=? AND source_id=? AND (? IS NULL OR operation=?)",
                 params![after.to_string(), query.collection_id.to_string(), scope, source_id,
                     query.operation.as_ref().map(ToString::to_string), query.operation.as_ref().map(ToString::to_string)],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?)),
             ).optional().map_err(storage)?.ok_or_else(|| Error::Invalid("invalid processing cursor".into()))
         }).transpose()?;
         let mut statement = db.prepare(
-            "SELECT record FROM processing_observations WHERE collection_id=? AND source_scope=? AND source_id=? AND (? IS NULL OR operation=?) AND (? IS NULL OR (created_at,id) < (?,?)) ORDER BY created_at DESC,id DESC LIMIT ?"
+            "SELECT record FROM processing_observations WHERE collection_id=? AND source_scope=? AND source_id=? AND (? IS NULL OR operation=?) AND (? IS NULL OR (created_at,created_at_nanos,id) < (?,?,?)) ORDER BY created_at DESC,created_at_nanos DESC,id DESC LIMIT ?"
         ).map_err(storage)?;
         let rows = statement
             .query_map(
@@ -963,7 +1007,8 @@ impl ProcessingReadPort for Store {
                     query.operation.as_ref().map(ToString::to_string),
                     cursor.as_ref().map(|value| value.0),
                     cursor.as_ref().map(|value| value.0),
-                    cursor.as_ref().map(|value| value.1.as_str()),
+                    cursor.as_ref().map(|value| value.1),
+                    cursor.as_ref().map(|value| value.2.as_str()),
                     i64::from(query.limit) + 1
                 ],
                 |row| row.get::<_, String>(0),
@@ -2209,5 +2254,104 @@ impl Store {
             }
         }
         tx.commit().map_err(storage)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::DateTime;
+
+    #[test]
+    fn same_second_observations_order_by_subsecond_timestamp() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
+        let collection_id = CollectionId::new();
+        let representation = Representation {
+            id: RepresentationId::new(),
+            role: RepresentationRole::PreservationMaster,
+            format: "game-disc".into(),
+            files: vec![StoredFile {
+                visibility: Visibility::Shared,
+                name: "disc.bin".into(),
+                bytes: ByteLength(16),
+                digest: Digest::sha256(b"game-disc-bytes!"),
+            }],
+            source: None,
+            profile: None,
+            requested_by: None,
+        };
+        let fingerprint = representation_fingerprint(&representation).unwrap();
+        let operation = OperationId::new("org.junk.games.identify").unwrap();
+        let make_record = |id: ObservationId, nanos: u32, matched: bool| PortableProcessingRecord {
+            inputs: None,
+            import_rebinding: None,
+            observation: ProcessingObservation {
+                id,
+                collection_id,
+                operation: operation.clone(),
+                operation_version: 1,
+                source_fingerprint: fingerprint.clone(),
+                snapshot_id: None,
+                support: OperationSupport::Supported,
+                raw_observations: vec![],
+                typed_result: ModuleData {
+                    module: ModuleId("org.junk.games".into()),
+                    schema_version: 1,
+                    payload: RawJson::from_value(serde_json::json!({"matched": matched})),
+                },
+                limitations: vec![],
+                created_at: DateTime::from_timestamp(1_700_000_000, nanos).unwrap(),
+            },
+        };
+        // Give the older observation a larger id and write it second (higher
+        // rowid) so only sub-second timestamp ordering puts `newer` first.
+        let newer = make_record(ObservationId(uuid::Uuid::from_u128(1)), 900_000_000, true);
+        let older = make_record(
+            ObservationId(uuid::Uuid::from_u128(u128::MAX)),
+            100_000_000,
+            false,
+        );
+        {
+            let mut db = lock(&store.db).unwrap();
+            let tx = db.transaction().unwrap();
+            project_processing(&tx, &newer).unwrap();
+            project_processing(&tx, &older).unwrap();
+            tx.commit().unwrap();
+            let latest =
+                latest_representation_observation(&db, &representation, operation.as_str())
+                    .unwrap()
+                    .expect("latest observation");
+            assert_eq!(latest.observation.id, newer.observation.id);
+        }
+
+        let mut query = ProcessingQuery {
+            collection_id,
+            source: PackageScope::Representation(representation.id),
+            source_fingerprint: fingerprint.clone(),
+            operation: Some(operation.clone()),
+            after: None,
+            limit: 1,
+        };
+        let page1 = store.observations(&query).unwrap();
+        assert_eq!(page1.items.len(), 1);
+        assert_eq!(page1.items[0].id, newer.observation.id);
+        let cursor = page1.next_cursor.expect("cursor to second observation");
+        query.after = Some(cursor.parse().unwrap());
+        let page2 = store.observations(&query).unwrap();
+        assert_eq!(page2.items.len(), 1);
+        assert_eq!(page2.items[0].id, older.observation.id);
+        assert_eq!(page2.next_cursor, None);
+
+        query.after = None;
+        let group_page1 = store.grouped_observations(&query).unwrap();
+        assert_eq!(group_page1.items.len(), 1);
+        assert_eq!(group_page1.items[0].observation.id, newer.observation.id);
+        let group_cursor = group_page1.next_cursor.expect("cursor to second group");
+        query.after = Some(group_cursor.parse().unwrap());
+        let group_page2 = store.grouped_observations(&query).unwrap();
+        assert_eq!(group_page2.items.len(), 1);
+        assert_eq!(group_page2.items[0].observation.id, older.observation.id);
+        assert_eq!(group_page2.next_cursor, None);
     }
 }
