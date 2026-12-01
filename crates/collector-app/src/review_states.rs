@@ -206,7 +206,7 @@ pub fn producer(state: &State) -> Producer {
 /// The test that drives each state that needs a person through the real
 /// path and checks its reason, level, ways out, that the Review row and the
 /// entry agree, and that the way out clears it. All are in
-/// `collector-store/tests/archive.rs`; the table's test checks they exist.
+/// `collector-store/tests/archive/`; the table's test checks they exist.
 pub fn fixture(state: &State) -> Option<&'static str> {
     use AlbumPlaybackIssue as P;
     use MusicDiscMatchState as D;
@@ -734,7 +734,19 @@ pub fn all_states() -> Vec<State> {
 mod tests {
     use super::*;
 
-    const FULL_PATH_TESTS: &str = include_str!("../../collector-store/tests/archive.rs");
+    fn full_path_tests() -> String {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../collector-store/tests/archive");
+        let mut combined = String::new();
+        for entry in std::fs::read_dir(&dir).expect("read collector-store/tests/archive") {
+            let path = entry.expect("dir entry").path();
+            if path.extension().is_some_and(|ext| ext == "rs") {
+                combined.push('\n');
+                combined.push_str(&std::fs::read_to_string(&path).expect("read archive test"));
+            }
+        }
+        combined
+    }
 
     /// Lists every variant once: adding a variant breaks this match until it
     /// is listed in `all_states`.
@@ -841,6 +853,7 @@ mod tests {
 
     #[test]
     fn every_state_is_classified_and_every_reason_has_words_and_a_way_out() {
+        let full_path_tests = full_path_tests();
         let states = all_states();
         for state in &states {
             let family = states
@@ -863,8 +876,8 @@ mod tests {
                 let name = fixture(state)
                     .unwrap_or_else(|| panic!("{state:?} needs a person but no test triggers it"));
                 assert!(
-                    FULL_PATH_TESTS.contains(&format!("\nfn {name}()")),
-                    "{state:?} names {name}, which isn't a test in archive.rs"
+                    full_path_tests.contains(&format!("\nfn {name}()")),
+                    "{state:?} names {name}, which isn't a test in collector-store/tests/archive/"
                 );
                 // The reason exists for at least one type, with a sentence
                 // and a way out there.

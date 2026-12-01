@@ -56,6 +56,9 @@ incremental = false
 [profile.dev.package.sha2]
 opt-level = 3
 
+[profile.dev.package.argon2]
+opt-level = 3
+
 # Audio checks stream whole discs through shared decoding/checksum loops.
 # Keep development servers usable without changing the algorithms or coverage.
 [profile.dev.package.junk-libs-disc]

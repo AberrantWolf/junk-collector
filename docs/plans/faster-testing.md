@@ -113,7 +113,7 @@ What this shows:
 
 | Layer | Runs | Checks | Typical time |
 | --- | --- | --- | --- |
-| Rust tests (`cargo test`, mainly `crates/collector-store/tests/archive.rs`) | Real application services and store, no HTTP | Policy, storage, recovery and evidence rules | no server process or browser |
+| Rust tests (`cargo test`, mainly `crates/collector-store/tests/archive/`) | Real application services and store, no HTTP | Policy, storage, recovery and evidence rules | no server process or browser |
 | Web model tests (`web/tests/*-model.mjs`) | Plain Node, sources bundled by esbuild | Screen decision rules: which choices are offered, labels, request bodies, retry and ordering rules | under 5 s for the whole layer |
 | Scenario journeys (split from today's long journeys) | Real server started from prepared data, real browser | One user task end to end, plus the real screen at desktop and mobile widths | 10–40 s each |
 | Release journeys (kept whole) | Real server built from scratch, real browser, real Chrome where needed | The full flows listed under [what stays end to end](#what-stays-end-to-end) | 5–150 s each, as today |

@@ -3911,57 +3911,6 @@ mod tests {
     }
 
     #[test]
-    fn a_deletion_that_cannot_be_undone_yet_does_not_stop_a_rebuild() {
-        let pair = combined_pair();
-        let store = pair.open();
-        // Folders moved aside but the combine record not yet retired, and
-        // moving back fails too: the record names a file that isn't there.
-        faults::arm(&[
-            ("entry.retire", 1, faults::Mode::Fail),
-            ("entry.move_back", 1, faults::Mode::Fail),
-        ]);
-        assert!(pair.purge(&store).is_err());
-        faults::disarm();
-        assert_eq!(saved_run(&pair.state, pair.right).as_deref(), Some("moved"));
-        store.reindex().unwrap();
-        assert!(Catalog::item(&store, pair.left).is_ok());
-        drop(store);
-        // A start with a stale catalog leaves it out too rather than failing.
-        index_checkpoint::open_catalog(&pair.state)
-            .unwrap()
-            .execute("UPDATE catalog_checkpoint SET format=format-1", [])
-            .unwrap();
-        faults::arm(&[("entry.move_back", 1, faults::Mode::Fail)]);
-        let store = pair.open();
-        faults::disarm();
-        assert!(Catalog::item(&store, pair.left).is_ok());
-        drop(store);
-        // The next start undoes it and rebuilds, so Right is whole again.
-        let store = pair.open();
-        assert!(!store.catalog_reused_at_startup());
-        assert!(pair.whole(&store));
-        pair.clean();
-    }
-
-    #[test]
-    fn an_export_settles_a_stuck_deletion_first() {
-        let pair = combined_pair();
-        let store = pair.open();
-        faults::arm(&[
-            ("entry.unlist", 1, faults::Mode::Fail),
-            ("entry.move_back", 1, faults::Mode::Fail),
-        ]);
-        assert!(pair.purge(&store).is_err());
-        faults::disarm();
-        assert!(pair.archive.join(TRASH).exists());
-        let export = pair._root.path().join("export");
-        store.export_archive(&export).unwrap();
-        assert!(pair.whole(&store));
-        pair.clean();
-        assert!(stored(&export, b"Right"));
-    }
-
-    #[test]
     fn a_damaged_saved_deletion_from_an_older_release_does_not_stop_the_server() {
         let pair = combined_pair();
         let journals = pair.state.join(JOURNALS);

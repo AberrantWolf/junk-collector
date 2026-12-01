@@ -6,7 +6,8 @@ CI (`.github/workflows/check.yml`) runs these on every push to `main` and every 
 request. Run the relevant ones locally before pushing:
 
 ```sh
-python3 scripts/check_architecture.py                       # crate layering, doc links, fixture digests
+python3 scripts/check_architecture.py                       # crate layering, doc links, shell type-ids
+python3 scripts/api_contract.py                             # OpenAPI + generated TypeScript contract
 python3 -B -m unittest discover -s scripts -p 'test_*.py'   # helper script tests
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings

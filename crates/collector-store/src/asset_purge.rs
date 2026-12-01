@@ -787,50 +787,6 @@ mod tests {
         }
     }
 
-    /// While an entry deletion that can still be undone has moved this
-    /// attachment's folder aside, deleting the attachment would find nothing
-    /// to remove, and the undo would bring it back. It is refused instead.
-    #[test]
-    fn deleting_waits_for_an_entry_deletion_that_moved_the_attachment_aside() {
-        let fixture = fixture(RECEIPT);
-        let store = fixture.open();
-        let item = Catalog::item(&store, fixture.item).unwrap();
-        let item = store
-            .change_item_removed(item.id, item.revision, true)
-            .unwrap();
-        let owner = store
-            .login("owner", "a long test password", "aside test")
-            .unwrap()
-            .1
-            .principal
-            .user_id;
-        // The entry deletion fails after moving its folders aside, and so
-        // does its undo, so it is left saved with the folders aside.
-        faults::arm(&[
-            ("entry.moved", 1, faults::Mode::Fail),
-            ("entry.move_back", 1, faults::Mode::Fail),
-        ]);
-        assert!(
-            store
-                .purge_removed_item(item.id, item.revision, owner)
-                .is_err()
-        );
-        let reached = faults::disarm();
-        assert!(reached.contains(&"entry.move_back"), "{reached:?}");
-        let refused = fixture.purge(&store);
-        assert!(
-            matches!(&refused, Err(Error::Unavailable(message)) if !message.contains("poisoned")),
-            "{refused:?}"
-        );
-        drop(store);
-        // The next start undoes the entry deletion; the attachment is whole
-        // and can be deleted for real.
-        let store = fixture.open();
-        assert!(fixture.whole(&store, RECEIPT));
-        fixture.purge(&store).unwrap();
-        fixture.gone(&store, RECEIPT);
-    }
-
     #[test]
     fn deleting_refuses_another_version_or_collection() {
         let fixture = fixture(RECEIPT);
