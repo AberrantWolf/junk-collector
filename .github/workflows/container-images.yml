@@ -116,7 +116,16 @@ jobs:
         run: |
           sources=()
           for digest in /tmp/digests/*; do sources+=("$IMAGE@sha256:$(basename "$digest")"); done
-          docker buildx imagetools create -t "$IMAGE:$TAG" -t "$IMAGE:$CHANNEL" "${sources[@]}"
+          channel=(-t "$IMAGE:$CHANNEL")
+          if [ "$CHANNEL" = preview ]; then
+            # Beta image builds can overlap; only the newest prerelease moves preview.
+            newest=$(git ls-remote --tags --refs origin 'v*-*' | sed 's|.*refs/tags/||' | sort -V | tail -n 1)
+            if [ "$newest" != "$TAG" ]; then
+              echo "Leaving preview alone: $newest is newer than $TAG."
+              channel=()
+            fi
+          fi
+          docker buildx imagetools create -t "$IMAGE:$TAG" "${channel[@]}" "${sources[@]}"
           docker buildx imagetools inspect "$IMAGE:$TAG"
       - name: Attach installation bundle
         env:

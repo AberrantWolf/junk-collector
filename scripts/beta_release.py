@@ -117,11 +117,12 @@ def is_shipped(path):
     return True
 
 
-def plan(*, head, main_tip, message, head_tags, tags, cargo_version, changed_paths):
-    """Decide what to release. `changed_paths` is called with the previous tag
-    and returns the paths changed between it and `head`."""
+def plan(*, head, main_tip, checks_passed, message, head_tags, tags, cargo_version, changed_paths):
+    """Decide what to release. `head` is the tip of main as checked out, whichever
+    Checks run started this, so runs may arrive in any order. `changed_paths` is
+    called with the previous tag and returns the paths changed since it."""
     if head != main_tip:
-        raise Skip(f"main has moved on to {main_tip}; that push will be released instead")
+        raise Skip(f"main has moved on to {main_tip}; the run for that commit will release it")
     subject = message.splitlines()[0] if message else ""
     if subject.startswith(PREPARE_PREFIX):
         raise Skip(f"{head} is a version commit ({subject})")
@@ -130,6 +131,8 @@ def plan(*, head, main_tip, message, head_tags, tags, cargo_version, changed_pat
     released = [tag for tag in head_tags if tag_key(tag) is not None]
     if released:
         raise Skip(f"{head} is already released as {', '.join(sorted(released))}")
+    if not checks_passed:
+        raise Skip(f"Checks have not passed on {head} yet; its own Checks run will release it")
     version, bump, previous_tag = next_version(cargo_version, tags)
     if previous_tag is not None:
         changed = changed_paths(previous_tag)
@@ -231,6 +234,7 @@ def command_plan(args):
         result = plan(
             head=args.head,
             main_tip=main_tip,
+            checks_passed=args.checks_passed == "true",
             message=git("log", "-1", "--format=%B", args.head) if args.head == main_tip else "",
             head_tags=git("tag", "--points-at", args.head).split() if args.head == main_tip else [],
             tags=git("tag", "--list", "v*").split(),
@@ -272,6 +276,10 @@ def main():
     plan_parser = commands.add_parser("plan")
     plan_parser.add_argument("--head", required=True)
     plan_parser.add_argument("--main-tip", help="defaults to origin's current main")
+    plan_parser.add_argument(
+        "--checks-passed", required=True, choices=["true", "false"],
+        help="whether a Checks run for a push of --head succeeded",
+    )
     plan_parser.set_defaults(run=command_plan)
     bump_parser = commands.add_parser("bump")
     bump_parser.add_argument("version")

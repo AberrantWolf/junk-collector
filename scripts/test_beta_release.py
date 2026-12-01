@@ -105,6 +105,7 @@ class PlanTest(unittest.TestCase):
         values = dict(
             head="abc",
             main_tip="abc",
+            checks_passed=True,
             message="Fix import\n\nDetails",
             head_tags=[],
             tags=["v0.1.0-beta.42"],
@@ -129,6 +130,10 @@ class PlanTest(unittest.TestCase):
     def test_skips_when_main_moved(self):
         with self.assertRaisesRegex(Skip, "moved"):
             self.plan(main_tip="def")
+
+    def test_skips_a_tip_without_passing_checks(self):
+        with self.assertRaisesRegex(Skip, "Checks have not passed"):
+            self.plan(checks_passed=False)
 
     def test_skips_version_commits(self):
         with self.assertRaisesRegex(Skip, "version commit"):
@@ -263,7 +268,7 @@ class RepositoryTest(unittest.TestCase):
             self.git(repo, "commit", "-q", "-am", "Change code")
             head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
 
-            output = self.run_script(repo, "plan", "--head", head, "--main-tip", head)
+            output = self.run_script(repo, "plan", "--head", head, "--main-tip", head, "--checks-passed", "true")
             self.assertIn("release=true\n", output)
             self.assertIn("tag=v0.1.0-beta.43\n", output)
 

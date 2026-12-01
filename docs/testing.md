@@ -134,23 +134,28 @@ This clears `target/debug` and keeps `target/release`.
 ## Releases
 
 Every push to `main` that passes the Checks workflow becomes the next beta
-automatically (`.github/workflows/beta-release.yml`):
+automatically (`.github/workflows/beta-release.yml`). Each run looks at the current
+tip of `main`, whichever Checks run started it, and releases it only if Checks
+passed on that commit; otherwise that commit's own Checks run releases it later.
 
 1. `scripts/beta_release.py plan` picks the version: one past the newest
    `vX.Y.Z-beta.N` tag for the workspace's `X.Y.Z`, or the workspace version itself
    when it was raised by hand and isn't tagged yet. It never reuses a tag.
-2. It releases nothing, and says why in the log, when `main` has moved on (the newer
-   push is released instead), when the commit is a `Prepare v…` version commit or
-   already tagged, when its message contains `[skip release]`, or when only files
-   that don't ship changed since the previous beta (`docs/`, top-level `*.md`,
-   `.github/` apart from the release workflows, `scripts/test_*.py`, crate and web
-   tests).
+2. It releases nothing, and says why in the log, when Checks haven't passed on the
+   tip yet, when the tip is a `Prepare v…` version commit or already tagged, when
+   its message contains `[skip release]`, or when only files that don't ship
+   changed since the previous beta (`docs/`, top-level `*.md`, `.github/` apart
+   from the release workflows, `scripts/test_*.py`, `crates/*/tests/`,
+   `web/tests/`, `test-support/` and `.claude/`).
 3. Otherwise it commits `Prepare vVERSION` to `main` (only the version lines of
    `Cargo.toml` and `Cargo.lock` change; GitHub signs the commit), tags it, and
    publishes a prerelease with generated notes.
 4. It then runs `.github/workflows/container-images.yml` for the new tag. The full
    checks are not repeated, since they just passed on the same code; the tag must
-   still match the workspace version.
+   still match the workspace version. Image builds for consecutive betas may
+   overlap; only the newest prerelease moves `preview`.
+
+Each beta adds a commit to `main` on GitHub, so pull before pushing again.
 
 Publishing a GitHub release by hand runs `.github/workflows/container-release.yml`,
 which runs the full checks and then the same `container-images.yml`:
@@ -177,7 +182,8 @@ version is set to the next `-beta.N` by hand.
 To keep one push from being released, put `[skip release]` in its commit message;
 the next released beta still includes it. To pause automatic betas, disable the
 Beta release workflow in the Actions tab. To run one by hand, start it from the
-Actions tab; it releases the tip of `main` only if Checks passed on it.
+Actions tab; like every run, it releases the tip of `main` only if Checks passed
+on it.
 
 ### Rust toolchain
 
