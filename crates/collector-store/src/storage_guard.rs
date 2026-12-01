@@ -1,12 +1,13 @@
 //! Filesystem admission and fail-closed archive identity. No payload hashing.
 use super::*;
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const IDENTITY: &str = ".archive-identity";
 const BINDING: &str = "archive-binding";
 const INITIALIZING: &str = "archive-initializing";
+const FRESHNESS_MS: u64 = 2_000;
 
 // Never expose a truncated identity after a crash. Named temporary files are
 // private and published without replacing any existing identity.
@@ -59,10 +60,14 @@ pub struct ArchiveMount {
 pub(crate) struct ArchiveGuard {
     configured: PathBuf,
     identity: String,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     root: File,
+    #[cfg(unix)]
+    root_id: (u64, u64),
     mount: Option<ArchiveMount>,
     unavailable: AtomicBool,
-    last_healthy: StdMutex<Instant>,
+    opened: Instant,
+    last_healthy_ms: AtomicU64,
 }
 
 fn unavailable(reason: impl std::fmt::Display) -> Error {
@@ -97,13 +102,23 @@ impl ArchiveGuard {
         if identity(&archive.join(IDENTITY))? != expected {
             return Err(unavailable("archive identity does not match local state"));
         }
+        let root = File::open(archive).map_err(unavailable)?;
+        #[cfg(unix)]
+        let root_id = {
+            use std::os::unix::fs::MetadataExt;
+            let meta = root.metadata().map_err(unavailable)?;
+            (meta.dev(), meta.ino())
+        };
         let guard = Arc::new(Self {
             configured: archive.to_owned(),
             identity: expected,
-            root: File::open(archive).map_err(unavailable)?,
+            root,
+            #[cfg(unix)]
+            root_id,
             mount,
             unavailable: AtomicBool::new(false),
-            last_healthy: StdMutex::new(Instant::now()),
+            opened: Instant::now(),
+            last_healthy_ms: AtomicU64::new(0),
         });
         guard.check()?;
         Ok(guard)
@@ -148,18 +163,43 @@ impl ArchiveGuard {
         Ok(())
     }
 
+    fn elapsed_since_healthy_ms(&self) -> u64 {
+        let now = self.opened.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        now.saturating_sub(self.last_healthy_ms.load(Ordering::Acquire))
+    }
+
     pub(crate) fn check_local_operation(&self) -> Result<()> {
-        if self.mount.is_none() {
-            return self.check();
+        if self.mount.is_some() {
+            return self.check_freshness();
         }
-        self.check_freshness()
+        self.check_latched()?;
+        // Verify the configured root still resolves to the opened directory on
+        // every local operation so detaching/renaming the archive is caught
+        // immediately, while caching the full multi-syscall identity/subdir walk.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let current = match fs::metadata(&self.configured) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    self.unavailable.store(true, Ordering::Release);
+                    return Err(unavailable(error));
+                }
+            };
+            if (current.dev(), current.ino()) != self.root_id {
+                self.unavailable.store(true, Ordering::Release);
+                return Err(unavailable("archive mount or root directory changed"));
+            }
+        }
+        if self.elapsed_since_healthy_ms() < FRESHNESS_MS {
+            return Ok(());
+        }
+        self.check()
     }
 
     pub(crate) fn check_freshness(&self) -> Result<()> {
         self.check_latched()?;
-        if self.mount.is_some()
-            && self.last_healthy.lock().map_err(storage)?.elapsed() > Duration::from_secs(2)
-        {
+        if self.mount.is_some() && self.elapsed_since_healthy_ms() > FRESHNESS_MS {
             return Err(Error::ArchiveCheckOverdue);
         }
         Ok(())
@@ -167,14 +207,13 @@ impl ArchiveGuard {
 
     pub(crate) fn check(&self) -> Result<()> {
         self.check_latched()?;
-        let started = Instant::now();
+        let started_ms = self.opened.elapsed().as_millis().min(u64::MAX as u128) as u64;
         let result = (|| {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
-                let original = self.root.metadata().map_err(unavailable)?;
                 let current = fs::metadata(&self.configured).map_err(unavailable)?;
-                if (original.dev(), original.ino()) != (current.dev(), current.ino()) {
+                if self.root_id != (current.dev(), current.ino()) {
                     return Err(unavailable("archive mount or root directory changed"));
                 }
             }
@@ -186,7 +225,7 @@ impl ArchiveGuard {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::MetadataExt;
-                    if metadata.dev() != self.root.metadata().map_err(unavailable)?.dev() {
+                    if metadata.dev() != self.root_id.0 {
                         return Err(unavailable(
                             "archive staging/records must use one filesystem",
                         ));
@@ -204,8 +243,8 @@ impl ArchiveGuard {
         if result.is_err() {
             self.unavailable.store(true, Ordering::Release);
         } else {
-            let mut checked = self.last_healthy.lock().map_err(storage)?;
-            *checked = (*checked).max(started);
+            self.last_healthy_ms
+                .fetch_max(started_ms, Ordering::Release);
         }
         result
     }

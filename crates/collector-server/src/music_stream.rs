@@ -105,11 +105,11 @@ fn allowed(state: &AppState) -> collector_core::Result<()> {
 pub(crate) async fn music_stream(
     State(state): State<AppState>,
     method: Method,
+    crate::RequestPrincipal(actor): crate::RequestPrincipal,
     headers: HeaderMap,
     Path((id, source)): Path<(ItemId, RepresentationId)>,
     Query(query): Query<StreamQuery>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     allowed(&state)?;
     let codec = match (
         query.mode.unwrap_or(PlaybackMode::HighBandwidth),

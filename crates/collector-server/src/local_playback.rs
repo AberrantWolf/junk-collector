@@ -311,9 +311,8 @@ impl Rotation {
 #[utoipa::path(get,path="/api/v1/playback/routes",responses((status=200,body=LocalPlaybackDescriptor),(status=401)))]
 pub(crate) async fn routes(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    _: crate::RequestPrincipal,
 ) -> ApiResult<Json<LocalPlaybackDescriptor>> {
-    principal(&state, &headers).await?;
     let allowed = state
         .service
         .audio_connection_policy(state.remote_media_allowed)?
@@ -350,10 +349,10 @@ pub(crate) async fn routes(
 #[utoipa::path(post,path="/api/v1/playback/grants",request_body=PlaybackTarget,responses((status=200,body=BrowserPlaybackGrant),(status=401),(status=403)))]
 pub(crate) async fn browser_grant(
     State(state): State<AppState>,
+    _: crate::RequestAuth,
     headers: HeaderMap,
     Json(target): Json<PlaybackTarget>,
 ) -> ApiResult<Json<BrowserPlaybackGrant>> {
-    authenticated(&state, &headers).await?;
     let origin = headers
         .get(header::ORIGIN)
         .and_then(|v| v.to_str().ok())

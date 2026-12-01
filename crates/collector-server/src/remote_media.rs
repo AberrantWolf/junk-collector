@@ -163,10 +163,10 @@ fn secret() -> String {
 #[utoipa::path(post,path="/api/v1/playback/remote-test",request_body=RemoteGrantRequest,responses((status=200,body=collector_api_types::RemoteMediaTest),(status=401),(status=403)))]
 pub(crate) async fn remote_test(
     State(state): State<AppState>,
+    crate::RequestAuth(actor): crate::RequestAuth,
     headers: HeaderMap,
     Json(request): Json<RemoteGrantRequest>,
 ) -> ApiResult<Json<collector_api_types::RemoteMediaTest>> {
-    let actor = authenticated(&state, &headers).await?;
     let target = request.target.clone();
     let grant = issue_grant(&state, &headers, actor.clone(), request).await?;
     let samples = if let Some(target) = target {
@@ -182,10 +182,10 @@ pub(crate) async fn remote_test(
 #[utoipa::path(post,path="/api/v1/playback/remote-grants",request_body=RemoteGrantRequest,responses((status=200,body=RemoteMediaGrant),(status=401),(status=403),(status=503)))]
 pub(crate) async fn remote_grant(
     State(state): State<AppState>,
+    crate::RequestAuth(actor): crate::RequestAuth,
     headers: HeaderMap,
     Json(request): Json<RemoteGrantRequest>,
 ) -> ApiResult<Json<RemoteMediaGrant>> {
-    let actor = authenticated(&state, &headers).await?;
     Ok(Json(issue_grant(&state, &headers, actor, request).await?))
 }
 async fn issue_grant(

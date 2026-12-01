@@ -151,13 +151,13 @@ struct LoadedPasskey {
     key: Passkey,
 }
 
-fn keys(service: &CollectionService, user: UserId) -> ApiResult<Vec<LoadedPasskey>> {
+fn keys(service: &CollectionService, user: UserId) -> collector_core::Result<Vec<LoadedPasskey>> {
     service
         .passkeys(user)?
         .into_iter()
         .map(|stored| {
             let key = serde_json::from_value(stored.record.clone())
-                .map_err(|_| ApiError(Error::Storage("invalid passkey record".into())))?;
+                .map_err(|_| Error::Storage("invalid passkey record".into()))?;
             Ok(LoadedPasskey { stored, key })
         })
         .collect()
@@ -179,16 +179,21 @@ pub struct Authentication {
 #[utoipa::path(post, path = "/api/v1/auth/passkeys/register/start", responses((status = 200, body = serde_json::Value), (status = 401), (status = 503)))]
 pub(crate) async fn register_start(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    crate::RequestAuth(actor): crate::RequestAuth,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let actor = authenticated(&state, &headers).await?;
     let passkeys = state.passkeys.require()?;
-    state.service.require_recent_authentication(&actor)?;
-    let username = state.service.username(&actor.principal)?;
-    let exclude = keys(&state.service, actor.principal.user_id)?
-        .iter()
-        .map(|loaded| loaded.key.cred_id().clone())
-        .collect();
+    let service = state.service.clone();
+    let actor_for_lookup = actor.clone();
+    let (username, exclude) = crate::blocking(move || {
+        service.require_recent_authentication(&actor_for_lookup)?;
+        let username = service.username(&actor_for_lookup.principal)?;
+        let exclude = keys(&service, actor_for_lookup.principal.user_id)?
+            .iter()
+            .map(|loaded| loaded.key.cred_id().clone())
+            .collect::<Vec<_>>();
+        Ok((username, exclude))
+    })
+    .await?;
     let (options, ceremony) = passkeys
         .webauthn
         .start_passkey_registration(
@@ -212,10 +217,9 @@ pub(crate) async fn register_start(
 #[utoipa::path(post, path = "/api/v1/auth/passkeys/register/finish", request_body = serde_json::Value, responses((status = 204), (status = 401)))]
 pub(crate) async fn register_finish(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    crate::RequestAuth(actor): crate::RequestAuth,
     Json(input): Json<Registration>,
 ) -> ApiResult<StatusCode> {
-    let actor = authenticated(&state, &headers).await?;
     let passkeys = state.passkeys.get().ok_or(Error::Unauthenticated)?;
     let pending = passkeys.take(&input.ceremony_id)?;
     if pending.user != actor.principal.user_id {
@@ -231,11 +235,9 @@ pub(crate) async fn register_finish(
         .webauthn
         .finish_passkey_registration(&input.credential, &ceremony)
         .map_err(|_| Error::Unauthenticated)?;
-    state.service.register_passkey(
-        &actor,
-        &serde_json::to_string(key.cred_id()).map_err(|_| Error::Unauthenticated)?,
-        serde_json::to_value(&key).map_err(|_| Error::Unauthenticated)?,
-    )?;
+    let cred_id = serde_json::to_string(key.cred_id()).map_err(|_| Error::Unauthenticated)?;
+    let record = serde_json::to_value(&key).map_err(|_| Error::Unauthenticated)?;
+    crate::blocking(move || state.service.register_passkey(&actor, &cred_id, record)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[utoipa::path(post, path = "/api/v1/auth/passkeys/login/start", request_body = Begin, responses((status = 200, body = serde_json::Value), (status = 401), (status = 503)))]
@@ -252,10 +254,14 @@ pub(crate) async fn login_start(
         .rate_limits
         .check_authentication(&input.username, peer)?;
     let passkeys = state.passkeys.require()?;
-    let user = state
-        .service
-        .user_by_name_for_authentication(&input.username)?;
-    let keys = keys(&state.service, user)?;
+    let service = state.service.clone();
+    let username = input.username;
+    let (user, keys) = crate::blocking(move || {
+        let user = service.user_by_name_for_authentication(&username)?;
+        let keys = keys(&service, user)?;
+        Ok((user, keys))
+    })
+    .await?;
     let public_keys: Vec<_> = keys.iter().map(|loaded| loaded.key.clone()).collect();
     let (options, ceremony) = passkeys
         .webauthn
@@ -283,14 +289,18 @@ pub(crate) async fn login_finish(
         .map_err(|_| Error::Unauthenticated)?;
     for mut loaded in verified_keys {
         if loaded.key.update_credential(&result).is_some() {
-            let (token, actor) = state.service.complete_verified_passkey_authentication(
-                pending.user,
-                loaded.stored.view.id,
-                loaded.stored.view.revision,
-                loaded.stored.record,
-                serde_json::to_value(loaded.key).map_err(|_| Error::Unauthenticated)?,
-                "Passkey login",
-            )?;
+            let updated = serde_json::to_value(loaded.key).map_err(|_| Error::Unauthenticated)?;
+            let (token, actor) = crate::blocking(move || {
+                state.service.complete_verified_passkey_authentication(
+                    pending.user,
+                    loaded.stored.view.id,
+                    loaded.stored.view.revision,
+                    loaded.stored.record,
+                    updated,
+                    "Passkey login",
+                )
+            })
+            .await?;
             return session_response(token, actor, &headers);
         }
     }

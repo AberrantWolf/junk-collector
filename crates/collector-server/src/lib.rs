@@ -728,29 +728,78 @@ fn authenticate_request(
     }
     Ok(authenticated)
 }
-async fn principal(state: &AppState, headers: &HeaderMap) -> ApiResult<Principal> {
-    Ok(authenticated(state, headers).await?.principal)
+
+pub(crate) struct RequestAuth(pub(crate) AuthenticatedPrincipal);
+pub(crate) struct RequestPrincipal(pub(crate) Principal);
+
+impl axum::extract::FromRequestParts<AppState> for RequestAuth {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        if let Some(auth) = parts.extensions.get::<AuthenticatedPrincipal>().cloned() {
+            return Ok(Self(auth));
+        }
+        let auth = authenticated(state, &parts.headers).await?;
+        parts.extensions.insert(auth.clone());
+        Ok(Self(auth))
+    }
+}
+
+impl axum::extract::FromRequestParts<AppState> for RequestPrincipal {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        Ok(Self(
+            RequestAuth::from_request_parts(parts, state)
+                .await?
+                .0
+                .principal,
+        ))
+    }
 }
 
 // Reject untrusted large uploads before body extractors allocate or parse them.
 // Collection-specific authority is still checked by each application command.
 async fn authenticated_api(
     State(state): State<AppState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> ApiResult<Response> {
-    principal(&state, request.headers()).await?;
+    if request
+        .extensions()
+        .get::<AuthenticatedPrincipal>()
+        .is_none()
+    {
+        let auth = authenticated(&state, request.headers()).await?;
+        request.extensions_mut().insert(auth);
+    }
     Ok(next.run(request).await)
 }
 
 async fn administrator_api(
     State(state): State<AppState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> ApiResult<Response> {
-    state
-        .service
-        .require_administrator(&principal(&state, request.headers()).await?)?;
+    let auth = match request
+        .extensions()
+        .get::<AuthenticatedPrincipal>()
+        .cloned()
+    {
+        Some(auth) => auth,
+        None => {
+            let auth = authenticated(&state, request.headers()).await?;
+            request.extensions_mut().insert(auth.clone());
+            auth
+        }
+    };
+    state.service.require_administrator(&auth.principal)?;
     Ok(next.run(request).await)
 }
 fn command_context(headers: &HeaderMap) -> ApiResult<CommandContext> {
@@ -1171,16 +1220,33 @@ async fn security(State(state): State<AppState>, request: Request, next: Next) -
     if origin.is_some() && !accepted_origin && (modifying || path.starts_with("/api/")) {
         return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": {"code": "origin_not_allowed", "message": "This address is not in allowed_origins. Run doctor on the server."}}))).into_response();
     }
-    let native_authenticated = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|credential| state.service.authenticate_native(credential).is_ok());
-    if modifying && !accepted_origin && !enrollment_bootstrap && !native_authenticated {
-        return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": {"code": "origin_not_allowed", "message": "This address is not in allowed_origins. Run doctor on the server."}}))).into_response();
-    }
     let mut request = request;
+    if modifying && !accepted_origin && !enrollment_bootstrap {
+        let bearer = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .map(str::to_owned);
+        let native_auth = match bearer {
+            Some(credential) => {
+                let service = state.service.clone();
+                blocking(move || Ok(service.authenticate_native(&credential).ok()))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => None,
+        };
+        let Some(native_auth) = native_auth else {
+            return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": {"code": "origin_not_allowed", "message": "This address is not in allowed_origins. Run doctor on the server."}}))).into_response();
+        };
+        if browser_session_cookie(request.headers()).is_none()
+            && request.headers().get("x-collector-actor").is_none()
+        {
+            request.extensions_mut().insert(native_auth);
+        }
+    }
     let peer = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -1229,8 +1295,15 @@ fn normalized_origin_header(value: &str) -> Option<String> {
     (value == normalized).then_some(normalized)
 }
 async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let signed_in = browser_session_cookie(&headers)
-        .is_some_and(|token| state.service.authenticate(token).is_ok());
+    let signed_in = match browser_session_cookie(&headers).map(str::to_owned) {
+        Some(token) => {
+            let service = state.service.clone();
+            blocking(move || Ok(service.authenticate(&token).is_ok()))
+                .await
+                .unwrap_or(false)
+        }
+        None => false,
+    };
     let html = include_str!("../../../web/dist/index.html");
     let html = if signed_in {
         std::borrow::Cow::Owned(html.replacen(
@@ -1361,12 +1434,14 @@ async fn identity(State(state): State<AppState>) -> Json<IdentityResponse> {
 }
 #[utoipa::path(get, path = "/api/v1/features", responses((status = 200, body = FeaturesResponse)))]
 async fn features(State(state): State<AppState>) -> ApiResult<Json<FeaturesResponse>> {
+    let default_username = if state.multi_user {
+        None
+    } else {
+        let service = state.service.clone();
+        Some(blocking(move || service.default_login_username()).await?)
+    };
     Ok(Json(FeaturesResponse {
-        default_username: if state.multi_user {
-            None
-        } else {
-            Some(state.service.default_login_username()?)
-        },
+        default_username,
         multi_user: state.multi_user,
         curation: state.exposure.allows(state.ingress, Surface::Curation),
         administration: administration_reachable(&state),
@@ -1420,10 +1495,12 @@ fn session_response(
     Ok(response)
 }
 #[utoipa::path(post, path = "/api/v1/auth/logout", responses((status = 204), (status = 401)))]
-async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
+async fn logout(
+    State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
+) -> ApiResult<Response> {
     if let Some(device) = actor.device_id {
-        state.service.logout_session(&actor, device)?;
+        blocking(move || state.service.logout_session(&actor, device)).await?;
     }
     Ok((
         [(
@@ -1435,8 +1512,8 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<
         .into_response())
 }
 #[utoipa::path(get, path = "/api/v1/me", responses((status = 200, body = Principal), (status = 401)))]
-async fn me(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Principal>> {
-    Ok(Json(principal(&state, &headers).await?))
+async fn me(RequestPrincipal(actor): RequestPrincipal) -> ApiResult<Json<Principal>> {
+    Ok(Json(actor))
 }
 #[derive(Deserialize, utoipa::ToSchema)]
 struct ProfileChange {
@@ -1447,10 +1524,10 @@ struct ProfileChange {
 #[utoipa::path(put, path = "/api/v1/me/profile", params(("Idempotency-Key" = String, Header)), request_body = ProfileChange, responses((status = 200, body = AccountView), (status = 401), (status = 403), (status = 409)))]
 async fn update_profile(
     State(state): State<AppState>,
+    RequestAuth(actor): RequestAuth,
     headers: HeaderMap,
     Json(input): Json<ProfileChange>,
 ) -> ApiResult<Json<AccountView>> {
-    let actor = authenticated(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -1475,10 +1552,10 @@ struct ChangePassword {
 #[utoipa::path(put, path = "/api/v1/security/password", request_body = ChangePassword, responses((status = 200, body = Revision), (status = 401), (status = 403), (status = 409)))]
 async fn change_password(
     State(state): State<AppState>,
+    RequestAuth(actor): RequestAuth,
     headers: HeaderMap,
     Json(input): Json<ChangePassword>,
 ) -> ApiResult<Json<Revision>> {
-    let actor = authenticated(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -1496,9 +1573,9 @@ async fn change_password(
 #[utoipa::path(post, path = "/api/v1/security/revoke-other-access", responses((status = 204), (status = 401), (status = 403)))]
 async fn revoke_other_access(
     State(state): State<AppState>,
+    RequestAuth(actor): RequestAuth,
     headers: HeaderMap,
 ) -> ApiResult<StatusCode> {
-    let actor = authenticated(&state, &headers).await?;
     let context = command_context(&headers)?;
     blocking(move || state.service.revoke_other_access(&actor, &context)).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -1507,17 +1584,15 @@ async fn revoke_other_access(
 #[utoipa::path(get, path = "/api/v1/me/profile", responses((status = 200, body = AccountView), (status = 401)))]
 async fn profile(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestAuth(actor): RequestAuth,
 ) -> ApiResult<Json<AccountView>> {
-    let actor = authenticated(&state, &headers).await?;
-    Ok(Json(state.service.profile(&actor)?))
+    Ok(Json(blocking(move || state.service.profile(&actor)).await?))
 }
 #[utoipa::path(get, path = "/api/v1/me/metadata-preferences", responses((status = 200, body = MetadataPreferences), (status = 401)))]
 async fn metadata_preferences(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
 ) -> ApiResult<Json<MetadataPreferences>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.metadata_preferences(&actor)).await?,
     ))
@@ -1525,10 +1600,10 @@ async fn metadata_preferences(
 #[utoipa::path(put, path = "/api/v1/me/metadata-preferences", params(("Idempotency-Key" = String, Header)), request_body = UpdateMetadataPreferences, responses((status = 200, body = MetadataPreferences), (status = 401), (status = 409)))]
 async fn update_metadata_preferences(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Json(command): Json<UpdateMetadataPreferences>,
 ) -> ApiResult<Json<MetadataPreferences>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -1575,19 +1650,18 @@ async fn recover(
     session_response(token, actor, &headers)
 }
 #[utoipa::path(get, path = "/api/v1/pairing", responses((status = 200, body = Pairing), (status = 401)))]
-async fn pairing(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Pairing>> {
-    principal(&state, &headers).await?;
+async fn pairing(State(state): State<AppState>, _: RequestPrincipal) -> ApiResult<Json<Pairing>> {
     Ok(Json(state.pairing))
 }
 #[utoipa::path(delete, path = "/api/v1/devices/{id}", params(("id" = DeviceId, Path), ("Idempotency-Key" = String, Header)), responses((status = 204), (status = 401), (status = 409)))]
 async fn revoke(
     State(state): State<AppState>,
+    RequestAuth(actor): RequestAuth,
     headers: HeaderMap,
     Path(id): Path<DeviceId>,
 ) -> ApiResult<StatusCode> {
-    let actor = authenticated(&state, &headers).await?;
     let context = command_context(&headers)?;
-    state.service.revoke_session(&actor, id, &context)?;
+    blocking(move || state.service.revoke_session(&actor, id, &context)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -1599,23 +1673,24 @@ struct SecurityPageQuery {
 #[utoipa::path(get, path = "/api/v1/security/sessions", params(SecurityPageQuery), responses((status = 200, body = Page<SessionView>), (status = 401)))]
 async fn sessions(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestAuth(actor): RequestAuth,
     Query(query): Query<SecurityPageQuery>,
 ) -> ApiResult<Json<Page<SessionView>>> {
-    let actor = authenticated(&state, &headers).await?;
-    Ok(Json(state.service.sessions_page(
-        &actor,
-        query.cursor.as_deref(),
-        query.limit.unwrap_or(50),
-    )?))
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .sessions_page(&actor, query.cursor.as_deref(), query.limit.unwrap_or(50))
+        })
+        .await?,
+    ))
 }
 
 #[utoipa::path(post, path = "/api/v1/security/recovery-codes", responses((status = 200, body = Vec<String>), (status = 401), (status = 403)))]
 async fn replace_recovery_codes(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestAuth(actor): RequestAuth,
 ) -> ApiResult<Json<Vec<String>>> {
-    let actor = authenticated(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.replace_recovery_codes(&actor)).await?,
     ))
@@ -1624,9 +1699,8 @@ async fn replace_recovery_codes(
 #[utoipa::path(get, path = "/api/v1/security/recovery-codes", responses((status = 200, body = RecoveryCodesStatus), (status = 401)))]
 async fn recovery_codes_status(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestAuth(actor): RequestAuth,
 ) -> ApiResult<Json<RecoveryCodesStatus>> {
-    let actor = authenticated(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.recovery_codes_status(&actor)).await?,
     ))
@@ -1635,9 +1709,8 @@ async fn recovery_codes_status(
 #[utoipa::path(post, path = "/api/v1/security/recovery-prompt/dismiss", responses((status = 204), (status = 401)))]
 async fn dismiss_recovery_prompt(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestAuth(actor): RequestAuth,
 ) -> ApiResult<StatusCode> {
-    let actor = authenticated(&state, &headers).await?;
     blocking(move || state.service.dismiss_recovery_prompt(&actor)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1645,15 +1718,17 @@ async fn dismiss_recovery_prompt(
 #[utoipa::path(get, path = "/api/v1/security/passkeys", params(SecurityPageQuery), responses((status = 200, body = Page<PasskeyView>), (status = 401)))]
 async fn list_passkeys(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<SecurityPageQuery>,
 ) -> ApiResult<Json<Page<PasskeyView>>> {
-    let actor = principal(&state, &headers).await?;
-    Ok(Json(state.service.passkeys_page(
-        &actor,
-        query.cursor.as_deref(),
-        query.limit.unwrap_or(50),
-    )?))
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .passkeys_page(&actor, query.cursor.as_deref(), query.limit.unwrap_or(50))
+        })
+        .await?,
+    ))
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -1664,11 +1739,11 @@ struct ExpectedRevision {
 #[utoipa::path(delete, path = "/api/v1/security/passkeys/{id}", params(("id" = PasskeyId, Path), ExpectedRevision, ("Idempotency-Key" = String, Header)), responses((status = 204), (status = 401), (status = 403), (status = 409)))]
 async fn revoke_passkey(
     State(state): State<AppState>,
+    RequestAuth(actor): RequestAuth,
     headers: HeaderMap,
     Path(id): Path<PasskeyId>,
     Query(query): Query<ExpectedRevision>,
 ) -> ApiResult<StatusCode> {
-    let actor = authenticated(&state, &headers).await?;
     let context = command_context(&headers)?;
     state
         .service
@@ -1696,10 +1771,9 @@ async fn start_enrollment(
 async fn preview_enrollment(
     State(state): State<AppState>,
     peer: Option<axum::Extension<DirectPeer>>,
-    headers: HeaderMap,
+    RequestAuth(actor): RequestAuth,
     Json(input): Json<ApproveEnrollment>,
 ) -> ApiResult<Json<EnrollmentView>> {
-    let actor = authenticated(&state, &headers).await?;
     let peer = peer
         .as_ref()
         .map(|p| p.0.0.as_str())
@@ -1716,10 +1790,9 @@ async fn preview_enrollment(
 async fn approve_enrollment(
     State(state): State<AppState>,
     peer: Option<axum::Extension<DirectPeer>>,
-    headers: HeaderMap,
+    RequestAuth(actor): RequestAuth,
     Json(input): Json<ApproveEnrollment>,
 ) -> ApiResult<Json<EnrollmentView>> {
-    let actor = authenticated(&state, &headers).await?;
     let peer = peer
         .as_ref()
         .map(|p| p.0.0.as_str())
@@ -1805,10 +1878,9 @@ async fn cancel_native_enrollment(
 #[utoipa::path(delete, path = "/api/v1/enrollments/{id}", params(("id" = EnrollmentId, Path)), responses((status = 204), (status = 401), (status = 410)))]
 async fn cancel_enrollment(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestAuth(actor): RequestAuth,
     Path(id): Path<EnrollmentId>,
 ) -> ApiResult<StatusCode> {
-    let actor = authenticated(&state, &headers).await?;
     blocking(move || state.service.cancel_enrollment(&actor, id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1816,37 +1888,43 @@ async fn cancel_enrollment(
 #[utoipa::path(get, path = "/api/v1/security/native-devices", params(SecurityPageQuery), responses((status = 200, body = Page<NativeDeviceView>), (status = 401)))]
 async fn native_devices(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestAuth(actor): RequestAuth,
     Query(query): Query<SecurityPageQuery>,
 ) -> ApiResult<Json<Page<NativeDeviceView>>> {
-    let actor = authenticated(&state, &headers).await?;
-    Ok(Json(state.service.native_devices_page(
-        &actor,
-        query.cursor.as_deref(),
-        query.limit.unwrap_or(50),
-    )?))
+    Ok(Json(
+        blocking(move || {
+            state.service.native_devices_page(
+                &actor,
+                query.cursor.as_deref(),
+                query.limit.unwrap_or(50),
+            )
+        })
+        .await?,
+    ))
 }
 
 #[utoipa::path(delete, path = "/api/v1/security/native-devices/{id}", params(("id" = NativeCredentialId, Path), ExpectedRevision, ("Idempotency-Key" = String, Header)), responses((status = 204), (status = 401), (status = 403), (status = 409)))]
 async fn revoke_native_device(
     State(state): State<AppState>,
+    RequestAuth(actor): RequestAuth,
     headers: HeaderMap,
     Path(id): Path<NativeCredentialId>,
     Query(query): Query<ExpectedRevision>,
 ) -> ApiResult<StatusCode> {
-    let actor = authenticated(&state, &headers).await?;
     let context = command_context(&headers)?;
-    state
-        .service
-        .revoke_native_device(&actor, id, query.expected_revision, &context)?;
+    blocking(move || {
+        state
+            .service
+            .revoke_native_device(&actor, id, query.expected_revision, &context)
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[utoipa::path(get, path = "/api/v1/collection-types", responses((status = 200, body = Vec<ModuleDescriptor>), (status = 401)))]
 async fn collection_types(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
 ) -> ApiResult<Json<Vec<ModuleDescriptor>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(state.service.collection_type_descriptors(&actor)))
 }
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -1861,10 +1939,9 @@ struct CollectionSearchQuery {
 #[utoipa::path(get, path = "/api/v1/collection-search", params(CollectionSearchQuery), responses((status = 200, body = Page<PresentedCollection>), (status = 400), (status = 401)))]
 async fn collection_search(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<CollectionSearchQuery>,
 ) -> ApiResult<Json<Page<PresentedCollection>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || {
             state.service.collections_page(
@@ -1883,10 +1960,9 @@ async fn collection_search(
 #[utoipa::path(get, path = "/api/v1/collections/{id}", params(("id" = CollectionId, Path)), responses((status = 200, body = PresentedCollection), (status = 401), (status = 403), (status = 404)))]
 async fn collection_detail(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<CollectionId>,
 ) -> ApiResult<Json<PresentedCollection>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.presented_collection(&actor, id)).await?,
     ))
@@ -1894,9 +1970,8 @@ async fn collection_detail(
 #[utoipa::path(get,path="/api/v1/client/collections",responses((status=200,body=Vec<collector_api_types::ClientCollection>)))]
 async fn client_collections(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
 ) -> ApiResult<Json<Vec<collector_api_types::ClientCollection>>> {
-    let actor = principal(&state, &headers).await?;
     let curation = state.exposure.allows(state.ingress, Surface::Curation);
     let mut values = blocking(move || state.service.listening_collections(&actor)).await?;
     for collection in &mut values {
@@ -1907,10 +1982,9 @@ async fn client_collections(
 #[utoipa::path(get,path="/api/v1/client/albums",params(("collection_id"=Option<CollectionId>,Query),("search"=Option<String>,Query),("cursor"=Option<String>,Query),("limit"=Option<u16>,Query),("revision"=Option<String>,Query),("max_bytes"=Option<u32>,Query)),responses((status=200,body=collector_api_types::ClientAlbumPage)))]
 async fn client_albums(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<BrowseQuery>,
 ) -> ApiResult<Json<collector_api_types::ClientAlbumPage>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.listening_albums(&actor, query)).await?,
     ))
@@ -1918,11 +1992,10 @@ async fn client_albums(
 #[utoipa::path(get,path="/api/v1/items/{item}/client-tracks",params(("item"=ItemId,Path),("revision"=Option<String>,Query),("cursor"=Option<u32>,Query),("max_bytes"=Option<u32>,Query)),responses((status=200,body=collector_api_types::TrackPage),(status=403),(status=409)))]
 async fn client_music_tracks(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(item): Path<ItemId>,
     Query(query): Query<collector_api_types::TrackPageQuery>,
 ) -> ApiResult<Json<collector_api_types::TrackPage>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.library_tracks(&actor, item, query)).await?,
     ))
@@ -1930,10 +2003,9 @@ async fn client_music_tracks(
 #[utoipa::path(get,path="/api/v1/items/{item}/client-tracks/summary",params(("item"=ItemId,Path)),responses((status=200,body=collector_api_types::TrackSummary),(status=403)))]
 async fn client_track_summary(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(item): Path<ItemId>,
 ) -> ApiResult<Json<collector_api_types::TrackSummary>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.library_track_summary(&actor, item)).await?,
     ))
@@ -1941,10 +2013,9 @@ async fn client_track_summary(
 #[utoipa::path(get,path="/api/v1/library/summary",params(("collection_id"=Option<CollectionId>,Query),("search"=Option<String>,Query),("filter"=inline(Option<BrowseFilter>),Query)),responses((status=200,body=collector_api_types::CatalogSummary),(status=403),(status=409)))]
 async fn library_summary(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<BrowseQuery>,
 ) -> ApiResult<Json<collector_api_types::CatalogSummary>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.library_summary(&actor, query)).await?,
     ))
@@ -1952,10 +2023,9 @@ async fn library_summary(
 #[utoipa::path(get,path="/api/v1/client/library",params(("collection_id"=Option<CollectionId>,Query),("search"=Option<String>,Query)),responses((status=200,body=collector_api_types::CatalogSummary),(status=403),(status=409)))]
 async fn client_library_summary(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(mut query): Query<BrowseQuery>,
 ) -> ApiResult<Json<collector_api_types::CatalogSummary>> {
-    let actor = principal(&state, &headers).await?;
     query.listening_only = true;
     Ok(Json(
         blocking(move || state.service.library_summary(&actor, query)).await?,
@@ -1968,11 +2038,10 @@ struct AlbumPlaybackQuery {
 #[utoipa::path(get,path="/api/v1/items/{item}/client-playback",params(("item"=ItemId,Path),("source"=Option<RepresentationId>,Query)),responses((status=200,body=collector_api_types::AlbumPlaybackSnapshot),(status=403)))]
 async fn client_album_playback(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(item): Path<ItemId>,
     Query(query): Query<AlbumPlaybackQuery>,
 ) -> ApiResult<Json<collector_api_types::AlbumPlaybackSnapshot>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || {
             state
@@ -1985,11 +2054,10 @@ async fn client_album_playback(
 #[utoipa::path(get, path = "/api/v1/collections/{collection}/music-search", params(("collection" = CollectionId, Path), ("search" = Option<String>, Query), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status=200,body=Page<MusicSearchHit>),(status=403)))]
 async fn music_search(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(collection): Path<CollectionId>,
     Query(query): Query<MusicSearchQuery>,
 ) -> ApiResult<Json<Page<MusicSearchHit>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.music_search(&actor, collection, query)).await?,
     ))
@@ -2003,11 +2071,10 @@ struct LibraryRefreshQuery {
 #[utoipa::path(get, path = "/api/v1/library", params(("sort" = inline(Option<BrowseSort>), Query), ("filter" = inline(Option<BrowseFilter>), Query), ("collection_id" = Option<CollectionId>, Query), ("search" = Option<String>, Query), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query), ("revision"=Option<String>,Query), ("max_bytes"=Option<u32>,Query), ("row_ids" = Option<String>, Query, description="Comma-separated IDs for refreshing up to 50 visible rows"), ("membership_revision" = Option<String>, Query, description="Required when refreshing visible rows")), responses((status = 200, body = collector_app::LibraryPage), (status = 401), (status = 409)))]
 async fn library_entries(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<BrowseQuery>,
     Query(refresh): Query<LibraryRefreshQuery>,
 ) -> ApiResult<Json<collector_app::LibraryPage>> {
-    let actor = principal(&state, &headers).await?;
     // Only a listener that serves curation (Review, the entry's fixes) says
     // what needs a curator; the browsing listener shows plain rows.
     let curation = state.exposure.allows(state.ingress, Surface::Curation);
@@ -2041,10 +2108,9 @@ async fn library_entries(
 #[utoipa::path(get, path = "/api/v1/items", params(("sort" = inline(Option<BrowseSort>), Query), ("filter" = inline(Option<BrowseFilter>), Query), ("collection_id" = Option<CollectionId>, Query), ("search" = Option<String>, Query), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<PresentedItem>), (status = 401)))]
 async fn browse(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<BrowseQuery>,
 ) -> ApiResult<Json<Page<PresentedItem>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.browse_presented(&actor, query)).await?,
     ))
@@ -2052,10 +2118,9 @@ async fn browse(
 #[utoipa::path(get, path = "/api/v1/items/{id}", params(("id" = ItemId, Path)), responses((status = 200, body = PresentedItem), (status = 403), (status = 404)))]
 async fn item(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
 ) -> ApiResult<Json<PresentedItem>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.item_presented(&actor, id)).await?,
     ))
@@ -2069,11 +2134,10 @@ struct JobAccepted {
 #[utoipa::path(get,path="/api/v1/items/{id}/album-group-proposals",params(("id"=ItemId,Path),("cursor"=Option<String>,Query),("limit"=Option<u16>,Query)),responses((status=200,body=Page<PresentedItem>),(status=403)))]
 async fn album_group_proposals(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
     Query(query): Query<IntakePageQuery>,
 ) -> ApiResult<Json<Page<PresentedItem>>> {
-    let actor = principal(&state, &headers).await?;
     let after = query
         .cursor
         .map(|v| v.parse())
@@ -2092,10 +2156,9 @@ async fn album_group_proposals(
 #[utoipa::path(post, path="/api/v1/album-groups/preview", request_body=collector_app::PreviewAlbumGroup, responses((status=200,body=collector_app::AlbumGroupPreview),(status=403),(status=409)))]
 async fn preview_album_group(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Json(command): Json<collector_app::PreviewAlbumGroup>,
 ) -> ApiResult<Json<collector_app::AlbumGroupPreview>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.preview_album_group(&actor, command)).await?,
     ))
@@ -2103,10 +2166,10 @@ async fn preview_album_group(
 #[utoipa::path(post, path="/api/v1/album-groups", params(("Idempotency-Key"=String,Header)),request_body=collector_app::ConfirmAlbumGroup, responses((status=200,body=collector_app::AlbumGroupResult),(status=403),(status=409)))]
 async fn confirm_album_group(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Json(command): Json<collector_app::ConfirmAlbumGroup>,
 ) -> ApiResult<Json<collector_app::AlbumGroupResult>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || state.service.confirm_album_group(&actor, command, &context)).await?,
@@ -2115,10 +2178,9 @@ async fn confirm_album_group(
 #[utoipa::path(get,path="/api/v1/album-groups/{id}/undo",params(("id"=TransactionId,Path)),responses((status=200,body=collector_app::AlbumGroupUndo),(status=403)))]
 async fn album_group_undo(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<TransactionId>,
 ) -> ApiResult<Json<collector_app::AlbumGroupUndo>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.album_group_undo(&actor, id)).await?,
     ))
@@ -2126,10 +2188,10 @@ async fn album_group_undo(
 #[utoipa::path(post,path="/api/v1/album-groups/{id}/undo",params(("id"=TransactionId,Path),("Idempotency-Key"=String,Header)),responses((status=200,body=collector_app::AlbumGroupResult),(status=403),(status=409)))]
 async fn undo_album_group(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<TransactionId>,
 ) -> ApiResult<Json<collector_app::AlbumGroupResult>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || state.service.undo_album_group(&actor, id, &context)).await?,
@@ -2139,10 +2201,9 @@ async fn undo_album_group(
 #[utoipa::path(get, path = "/api/v1/saved-formats", params(("collection_id" = Option<CollectionId>, Query), ("item_id" = Option<ItemId>, Query), ("search" = Option<String>, Query), ("format" = Option<String>, Query, description = "flac or opus:<kbps>"), ("requested_by" = Option<String>, Query, description = "track, album, batch or import_setting"), ("partial_only" = Option<bool>, Query), ("several_opus" = Option<bool>, Query), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = collector_app::SavedFormatsPage), (status = 401), (status = 403)))]
 async fn saved_formats(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<collector_app::SavedFormatsQuery>,
 ) -> ApiResult<Json<collector_app::SavedFormatsPage>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.saved_formats(&actor, query)).await?,
     ))
@@ -2151,11 +2212,11 @@ async fn saved_formats(
 #[utoipa::path(post, path = "/api/v1/items/{id}/saved-formats/remove", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = collector_app::RemoveSavedFormat, responses((status = 200, body = collector_app::SavedFormatRemoval), (status = 403), (status = 409), (status = 422)))]
 async fn remove_saved_format(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
     Json(command): Json<collector_app::RemoveSavedFormat>,
 ) -> ApiResult<Json<collector_app::SavedFormatRemoval>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2170,10 +2231,9 @@ async fn remove_saved_format(
 #[utoipa::path(get, path = "/api/v1/review/counts", params(collector_app::ReviewCountsQuery), responses((status = 200, body = collector_app::ReviewCounts), (status = 401), (status = 403), (status = 422)))]
 async fn review_counts(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<collector_app::ReviewCountsQuery>,
 ) -> ApiResult<Json<collector_app::ReviewCounts>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.review_counts(&actor, query)).await?,
     ))
@@ -2189,10 +2249,9 @@ struct ReviewReasonsQuery {
 #[utoipa::path(get, path = "/api/v1/review/reasons", params(("collection_id" = Option<CollectionId>, Query)), responses((status = 200, body = Vec<collector_app::ReviewReasonGroup>), (status = 401), (status = 403)))]
 async fn review_reasons(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<ReviewReasonsQuery>,
 ) -> ApiResult<Json<Vec<collector_app::ReviewReasonGroup>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || {
             state
@@ -2207,10 +2266,9 @@ async fn review_reasons(
 #[utoipa::path(get, path = "/api/v1/review/done", params(collector_app::ReviewDoneQuery), responses((status = 200, body = Page<collector_app::ReviewDoneEntry>), (status = 401), (status = 403), (status = 422)))]
 async fn review_done(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<collector_app::ReviewDoneQuery>,
 ) -> ApiResult<Json<Page<collector_app::ReviewDoneEntry>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.review_done(&actor, query)).await?,
     ))
@@ -2220,10 +2278,9 @@ async fn review_done(
 #[utoipa::path(get, path = "/api/v1/intakes/{id}/review-summary", params(("id" = JobId, Path)), responses((status = 200, body = collector_app::IntakeReviewSummary), (status = 401), (status = 403), (status = 404)))]
 async fn intake_review_summary(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<JobId>,
 ) -> ApiResult<Json<collector_app::IntakeReviewSummary>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.intake_review_summary(&actor, id)).await?,
     ))
@@ -2232,10 +2289,9 @@ async fn intake_review_summary(
 #[utoipa::path(get, path = "/api/v1/library-care/metadata", params(("collection_id" = Option<CollectionId>, Query), ("search" = Option<String>, Query), ("reason" = Option<collector_app::MetadataReviewReason>, Query), ("level" = Option<String>, Query, description = "polish or setup"), ("needs_attention" = Option<bool>, Query), ("setup_system" = Option<String>, Query, description = "a review counts setup_systems key"), ("intake_id" = Option<JobId>, Query, description = "only entries one batch import went into"), ("include_polish" = Option<bool>, Query, description = "with needs_attention, also entries with only nice-to-haves"), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<collector_app::MetadataCareEntry>), (status = 401), (status = 403)))]
 async fn metadata_care(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<MetadataCareQuery>,
 ) -> ApiResult<Json<Page<collector_app::MetadataCareEntry>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.metadata_care(&actor, query)).await?,
     ))
@@ -2244,11 +2300,10 @@ async fn metadata_care(
 #[utoipa::path(get,path="/api/v1/items/{id}/digital-album-matches",params(("id"=ItemId,Path),("known_result"=Option<String>,Query)),responses((status=200,body=collector_app::DigitalMatchingStatus),(status=403)))]
 async fn digital_album_matches(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
     Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> ApiResult<Json<collector_app::DigitalMatchingStatus>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || {
             state.service.digital_album_matches(
@@ -2263,11 +2318,11 @@ async fn digital_album_matches(
 #[utoipa::path(post,path="/api/v1/items/{id}/digital-album-matches",params(("id"=ItemId,Path),("Idempotency-Key"=String,Header)),request_body=collector_app::FindDigitalAlbums,responses((status=202,body=JobAccepted),(status=403),(status=409)))]
 async fn find_digital_albums(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
     Json(command): Json<collector_app::FindDigitalAlbums>,
 ) -> ApiResult<(StatusCode, Json<JobAccepted>)> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let job_id = blocking(move || {
         state
@@ -2283,11 +2338,11 @@ const ACOUSTID_SUBMISSION_BODY_LIMIT: usize = 48 * 1024;
 #[utoipa::path(post,path="/api/v1/items/{id}/acoustid-submissions",params(("id"=ItemId,Path),("Idempotency-Key"=String,Header)),request_body=collector_app::SubmitAcoustIdFingerprints,responses((status=200,body=collector_app::AcoustIdSubmissionOutcome),(status=400),(status=403),(status=409),(status=413),(status=429)))]
 async fn submit_acoustid_fingerprints(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
     Json(command): Json<collector_app::SubmitAcoustIdFingerprints>,
 ) -> ApiResult<Json<collector_app::AcoustIdSubmissionOutcome>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2302,10 +2357,9 @@ async fn submit_acoustid_fingerprints(
 #[utoipa::path(get, path = "/api/v1/items/{id}/metadata/resolutions", params(("id" = ItemId, Path)), responses((status = 200, body = Vec<MetadataResolutionView>), (status = 401), (status = 403)))]
 async fn metadata_resolutions(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
 ) -> ApiResult<Json<Vec<MetadataResolutionView>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.metadata_resolutions(&actor, id)).await?,
     ))
@@ -2314,11 +2368,11 @@ async fn metadata_resolutions(
 #[utoipa::path(post, path = "/api/v1/items/{id}/metadata/resolutions", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = ResolveMetadataCommand, responses((status = 202, body = JobAccepted), (status = 401), (status = 403), (status = 409)))]
 async fn resolve_metadata(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
     Json(command): Json<ResolveMetadataCommand>,
 ) -> ApiResult<(StatusCode, Json<JobAccepted>)> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let job_id = blocking(move || {
         state
@@ -2332,10 +2386,9 @@ async fn resolve_metadata(
 #[utoipa::path(get,path="/api/v1/items/{id}/metadata/summary",params(("id"=ItemId,Path)),responses((status=200,body=collector_app::MetadataReadRevision),(status=403),(status=404)))]
 async fn metadata_summary(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
 ) -> ApiResult<Json<collector_app::MetadataReadRevision>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.metadata_read_revision(&actor, id)).await?,
     ))
@@ -2344,10 +2397,9 @@ async fn metadata_summary(
 #[utoipa::path(get, path = "/api/v1/items/{id}/metadata", params(("id" = ItemId, Path)), responses((status = 200, body = MetadataReviewView), (status = 403), (status = 404)))]
 async fn metadata_review(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
 ) -> ApiResult<Json<MetadataReviewView>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.metadata_review(&actor, id)).await?,
     ))
@@ -2356,11 +2408,11 @@ async fn metadata_review(
 #[utoipa::path(put, path = "/api/v1/items/{id}/metadata", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = UpdateMetadataAuthorityCommand, responses((status = 200, body = MetadataReviewView), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn update_metadata_authority(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
     Json(command): Json<UpdateMetadataAuthorityCommand>,
 ) -> ApiResult<Json<MetadataReviewView>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2376,11 +2428,11 @@ async fn update_metadata_authority(
 #[utoipa::path(post, path = "/api/v1/items/{id}/metadata/acquisitions", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = AcquireMetadataCommand, responses((status = 202, body = JobAccepted), (status = 403), (status = 404), (status = 409), (status = 422), (status = 503)))]
 async fn acquire_metadata(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
     Json(command): Json<AcquireMetadataCommand>,
 ) -> ApiResult<(StatusCode, Json<JobAccepted>)> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let job_id = blocking(move || {
         state
@@ -2394,11 +2446,11 @@ async fn acquire_metadata(
 #[utoipa::path(post, path = "/api/v1/items/{id}/metadata/acquisitions/complete", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = collector_app::CompleteMetadataAcquisitionCommand, responses((status = 200, body = collector_app::CompletedMetadataAcquisition), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn complete_metadata_acquisition(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
     Json(command): Json<collector_app::CompleteMetadataAcquisitionCommand>,
 ) -> ApiResult<Json<collector_app::CompletedMetadataAcquisition>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2413,11 +2465,11 @@ async fn complete_metadata_acquisition(
 #[utoipa::path(post, path = "/api/v1/items/{id}/metadata/refresh", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = ApplyMetadataSnapshotCommand, responses((status = 200, body = MetadataReviewView), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn apply_metadata_snapshot(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
     Json(command): Json<ApplyMetadataSnapshotCommand>,
 ) -> ApiResult<Json<MetadataReviewView>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2437,11 +2489,10 @@ struct MetadataArtworkQuery {
 #[utoipa::path(get, path = "/api/v1/items/{id}/metadata/artwork", params(("id" = ItemId, Path), ("snapshot_id" = SnapshotId, Query)), responses((status = 200, body = Vec<MetadataArtworkOption>), (status = 403), (status = 404), (status = 422)))]
 async fn metadata_artwork_options(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
     Query(query): Query<MetadataArtworkQuery>,
 ) -> ApiResult<Json<Vec<MetadataArtworkOption>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || {
             state
@@ -2455,10 +2506,9 @@ async fn metadata_artwork_options(
 #[utoipa::path(get, path = "/api/v1/items/{id}/metadata/artwork/{snapshot_id}/{image_id}/thumbnail", params(("id" = ItemId, Path), ("snapshot_id" = SnapshotId, Path), ("image_id" = String, Path)), responses((status = 200, content_type = "image/jpeg"), (status = 403), (status = 404), (status = 503)))]
 async fn metadata_artwork_preview(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path((id, snapshot_id, image_id)): Path<(ItemId, SnapshotId, String)>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     struct CancelOnDrop(Arc<std::sync::atomic::AtomicBool>);
     impl Drop for CancelOnDrop {
         fn drop(&mut self) {
@@ -2498,11 +2548,11 @@ async fn metadata_artwork_preview(
 #[utoipa::path(post, path = "/api/v1/items/{id}/metadata/artwork", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = PublishProviderArtworkCommand, responses((status = 200, body = PresentedAsset), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn publish_metadata_artwork(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
     Json(command): Json<PublishProviderArtworkCommand>,
 ) -> ApiResult<Json<PresentedAsset>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2574,11 +2624,11 @@ impl<'de> serde::Deserialize<'de> for SaveItemEnvelope {
 #[utoipa::path(put, path = "/api/v1/items/{id}", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = SaveItemEnvelope, responses((status = 200, body = PresentedItem), (status = 409), (status = 422)))]
 async fn save_item(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
     Json(input): Json<SaveItemEnvelope>,
 ) -> ApiResult<Json<PresentedItem>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2628,11 +2678,11 @@ struct ItemLifecycleCommand {
 #[utoipa::path(post, path = "/api/v1/items/{id}/remove", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = ItemLifecycleCommand, responses((status = 200, body = PresentedItem), (status = 403), (status = 404), (status = 409)))]
 async fn remove_item(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
     Json(input): Json<ItemLifecycleCommand>,
 ) -> ApiResult<Json<PresentedItem>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2647,11 +2697,10 @@ async fn remove_item(
 #[utoipa::path(post, path = "/api/v1/items/{id}/purge", params(("id" = ItemId, Path)), request_body = ItemLifecycleCommand, responses((status = 200, body = collector_app::ItemPurgeResult), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn purge_item(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
     Json(input): Json<ItemLifecycleCommand>,
 ) -> ApiResult<Json<collector_app::ItemPurgeResult>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || {
             state
@@ -2665,11 +2714,10 @@ async fn purge_item(
 #[utoipa::path(post, path = "/api/v1/items/{id}/files/purge", params(("id" = ItemId, Path)), request_body = collector_app::PurgeItemFiles, responses((status = 200, body = collector_app::ItemPurgeResult), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn purge_item_files(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
     Json(input): Json<collector_app::PurgeItemFiles>,
 ) -> ApiResult<Json<collector_app::ItemPurgeResult>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.purge_item_files(&actor, id, input)).await?,
     ))
@@ -2678,11 +2726,11 @@ async fn purge_item_files(
 #[utoipa::path(post, path = "/api/v1/items/{id}/restore", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = ItemLifecycleCommand, responses((status = 200, body = PresentedItem), (status = 403), (status = 404), (status = 409)))]
 async fn restore_item(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
     Json(input): Json<ItemLifecycleCommand>,
 ) -> ApiResult<Json<PresentedItem>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2747,11 +2795,11 @@ struct UndoDisposal {
 #[utoipa::path(post, path = "/api/v1/items/{id}/specimens", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = SpecimenChange, responses((status = 200, body = PresentedItem), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn create_specimen(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
     Json(input): Json<SpecimenChange>,
 ) -> ApiResult<Json<PresentedItem>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2771,11 +2819,11 @@ async fn create_specimen(
 #[utoipa::path(put, path = "/api/v1/items/{id}/specimens/{specimen_id}", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ("Idempotency-Key" = String, Header)), request_body = SpecimenChange, responses((status = 200, body = PresentedItem), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn update_specimen(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((id, specimen_id)): Path<(ItemId, SpecimenId)>,
     Json(input): Json<SpecimenChange>,
 ) -> ApiResult<Json<PresentedItem>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2799,11 +2847,11 @@ async fn update_specimen(
 #[utoipa::path(delete, path = "/api/v1/items/{id}/specimens/{specimen_id}", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ExpectedRevision, ("Idempotency-Key" = String, Header)), responses((status = 200, body = PresentedItem), (status = 400), (status = 403), (status = 404), (status = 409)))]
 async fn delete_specimen(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((id, specimen_id)): Path<(ItemId, SpecimenId)>,
     Query(query): Query<ExpectedRevision>,
 ) -> ApiResult<Json<PresentedItem>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2822,11 +2870,11 @@ async fn delete_specimen(
 #[utoipa::path(post, path = "/api/v1/items/{id}/specimens/{specimen_id}/components", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ("Idempotency-Key" = String, Header)), request_body = ComponentChange, responses((status = 200, body = PresentedItem), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn create_component(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((id, specimen_id)): Path<(ItemId, SpecimenId)>,
     Json(input): Json<ComponentChange>,
 ) -> ApiResult<Json<PresentedItem>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2847,11 +2895,11 @@ async fn create_component(
 #[utoipa::path(put, path = "/api/v1/items/{id}/specimens/{specimen_id}/components/{component_id}", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ("component_id" = ComponentId, Path), ("Idempotency-Key" = String, Header)), request_body = ComponentChange, responses((status = 200, body = PresentedItem), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn update_component(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((id, specimen_id, component_id)): Path<(ItemId, SpecimenId, ComponentId)>,
     Json(input): Json<ComponentChange>,
 ) -> ApiResult<Json<PresentedItem>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2871,11 +2919,11 @@ async fn update_component(
 #[utoipa::path(delete, path = "/api/v1/items/{id}/specimens/{specimen_id}/components/{component_id}", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ("component_id" = ComponentId, Path), ExpectedRevision, ("Idempotency-Key" = String, Header)), responses((status = 200, body = PresentedItem), (status = 403), (status = 404), (status = 409)))]
 async fn remove_component(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((id, specimen_id, component_id)): Path<(ItemId, SpecimenId, ComponentId)>,
     Query(query): Query<ExpectedRevision>,
 ) -> ApiResult<Json<PresentedItem>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2896,11 +2944,11 @@ async fn remove_component(
 #[utoipa::path(post, path = "/api/v1/items/{id}/specimens/{specimen_id}/loans", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ("Idempotency-Key" = String, Header)), request_body = StartLoan, responses((status = 200, body = PresentedItem), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn start_loan(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((id, specimen_id)): Path<(ItemId, SpecimenId)>,
     Json(input): Json<StartLoan>,
 ) -> ApiResult<Json<PresentedItem>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2921,11 +2969,11 @@ async fn start_loan(
 #[utoipa::path(post, path = "/api/v1/items/{id}/specimens/{specimen_id}/loans/{loan_id}/return", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ("loan_id" = LoanId, Path), ("Idempotency-Key" = String, Header)), request_body = ReturnLoan, responses((status = 200, body = PresentedItem), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn return_loan(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((id, specimen_id, loan_id)): Path<(ItemId, SpecimenId, LoanId)>,
     Json(input): Json<ReturnLoan>,
 ) -> ApiResult<Json<PresentedItem>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2945,11 +2993,11 @@ async fn return_loan(
 #[utoipa::path(post, path = "/api/v1/items/{id}/specimens/{specimen_id}/loans/{loan_id}/correct", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ("loan_id" = LoanId, Path), ("Idempotency-Key" = String, Header)), request_body = CorrectLoan, responses((status = 200, body = PresentedItem), (status = 400), (status = 403), (status = 404), (status = 409)))]
 async fn correct_loan(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((id, specimen_id, loan_id)): Path<(ItemId, SpecimenId, LoanId)>,
     Json(input): Json<CorrectLoan>,
 ) -> ApiResult<Json<PresentedItem>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2969,11 +3017,11 @@ async fn correct_loan(
 #[utoipa::path(post, path = "/api/v1/items/{id}/specimens/{specimen_id}/dispose", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ("Idempotency-Key" = String, Header)), request_body = DisposeSpecimen, responses((status = 200, body = PresentedItem), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn dispose_specimen(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((id, specimen_id)): Path<(ItemId, SpecimenId)>,
     Json(input): Json<DisposeSpecimen>,
 ) -> ApiResult<Json<PresentedItem>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -2994,11 +3042,11 @@ async fn dispose_specimen(
 #[utoipa::path(post, path = "/api/v1/items/{id}/specimens/{specimen_id}/dispose/undo", params(("id" = ItemId, Path), ("specimen_id" = SpecimenId, Path), ("Idempotency-Key" = String, Header)), request_body = UndoDisposal, responses((status = 200, body = PresentedItem), (status = 400), (status = 403), (status = 404), (status = 409)))]
 async fn undo_disposal(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((id, specimen_id)): Path<(ItemId, SpecimenId)>,
     Json(input): Json<UndoDisposal>,
 ) -> ApiResult<Json<PresentedItem>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -3017,10 +3065,9 @@ async fn undo_disposal(
 #[utoipa::path(get, path = "/api/v1/items/{id}/evidence", params(("id" = ItemId, Path)), responses((status = 200, body = Vec<PresentedEvidence>), (status = 403), (status = 404)))]
 async fn evidence(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
 ) -> ApiResult<Json<Vec<PresentedEvidence>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.evidence(&actor, id)).await?,
     ))
@@ -3028,10 +3075,9 @@ async fn evidence(
 #[utoipa::path(get, path = "/api/v1/items/{id}/activity", params(("id" = ItemId, Path)), responses((status = 200, body = serde_json::Value), (status = 403)))]
 async fn activity(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.activity(&actor, id)).await?,
     ))
@@ -3039,11 +3085,11 @@ async fn activity(
 #[utoipa::path(put, path = "/api/v1/items/{id}/activity", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = serde_json::Value, responses((status = 204), (status = 403), (status = 409)))]
 async fn save_activity(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
     Json(value): Json<serde_json::Value>,
 ) -> ApiResult<StatusCode> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     blocking(move || state.service.save_activity(&actor, id, value, &context)).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -3056,11 +3102,11 @@ struct AssetQuery {
 #[utoipa::path(get, path = "/api/v1/items/{id}/assets/{asset}", params(("id" = ItemId, Path), ("asset" = AssetId, Path), ("thumbnail" = Option<bool>, Query)), responses((status = 200, content_type = "application/octet-stream"), (status = 403), (status = 404)))]
 async fn item_asset(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((id, asset)): Path<(ItemId, AssetId)>,
     Query(query): Query<AssetQuery>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let resource =
         blocking(move || state.service.asset(&actor, id, asset, query.thumbnail)).await?;
     file_response(resource, headers).await
@@ -3069,10 +3115,9 @@ async fn item_asset(
 #[utoipa::path(get, path = "/api/v1/collections/{collection}/assets/{asset}", params(("collection" = CollectionId, Path), ("asset" = AssetId, Path)), responses((status = 200, body = PresentedAsset), (status = 403), (status = 404)))]
 async fn asset_metadata(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path((collection, asset)): Path<(CollectionId, AssetId)>,
 ) -> ApiResult<Json<PresentedAsset>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.asset_presented(&actor, collection, asset)).await?,
     ))
@@ -3081,10 +3126,10 @@ async fn asset_metadata(
 #[utoipa::path(get, path = "/api/v1/collections/{collection}/assets/{asset}/original", params(("collection" = CollectionId, Path), ("asset" = AssetId, Path)), responses((status = 200, content_type = "application/octet-stream"), (status = 206, content_type = "application/octet-stream"), (status = 403), (status = 404), (status = 416)))]
 async fn asset_original(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((collection, asset)): Path<(CollectionId, AssetId)>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let resource = blocking(move || {
         state
             .service
@@ -3097,10 +3142,9 @@ async fn asset_original(
 #[utoipa::path(get,path="/api/v1/collections/{collection}/assets/{asset}/text-preview",params(("collection"=CollectionId,Path),("asset"=AssetId,Path)),responses((status=200,body=collector_app::DocumentTextPreview),(status=400),(status=403),(status=404)))]
 async fn asset_text_preview(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path((collection, asset)): Path<(CollectionId, AssetId)>,
 ) -> ApiResult<Json<collector_app::DocumentTextPreview>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || {
             state
@@ -3118,11 +3162,11 @@ struct ThumbnailQuery {
 #[utoipa::path(get, path = "/api/v1/collections/{collection}/assets/{asset}/thumbnail", params(("collection" = CollectionId, Path), ("asset" = AssetId, Path), ("revision" = Option<Revision>, Query)), responses((status = 200, content_type = "image/png"), (status = 206, content_type = "image/png"), (status = 304), (status = 403), (status = 404), (status = 409), (status = 416)))]
 async fn asset_thumbnail(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((collection, asset)): Path<(CollectionId, AssetId)>,
     Query(query): Query<ThumbnailQuery>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let resource = blocking(move || {
         state
             .service
@@ -3185,12 +3229,12 @@ impl CreateAssetQuery {
 #[utoipa::path(post, path = "/api/v1/collections/{collection}/assets", params(("collection" = CollectionId, Path), CreateAssetQuery, ("Idempotency-Key" = String, Header)), request_body(content = String, content_type = "application/octet-stream"), responses((status = 200, body = PresentedAsset), (status = 403), (status = 404), (status = 409), (status = 413), (status = 422), (status = 503)))]
 async fn create_asset(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(collection): Path<CollectionId>,
     Query(query): Query<CreateAssetQuery>,
     body: axum::body::Bytes,
 ) -> ApiResult<Json<PresentedAsset>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let subject = query.subject()?;
     Ok(Json(
@@ -3222,18 +3266,18 @@ struct UpdateAssetEnvelope {
 #[utoipa::path(put, path = "/api/v1/collections/{collection}/assets/{asset}/metadata", params(("collection" = CollectionId, Path), ("asset" = AssetId, Path), ("Idempotency-Key" = String, Header)), request_body = UpdateAssetEnvelope, responses((status = 200, body = PresentedAsset), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn update_asset(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((collection, asset)): Path<(CollectionId, AssetId)>,
     Json(input): Json<UpdateAssetEnvelope>,
 ) -> ApiResult<Json<PresentedAsset>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
-    let current = state.service.asset_presented(&actor, collection, asset)?;
-    if current.visibility.is_none() {
-        return Err(Error::Forbidden.into());
-    }
     Ok(Json(
         blocking(move || {
+            let current = state.service.asset_presented(&actor, collection, asset)?;
+            if current.visibility.is_none() {
+                return Err(Error::Forbidden);
+            }
             state.service.update_asset(
                 &actor,
                 asset,
@@ -3249,18 +3293,18 @@ async fn update_asset(
 #[utoipa::path(post, path = "/api/v1/collections/{collection}/assets/{asset}/archive", params(("collection" = CollectionId, Path), ("asset" = AssetId, Path), ExpectedRevision, ("Idempotency-Key" = String, Header)), responses((status = 200, body = PresentedAsset), (status = 403), (status = 404), (status = 409)))]
 async fn tombstone_asset(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((collection, asset)): Path<(CollectionId, AssetId)>,
     Query(query): Query<ExpectedRevision>,
 ) -> ApiResult<Json<PresentedAsset>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
-    let current = state.service.asset_presented(&actor, collection, asset)?;
-    if current.visibility.is_none() {
-        return Err(Error::Forbidden.into());
-    }
     Ok(Json(
         blocking(move || {
+            let current = state.service.asset_presented(&actor, collection, asset)?;
+            if current.visibility.is_none() {
+                return Err(Error::Forbidden);
+            }
             state
                 .service
                 .tombstone_asset(&actor, asset, query.expected_revision, &context)
@@ -3280,11 +3324,10 @@ struct AssetPurgeCommand {
 #[utoipa::path(post, path = "/api/v1/collections/{collection}/assets/{asset}/purge", params(("collection" = CollectionId, Path), ("asset" = AssetId, Path)), request_body = AssetPurgeCommand, responses((status = 200, body = collector_app::AssetPurgeResult), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn purge_asset(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path((collection, asset)): Path<(CollectionId, AssetId)>,
     Json(input): Json<AssetPurgeCommand>,
 ) -> ApiResult<Json<collector_app::AssetPurgeResult>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || {
             state
@@ -3300,10 +3343,9 @@ async fn purge_asset(
 #[utoipa::path(get, path = "/api/v1/items/{id}/hidden-attachments", params(("id" = ItemId, Path)), responses((status = 200, body = Vec<collector_app::HiddenAttachment>), (status = 403), (status = 404)))]
 async fn hidden_attachments(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
 ) -> ApiResult<Json<Vec<collector_app::HiddenAttachment>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.hidden_attachments(&actor, id)).await?,
     ))
@@ -3314,10 +3356,9 @@ async fn hidden_attachments(
 #[utoipa::path(get, path = "/api/v1/items/{id}/hidden-covers", params(("id" = ItemId, Path)), responses((status = 200, body = Vec<collector_app::HiddenAttachment>), (status = 403), (status = 404)))]
 async fn hidden_covers(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
 ) -> ApiResult<Json<Vec<collector_app::HiddenAttachment>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.hidden_covers(&actor, id)).await?,
     ))
@@ -3326,10 +3367,10 @@ async fn hidden_covers(
 #[utoipa::path(get, path = "/api/v1/items/{id}/representations/{representation}/{index}", params(("id" = ItemId, Path), ("representation" = RepresentationId, Path), ("index" = usize, Path)), responses((status = 200, content_type = "application/octet-stream"), (status = 206, content_type = "application/octet-stream"), (status = 403), (status = 404), (status = 416)))]
 async fn media(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((id, representation, index)): Path<(ItemId, RepresentationId, usize)>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     if !state.direct_media
         && !state
             .service
@@ -3370,10 +3411,10 @@ impl Drop for CancelOnDrop {
 #[utoipa::path(get,path="/api/v1/items/{id}/music-exports/{source}/{track}",params(("id"=ItemId,Path),("source"=RepresentationId,Path),("track"=u16,Path)),responses((status=200,content_type="audio/flac"),(status=403),(status=404),(status=409),(status=503)))]
 async fn music_flac_export(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((item, source, position)): Path<(ItemId, RepresentationId, u16)>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     if !state.direct_media
         && !state
             .service
@@ -3435,10 +3476,9 @@ async fn music_flac_export(
 #[utoipa::path(get, path = "/api/v1/items/{id}/music-tracks", params(("id" = ItemId, Path)), responses((status = 200, body = Vec<MusicTrackAvailability>), (status = 403), (status = 404)))]
 async fn music_track_availability(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
 ) -> ApiResult<Json<Vec<MusicTrackAvailability>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.music_track_availability(&actor, id)).await?,
     ))
@@ -3447,10 +3487,9 @@ async fn music_track_availability(
 #[utoipa::path(get, path = "/api/v1/items/{id}/music-disc-coverage", params(("id" = ItemId, Path)), responses((status = 200, body = MusicAlbumCoverage), (status = 403), (status = 404)))]
 async fn music_album_coverage(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
 ) -> ApiResult<Json<MusicAlbumCoverage>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.music_album_coverage(&actor, id)).await?,
     ))
@@ -3459,11 +3498,11 @@ async fn music_album_coverage(
 #[utoipa::path(post, path = "/api/v1/items/{item}/captures/{capture}/music-tracks/{track}/prepare", params(("item" = ItemId, Path), ("capture" = CaptureId, Path), ("track" = u16, Path), ("Idempotency-Key" = String, Header)), request_body = PrepareMusicTrack, responses((status = 202, body = serde_json::Value), (status = 400), (status = 403), (status = 404), (status = 409), (status = 503)))]
 async fn prepare_music_track(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((item, capture, track)): Path<(ItemId, CaptureId, u16)>,
     Json(command): Json<PrepareMusicTrack>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let job_id = blocking(move || {
         state
@@ -3481,11 +3520,10 @@ async fn prepare_music_track(
 #[utoipa::path(get, path = "/api/v1/items/{item}/music-preparation-plan", params(("item" = ItemId, Path), ("opus_bitrate_kbps" = Option<u16>, Query)), responses((status = 200, body = MusicAlbumPreparationPlan), (status = 403), (status = 404)))]
 async fn music_album_preparation_plan(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(item): Path<ItemId>,
     Query(profile): Query<PreparationProfileQuery>,
 ) -> ApiResult<Json<MusicAlbumPreparationPlan>> {
-    let actor = principal(&state, &headers).await?;
     let profile = collector_core::ConversionProfile::from_opus_bitrate(profile.opus_bitrate_kbps)?;
     Ok(Json(
         blocking(move || {
@@ -3500,11 +3538,11 @@ async fn music_album_preparation_plan(
 #[utoipa::path(post, path = "/api/v1/items/{item}/music-preparation-batches", params(("item" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = PrepareMusicAlbum, responses((status = 202, body = MusicPreparationBatchView), (status = 400), (status = 403), (status = 404), (status = 409), (status = 503)))]
 async fn prepare_music_album(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(item): Path<ItemId>,
     Json(command): Json<PrepareMusicAlbum>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let batch = blocking(move || {
         state
@@ -3518,10 +3556,9 @@ async fn prepare_music_album(
 #[utoipa::path(get, path = "/api/v1/items/{item}/music-preparation-batches", params(("item" = ItemId, Path)), responses((status = 200, body = Vec<MusicPreparationBatchView>), (status = 403), (status = 404)))]
 async fn music_preparation_batches(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(item): Path<ItemId>,
 ) -> ApiResult<Json<Vec<MusicPreparationBatchView>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.music_preparation_batches(&actor, item)).await?,
     ))
@@ -3530,10 +3567,9 @@ async fn music_preparation_batches(
 #[utoipa::path(get, path = "/api/v1/music-preparation-batches/{batch}", params(("batch" = JobId, Path)), responses((status = 200, body = MusicPreparationBatchView), (status = 403), (status = 404)))]
 async fn music_preparation_batch(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(batch): Path<JobId>,
 ) -> ApiResult<Json<MusicPreparationBatchView>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.music_preparation_batch(&actor, batch)).await?,
     ))
@@ -3542,10 +3578,10 @@ async fn music_preparation_batch(
 #[utoipa::path(post, path = "/api/v1/music-preparation-batches/{batch}/cancel", params(("batch" = JobId, Path), ("Idempotency-Key" = String, Header)), responses((status = 200, body = MusicPreparationBatchView), (status = 403), (status = 404), (status = 409)))]
 async fn cancel_music_preparation_batch(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(batch): Path<JobId>,
 ) -> ApiResult<Json<MusicPreparationBatchView>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -3560,10 +3596,10 @@ async fn cancel_music_preparation_batch(
 #[utoipa::path(post, path = "/api/v1/music-preparation-batches/{batch}/retry", params(("batch" = JobId, Path), ("Idempotency-Key" = String, Header)), responses((status = 200, body = MusicPreparationBatchView), (status = 403), (status = 404), (status = 409), (status = 503)))]
 async fn retry_music_preparation_batch(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(batch): Path<JobId>,
 ) -> ApiResult<Json<MusicPreparationBatchView>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -3945,12 +3981,12 @@ struct CoverQuery {
 #[utoipa::path(post, path = "/api/v1/items/{id}/cover", params(("id" = ItemId, Path), ("expected_revision" = u64, Query), ("alt_text" = Option<String>, Query), ("Idempotency-Key" = String, Header)), request_body(content = String, content_type = "application/octet-stream"), responses((status = 200, body = Item), (status = 409), (status = 413)))]
 async fn cover(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
     Query(query): Query<CoverQuery>,
     body: axum::body::Bytes,
 ) -> ApiResult<Json<Item>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -3992,10 +4028,9 @@ struct PreparationCareQuery {
 #[utoipa::path(get,path="/api/v1/library-care/music-preparation",params(("collection_id"=Option<CollectionId>,Query),("search"=Option<String>,Query),("needs_attention"=Option<bool>,Query),("cursor"=Option<String>,Query),("limit"=Option<u16>,Query),("opus_bitrate_kbps"=Option<u16>,Query)),responses((status=200,body=collector_app::PreparationCarePage),(status=403),(status=409)))]
 async fn preparation_care(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<PreparationCareQuery>,
 ) -> ApiResult<Json<collector_app::PreparationCarePage>> {
-    let actor = principal(&state, &headers).await?;
     let profile = collector_core::ConversionProfile::from_opus_bitrate(query.opus_bitrate_kbps)?;
     let filter = MetadataCareQuery {
         collection_id: query.collection_id,
@@ -4019,9 +4054,8 @@ async fn preparation_care(
 #[utoipa::path(get,path="/api/v1/library-care/music-preparation/revision",responses((status=200,body=String),(status=401)))]
 async fn preparation_revision(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    _: RequestPrincipal,
 ) -> ApiResult<Json<String>> {
-    principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.preparation_revision()).await?,
     ))
@@ -4030,10 +4064,10 @@ async fn preparation_revision(
 #[utoipa::path(post,path="/api/v1/bulk-library/preview",params(("Idempotency-Key"=String,Header)),request_body=collector_app::PreviewBulkLibrary,responses((status=200,body=collector_app::BulkLibrarySummary),(status=403),(status=409)))]
 async fn preview_bulk_library(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Json(command): Json<collector_app::PreviewBulkLibrary>,
 ) -> ApiResult<Json<collector_app::BulkLibrarySummary>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -4047,10 +4081,10 @@ async fn preview_bulk_library(
 #[utoipa::path(post,path="/api/v1/bulk-library/music-preparation",params(("Idempotency-Key"=String,Header)),request_body=collector_app::StartLibraryPreparation,responses((status=200,body=collector_app::BulkLibrarySummary),(status=403),(status=409)))]
 async fn start_library_preparation(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Json(command): Json<collector_app::StartLibraryPreparation>,
 ) -> ApiResult<Json<collector_app::BulkLibrarySummary>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -4064,10 +4098,9 @@ async fn start_library_preparation(
 #[utoipa::path(get,path="/api/v1/bulk-library",params(("collection_id"=Option<CollectionId>,Query),("cursor"=Option<String>,Query),("limit"=Option<u16>,Query),("active"=Option<bool>,Query,description="Only batches still running, newest first; no cursor")),responses((status=200,body=Page<collector_app::BulkLibrarySummary>),(status=403)))]
 async fn bulk_library_page(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<BulkLibraryPageQuery>,
 ) -> ApiResult<Json<Page<collector_app::BulkLibrarySummary>>> {
-    let actor = principal(&state, &headers).await?;
     if query.active == Some(true) {
         return Ok(Json(
             blocking(move || {
@@ -4102,10 +4135,9 @@ async fn bulk_library_page(
 #[utoipa::path(get,path="/api/v1/bulk-library/{id}",params(("id"=JobId,Path)),responses((status=200,body=collector_app::BulkLibrarySummary),(status=403)))]
 async fn bulk_library_detail(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<JobId>,
 ) -> ApiResult<Json<collector_app::BulkLibrarySummary>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.bulk_library(&actor, id)).await?,
     ))
@@ -4113,11 +4145,10 @@ async fn bulk_library_detail(
 #[utoipa::path(get,path="/api/v1/bulk-library/{id}/members",params(("id"=JobId,Path),("cursor"=Option<String>,Query),("limit"=Option<u16>,Query)),responses((status=200,body=Page<collector_app::BulkLibraryMemberView>),(status=403)))]
 async fn bulk_library_members(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<JobId>,
     Query(query): Query<IntakePageQuery>,
 ) -> ApiResult<Json<Page<collector_app::BulkLibraryMemberView>>> {
-    let actor = principal(&state, &headers).await?;
     let after = query
         .cursor
         .map(|v| v.parse())
@@ -4135,10 +4166,10 @@ async fn bulk_library_members(
 #[utoipa::path(post,path="/api/v1/bulk-library/{id}/start",params(("id"=JobId,Path),("Idempotency-Key"=String,Header)),responses((status=200,body=collector_app::BulkLibrarySummary),(status=403),(status=409)))]
 async fn start_bulk_library(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<JobId>,
 ) -> ApiResult<Json<collector_app::BulkLibrarySummary>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || state.service.start_bulk_library(&actor, id, &context)).await?,
@@ -4147,10 +4178,10 @@ async fn start_bulk_library(
 #[utoipa::path(post,path="/api/v1/bulk-library/{id}/cancel",params(("id"=JobId,Path),("Idempotency-Key"=String,Header)),responses((status=200,body=collector_app::BulkLibrarySummary),(status=403)))]
 async fn cancel_bulk_library(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<JobId>,
 ) -> ApiResult<Json<collector_app::BulkLibrarySummary>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -4164,10 +4195,10 @@ async fn cancel_bulk_library(
 #[utoipa::path(post,path="/api/v1/bulk-library/{id}/retry",params(("id"=JobId,Path),("Idempotency-Key"=String,Header)),responses((status=200,body=collector_app::BulkLibrarySummary),(status=403),(status=409)))]
 async fn retry_bulk_library(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<JobId>,
 ) -> ApiResult<Json<collector_app::BulkLibrarySummary>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -4195,10 +4226,10 @@ struct IntakePageQuery {
 #[utoipa::path(post,path="/api/v1/intake-discoveries",params(("Idempotency-Key"=String,Header)),request_body=collector_app::DiscoverIngestCommand,responses((status=200,body=collector_app::IntakeDiscovery),(status=403),(status=422)))]
 async fn discover_bulk_intake(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Json(command): Json<collector_app::DiscoverIngestCommand>,
 ) -> ApiResult<Json<collector_app::IntakeDiscovery>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -4217,11 +4248,10 @@ struct DiscoveryPageQuery {
 #[utoipa::path(get,path="/api/v1/intake-discoveries/{id}",params(("id"=JobId,Path),("cursor"=Option<u32>,Query),("unassigned_cursor"=Option<u32>,Query)),responses((status=200,body=collector_app::IntakeDiscoveryPage),(status=403)))]
 async fn intake_discovery_page(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<JobId>,
     Query(q): Query<DiscoveryPageQuery>,
 ) -> ApiResult<Json<collector_app::IntakeDiscoveryPage>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || {
             state
@@ -4234,10 +4264,10 @@ async fn intake_discovery_page(
 #[utoipa::path(post,path="/api/v1/intakes",params(("Idempotency-Key"=String,Header)),request_body=collector_app::CreateIntake,responses((status=200,body=collector_app::IntakeSession),(status=403)))]
 async fn create_intake(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Json(command): Json<collector_app::CreateIntake>,
 ) -> ApiResult<Json<collector_app::IntakeSession>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || state.service.create_intake(&actor, command, &context)).await?,
@@ -4246,10 +4276,9 @@ async fn create_intake(
 #[utoipa::path(get,path="/api/v1/intakes",params(("collection_id"=Option<CollectionId>,Query),("cursor"=Option<String>,Query),("limit"=Option<u16>,Query)),responses((status=200,body=Page<collector_app::IntakeSession>),(status=403)))]
 async fn list_intakes(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<IntakePageQuery>,
 ) -> ApiResult<Json<Page<collector_app::IntakeSession>>> {
-    let actor = principal(&state, &headers).await?;
     let after = query
         .cursor
         .map(|v| v.parse())
@@ -4270,10 +4299,9 @@ async fn list_intakes(
 #[utoipa::path(get,path="/api/v1/intakes/{id}",params(("id"=JobId,Path)),responses((status=200,body=collector_app::IntakeSession),(status=403)))]
 async fn intake_detail(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<JobId>,
 ) -> ApiResult<Json<collector_app::IntakeSession>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.intake(&actor, id)).await?,
     ))
@@ -4281,11 +4309,11 @@ async fn intake_detail(
 #[utoipa::path(post,path="/api/v1/intakes/{id}/members",params(("id"=JobId,Path),("Idempotency-Key"=String,Header)),request_body=collector_app::AppendIntake,responses((status=200,body=collector_app::IntakeSession),(status=403),(status=409),(status=422)))]
 async fn append_intake(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<JobId>,
     Json(command): Json<collector_app::AppendIntake>,
 ) -> ApiResult<Json<collector_app::IntakeSession>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -4309,10 +4337,9 @@ async fn append_intake(
 #[utoipa::path(post,path="/api/v1/album-group-suggestions",request_body=collector_app::SuggestAlbumGroups,responses((status=200,body=collector_app::AlbumGroupSuggestions),(status=403),(status=422)))]
 async fn suggest_album_groups(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Json(command): Json<collector_app::SuggestAlbumGroups>,
 ) -> ApiResult<Json<collector_app::AlbumGroupSuggestions>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.suggest_album_groups(&actor, command)).await?,
     ))
@@ -4329,11 +4356,10 @@ struct IntakeMemberQuery {
 #[utoipa::path(get,path="/api/v1/intakes/{id}/members",params(("id"=JobId,Path),("cursor"=Option<String>,Query),("limit"=Option<u16>,Query),("problems"=Option<bool>,Query)),responses((status=200,body=Page<collector_app::IntakeMemberView>),(status=403)))]
 async fn intake_members(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<JobId>,
     Query(query): Query<IntakeMemberQuery>,
 ) -> ApiResult<Json<Page<collector_app::IntakeMemberView>>> {
-    let actor = principal(&state, &headers).await?;
     let after = query
         .cursor
         .map(|v| v.parse())
@@ -4355,11 +4381,11 @@ async fn intake_members(
 #[utoipa::path(post,path="/api/v1/intakes/{id}/members/{position}/destination",params(("id"=JobId,Path),("position"=u32,Path),("Idempotency-Key"=String,Header)),request_body=collector_app::RepairIntakeDestination,responses((status=200,body=collector_app::IntakeSession),(status=403),(status=409)))]
 async fn repair_intake_destination(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((id, position)): Path<(JobId, u32)>,
     Json(command): Json<collector_app::RepairIntakeDestination>,
 ) -> ApiResult<Json<collector_app::IntakeSession>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -4373,11 +4399,11 @@ async fn repair_intake_destination(
 #[utoipa::path(post,path="/api/v1/intakes/{id}/start",params(("id"=JobId,Path),("Idempotency-Key"=String,Header)),request_body=collector_app::StartIntake,responses((status=200,body=collector_app::IntakeSession),(status=403),(status=409)))]
 async fn start_intake(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<JobId>,
     Json(command): Json<collector_app::StartIntake>,
 ) -> ApiResult<Json<collector_app::IntakeSession>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || state.service.start_intake(&actor, id, command, &context)).await?,
@@ -4386,10 +4412,10 @@ async fn start_intake(
 #[utoipa::path(post,path="/api/v1/intakes/{id}/cancel",params(("id"=JobId,Path),("Idempotency-Key"=String,Header)),responses((status=200,body=collector_app::IntakeSession),(status=403)))]
 async fn cancel_intake(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<JobId>,
 ) -> ApiResult<Json<collector_app::IntakeSession>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || state.service.cancel_intake(&actor, id, &context)).await?,
@@ -4399,10 +4425,9 @@ async fn cancel_intake(
 #[utoipa::path(post, path = "/api/v1/ingests/plan", request_body = PlanIngestCommand, responses((status = 200, body = IngestPlan), (status = 403), (status = 409), (status = 422)))]
 async fn plan_ingest(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Json(mut command): Json<PlanIngestCommand>,
 ) -> ApiResult<Json<IngestPlan>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || {
             state
@@ -4429,10 +4454,10 @@ async fn plan_ingest(
 #[utoipa::path(post, path = "/api/v1/ingests", params(("Idempotency-Key" = String, Header)), request_body = StartIngestCommand, responses((status = 202, body = collector_app::AcceptedIngest), (status = 403), (status = 409), (status = 422)))]
 async fn start_ingest(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Json(command): Json<StartIngestCommand>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let accepted = blocking(move || {
         let mut inbox_paths = Vec::new();
@@ -4486,10 +4511,9 @@ struct IngestPageQuery {
 #[utoipa::path(get, path = "/api/v1/ingests", params(("collection_id" = Option<CollectionId>, Query), ("status" = Option<String>, Query, description = "active, attention, added or inbox_files (finished imports whose server folder files are still there)"), ("intake_id" = Option<JobId>, Query), ("search" = Option<String>, Query, description = "with status=attention: words in the folder name"), ("reason" = Option<collector_app::MetadataReviewReason>, Query, description = "with status=attention: only imports with this Review reason"), ("module" = Option<ModuleId>, Query, description = "with status=attention: only imports into collections of this type"), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<IngestSummary>), (status = 403), (status = 422)))]
 async fn list_ingests(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<IngestPageQuery>,
 ) -> ApiResult<Json<Page<IngestSummary>>> {
-    let actor = principal(&state, &headers).await?;
     let cursor = query
         .cursor
         .map(|value| value.parse())
@@ -4533,10 +4557,9 @@ async fn list_ingests(
 #[utoipa::path(get, path = "/api/v1/ingests/{id}", params(("id" = ImportId, Path)), responses((status = 200, body = IngestDetail), (status = 403), (status = 404)))]
 async fn ingest_detail(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ImportId>,
 ) -> ApiResult<Json<IngestDetail>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.ingest_detail(&actor, id)).await?,
     ))
@@ -4545,11 +4568,11 @@ async fn ingest_detail(
 #[utoipa::path(post, path="/api/v1/ingests/{id}/inbox-cleanup", params(("id"=ImportId,Path),("Idempotency-Key"=String,Header)), request_body=collector_app::CleanupInboxCommand, responses((status=202,body=JobId),(status=403),(status=404),(status=409),(status=422)))]
 async fn cleanup_ingest_inbox(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ImportId>,
     Json(command): Json<collector_app::CleanupInboxCommand>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let job = blocking(move || {
         state
@@ -4577,11 +4600,11 @@ struct DiscardIngestCommand {
 #[utoipa::path(post, path = "/api/v1/ingests/{id}/discard", params(("id" = ImportId, Path), ("Idempotency-Key" = String, Header)), request_body = DiscardIngestCommand, responses((status = 200, body = IngestDiscardResult), (status = 403), (status = 404), (status = 409)))]
 async fn discard_ingest(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ImportId>,
     Json(command): Json<DiscardIngestCommand>,
 ) -> ApiResult<Json<IngestDiscardResult>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -4596,11 +4619,11 @@ async fn discard_ingest(
 #[utoipa::path(post, path = "/api/v1/ingests/{id}/cancel", params(("id" = ImportId, Path), ("Idempotency-Key" = String, Header)), request_body = DiscardIngestCommand, responses((status = 200, body = IngestDetail), (status = 403), (status = 404), (status = 409)))]
 async fn cancel_ingest(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ImportId>,
     Json(command): Json<DiscardIngestCommand>,
 ) -> ApiResult<Json<IngestDetail>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -4615,11 +4638,11 @@ async fn cancel_ingest(
 #[utoipa::path(post, path = "/api/v1/ingests/{id}/retry", params(("id" = ImportId, Path), ("Idempotency-Key" = String, Header)), request_body = RetryIngestCommand, responses((status = 200, body = IngestDetail), (status = 403), (status = 404), (status = 409)))]
 async fn retry_ingest(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ImportId>,
     Json(command): Json<RetryIngestCommand>,
 ) -> ApiResult<Json<IngestDetail>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || state.service.retry_ingest(&actor, id, command, &context)).await?,
@@ -4629,11 +4652,11 @@ async fn retry_ingest(
 #[utoipa::path(post, path = "/api/v1/ingests/{id}/skip", params(("id" = ImportId, Path), ("Idempotency-Key" = String, Header)), request_body = SkipIngestStepCommand, responses((status = 200, body = IngestDetail), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn skip_ingest_step(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ImportId>,
     Json(command): Json<SkipIngestStepCommand>,
 ) -> ApiResult<Json<IngestDetail>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -4648,11 +4671,11 @@ async fn skip_ingest_step(
 #[utoipa::path(put, path = "/api/v1/ingests/{id}/association", params(("id" = ImportId, Path), ("Idempotency-Key" = String, Header)), request_body = CorrectIngestAssociationCommand, responses((status = 200, body = IngestDetail), (status = 403), (status = 404), (status = 409), (status = 422)))]
 async fn correct_ingest_association(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ImportId>,
     Json(command): Json<CorrectIngestAssociationCommand>,
 ) -> ApiResult<Json<IngestDetail>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -4675,10 +4698,10 @@ struct NewProvisionalImport {
 #[utoipa::path(post, path = "/api/v1/imports", params(("Idempotency-Key" = String, Header)), request_body = NewProvisionalImport, responses((status = 200, body = ImportView), (status = 403), (status = 409)))]
 async fn create_provisional_import(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Json(input): Json<NewProvisionalImport>,
 ) -> ApiResult<Json<ImportView>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -4705,10 +4728,9 @@ async fn create_provisional_import(
 #[utoipa::path(get, path = "/api/v1/imports/{id}", params(("id" = ImportId, Path)), responses((status = 200, body = ImportView), (status = 404)))]
 async fn provisional_import(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ImportId>,
 ) -> ApiResult<Json<ImportView>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.provisional_import(&actor, id)).await?,
     ))
@@ -4723,11 +4745,10 @@ struct AnalyzeProvisionalImport {
 #[utoipa::path(post, path = "/api/v1/captures/{id}/operations/plan", params(("id" = CaptureId, Path)), request_body = StartProcessingCommand, responses((status = 200, body = collector_app::ScanPlan), (status = 400), (status = 403), (status = 404)))]
 async fn processing_plan(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<CaptureId>,
     Json(input): Json<StartProcessingCommand>,
 ) -> ApiResult<Json<collector_app::ScanPlan>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.processing_plan(&actor, id, input)).await?,
     ))
@@ -4736,11 +4757,11 @@ async fn processing_plan(
 #[utoipa::path(post, path = "/api/v1/captures/{id}/operations", params(("id" = CaptureId, Path), ("Idempotency-Key" = String, Header)), request_body = StartProcessingCommand, responses((status = 202, body = serde_json::Value), (status = 400), (status = 403), (status = 404), (status = 409)))]
 async fn start_processing_operation(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<CaptureId>,
     Json(input): Json<StartProcessingCommand>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let job_id = blocking(move || {
         state
@@ -4758,11 +4779,11 @@ async fn start_processing_operation(
 #[utoipa::path(post, path = "/api/v1/captures/{id}/accuraterip-snapshots", params(("id" = CaptureId, Path), ("Idempotency-Key" = String, Header)), request_body = AcquireAccurateRipCommand, responses((status = 202, body = serde_json::Value), (status = 400), (status = 403), (status = 404), (status = 409)))]
 async fn acquire_accuraterip_snapshot(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<CaptureId>,
     Json(input): Json<AcquireAccurateRipCommand>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let job_id = blocking(move || {
         state
@@ -4787,11 +4808,10 @@ struct ProcessingPageQuery {
 #[utoipa::path(get, path = "/api/v1/captures/{id}/operations", params(("id" = CaptureId, Path), ("representation_id" = RepresentationId, Query), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<ProcessingSummary>), (status = 400), (status = 403), (status = 404)))]
 async fn capture_processing_summaries(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<CaptureId>,
     Query(query): Query<ProcessingPageQuery>,
 ) -> ApiResult<Json<Page<ProcessingSummary>>> {
-    let actor = principal(&state, &headers).await?;
     let after = query
         .cursor
         .map(|value| value.parse())
@@ -4814,11 +4834,11 @@ async fn capture_processing_summaries(
 #[utoipa::path(post, path = "/api/v1/imports/{id}/analysis", params(("id" = ImportId, Path), ("Idempotency-Key" = String, Header)), request_body = AnalyzeProvisionalImport, responses((status = 202, body = serde_json::Value), (status = 404), (status = 409)))]
 async fn analyze_provisional_import(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ImportId>,
     Json(input): Json<AnalyzeProvisionalImport>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let job_id = blocking(move || {
         state
@@ -4836,11 +4856,11 @@ async fn analyze_provisional_import(
 #[utoipa::path(put, path = "/api/v1/imports/{id}/review", params(("id" = ImportId, Path), ("Idempotency-Key" = String, Header)), request_body = ReviewImportCommand, responses((status = 200, body = ImportView), (status = 404), (status = 409)))]
 async fn review_provisional_import(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ImportId>,
     Json(command): Json<ReviewImportCommand>,
 ) -> ApiResult<Json<ImportView>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -4855,10 +4875,10 @@ async fn review_provisional_import(
 #[utoipa::path(post, path = "/api/v1/imports/{id}/publish", params(("id" = ImportId, Path), ("Idempotency-Key" = String, Header)), responses((status = 202, body = serde_json::Value), (status = 404), (status = 409)))]
 async fn publish_provisional_import(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ImportId>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let job_id = blocking(move || {
         state
@@ -4876,12 +4896,11 @@ async fn publish_provisional_import(
 #[utoipa::path(put, path = "/api/v1/imports/{id}/files/{index}", params(("id" = ImportId, Path), ("index" = usize, Path), ("offset" = u64, Query)), request_body(content = String, content_type = "application/octet-stream"), responses((status = 200, body = ImportView), (status = 404), (status = 409), (status = 413)))]
 async fn stage_provisional_import_chunk(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path((id, index)): Path<(ImportId, usize)>,
     Query(query): Query<Offset>,
     body: axum::body::Bytes,
 ) -> ApiResult<Json<ImportView>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || {
             state
@@ -5128,15 +5147,14 @@ fn recover_guided_inbox_staging(state: &AppState) -> Result<()> {
 #[utoipa::path(get, path = "/api/v1/collections/{id}/inboxes", params(("id" = CollectionId, Path), ("packages" = Option<bool>, Query)), responses((status = 200, body = Vec<InboxSourceView>), (status = 403)))]
 async fn collection_inboxes(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<CollectionId>,
     Query(query): Query<InboxListQuery>,
 ) -> ApiResult<Json<Vec<InboxSourceView>>> {
-    let actor = principal(&state, &headers).await?;
-    state.service.authorize(&actor, id, Action::Curate)?;
     let inboxes = state.inboxes.clone();
     Ok(Json(
         blocking(move || {
+            state.service.authorize(&actor, id, Action::Curate)?;
             inboxes
                 .iter()
                 .map(|(label, root)| {
@@ -5158,15 +5176,18 @@ async fn collection_inboxes(
 #[utoipa::path(get, path = "/api/v1/collections/{id}/inboxes/{label}/packages", params(("id" = CollectionId, Path), ("label" = String, Path), ("search" = Option<String>, Query), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = InboxPackagePage), (status = 403), (status = 404)))]
 async fn inbox_packages(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path((id, label)): Path<(CollectionId, String)>,
     Query(query): Query<InboxPackagesQuery>,
 ) -> ApiResult<Json<InboxPackagePage>> {
-    let actor = principal(&state, &headers).await?;
-    state.service.authorize(&actor, id, Action::Curate)?;
-    let root = state.inboxes.get(&label).ok_or(Error::NotFound)?.clone();
+    let inboxes = state.inboxes.clone();
     Ok(Json(
-        blocking(move || paged_inbox_packages(&root, query)).await?,
+        blocking(move || {
+            state.service.authorize(&actor, id, Action::Curate)?;
+            let root = inboxes.get(&label).ok_or(Error::NotFound)?;
+            paged_inbox_packages(root, query)
+        })
+        .await?,
     ))
 }
 
@@ -5185,11 +5206,11 @@ struct StagedInboxImport {
 #[utoipa::path(post, path = "/api/v1/collections/{collection}/inboxes/{label}/stage", params(("collection" = CollectionId, Path), ("label" = String, Path), ("Idempotency-Key" = String, Header)), request_body = StageInboxImport, responses((status = 202, body = StagedInboxImport), (status = 403), (status = 409)))]
 async fn stage_inbox_import(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((collection, label)): Path<(CollectionId, String)>,
     Json(input): Json<StageInboxImport>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     state
         .service
@@ -5298,10 +5319,10 @@ fn compatibility_upload(user_id: UserId, import: ImportView) -> Result<Upload> {
 #[utoipa::path(post, path = "/api/v1/uploads", params(("Idempotency-Key" = String, Header)), request_body = NewUpload, responses((status = 200, body = Upload), (status = 409)))]
 async fn create_upload(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Json(input): Json<NewUpload>,
 ) -> ApiResult<Json<collector_store::Upload>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let user_id = actor.user_id;
     Ok(Json(compatibility_upload(
@@ -5335,10 +5356,9 @@ async fn create_upload(
 #[utoipa::path(get, path = "/api/v1/uploads/{id}", params(("id" = JobId, Path)), responses((status = 200, body = Upload), (status = 403), (status = 404)))]
 async fn upload(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<JobId>,
 ) -> ApiResult<Json<collector_store::Upload>> {
-    let actor = principal(&state, &headers).await?;
     let user_id = actor.user_id;
     Ok(Json(
         blocking(
@@ -5358,12 +5378,11 @@ struct Offset {
 #[utoipa::path(put, path = "/api/v1/uploads/{id}/files/{index}", params(("id" = JobId, Path), ("index" = usize, Path), ("offset" = u64, Query)), request_body(content = String, content_type = "application/octet-stream"), responses((status = 200, body = Upload), (status = 409), (status = 413)))]
 async fn chunk(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path((id, index)): Path<(JobId, usize)>,
     Query(query): Query<Offset>,
     body: axum::body::Bytes,
 ) -> ApiResult<Json<collector_store::Upload>> {
-    let actor = principal(&state, &headers).await?;
     let user_id = actor.user_id;
     Ok(Json(
         blocking(move || {
@@ -5389,10 +5408,10 @@ async fn chunk(
 #[utoipa::path(delete, path = "/api/v1/uploads/{id}", params(("id" = JobId, Path), ("Idempotency-Key" = String, Header)), responses((status = 204), (status = 409)))]
 async fn cancel_upload(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<JobId>,
 ) -> ApiResult<StatusCode> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     blocking(move || {
         match state
@@ -5410,10 +5429,10 @@ async fn cancel_upload(
 #[utoipa::path(post, path = "/api/v1/uploads/{id}/commit", params(("id" = JobId, Path), ("Idempotency-Key" = String, Header)), responses((status = 202, body = serde_json::Value), (status = 409)))]
 async fn commit_upload(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<JobId>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let import_id = ImportId(id.0);
     let mut import = match state.service.provisional_import(&actor, import_id) {
@@ -5458,10 +5477,10 @@ async fn commit_upload(
 #[utoipa::path(post, path = "/api/v1/items/{id}/verify", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), responses((status = 202, body = serde_json::Value), (status = 409)))]
 async fn verify(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let job_id = blocking(move || {
         state
@@ -5484,10 +5503,9 @@ struct JobQuery {
 #[utoipa::path(get, path = "/api/v1/jobs", params(JobQuery), responses((status = 200, body = Page<JobView>), (status = 401)))]
 async fn jobs(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<JobQuery>,
 ) -> ApiResult<Json<Page<JobView>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.job_page(&actor, query.cursor, query.limit)).await?,
     ))
@@ -5496,20 +5514,19 @@ async fn jobs(
 #[utoipa::path(get, path = "/api/v1/jobs/{id}", params(("id" = JobId, Path)), responses((status = 200, body = JobView), (status = 401), (status = 404)))]
 async fn job(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<JobId>,
 ) -> ApiResult<Json<JobView>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(blocking(move || state.service.job(&actor, id)).await?))
 }
 
 #[utoipa::path(post, path = "/api/v1/jobs/{id}/cancel", params(("id" = JobId, Path), ("Idempotency-Key" = String, Header)), responses((status = 200, body = JobView), (status = 401), (status = 404), (status = 409)))]
 async fn cancel_job(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<JobId>,
 ) -> ApiResult<Json<JobView>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     blocking({
         let state = state.clone();
@@ -5523,10 +5540,10 @@ async fn cancel_job(
 #[utoipa::path(post, path = "/api/v1/jobs/{id}/retry", params(("id" = JobId, Path), ("Idempotency-Key" = String, Header)), responses((status = 202, body = JobView), (status = 401), (status = 404), (status = 409)))]
 async fn retry_job(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<JobId>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     blocking({
         let state = state.clone();
@@ -5636,27 +5653,25 @@ struct ServerSettingsView {
 #[utoipa::path(get, path = "/api/v1/admin/settings", responses((status = 200, body = ServerSettingsView), (status = 403)))]
 async fn settings(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
 ) -> ApiResult<Json<ServerSettingsView>> {
-    let actor = principal(&state, &headers).await?;
-    let default_user_id = state.service.default_user_id(&actor)?;
-    let enabled_administrators = {
-        let service = state.service.clone();
-        let actor = actor.clone();
-        blocking(move || service.enabled_administrators(&actor)).await?
-    };
-    let reminder = if let Some(settings) = &state.backup_reminder {
-        let settings = settings.clone();
-        let service = state.service.clone();
-        let actor = actor.clone();
-        Some(blocking(move || service.backup_reminder(&actor, &settings)).await?)
-    } else {
-        None
-    };
+    let user_id = actor.user_id;
+    let service = state.service.clone();
+    let backup_reminder = state.backup_reminder.clone();
+    let (default_user_id, enabled_administrators, reminder) = blocking(move || {
+        let default_user_id = service.default_user_id(&actor)?;
+        let enabled_administrators = service.enabled_administrators(&actor)?;
+        let reminder = backup_reminder
+            .as_ref()
+            .map(|settings| service.backup_reminder(&actor, settings))
+            .transpose()?;
+        Ok((default_user_id, enabled_administrators, reminder))
+    })
+    .await?;
 
     Ok(Json(ServerSettingsView {
         default_user_id,
-        current_user_id: actor.user_id,
+        current_user_id: user_id,
         exposure: state.exposure,
         multi_user: state.multi_user,
         server_id: state.pairing.server_id,
@@ -5670,9 +5685,8 @@ async fn settings(
 #[utoipa::path(get, path = "/api/v1/admin/catalog-sources", responses((status = 200, body = Vec<CatalogSourceView>), (status = 403)))]
 async fn catalog_sources(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
 ) -> ApiResult<Json<Vec<CatalogSourceView>>> {
-    let actor = principal(&state, &headers).await?;
     state.service.require_administrator(&actor)?;
     Ok(Json(state.catalog_sources.as_ref().clone()))
 }
@@ -5686,11 +5700,10 @@ struct SnapshotPageQuery {
 #[utoipa::path(get, path = "/api/v1/collections/{id}/catalog-snapshots", params(("id" = CollectionId, Path), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<CatalogSnapshotStatus>), (status = 400), (status = 403)))]
 async fn curation_catalog_snapshots(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<CollectionId>,
     Query(query): Query<SnapshotPageQuery>,
 ) -> ApiResult<Json<Page<CatalogSnapshotStatus>>> {
-    let actor = principal(&state, &headers).await?;
     let after = query
         .cursor
         .map(|value| value.parse())
@@ -5709,11 +5722,10 @@ async fn curation_catalog_snapshots(
 #[utoipa::path(get, path = "/api/v1/admin/collections/{id}/catalog-snapshots", params(("id" = CollectionId, Path), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<CatalogSnapshotStatus>), (status = 400), (status = 403)))]
 async fn catalog_snapshots(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<CollectionId>,
     Query(query): Query<SnapshotPageQuery>,
 ) -> ApiResult<Json<Page<CatalogSnapshotStatus>>> {
-    let actor = principal(&state, &headers).await?;
     let after = query
         .cursor
         .map(|value| value.parse())
@@ -5738,11 +5750,11 @@ struct CatalogImportRequest {
 #[utoipa::path(post, path = "/api/v1/admin/collections/{id}/catalog-snapshots", params(("id" = CollectionId, Path), ("Idempotency-Key" = String, Header)), request_body = CatalogImportRequest, responses((status = 202, body = serde_json::Value), (status = 400), (status = 403), (status = 409)))]
 async fn import_catalog_snapshot(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<CollectionId>,
     Json(input): Json<CatalogImportRequest>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let job_id = blocking(move || {
         state.service.import_catalog_snapshot(
@@ -5766,14 +5778,19 @@ async fn import_catalog_snapshot(
 #[utoipa::path(post, path = "/api/v1/admin/collections/{id}/catalog-upload", params(("id" = CollectionId, Path), ("Idempotency-Key" = String, Header), collector_app::DatUploadMetadata), request_body(content = String, content_type = "application/octet-stream"), responses((status = 202, body = serde_json::Value), (status = 400), (status = 403), (status = 409), (status = 413)))]
 async fn upload_catalog_snapshot(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<CollectionId>,
     Query(metadata): Query<collector_app::DatUploadMetadata>,
     request: Request,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
-    state.service.validate_dat_upload(&actor, id, &metadata)?;
+    {
+        let service = state.service.clone();
+        let actor = actor.clone();
+        let metadata = metadata.clone();
+        blocking(move || service.validate_dat_upload(&actor, id, &metadata)).await?;
+    }
     let _slot = state
         .catalog_upload_slots
         .clone()
@@ -5801,10 +5818,10 @@ async fn upload_catalog_snapshot(
 #[utoipa::path(post, path = "/api/v1/items/{id}/identify-game", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), responses((status = 202, body = Vec<JobId>), (status = 403), (status = 409)))]
 async fn identify_game_entry(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
 ) -> ApiResult<(StatusCode, Json<Vec<JobId>>)> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok((
         StatusCode::ACCEPTED,
@@ -5823,11 +5840,11 @@ struct CatalogUploadForm {
 #[utoipa::path(post, path = "/api/v1/admin/collections/{id}/catalog-upload/inspect", params(("id" = CollectionId, Path)), request_body(content = CatalogUploadForm, content_type = "multipart/form-data"), responses((status = 200, body = collector_app::CatalogUploadPreview), (status = 400), (status = 403), (status = 413)))]
 async fn inspect_catalog_upload(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<CollectionId>,
     request: Request,
 ) -> ApiResult<Json<collector_app::CatalogUploadPreview>> {
-    let actor = principal(&state, &headers).await?;
     let service = state.service.clone();
     let authorized = actor.clone();
     blocking(move || service.authorize_game_catalog_upload(&authorized, id)).await?;
@@ -5888,11 +5905,11 @@ async fn inspect_catalog_upload(
 #[utoipa::path(post, path = "/api/v1/admin/collections/{id}/catalog-upload/accept", params(("id" = CollectionId, Path), ("Idempotency-Key" = String, Header)), request_body = collector_app::UploadedDatCatalog, responses((status = 202, body = serde_json::Value), (status = 400), (status = 403)))]
 async fn accept_catalog_upload(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<CollectionId>,
     Json(upload): Json<collector_app::UploadedDatCatalog>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let job = blocking(move || {
         state
@@ -5909,6 +5926,7 @@ async fn accept_catalog_upload(
 #[utoipa::path(put, path = "/api/v1/admin/collections/{id}/catalog-snapshots/{snapshot_id}/active", params(("id" = CollectionId, Path), ("snapshot_id" = SnapshotId, Path), ("Idempotency-Key" = String, Header)), request_body = ActivateCatalogSnapshotCommand, responses((status = 200, body = CatalogSnapshotStatus), (status = 400), (status = 403), (status = 404), (status = 409)))]
 async fn activate_catalog_snapshot(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((id, snapshot_id)): Path<(CollectionId, SnapshotId)>,
     Json(input): Json<ActivateCatalogSnapshotCommand>,
@@ -5916,7 +5934,6 @@ async fn activate_catalog_snapshot(
     if input.snapshot_id != snapshot_id {
         return Err(Error::Invalid("snapshot path and body identities differ".into()).into());
     }
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -5937,10 +5954,10 @@ struct NewUser {
 #[utoipa::path(post, path = "/api/v1/admin/users", params(("Idempotency-Key" = String, Header)), request_body = NewUser, responses((status = 200, body = serde_json::Value), (status = 400, description = "Account creation is disabled in single-user mode"), (status = 403), (status = 409)))]
 async fn create_user(
     State(state): State<AppState>,
+    RequestAuth(actor): RequestAuth,
     headers: HeaderMap,
     Json(input): Json<NewUser>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let actor = authenticated(&state, &headers).await?;
     let context = command_context(&headers)?;
     let id = blocking(move || {
         state.service.create_user(
@@ -5965,16 +5982,20 @@ struct AccountsQuery {
 #[utoipa::path(get, path = "/api/v1/admin/users", params(AccountsQuery), responses((status = 200, body = Page<AccountView>), (status = 401), (status = 403)))]
 async fn list_users(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestAuth(actor): RequestAuth,
     Query(query): Query<AccountsQuery>,
 ) -> ApiResult<Json<Page<AccountView>>> {
-    let actor = authenticated(&state, &headers).await?;
-    Ok(Json(state.service.accounts(
-        &actor,
-        query.search.as_deref().unwrap_or(""),
-        query.cursor.as_deref(),
-        query.limit.unwrap_or(50),
-    )?))
+    Ok(Json(
+        blocking(move || {
+            state.service.accounts(
+                &actor,
+                query.search.as_deref().unwrap_or(""),
+                query.cursor.as_deref(),
+                query.limit.unwrap_or(50),
+            )
+        })
+        .await?,
+    ))
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -5988,11 +6009,11 @@ struct AccountChange {
 #[utoipa::path(put, path = "/api/v1/admin/users/{id}", params(("id" = UserId, Path), ("Idempotency-Key" = String, Header)), request_body = AccountChange, responses((status = 200, body = AccountView), (status = 401), (status = 403), (status = 409)))]
 async fn update_user(
     State(state): State<AppState>,
+    RequestAuth(actor): RequestAuth,
     headers: HeaderMap,
     Path(id): Path<UserId>,
     Json(input): Json<AccountChange>,
 ) -> ApiResult<Json<AccountView>> {
-    let actor = authenticated(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -6017,10 +6038,9 @@ async fn update_user(
 #[utoipa::path(get, path = "/api/v1/admin/users/{id}/access", params(("id" = UserId, Path)), responses((status = 200, body = collector_app::AccountAccess), (status = 401), (status = 403), (status = 404)))]
 async fn account_access(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<UserId>,
 ) -> ApiResult<Json<collector_app::AccountAccess>> {
-    let actor = principal(&state, &headers).await?;
     let administration = administration_reachable(&state);
     Ok(Json(
         blocking(move || state.service.account_access(&actor, id, administration)).await?,
@@ -6033,11 +6053,11 @@ async fn account_access(
 #[utoipa::path(put, path = "/api/v1/admin/users/{id}/access", params(("id" = UserId, Path), ("Idempotency-Key" = String, Header)), request_body = collector_app::ChangeAccountAccess, responses((status = 200, body = collector_app::AccountAccess), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)))]
 async fn change_account_access(
     State(state): State<AppState>,
+    RequestAuth(actor): RequestAuth,
     headers: HeaderMap,
     Path(id): Path<UserId>,
     Json(input): Json<collector_app::ChangeAccountAccess>,
 ) -> ApiResult<Json<collector_app::AccountAccess>> {
-    let actor = authenticated(&state, &headers).await?;
     let context = command_context(&headers)?;
     let administration = administration_reachable(&state);
     Ok(Json(
@@ -6062,11 +6082,11 @@ struct PasswordReset {
 #[utoipa::path(put, path = "/api/v1/admin/users/{id}/password", params(("id" = UserId, Path), ("Idempotency-Key" = String, Header)), request_body = PasswordReset, responses((status = 200, body = AccountView), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)))]
 async fn reset_user_password(
     State(state): State<AppState>,
+    RequestAuth(actor): RequestAuth,
     headers: HeaderMap,
     Path(id): Path<UserId>,
     Json(input): Json<PasswordReset>,
 ) -> ApiResult<Json<AccountView>> {
-    let actor = authenticated(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -6085,10 +6105,10 @@ async fn reset_user_password(
 #[utoipa::path(put, path = "/api/v1/admin/default-user/{id}", params(("id" = UserId, Path), ("Idempotency-Key" = String, Header)), responses((status = 204), (status = 401), (status = 403), (status = 409)))]
 async fn reassign_default_user(
     State(state): State<AppState>,
+    RequestAuth(actor): RequestAuth,
     headers: HeaderMap,
     Path(id): Path<UserId>,
 ) -> ApiResult<StatusCode> {
-    let actor = authenticated(&state, &headers).await?;
     let context = command_context(&headers)?;
     blocking(move || state.service.reassign_default(&actor, id, &context)).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -6096,10 +6116,10 @@ async fn reassign_default_user(
 #[utoipa::path(post, path = "/api/v1/admin/collections", params(("Idempotency-Key" = String, Header)), request_body = CreateCollectionCommand, responses((status = 200, body = Collection), (status = 403), (status = 409)))]
 async fn create_collection(
     State(state): State<AppState>,
+    RequestAuth(actor): RequestAuth,
     headers: HeaderMap,
     Json(input): Json<CreateCollectionCommand>,
 ) -> ApiResult<Json<Collection>> {
-    let actor = authenticated(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || state.service.create_collection(&actor, input, &context)).await?,
@@ -6118,9 +6138,8 @@ fn administration_reachable(state: &AppState) -> bool {
 #[utoipa::path(get, path = "/api/v1/managed-collections", responses((status = 200, body = collector_app::ManagedCollections), (status = 401)))]
 async fn managed_collections(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
 ) -> ApiResult<Json<collector_app::ManagedCollections>> {
-    let actor = principal(&state, &headers).await?;
     let administration = administration_reachable(&state);
     Ok(Json(
         blocking(move || state.service.managed_collections(&actor, administration)).await?,
@@ -6130,11 +6149,11 @@ async fn managed_collections(
 #[utoipa::path(put, path = "/api/v1/collections/{id}/name", params(("id" = CollectionId, Path), ("Idempotency-Key" = String, Header)), request_body = collector_app::RenameCollectionCommand, responses((status = 200, body = collector_app::ManagedCollection), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)))]
 async fn rename_collection(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<CollectionId>,
     Json(input): Json<collector_app::RenameCollectionCommand>,
 ) -> ApiResult<Json<collector_app::ManagedCollection>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let administration = administration_reachable(&state);
     Ok(Json(
@@ -6150,11 +6169,10 @@ async fn rename_collection(
 #[utoipa::path(post, path = "/api/v1/collections/{id}/delete", params(("id" = CollectionId, Path)), request_body = collector_app::DeleteCollectionCommand, responses((status = 200, body = collector_app::CollectionDeletionResult), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)))]
 async fn delete_collection(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestAuth(actor): RequestAuth,
     Path(id): Path<CollectionId>,
     Json(input): Json<collector_app::DeleteCollectionCommand>,
 ) -> ApiResult<Json<collector_app::CollectionDeletionResult>> {
-    let actor = authenticated(&state, &headers).await?;
     let administration = administration_reachable(&state);
     Ok(Json(
         blocking(move || {
@@ -6169,10 +6187,9 @@ async fn delete_collection(
 #[utoipa::path(get, path = "/api/v1/collections/{id}/deletion", params(("id" = CollectionId, Path)), responses((status = 200, body = collector_app::CollectionDeletionPreview), (status = 401), (status = 403), (status = 404)))]
 async fn collection_deletion_preview(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<CollectionId>,
 ) -> ApiResult<Json<collector_app::CollectionDeletionPreview>> {
-    let actor = principal(&state, &headers).await?;
     let administration = administration_reachable(&state);
     Ok(Json(
         blocking(move || {
@@ -6187,11 +6204,11 @@ async fn collection_deletion_preview(
 #[utoipa::path(post, path = "/api/v1/collections/{id}/work/cancel", params(("id" = CollectionId, Path), ("Idempotency-Key" = String, Header)), request_body = collector_app::CancelCollectionWorkCommand, responses((status = 200, body = collector_app::CollectionDeletionPreview), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)))]
 async fn cancel_collection_work(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<CollectionId>,
     Json(input): Json<collector_app::CancelCollectionWorkCommand>,
 ) -> ApiResult<Json<collector_app::CollectionDeletionPreview>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let administration = administration_reachable(&state);
     Ok(Json(
@@ -6212,10 +6229,10 @@ struct Grant {
 #[utoipa::path(post, path = "/api/v1/admin/grants", params(("Idempotency-Key" = String, Header)), request_body = Grant, responses((status = 204), (status = 403), (status = 409)))]
 async fn grant(
     State(state): State<AppState>,
+    RequestAuth(actor): RequestAuth,
     headers: HeaderMap,
     Json(input): Json<Grant>,
 ) -> ApiResult<StatusCode> {
-    let actor = authenticated(&state, &headers).await?;
     let context = command_context(&headers)?;
     blocking(move || {
         state.service.grant(
@@ -6240,18 +6257,22 @@ struct GrantsQuery {
 #[utoipa::path(get, path = "/api/v1/collections/{id}/grants", params(("id" = CollectionId, Path), GrantsQuery), responses((status = 200, body = Page<GrantView>), (status = 401), (status = 403)))]
 async fn collection_grants(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<CollectionId>,
     Query(query): Query<GrantsQuery>,
 ) -> ApiResult<Json<Page<GrantView>>> {
-    let actor = principal(&state, &headers).await?;
-    Ok(Json(state.service.grants(
-        &actor,
-        id,
-        query.search.as_deref().unwrap_or(""),
-        query.cursor.as_deref(),
-        query.limit.unwrap_or(50),
-    )?))
+    Ok(Json(
+        blocking(move || {
+            state.service.grants(
+                &actor,
+                id,
+                query.search.as_deref().unwrap_or(""),
+                query.cursor.as_deref(),
+                query.limit.unwrap_or(50),
+            )
+        })
+        .await?,
+    ))
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -6263,23 +6284,22 @@ struct GrantChange {
 #[utoipa::path(get, path = "/api/v1/collections/{id}/grants/{username}", params(("id" = CollectionId, Path), ("username" = String, Path)), responses((status = 200, body = Option<GrantView>), (status = 401), (status = 403), (status = 404)))]
 async fn get_collection_grant(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path((id, username)): Path<(CollectionId, String)>,
 ) -> ApiResult<Json<Option<GrantView>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
-        state.service.grant_for_username(&actor, id, &username)?,
+        blocking(move || state.service.grant_for_username(&actor, id, &username)).await?,
     ))
 }
 
 #[utoipa::path(put, path = "/api/v1/collections/{id}/grants/{username}", params(("id" = CollectionId, Path), ("username" = String, Path), ("Idempotency-Key" = String, Header)), request_body = GrantChange, responses((status = 200, body = GrantView), (status = 401), (status = 403), (status = 409)))]
 async fn set_collection_grant(
     State(state): State<AppState>,
+    RequestAuth(actor): RequestAuth,
     headers: HeaderMap,
     Path((id, username)): Path<(CollectionId, String)>,
     Json(input): Json<GrantChange>,
 ) -> ApiResult<Json<GrantView>> {
-    let actor = authenticated(&state, &headers).await?;
     let context = command_context(&headers)?;
     let grant = blocking(move || {
         state.service.set_grant(
@@ -6299,11 +6319,11 @@ async fn set_collection_grant(
 #[utoipa::path(delete, path = "/api/v1/collections/{id}/grants/{username}", params(("id" = CollectionId, Path), ("username" = String, Path), ExpectedRevision, ("Idempotency-Key" = String, Header)), responses((status = 204), (status = 401), (status = 403), (status = 409)))]
 async fn remove_collection_grant(
     State(state): State<AppState>,
+    RequestAuth(actor): RequestAuth,
     headers: HeaderMap,
     Path((id, username)): Path<(CollectionId, String)>,
     Query(query): Query<ExpectedRevision>,
 ) -> ApiResult<StatusCode> {
-    let actor = authenticated(&state, &headers).await?;
     let context = command_context(&headers)?;
     blocking(move || {
         state.service.set_grant(
@@ -6319,8 +6339,11 @@ async fn remove_collection_grant(
     Ok(StatusCode::NO_CONTENT)
 }
 #[utoipa::path(post, path = "/api/v1/admin/reindex", params(("Idempotency-Key" = String, Header)), responses((status = 204), (status = 403), (status = 409)))]
-async fn reindex(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<StatusCode> {
-    let actor = authenticated(&state, &headers).await?;
+async fn reindex(
+    State(state): State<AppState>,
+    RequestAuth(actor): RequestAuth,
+    headers: HeaderMap,
+) -> ApiResult<StatusCode> {
     let context = command_context(&headers)?;
     blocking(move || state.service.reindex(&actor, &context)).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -6329,11 +6352,9 @@ async fn reindex(State(state): State<AppState>, headers: HeaderMap) -> ApiResult
 #[utoipa::path(get, path = "/api/v1/admin/inboxes", responses((status = 200, body = Vec<String>), (status = 403)))]
 async fn inboxes(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
 ) -> ApiResult<Json<Vec<String>>> {
-    state
-        .service
-        .require_administrator(&principal(&state, &headers).await?)?;
+    state.service.require_administrator(&actor)?;
     Ok(Json(state.inboxes.keys().cloned().collect()))
 }
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -6345,11 +6366,11 @@ struct InboxImport {
 #[utoipa::path(post, path = "/api/v1/admin/inboxes/{name}/import", params(("name" = String, Path), ("Idempotency-Key" = String, Header)), request_body = InboxImport, responses((status = 202, body = serde_json::Value), (status = 403), (status = 409)))]
 async fn import_inbox(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(name): Path<String>,
     Json(input): Json<InboxImport>,
 ) -> ApiResult<Response> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     state
         .service
@@ -6420,10 +6441,9 @@ async fn import_inbox(
 #[utoipa::path(get,path="/api/v1/work",params(WorkQuery),responses((status=200,body=Page<WorkEntry>),(status=403),(status=422)))]
 async fn work_history(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Query(query): Query<WorkQuery>,
 ) -> ApiResult<Json<Page<WorkEntry>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.work_history(&actor, query)).await?,
     ))
@@ -6431,10 +6451,9 @@ async fn work_history(
 #[utoipa::path(post,path="/api/v1/work/entry",request_body=WorkTarget,responses((status=200,body=WorkEntry),(status=403),(status=404)))]
 async fn work_history_entry(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Json(target): Json<WorkTarget>,
 ) -> ApiResult<Json<WorkEntry>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.work_history_entry(&actor, &target)).await?,
     ))
@@ -6442,10 +6461,10 @@ async fn work_history_entry(
 #[utoipa::path(post,path="/api/v1/work",request_body=WorkHistoryCommand,params(("Idempotency-Key"=String,Header)),responses((status=204),(status=403),(status=409),(status=422)))]
 async fn change_work_history(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Json(command): Json<WorkHistoryCommand>,
 ) -> ApiResult<StatusCode> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     blocking(move || state.service.change_work_history(&actor, command, &context)).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -6454,10 +6473,9 @@ async fn change_work_history(
 #[utoipa::path(post,path="/api/v1/work/jobs",request_body=WorkJobsQuery,responses((status=200,body=Page<WorkJobView>),(status=403),(status=404)))]
 async fn work_jobs(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Json(query): Json<WorkJobsQuery>,
 ) -> ApiResult<Json<Page<WorkJobView>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.work_jobs(&actor, query)).await?,
     ))
@@ -6466,11 +6484,10 @@ async fn work_jobs(
 #[utoipa::path(get,path="/api/v1/collections/{collection}/lists",params(("collection"=CollectionId,Path),("search"=Option<String>,Query),("cursor"=Option<CollectionListId>,Query),("limit"=Option<u16>,Query)),responses((status=200,body=Page<collector_app::CollectionListSummary>),(status=403)))]
 async fn collection_lists(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(collection): Path<CollectionId>,
     Query(query): Query<collector_app::CollectionListsQuery>,
 ) -> ApiResult<Json<Page<collector_app::CollectionListSummary>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.collection_lists(&actor, collection, query)).await?,
     ))
@@ -6478,11 +6495,10 @@ async fn collection_lists(
 #[utoipa::path(get,path="/api/v1/collections/{collection}/lists/{list}",params(("collection"=CollectionId,Path),("list"=CollectionListId,Path),("cursor"=Option<String>,Query),("limit"=Option<u16>,Query)),responses((status=200,body=collector_app::CollectionListView),(status=403),(status=404),(status=409)))]
 async fn collection_list_view(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path((collection, list)): Path<(CollectionId, CollectionListId)>,
     Query(query): Query<collector_app::ListEntriesQuery>,
 ) -> ApiResult<Json<collector_app::CollectionListView>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || {
             state
@@ -6495,11 +6511,11 @@ async fn collection_list_view(
 #[utoipa::path(post,path="/api/v1/collections/{collection}/lists",params(("collection"=CollectionId,Path),("Idempotency-Key"=String,Header)),request_body=collector_app::CreateCollectionList,responses((status=200,body=collector_app::CollectionListSummary),(status=400),(status=403),(status=409)))]
 async fn create_collection_list(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(collection): Path<CollectionId>,
     Json(command): Json<collector_app::CreateCollectionList>,
 ) -> ApiResult<Json<collector_app::CollectionListSummary>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -6513,11 +6529,11 @@ async fn create_collection_list(
 #[utoipa::path(put,path="/api/v1/collections/{collection}/lists/{list}",params(("collection"=CollectionId,Path),("list"=CollectionListId,Path),("Idempotency-Key"=String,Header)),request_body=collector_app::UpdateCollectionList,responses((status=200,body=collector_app::CollectionListSummary),(status=400),(status=403),(status=404),(status=409)))]
 async fn update_collection_list(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((collection, list)): Path<(CollectionId, CollectionListId)>,
     Json(command): Json<collector_app::UpdateCollectionList>,
 ) -> ApiResult<Json<collector_app::CollectionListSummary>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -6532,11 +6548,11 @@ async fn update_collection_list(
 #[utoipa::path(put, path = "/api/v1/items/{item}/captures/{capture}/purchase", params(("item" = ItemId, Path), ("capture" = CaptureId, Path), ("Idempotency-Key" = String, Header)), request_body = collector_app::UpdateDigitalPurchase, responses((status = 200, body = collector_app::PresentedCapture), (status = 400), (status = 403), (status = 404), (status = 409)))]
 async fn update_digital_purchase(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path((item, capture)): Path<(ItemId, CaptureId)>,
     Json(command): Json<collector_app::UpdateDigitalPurchase>,
 ) -> ApiResult<Json<collector_app::PresentedCapture>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -6567,9 +6583,8 @@ fn same_upload_inventory(
 #[utoipa::path(get, path="/api/v1/admin/audio-connection", responses((status=200,body=collector_app::AudioConnectionSettings),(status=403)))]
 async fn audio_connection_settings(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
 ) -> ApiResult<Json<collector_app::AudioConnectionSettings>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || {
             state
@@ -6582,10 +6597,10 @@ async fn audio_connection_settings(
 #[utoipa::path(put, path="/api/v1/admin/audio-connection", request_body=collector_app::UpdateAudioConnectionSettings, responses((status=200,body=collector_app::AudioConnectionSettings),(status=403),(status=409)))]
 async fn update_audio_connection_settings(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Json(command): Json<collector_app::UpdateAudioConnectionSettings>,
 ) -> ApiResult<Json<collector_app::AudioConnectionSettings>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -6603,9 +6618,8 @@ async fn update_audio_connection_settings(
 #[utoipa::path(get, path="/api/v1/admin/workers", responses((status=200,body=collector_app::WorkerSettings),(status=403)))]
 async fn worker_settings(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
 ) -> ApiResult<Json<collector_app::WorkerSettings>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.worker_settings(&actor)).await?,
     ))
@@ -6613,10 +6627,10 @@ async fn worker_settings(
 #[utoipa::path(put, path="/api/v1/admin/workers", request_body=collector_app::UpdateWorkerSettings,responses((status=200,body=collector_app::WorkerSettings),(status=403),(status=409)))]
 async fn update_worker_settings(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Json(command): Json<collector_app::UpdateWorkerSettings>,
 ) -> ApiResult<Json<collector_app::WorkerSettings>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -6630,10 +6644,9 @@ async fn update_worker_settings(
 #[utoipa::path(get,path="/api/v1/collections/{id}/cd-settings",params(("id"=CollectionId,Path)),responses((status=200,body=collector_app::CdLibrarySettings),(status=403)))]
 async fn cd_library_settings(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<CollectionId>,
 ) -> ApiResult<Json<collector_app::CdLibrarySettings>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.cd_library_settings(&actor, id)).await?,
     ))
@@ -6641,11 +6654,11 @@ async fn cd_library_settings(
 #[utoipa::path(put,path="/api/v1/collections/{id}/cd-settings",params(("id"=CollectionId,Path)),request_body=collector_app::UpdateCdLibrarySettings,responses((status=200,body=collector_app::CdLibrarySettings),(status=403),(status=409)))]
 async fn update_cd_library_settings(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<CollectionId>,
     Json(command): Json<collector_app::UpdateCdLibrarySettings>,
 ) -> ApiResult<Json<collector_app::CdLibrarySettings>> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || {
@@ -6659,11 +6672,11 @@ async fn update_cd_library_settings(
 #[utoipa::path(post,path="/api/v1/items/{id}/accuraterip-check",params(("id"=ItemId,Path)),request_body=collector_app::CheckAccurateRip,responses((status=202,body=JobAccepted),(status=403)))]
 async fn check_accuraterip(
     State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
     Path(id): Path<ItemId>,
     Json(command): Json<collector_app::CheckAccurateRip>,
 ) -> ApiResult<(StatusCode, Json<JobAccepted>)> {
-    let actor = principal(&state, &headers).await?;
     let context = command_context(&headers)?;
     let job_id = blocking(move || {
         state
@@ -6677,10 +6690,9 @@ async fn check_accuraterip(
 #[utoipa::path(get,path="/api/v1/items/{id}/accuraterip-checks",params(("id"=ItemId,Path)),responses((status=200,body=Vec<collector_app::AccurateRipCheckView>),(status=403)))]
 async fn accuraterip_checks(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
 ) -> ApiResult<Json<Vec<collector_app::AccurateRipCheckView>>> {
-    let actor = principal(&state, &headers).await?;
     Ok(Json(
         blocking(move || state.service.accuraterip_checks(&actor, id)).await?,
     ))
