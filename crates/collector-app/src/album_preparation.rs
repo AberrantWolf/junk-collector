@@ -867,6 +867,11 @@ impl CollectionService {
                                     crate::JobState::Running | crate::JobState::CancelRequested => {
                                         MusicPreparationMemberState::Running
                                     }
+                                    // Made, then removed when the album's
+                                    // extra formats were cancelled or skipped.
+                                    crate::JobState::Completed if cancelled_by_user => {
+                                        MusicPreparationMemberState::Cancelled
+                                    }
                                     crate::JobState::Completed => {
                                         MusicPreparationMemberState::Failed
                                     }
@@ -875,7 +880,14 @@ impl CollectionService {
                                         MusicPreparationMemberState::Cancelled
                                     }
                                 };
-                                let error = if job.state == crate::JobState::Completed {
+                                let error = if job.state == crate::JobState::Completed
+                                    && cancelled_by_user
+                                {
+                                    Some(
+                                        "This track's extra format was removed when making the album's extra formats was cancelled or skipped."
+                                            .into(),
+                                    )
+                                } else if job.state == crate::JobState::Completed {
                                     Some(
                                         "This track's extra format finished but was not saved."
                                             .into(),

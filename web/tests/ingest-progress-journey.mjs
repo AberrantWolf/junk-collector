@@ -24,9 +24,9 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
   // Inbox imports stay on Add, on this batch's page.
   await expect.poll(()=>new URL(page.url()).searchParams.get('item')).toBeTruthy();
   const intakeId=new URL(page.url()).searchParams.get('item');
-  await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).package_count,intakeId)).toBe(31);
+  await expect.poll(()=>page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}`,{busyAsNull:true}))?.package_count,intakeId)).toBe(31);
   await expect.poll(()=>page.evaluate(async id=>{
-   const rows=(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items;
+   const rows=(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`,{busyAsNull:true}))?.items??[];
    return rows.some(m=>m.import?.phase==='published')&&rows.some(m=>m.import?.work.some(w=>w.kind==='import_staging'));
   },intakeId),{timeout:60000}).toBe(true);
   // Inbox imports never ask for a browser upload to be resumed.
@@ -105,7 +105,7 @@ export async function ingestProgressJourney(page,{scratch,holdProvider,collectio
  // Both release variants acquire artwork through the single paced provider
  // slot. This checks settlement of 31 packages, without imposing a two-minute
  // throughput requirement on the one-worker configuration.
- await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}`)).json()).state,intake),{timeout:240000}).toBe('completed');
+ await expect.poll(()=>page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}`,{busyAsNull:true}))?.state,intake),{timeout:240000}).toBe('completed');
  await expect(imports.getByLabel('Current import work').locator('.ingest-work-running')).toHaveCount(0);
  const entries=await page.evaluate(async id=>
   (await readCatalog(`/api/v1/intakes/${id}/members?limit=32`)).items.map(member=>member.import.target_item_id),intake);

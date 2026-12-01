@@ -145,3 +145,13 @@ export const carryKeptMs=5*60*1000;
 export function freshCarry<T>(entry:{value:T;at:number}|undefined,now:number):T|undefined{
  return entry&&now-entry.at<=carryKeptMs?entry.value:undefined;
 }
+
+// What the server folder list says while it has no rows. Until the listing
+// for the current folder and search has answered, it is still loading: an
+// empty folder or no match is said only once the server said so.
+export type FolderListNotice='loading'|'empty'|'no_match'|null;
+export function folderListNotice({answered,failed,count,query}:{answered:boolean;failed:boolean;count:number;query:string}):FolderListNotice{
+ if(failed||count>0)return null;
+ if(!answered)return 'loading';
+ return query?'no_match':'empty';
+}

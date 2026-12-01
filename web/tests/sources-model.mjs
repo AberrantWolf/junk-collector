@@ -110,4 +110,15 @@ assert.equal(model.sourceChoice('server','browser',true),'server');
  assert.equal(model.freshCarry({value:1,at:0},model.carryKeptMs+1),undefined,'an old hand-over is dropped');
  assert.equal(model.freshCarry(undefined,0),undefined);
 }
+// A server folder is called empty only after its listing answered; before
+// that it is loading, and a search with no rows is "no match", not empty.
+{
+ const notice=(extra)=>model.folderListNotice({answered:false,failed:false,count:0,query:'',...extra});
+ assert.equal(notice({}),'loading');
+ assert.equal(notice({query:'night'}),'loading');
+ assert.equal(notice({answered:true}),'empty');
+ assert.equal(notice({answered:true,query:'night'}),'no_match');
+ assert.equal(notice({answered:true,count:2}),null);
+ assert.equal(notice({failed:true}),null,'a failed read shows its error instead');
+}
 console.log('Add sources model passed: source choice, dropped folders and files, refusals, receipt purchase details and music folder layout once the collection is known.');

@@ -38,7 +38,7 @@ try{
  for(let i=0;i<300;i++){try{if((await fetch(`http://127.0.0.1:${ports[0]}/healthz`)).ok)break;}catch{}if(server.exitCode!==null)throw Error(logs);await new Promise(r=>setTimeout(r,100));}
  browser=await chromium.launch({mode:process.env.COLLECTOR_TEST_BROWSER||'chrome',args:fixtureCertificateArgs(await readFile(path.join(scratch,'state/tls/cert.pem'),'utf8')),headless:true});
  const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:1000}});context.setDefaultTimeout(30000);
- page=await context.newPage();const errors=[];const api=url=>page.evaluate(async u=>(await fetch(u)).json(),url);page.on('pageerror',e=>errors.push(e.message));
+ page=await context.newPage();const errors=[];const api=url=>page.evaluate(u=>readCatalog(u),url);page.on('pageerror',e=>errors.push(e.message));
  await page.goto(origin);await page.getByLabel('Username',{exact:true}).fill('owner');await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('button',{name:'Create collection',exact:true}).click();const admin=page.locator('.settings-content');
  await admin.getByLabel('Collection name').fill('Game shelf');await admin.getByRole('combobox',{name:/Collection type/}).selectOption('org.junk.games');await admin.getByRole('button',{name:'Create collection',exact:true}).click();await expect.poll(async()=>(await api('/api/v1/collection-search?limit=50')).items.some(c=>c.name==='Game shelf')).toBe(true);await expect(admin.getByRole('alert')).toHaveCount(0);await page.getByRole('button',{name:'Library',exact:true}).click();
@@ -47,7 +47,7 @@ try{
  await imports.getByLabel('Choose files',{exact:true}).setInputFiles(files);
  await expect(imports.getByRole('button',{name:'Start import',exact:true})).toBeEnabled();await imports.getByRole('button',{name:'Start import',exact:true}).click();await page.waitForURL(url=>url.searchParams.has('item'));
  const intake=new URL(page.url()).searchParams.get('item');let item;
- await expect.poll(async()=>{const members=await page.evaluate(async id=>(await(await fetch(`/api/v1/intakes/${id}/members?limit=32`)).json()).items,intake);item=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:process.env.COLLECTOR_GAME_CUE?600000:60000}).toBe('succeeded');
+ await expect.poll(async()=>{const members=await page.evaluate(async id=>(await readCatalog(`/api/v1/intakes/${id}/members?limit=32`,{busyAsNull:true}))?.items??[],intake);item=members[0]?.import?.target_item_id;return members[0]?.import?.outcome;},{timeout:process.env.COLLECTOR_GAME_CUE?600000:60000}).toBe('succeeded');
  await openEntry(page,item,'overview');const tracks=page.getByRole('region',{name:'Album tracks'});
  await expect(tracks.locator('.music-track')).toHaveCount(trackCount);await expect(tracks.locator('.music-track[data-track-position="2"] .track-title strong')).toHaveAttribute('title','Track 02');
  // Track titles are edited on the Overview tab with the Edit tracks switch.

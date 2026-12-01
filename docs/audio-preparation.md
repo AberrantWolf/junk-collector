@@ -15,6 +15,14 @@
 
 Making an extra format can be cancelled and retried, and resumes after a restart.
 
+When an import's **Make extra formats** step fails, its step card offers **Skip this
+step** beside **Retry this step**; only optional steps (today, making extra formats) can
+be skipped, and the server says which. Skipping stops the step's queued tracks and
+deletes every extra format that step made for the album, including tracks that
+succeeded, and any partial output. A track's copy that another request also asked for
+(that one track, or another album request) stays. Originals are never touched, the
+import no longer needs attention for that step, and the album plays from its originals.
+
 ## Extra formats
 
 Every supported original plays without an extra format: the server converts CD audio,

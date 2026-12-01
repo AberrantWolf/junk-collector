@@ -126,6 +126,14 @@ Each journey starts its own temporary server and data directory. The runner cont
 after a failure and exits non-zero if any journey failed. Some offline provider
 fixtures rely on debug-only hooks that release builds never enable.
 
+When a journey reads server data directly, use `readCatalog(url)` or `readEntry(id)`
+from `web/tests/support/catalog-reads.mjs` (every test page has them), not a bare
+`fetch(...).json()`. While all of the server's read connections are in use, it
+answers a read with `503 catalog_busy`, and the app tries again. The helpers do the
+same, and stop with the server's answer on any other error. Inside `expect.poll`,
+pass `{busyAsNull:true}` so a busy answer keeps the poll waiting, and read the result
+with `?.`.
+
 [Faster testing](plans/faster-testing.md) plans moving screen decision rules into
 plain Node tests and letting one journey scenario run alone.
 

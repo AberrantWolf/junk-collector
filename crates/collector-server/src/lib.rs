@@ -35,9 +35,10 @@ use collector_app::{
     PlanIngestCommand, PrepareMusicAlbum, PrepareMusicTrack, PresentedAsset, PresentedCollection,
     PresentedEvidence, PresentedItem, ProcessingSummary, PublishProviderArtworkCommand,
     RecoveryCodesStatus, ResolveMetadataCommand, RetryIngestCommand, ReturnLoanCommand,
-    ReviewImportCommand, SaveItemCommand, SaveItemEditCommand, SessionView, SpecimenDetails,
-    StartIngestCommand, StartLoanCommand, StartProcessingCommand, UndoDisposalCommand,
-    UpdateAssetCommand, UpdateMetadataAuthorityCommand, UpdateMetadataPreferences,
+    ReviewImportCommand, SaveItemCommand, SaveItemEditCommand, SessionView, SkipIngestStepCommand,
+    SpecimenDetails, StartIngestCommand, StartLoanCommand, StartProcessingCommand,
+    UndoDisposalCommand, UpdateAssetCommand, UpdateMetadataAuthorityCommand,
+    UpdateMetadataPreferences,
 };
 use collector_client::Pairing;
 use collector_core::*;
@@ -966,6 +967,7 @@ fn curation_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(discard_ingest))
         .routes(routes!(cancel_ingest))
         .routes(routes!(retry_ingest))
+        .routes(routes!(skip_ingest_step))
         .routes(routes!(correct_ingest_association))
         .routes(routes!(provisional_import))
         .routes(routes!(analyze_provisional_import))
@@ -4639,6 +4641,25 @@ async fn retry_ingest(
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || state.service.retry_ingest(&actor, id, command, &context)).await?,
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/ingests/{id}/skip", params(("id" = ImportId, Path), ("Idempotency-Key" = String, Header)), request_body = SkipIngestStepCommand, responses((status = 200, body = IngestDetail), (status = 403), (status = 404), (status = 409), (status = 422)))]
+async fn skip_ingest_step(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<ImportId>,
+    Json(command): Json<SkipIngestStepCommand>,
+) -> ApiResult<Json<IngestDetail>> {
+    let actor = principal(&state, &headers).await?;
+    let context = command_context(&headers)?;
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .skip_ingest_step(&actor, id, command, &context)
+        })
+        .await?,
     ))
 }
 

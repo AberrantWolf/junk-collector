@@ -325,7 +325,7 @@ try{
  const clientCompletionCalls=[];page.on('request',request=>{if(request.method()==='POST'&&request.url().includes('/metadata/acquisitions/complete'))clientCompletionCalls.push(request.url());});
  await metadataReview.getByRole('button',{name:'Find possible albums',exact:true}).click();
  await page.getByRole('navigation',{name:'Places'}).getByRole('button',{name:'Library',exact:true}).click();
- await expect.poll(()=>page.evaluate(async()=>{const id=localStorage.getItem('primary-music-item-id');return (await(await fetch(`/api/v1/items/${id}/metadata`)).json()).revision;}),{timeout:30000}).toBe(1);
+ await expect.poll(()=>page.evaluate(async()=>{const id=localStorage.getItem('primary-music-item-id');return (await readCatalog(`/api/v1/items/${id}/metadata`,{busyAsNull:true}))?.revision;}),{timeout:30000}).toBe(1);
  const settled=await page.evaluate(async()=>await readCatalog(`/api/v1/items/${localStorage.getItem('primary-music-item-id')}/metadata`));
  assert.equal(settled.revision,1,'accepted lookup did not resolve after leaving its page');
  assert.equal(settled.display.title.value,'A test pressing','a text search overwrote a manual title');
@@ -559,7 +559,7 @@ try{
  await resumeForm.getByLabel('Original files').setInputFiles({name:'browser-disc.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(uploadBytes.length,38)});
  await resumeForm.getByRole('button',{name:'Resume upload',exact:true}).click();
  await page.waitForFunction(()=>!document.querySelector('form[aria-label="Resume upload"] button')?.disabled);
- const retained=await page.evaluate(async id=>(await fetch(`/api/v1/imports/${id}`)).json(),interruptedId);
+ const retained=await page.evaluate(id=>readCatalog(`/api/v1/imports/${id}`),interruptedId);
  assert.equal(retained.files[0].received_bytes,4194304,'mismatched source appended bytes');
  let lostFinalResponse=false;
  await page.route('**/api/v1/imports/*/files/*',async route=>{
@@ -577,7 +577,7 @@ try{
  const currentImport=async()=>openedImport?getJson(`/imports/${openedImport}`):null;
  await expect.poll(async()=>(await importState()).phase,{timeout:30000}).toBe('analyzing');
  await expect(importWorkspace.getByRole('progressbar',{name:'Checking uploaded files',exact:true})).toHaveCount(0);
- const resumed=await page.evaluate(async id=>(await fetch(`/api/v1/imports/${id}`)).json(),interruptedId);
+ const resumed=await page.evaluate(id=>readCatalog(`/api/v1/imports/${id}`),interruptedId);
  assert.equal(resumed.files[0].received_bytes,uploadBytes.length);
  assert.equal(lostFinalResponse,true);await page.unroute('**/api/v1/imports/*/files/*');
  assert.equal(importsCreated,createdBeforeResume,'resume created another Import');
@@ -757,7 +757,7 @@ try{
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
  await page.goto(`https://localhost:${port}/entry/${musicItemId}/identity?collection=${submissionCollection}`);
  await submissionReview.locator('article.candidate').filter({has:page.getByText('Unregistered CD fixture',{exact:true})}).getByRole('button',{name:'Refresh release and tracks',exact:true}).click();
- await expect.poll(()=>page.evaluate(async id=>(await(await fetch(`/api/v1/items/${id}/music-disc-coverage`)).json()).sources.find(source=>source.recorded_disc_id)?.musicbrainz_submission_toc,musicItemId),{timeout:30000}).toBeNull();
+ await expect.poll(()=>page.evaluate(async id=>(await readCatalog(`/api/v1/items/${id}/music-disc-coverage`,{busyAsNull:true}))?.sources.find(source=>source.recorded_disc_id)?.musicbrainz_submission_toc,musicItemId),{timeout:30000}).toBeNull();
  await expect(submissionReview.getByRole('link',{name:'Submit Disc ID to MusicBrainz',exact:true})).toHaveCount(0);
  await openSubmissionTracks();
  await expect(restoredCurator.getByRole('region',{name:'Album tracks'}).getByText(/Unregistered opening$/)).toBeVisible();
@@ -770,7 +770,7 @@ try{
  },{id:musicItemId,candidate:submissionOriginalChoice});
  await clickAction(restoredCurator,'Refresh tracks');
  const orderingPaths=['music-tracks','music-disc-coverage','music-preparation-plan'].map(endpoint=>`/api/v1/items/${musicItemId}/${endpoint}`);
- const [originalRows,originalCoverage,originalPlan]=await page.evaluate(async paths=>Promise.all(paths.map(async path=>(await fetch(path)).json())),orderingPaths);
+ const [originalRows,originalCoverage,originalPlan]=await page.evaluate(async paths=>Promise.all(paths.map(path=>readCatalog(path))),orderingPaths);
  const originalRow=originalRows[0];
  const originalSource=originalCoverage.sources.find(source=>source.capture_id===originalRow.capture_id&&source.source_representation_id===originalRow.source_representation_id);
  const originalDisc=originalPlan.discs.find(disc=>disc.sources.some(source=>source.source_representation_id===originalRow.source_representation_id));
@@ -820,7 +820,7 @@ try{
  assert.ok(verification.tracks.every(track=>track.checksums.some(checksum=>checksum.confidence===17)),'database confidence was not recorded');
  // Each original keeps its own AccurateRip result.
  const checkedAlbumId=await page.evaluate(()=>new URL(location.href).searchParams.get('item')||location.pathname.split('/')[2]);
- const checkedAlbum=await page.evaluate(async id=>(await fetch('/api/v1/items/'+id)).json(),checkedAlbumId);
+ const checkedAlbum=await page.evaluate(id=>readCatalog('/api/v1/items/'+id),checkedAlbumId);
  assert.equal(checkedAlbum.accuraterip.filter(check=>check.status==='verified').length,1);
  assert.ok(checkedAlbum.accuraterip.some(check=>check.status===null),'the unchecked original must not acquire the other disc’s result');
  await page.getByRole('button',{name:'‹ Library',exact:true}).click();
@@ -868,7 +868,7 @@ try{
   assert.equal(await cdCurator.getByLabel('Title',{exact:true}).isDisabled(),false,'accepted encoding blocked unrelated inventory editing');
   await entryTab(page,'files');
   // Both requested tracks may run for this account; provider IO has reserved capacity.
-  await expect.poll(async()=>page.evaluate(async()=>((await(await fetch('/api/v1/jobs?limit=100')).json()).items).filter(job=>job.kind==='music_derivative'&&job.state==='running').length),{timeout:15000}).toBe(2);
+  await expect.poll(async()=>page.evaluate(async()=>((await readCatalog('/api/v1/jobs?limit=100',{busyAsNull:true}))?.items??[]).filter(job=>job.kind==='music_derivative'&&job.state==='running').length),{timeout:15000}).toBe(2);
   const beforeDownload=accurateRipRequests;accurateRipDelay=3000;
   const [providerRequest]=await Promise.all([page.waitForRequest(request=>request.method()==='POST'&&request.url().includes('/accuraterip-check')),cdDocket.getByRole('button',{name:'Check now',exact:true}).click()]);
   // A separate low-level API owner shares the workflow's provider acquisition.
@@ -888,13 +888,13 @@ try{
   await openActivity(cancellationPage);
   await cancellationPage.locator(`[data-work-open="job:${duplicate.job_id||duplicate.id}"]`).click();
   await cancellationPage.getByRole('button',{name:'Cancel task',exact:true}).click();
-  await expect.poll(async()=>cancellationPage.evaluate(async id=>(await(await fetch('/api/v1/jobs/'+id)).json()).state,duplicate.job_id||duplicate.id),{timeout:30000}).toMatch(/^(cancel_requested|cancelled)$/);
+  await expect.poll(async()=>cancellationPage.evaluate(async id=>(await readCatalog('/api/v1/jobs/'+id,{busyAsNull:true}))?.state,duplicate.job_id||duplicate.id),{timeout:30000}).toMatch(/^(cancel_requested|cancelled)$/);
   await cancellationPage.close();
   await page.getByRole('button',{name:'‹ Library',exact:true}).click();await page.getByRole('searchbox',{name:'Search collection'}).waitFor();
   await openEntry(page,null,'files');
   await expect.poll(verifiedChecks,{timeout:30000}).toBe(2);
   await cdCheckSettled();
-  await expect.poll(async()=>page.evaluate(async id=>(await(await fetch('/api/v1/jobs/'+id)).json()).state,duplicate.job_id||duplicate.id),{timeout:30000}).toBe('cancelled');
+  await expect.poll(async()=>page.evaluate(async id=>(await readCatalog('/api/v1/jobs/'+id,{busyAsNull:true}))?.state,duplicate.job_id||duplicate.id),{timeout:30000}).toBe('cancelled');
   assert.equal(accurateRipRequests,beforeDownload+1,'equivalent concurrent requests downloaded twice');accurateRipDelay=0;console.log('Concurrent provider journey passed: two same-account encodes, reserved download, shared waiting, one-requester cancellation, reopen and unchanged refresh.');
   await entryTab(page,'files');
   // Preparing publishes Capture outputs independently of an inventory save.
