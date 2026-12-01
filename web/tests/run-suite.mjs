@@ -19,7 +19,13 @@ if (models.length)
     `journeys.json lists model tests (${models.join(', ')}); remove them, test:models finds them by name`,
   );
 // These measure timing or play real audio, so they run alone after the others.
-const serial = new Set(['opus-preparation', 'local-playback', 'scale', 'fx04', 'remote-media']);
+const serial = new Set([
+  'opus-preparation',
+  'local-playback',
+  'scale',
+  'library-paging',
+  'remote-media',
+]);
 const args = process.argv.slice(2);
 const list = args.includes('--list');
 const requested = args.filter((arg) => arg !== '--list');

@@ -1,20 +1,11 @@
 // Model tests for the expert file checks: which checks an import offers and
 // which one is chosen, worked out from the checks the server lists for the
 // entry, never from the entry's type.
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
 import assert from 'node:assert/strict';
-const sourceDir = fileURLToPath(new URL('../src/', import.meta.url));
-const result = await build({
-  entryPoints: [sourceDir + 'entry/file-checks.ts'],
-  bundle: true,
-  write: false,
-  format: 'esm',
-  platform: 'neutral',
-});
-const model = await import(
-  'data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64')
-);
+import test from 'node:test';
+import { loadSource } from './support/load-source.mjs';
+
+const model = await loadSource('entry/file-checks');
 
 const check = (id, state = 'available') => ({
   id,
@@ -43,17 +34,15 @@ const unknown = [
   check('org.example.video.catalog-verification'),
 ];
 
-// An entry has checks here only when the server lists one this page can run.
-{
+test('offered file checks, default selection, and catalog snapshot providers', () => {
+  // An entry has checks here only when the server lists one this page can run.
   assert.equal(model.hasFileChecks(music), true);
   assert.equal(model.hasFileChecks(games), true);
   assert.equal(model.hasFileChecks(unknown), false);
   assert.equal(model.hasFileChecks([]), false);
-}
 
-// Digital audio analysis is offered only for loose audio files, never for a
-// disc rip with a cue sheet; AccurateRip is run from the import's card.
-{
+  // Digital audio analysis is offered only for loose audio files, never for a
+  // disc rip with a cue sheet; AccurateRip is run from the import's card.
   assert.deepEqual(ids(model.offeredChecks(music, files('01.flac', '02.flac'))), [
     'org.junk.music.import-analysis',
     'org.junk.music.cd-structure',
@@ -69,11 +58,9 @@ const unknown = [
     'org.junk.games.catalog-verification',
   ]);
   assert.deepEqual(model.offeredChecks(unknown, files('a.flac')), []);
-}
 
-// The first check: a focused opening, then last time's choice while it is
-// still offered, then the usual one, then the first that can run.
-{
+  // The first check: a focused opening, then last time's choice while it is
+  // still offered, then the usual one, then the first that can run.
   assert.equal(
     model.firstCheck(music, files('01.flac'), 'files'),
     'org.junk.music.import-analysis',
@@ -107,13 +94,9 @@ const unknown = [
     'org.junk.games.hash-tracks',
   );
   assert.equal(model.firstCheck(unknown, files('a.flac')), '');
-}
 
-// Catalog snapshots are loaded only for the catalogs the entry's checks use.
-{
+  // Catalog snapshots are loaded only for the catalogs the entry's checks use.
   assert.deepEqual(model.catalogSnapshotProviders(music), ['org.junk.providers.accuraterip']);
   assert.deepEqual(model.catalogSnapshotProviders(games), ['org.junk.providers.local-dat']);
   assert.deepEqual(model.catalogSnapshotProviders(unknown), []);
-}
-
-console.log('file checks model checks passed');
+});

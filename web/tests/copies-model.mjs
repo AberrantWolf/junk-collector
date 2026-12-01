@@ -1,23 +1,14 @@
 // Model tests for what the Copies tab saves: prices are exact, a copy or part
 // edit sends back every stored fact the form does not show, a copy on loan
 // stays lent, and what became of a copy reads back the way it was written.
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
 import assert from 'node:assert/strict';
-const source = fileURLToPath(new URL('../src/', import.meta.url));
-const result = await build({
-  entryPoints: [source + 'entry/copies-model.ts'],
-  bundle: true,
-  write: false,
-  format: 'esm',
-  platform: 'neutral',
-});
-const model = await import(
-  'data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64')
-);
+import test from 'node:test';
+import { loadSource } from './support/load-source.mjs';
 
-// Prices are read as text: no rounding, no floating-point drift.
-{
+const model = await loadSource('entry/copies-model');
+
+test('prices parse exactly and default currency follows language', () => {
+  // Prices are read as text: no rounding, no floating-point drift.
   assert.deepEqual(model.parsePrice('19.99', 'USD'), {
     ok: true,
     value: { currency: 'USD', minor_units: 1999 },
@@ -71,10 +62,23 @@ const model = await import(
     );
   }
   assert.equal(model.priceText({ currency: 'USD', minor_units: 5 }), '0.05');
-}
 
-// A first currency guess follows the browser's language.
-{
+  // Decimal commas are read exactly; thousands separators are refused with a reason.
+  assert.deepEqual(model.parsePrice('19,99', 'EUR'), {
+    ok: true,
+    value: { currency: 'EUR', minor_units: 1999 },
+  });
+  assert.deepEqual(model.parsePrice('5,5', 'EUR'), {
+    ok: true,
+    value: { currency: 'EUR', minor_units: 550 },
+  });
+  const thousands = model.parsePrice('1,000', 'JPY');
+  assert.equal(thousands.ok, false);
+  assert.match(thousands.message, /thousands/);
+  assert.equal(model.parsePrice('1.234,56', 'EUR').ok, false);
+  assert.match(model.parsePrice('abc', 'USD').message, /number/);
+
+  // A first currency guess follows the browser's language.
   assert.equal(model.currencyForLanguage('ja-JP'), 'JPY');
   assert.equal(model.currencyForLanguage('de-DE'), 'EUR');
   assert.equal(model.currencyForLanguage('en-GB'), 'GBP');
@@ -85,7 +89,31 @@ const model = await import(
   );
   assert.equal(model.currencyForLanguage(undefined), 'USD');
   assert.equal(model.currencyForLanguage('not a language'), 'USD');
-}
+
+  // A currency is shown only with a price.
+  assert.equal(model.currencyForPrice('', '', false, 'JPY'), '', 'no price, no currency');
+  assert.equal(
+    model.currencyForPrice('1', '', false, 'JPY'),
+    'JPY',
+    'the first digit fills in the usual currency',
+  );
+  assert.equal(
+    model.currencyForPrice('12', 'EUR', false, 'JPY'),
+    'EUR',
+    'a currency already shown is kept',
+  );
+  assert.equal(
+    model.currencyForPrice('', 'JPY', false, 'JPY'),
+    '',
+    'clearing the price clears a filled-in currency',
+  );
+  assert.equal(
+    model.currencyForPrice('', 'EUR', true, 'JPY'),
+    'EUR',
+    'a chosen currency stays when the price is cleared',
+  );
+  assert.equal(model.currencyForPrice('  ', '', false, 'USD'), '', 'spaces are no price');
+});
 
 const specimen = (more = {}) => ({
   id: 's1',
@@ -105,8 +133,8 @@ const specimen = (more = {}) => ({
   ...more,
 });
 
-// Editing a copy sends back what the form does not show.
-{
+test('copy edits preserve hidden facts, active loans, and form revisions', () => {
+  // Editing a copy sends back what the form does not show.
   const current = specimen();
   const draft = model.copyDraft(current);
   assert.equal(draft.currency, 'USD', 'a stored price keeps its currency');
@@ -139,14 +167,12 @@ const specimen = (more = {}) => ({
     false,
     'a copy needs a name',
   );
-}
 
-// A new copy starts with nothing recorded, not even a currency.
-{
-  const draft = model.copyDraft(undefined);
-  assert.equal(draft.currency, '', 'no currency is shown before a price');
-  const saved = model.copyDetails({ ...draft, label: ' Spare ' }, undefined);
-  assert.deepEqual(saved.value, {
+  // A new copy starts with nothing recorded, not even a currency.
+  const blank = model.copyDraft(undefined);
+  assert.equal(blank.currency, '', 'no currency is shown before a price');
+  const created = model.copyDetails({ ...blank, label: ' Spare ' }, undefined);
+  assert.deepEqual(created.value, {
     label: 'Spare',
     condition: 'unknown',
     ownership: 'owned',
@@ -155,7 +181,7 @@ const specimen = (more = {}) => ({
     private_notes: null,
   });
   const bought = model.copyDetails(
-    { ...draft, label: 'Spare', bought: true, currency: 'JPY', price: '2400', store: '' },
+    { ...blank, label: 'Spare', bought: true, currency: 'JPY', price: '2400', store: '' },
     undefined,
   );
   assert.deepEqual(bought.value.acquisition, {
@@ -164,38 +190,8 @@ const specimen = (more = {}) => ({
     cost: { currency: 'JPY', minor_units: 2400 },
     coordinates: null,
   });
-}
 
-// A currency is shown only with a price: the first digit fills in the
-// usual currency, clearing the price clears it, and a currency the person
-// chose or that was saved with the price stays.
-{
-  assert.equal(model.currencyForPrice('', '', false, 'JPY'), '', 'no price, no currency');
-  assert.equal(
-    model.currencyForPrice('1', '', false, 'JPY'),
-    'JPY',
-    'the first digit fills in the usual currency',
-  );
-  assert.equal(
-    model.currencyForPrice('12', 'EUR', false, 'JPY'),
-    'EUR',
-    'a currency already shown is kept',
-  );
-  assert.equal(
-    model.currencyForPrice('', 'JPY', false, 'JPY'),
-    '',
-    'clearing the price clears a filled-in currency',
-  );
-  assert.equal(
-    model.currencyForPrice('', 'EUR', true, 'JPY'),
-    'EUR',
-    'a chosen currency stays when the price is cleared',
-  );
-  assert.equal(model.currencyForPrice('  ', '', false, 'USD'), '', 'spaces are no price');
-}
-
-// A copy on loan stays lent until the loan is returned.
-{
+  // A copy on loan stays lent until the loan is returned.
   const lent = specimen({
     possession: 'lent',
     loans: [{ id: 'l1', contact: 'Sam', lent_at: '2026-09-01', due_at: null, returned_at: null }],
@@ -217,10 +213,27 @@ const specimen = (more = {}) => ({
     ['b', 'a'],
     'newest loan first',
   );
-}
 
-// Parts: the data carrier follows the part without losing its own facts.
-{
+  // Each form sends the revision it opened on, not the page's newer one.
+  const form = model.openForm({ kind: 'copy', draft: { label: 'A' } }, 4);
+  assert.deepEqual(
+    model.withRevision(form, { details: 1 }),
+    { expected_revision: 4, details: 1 },
+    'a form opened on revision 4 names 4 even after the page moves on',
+  );
+  assert.equal(model.formChanged(form), false);
+  assert.equal(model.formChanged({ ...form, draft: { label: 'B' } }), true);
+  const kept = model.keepAfterClash(form, 7);
+  assert.equal(
+    model.withRevision(kept, {}).expected_revision,
+    7,
+    'keeping what was typed after a clash saves onto the newer version',
+  );
+  assert.equal(form.revision, 4, 'the original form is not changed');
+});
+
+test('parts, carriers, disposals, summaries, bought-as-files, and copy deletion', () => {
+  // Parts: the data carrier follows the part without losing its own facts.
   const disc = {
     id: 'c1',
     label: 'Disc 1',
@@ -278,11 +291,9 @@ const specimen = (more = {}) => ({
     model.nextPosition(specimen({ components: [disc, { ...disc, id: 'c2', position: 4 }] })),
     5,
   );
-}
 
-// Part kinds: the type's own, the current kind kept, and data-holding kinds
-// only when imported files belong to the part.
-{
+  // Part kinds: the type's own, the current kind kept, and data-holding kinds
+  // only when imported files belong to the part.
   const all = [
     { id: 'cartridge', label: 'Cartridge' },
     { id: 'optical_disc', label: 'Disc' },
@@ -319,10 +330,8 @@ const specimen = (more = {}) => ({
     files: false,
     attachments: false,
   });
-}
 
-// What became of a copy is one line of text that reads back as written.
-{
+  // What became of a copy is one line of text that reads back as written.
   assert.equal(model.goneReason('sold', ''), 'Sold');
   assert.equal(model.goneReason('given', ' to my sister '), 'Given away: to my sister');
   assert.equal(model.goneReason('other', 'Water damage'), 'Water damage');
@@ -377,10 +386,8 @@ const specimen = (more = {}) => ({
     possession: 'elsewhere',
   });
   assert.equal(model.goneDraft(specimen(), '2026-11-01').date, '2026-11-01');
-}
 
-// Summary lines say only what was recorded.
-{
+  // Summary lines say only what was recorded.
   assert.equal(model.copySummary(specimen({ condition: 'unknown' })), '');
   assert.equal(
     model.copySummary(
@@ -390,12 +397,11 @@ const specimen = (more = {}) => ({
   );
   assert.match(model.formatDay('2026-09-10'), /2026/);
   assert.equal(model.formatDay('not a day'), 'not a day');
-}
-// Only downloads are listed under "Bought as files"; rips belong to copies.
-{
-  const none = { item_id: 'i', specimen_id: null, component_id: null, carrier_id: null };
-  const download = { association: none, purchase: null };
-  const rip = { association: { ...none, specimen_id: 's', carrier_id: 'k' }, purchase: null };
+
+  // Only downloads are listed under "Bought as files"; rips belong to copies.
+  const noneAssoc = { item_id: 'i', specimen_id: null, component_id: null, carrier_id: null };
+  const download = { association: noneAssoc, purchase: null };
+  const rip = { association: { ...noneAssoc, specimen_id: 's', carrier_id: 'k' }, purchase: null };
   assert.equal(
     model.boughtAsFiles({ digital_audio: true, specimens: [] }, download),
     true,
@@ -433,76 +439,29 @@ const specimen = (more = {}) => ({
     true,
     'recorded purchase details stay visible',
   );
-}
 
-// Each form sends the revision it opened on, not the page's newer one.
-{
-  const form = model.openForm({ kind: 'copy', draft: { label: 'A' } }, 4);
-  assert.deepEqual(
-    model.withRevision(form, { details: 1 }),
-    { expected_revision: 4, details: 1 },
-    'a form opened on revision 4 names 4 even after the page moves on',
-  );
-  assert.equal(model.formChanged(form), false);
-  assert.equal(model.formChanged({ ...form, draft: { label: 'B' } }), true);
-  const kept = model.keepAfterClash(form, 7);
-  assert.equal(
-    model.withRevision(kept, {}).expected_revision,
-    7,
-    'keeping what was typed after a clash saves onto the newer version',
-  );
-  assert.equal(form.revision, 4, 'the original form is not changed');
-}
-
-// Decimal commas are read exactly; thousands separators are refused with a reason.
-{
-  assert.deepEqual(model.parsePrice('19,99', 'EUR'), {
-    ok: true,
-    value: { currency: 'EUR', minor_units: 1999 },
-  });
-  assert.deepEqual(model.parsePrice('5,5', 'EUR'), {
-    ok: true,
-    value: { currency: 'EUR', minor_units: 550 },
-  });
-  const thousands = model.parsePrice('1,000', 'JPY');
-  assert.equal(thousands.ok, false);
-  assert.match(thousands.message, /thousands/);
-  assert.equal(model.parsePrice('1.234,56', 'EUR').ok, false);
-  assert.match(model.parsePrice('abc', 'USD').message, /number/);
-}
-
-// Deleting a copy is refused while it is lent or while files or attachments
-// belong to it, for the copy itself and for any of its parts; another copy's
-// files don't stop it. What goes with it is listed.
-{
-  const parts = [
-    {
-      id: 'c1',
-      label: 'Disc 1',
-      kind: 'optical_disc',
-      position: 1,
-      carrier: { id: 'k1', label: 'Disc 1', kind: 'optical_disc' },
-    },
-  ];
+  // Deleting a copy is refused while it is lent or while files or attachments
+  // belong to it.
+  const parts = [disc];
   const copy = specimen({
     components: parts,
     loans: [{ id: 'l1', contact: 'Sam', lent_at: '2026-09-01', returned_at: '2026-09-02' }],
   });
-  const none = { captures: [], assets: [] };
-  const free = model.copyDeletion(none, copy);
+  const emptyItem = { captures: [], assets: [] };
+  const free = model.copyDeletion(emptyItem, copy);
   assert.equal(free.blocked, null);
   assert.equal(free.goes.length, 4, 'parts, loans, purchase details and the note');
   assert.equal(
     model.copyDeletion(
-      none,
+      emptyItem,
       specimen({ components: [], loans: [], acquisition: null, private_notes: null }),
     ).goes.length,
     0,
   );
-  for (const [why, item, value] of [
+  for (const [why, itemState, value] of [
     [
       'lent',
-      none,
+      emptyItem,
       specimen({
         loans: [{ id: 'l2', contact: 'Alex', lent_at: '2026-09-03' }],
         possession: 'lent',
@@ -522,7 +481,7 @@ const specimen = (more = {}) => ({
       copy,
     ],
   ])
-    assert.ok(model.copyDeletion(item, value).blocked, `refused: ${why}`);
+    assert.ok(model.copyDeletion(itemState, value).blocked, `refused: ${why}`);
   assert.equal(
     model.copyDeletion(
       {
@@ -534,11 +493,9 @@ const specimen = (more = {}) => ({
     null,
     "another copy's files and attachments",
   );
-}
 
-// Undoing a disposal sends the kept state back untouched; only an older
-// record without it sends what the person chose.
-{
+  // Undoing a disposal sends the kept state back untouched; only an older
+  // record without it sends what the person chose.
   const kept = specimen({
     ownership: {
       state: 'disposed',
@@ -552,14 +509,13 @@ const specimen = (more = {}) => ({
     ownership: { state: 'disposed', date: '2026-09-12', reason: 'Sold' },
     possession: 'elsewhere',
   });
-  const draft = { ownership: 'owned', possession: 'present' };
+  const undoDraft = { ownership: 'owned', possession: 'present' };
   assert.equal(model.undoNeedsHolding(kept), false);
   assert.deepEqual(model.undoCommand(kept, model.emptyUndoDraft), { ok: true, value: {} });
   assert.equal(model.undoNeedsHolding(older), true);
-  assert.deepEqual(model.undoCommand(older, draft), { ok: true, value: draft });
+  assert.deepEqual(model.undoCommand(older, undoDraft), { ok: true, value: undoDraft });
   // An older record needs both chosen; the form starts with neither.
   assert.equal(model.undoCommand(older, model.emptyUndoDraft).ok, false);
   assert.equal(model.undoCommand(older, { ...model.emptyUndoDraft, ownership: 'owned' }).ok, false);
   assert.equal(model.undoNeedsHolding(specimen()), false, 'a copy that is not gone');
-}
-console.log('Copies model tests passed');
+});

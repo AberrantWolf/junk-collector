@@ -1331,7 +1331,7 @@ try {
   // start another import.
   const createdBeforeResume = importsCreated;
   assert.equal((await getJson(`/imports/${interruptedId}`)).files[0].received_bytes, 4194304);
-  // FX-01 retains search on reload. Explicitly leave the old provider-title search
+  // Search is retained on reload. Explicitly leave the old provider-title search
   // after overriding that title, so subsequent list selections use all entries.
   await page.getByRole('button', { name: 'Library', exact: true }).first().click();
   await page.getByRole('searchbox', { name: 'Search collection' }).fill('');
@@ -3285,7 +3285,7 @@ try {
     },
     { sourceItem, targetItem },
   );
-  // FX-05 makes tombstones curator-readable for Restore; retirement still hides them from ordinary browsing.
+  // Tombstones stay curator-readable for Restore; retirement still hides them from ordinary browsing.
   assert.equal(mergedDiscs.sourceRemoved, true, 'retired placeholder remained an active item');
   assert.equal(
     mergedDiscs.listed,

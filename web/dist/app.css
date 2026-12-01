@@ -785,7 +785,7 @@ hr {
   }
 }
 
-/* FX-01: keep the archive's existing palette and artwork rows, while giving
+/* Keep the archive's existing palette and artwork rows, while giving
    navigation and the selected record their own readable space. */
 .browse-options {
   display: flex;

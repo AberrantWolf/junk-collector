@@ -1,7 +1,7 @@
 import { waitForServer } from './support/runtime.mjs';
 import { stopProcess } from './support/runtime.mjs';
 import { clickAction } from './actions.mjs';
-// FX-05 lifecycle acceptance against a temporary real server and browser profile.
+// Audio reimport lifecycle acceptance against a temporary real server and browser profile.
 import { chromium, expect } from './support/browser.mjs';
 import { spawn, spawnSync } from './support/runtime.mjs';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
@@ -14,7 +14,7 @@ const ports = await fixturePorts(3);
 import { openEntry } from './shell.mjs';
 
 const root = path.resolve(import.meta.dirname, '../..');
-const scratch = await mkdtemp(path.join(tmpdir(), 'collector-fx05-'));
+const scratch = await mkdtemp(path.join(tmpdir(), 'collector-audio-reimport-'));
 const config = path.join(scratch, 'collector.toml');
 const binary =
   process.env.COLLECTOR_SERVER_BINARY || path.join(root, 'target/debug/collector-server');
@@ -283,7 +283,7 @@ try {
   clean = await importAction('Run this import again');
   await clean.getByRole('button', { name: 'Check what will change', exact: true }).click();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-  await page.screenshot({ path: '/tmp/fx05-mobile-review.png', fullPage: true });
+  await page.screenshot({ path: '/tmp/audio-reimport-mobile-review.png', fullPage: true });
   await clean.getByRole('button', { name: 'Back to options', exact: true }).click();
   await clickAction(page.locator('.entry-actions'), 'Remove or delete…');
   await page
@@ -311,7 +311,7 @@ try {
   });
   assert.deepEqual(errors, []);
   console.log(
-    'FX-05 browser passed: retained reuse, reviewed defaults, same identity, upload failure/reopen/resume, uninterrupted historical playback, mobile review, removal/restoration.',
+    'Audio reimport browser passed: retained reuse, reviewed defaults, same identity, upload failure/reopen/resume, uninterrupted historical playback, mobile review, removal/restoration.',
   );
 } catch (error) {
   if (page) {

@@ -1,6 +1,6 @@
 import { waitForServer } from './support/runtime.mjs';
 import { stopProcess } from './support/runtime.mjs';
-// FX-04 pagination and navigation regression (explicit scale mode is optional) against a temporary real server/profile.
+// Library pagination and navigation regression (explicit scale mode is optional) against a temporary real server/profile.
 import { chromium, expect } from './support/browser.mjs';
 import { spawn, spawnSync } from './support/runtime.mjs';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
@@ -13,7 +13,7 @@ const ports = await fixturePorts(3);
 import { openActivity } from './shell.mjs';
 
 const root = path.resolve(import.meta.dirname, '../..');
-const scratch = await mkdtemp(path.join(tmpdir(), 'collector-fx04-'));
+const scratch = await mkdtemp(path.join(tmpdir(), 'collector-library-paging-'));
 const config = path.join(scratch, 'collector.toml');
 const binary =
   process.env.COLLECTOR_SERVER_BINARY || path.join(root, 'target/debug/collector-server');
@@ -239,7 +239,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   assert.deepEqual(errors, []);
   console.log(
-    `FX-04 browser passed: ${count} entries, ${count} imports, paged destination, attachment, separate direct-linked history, draft and mobile.`,
+    `Library paging browser passed: ${count} entries, ${count} imports, paged destination, attachment, separate direct-linked history, draft and mobile.`,
   );
 } catch (error) {
   if (page) {
@@ -251,7 +251,11 @@ try {
     );
     console.error(logs.slice(-5000));
     await page
-      .screenshot({ path: '/tmp/fx04-browser-failure.png', fullPage: true, timeout: 2000 })
+      .screenshot({
+        path: '/tmp/library-paging-browser-failure.png',
+        fullPage: true,
+        timeout: 2000,
+      })
       .catch(() => {});
   }
   throw error;

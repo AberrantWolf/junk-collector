@@ -64,16 +64,16 @@ Each journey's own time, as `run-suite.mjs` reports it:
 | `integration` (`smoke.mjs`) | 151.2 until it failed (see findings) | `game-catalog` | 11.5 |
 | `opus-preparation` | 92.1 | `game-audio` | 10.4 |
 | `purchases` (`digital-purchases.mjs`) | 86.6 | `navigation` | 10.1 |
-| `intake-review` | 86.2 | `fx06` | 9.6 |
+| `intake-review` | 86.2 | `account-sessions` | 9.6 |
 | `digital-matching` | 47.5 | `smoke` (`quick-smoke.mjs`) | 7.3 |
 | `work` | 41.9 | `remote-media` | 7.0 |
 | `browse` | 31.1 | `storage` | 6.7 |
-| `fx05` | 22.3 | `local-playback` | 6.5 |
-| `fx04-review` | 20.2 | `accounts` | 6.3 |
+| `audio-reimport` | 22.3 | `local-playback` | 6.5 |
+| `review-regressions` | 20.2 | `accounts` | 6.3 |
 | `cd-library` | 19.3 | `documents` | 5.4 |
 | `scans` | 19.2 | `backup-reminder` | 4.5 |
 | `email-purchases` | 16.9 | 7 others | under 3 each |
-| `fx04` | 14.7 | | |
+| `library-paging` | 14.7 | | |
 
 Inside the slowest journeys, the time splits like this:
 
@@ -83,7 +83,7 @@ Inside the slowest journeys, the time splits like this:
 | `intake-review.mjs` (86.2 s) | 0.5 s | 1.8 s | Inbox imports, provider settlement and two server restarts, mixed in with the steps | Inbox chooser 2.0 s, intake review 31.5 s, cleanup and progress 50.3 s |
 | `intake-review.mjs` with `AUTO_GROUPING_ONLY` | 0.5 s | 1.6 s | 4 disc imports 0.7 s, intake completion 2.3 s, then 11.0 s waiting for automatic grouping | It failed at 16.6 s (see [findings](#findings-from-planning)). Removal and deletion come after the undo and a restart. |
 | `browse.mjs` (31.1 s) | 0.6 s | 2.0 s | 5.6 s creating 62 entries through the API, then 2.2 s waiting for the background library index | About 21 s |
-| `fx05.mjs` (22.3 s) | 0.5 s | 2.7 s, including seeding one entry through the API | 1.5 s import | About 17.6 s, including a deliberate 5.5 s wait across the player's access recheck |
+| `audio-reimport.mjs` (22.3 s) | 0.5 s | 2.7 s, including seeding one entry through the API | 1.5 s import | About 17.6 s, including a deliberate 5.5 s wait across the player's access recheck |
 | `cd-library.mjs` (19.3 s) | 0.5 s | 1.7 s | 1.0 s API import, then 12.5 s for a library batch over 105 entries | About 3 s |
 
 What this shows:
@@ -102,7 +102,7 @@ What this shows:
   `digital-purchases.mjs` last 1.8–1.9 s, which matches a 2 s list refresh.
   Several sections there also wait for 5 s track-availability refreshes.
 - **Journeys run strictly one after another.** About 18 journeys hard-code
-  their listener ports (for example `fx05.mjs` uses 20001–20003), so they can't
+  their listener ports (for example `audio-reimport.mjs` used 20001–20003), so they can't
   run side by side today.
 - **Rerunning is what costs the most.** A change to the copy choice rule is
   checked only after `digital-purchases.mjs` has run for 77 s. A change to
@@ -438,10 +438,8 @@ it doesn't fit this project:
   would refuse it. A silent reset is not allowed.
 - The fixture would also carry a TLS key and an account database.
 
-The repo already commits old-format data on purpose for upgrade tests
-(`crates/collector-store/tests/fixtures/schema-1`). That is the right use for
-committed fixtures: proving a conversion. It is the wrong use for journey
-setup.
+Committed old-format fixtures are appropriate when proving an active format
+conversion, not for general journey setup.
 
 **API-level seeding.** A Node script signs in over HTTP and creates entries and
 imports through the public API, with no browser:
@@ -450,7 +448,7 @@ imports through the public API, with no browser:
 - `POST /ingests` plus the file uploads makes real imports.
 - It then polls until the jobs finish.
 
-`fx05.mjs`, `browse.mjs` and `cd-library.mjs` already do this from inside the
+`audio-reimport.mjs`, `browse.mjs` and `cd-library.mjs` already do this from inside the
 page with `page.evaluate(fetch…)`. It runs the real application code, so the
 data is honest. States that only background jobs can reach still cost job time,
 but no browser time. Examples are provider matches, automatic grouping and saved
@@ -568,7 +566,7 @@ First splits, by measured cost and how often they are rerun:
 | `album-copy-choice` (choose a copy, then a format, and play) | `two-purchases-disc-one` | about 690 lines of `digital-purchases.mjs` |
 | `combined-album-delete` (delete one copy, then everything) | `combined-two-copies` | the same, plus the copy choice |
 | `grouping-ambiguity` | `four-discs-ambiguous` | four disc imports, with a different provider answer |
-| `replace-originals-while-playing` (fx05) | `music-shelf-with-entry` | sign-in, collection creation, one import |
+| `replace-originals-while-playing` (`audio-reimport`) | `music-shelf-with-entry` | sign-in, collection creation, one import |
 
 Time saved by Phase 3: `review-removes-entry` drops from the whole
 grouping run (imports, about 11 s of grouping, undo, restart: an estimated 30 s or
@@ -605,7 +603,7 @@ real cadence stays covered. It changes only how soon a pass runs.
    CPU cores). Each journey already has its own process, server, data folder and
    browser.
 3. Keep the journeys that measure timing or play real audio
-   (`opus-preparation`, `local-playback`, `fx04` scale, `remote-media`) in a
+   (`opus-preparation`, `local-playback`, `library-paging` / `scale`, `remote-media`) in a
    serial group, so contention can't make them flaky.
 
 With most of the suite's time spent waiting rather than computing, four journeys
@@ -622,7 +620,7 @@ fails only in parallel gets fixed or moved to the serial group, not retried.
 Journeys wait for 2 s list refreshes and 5 s availability refreshes. Where a
 journey only needs fresh data and isn't testing the refresh itself, it should
 reload or reopen the view instead of waiting for the timer. Leave the waits that
-test refresh behaviour, and the deliberate wait in `fx05.mjs` that crosses the
+test refresh behaviour, and the deliberate wait in `audio-reimport.mjs` that crosses the
 player's access recheck. Don't fake the clock (Playwright's `page.clock`) against
 a real server. That would make the screen's timing differ from what users get.
 
@@ -640,7 +638,7 @@ server, through the real UI, before every release and in CI:
   provider settlement, grouping, undo and restart persistence. This is the path
   that builds the grouping snapshots, so it must also run from scratch.
 - `opus-preparation` and `local-playback`: real encoders and real audio output.
-- `fx05`: replacing originals while a track keeps playing.
+- `audio-reimport`: replacing originals while a track keeps playing.
 - `cd-library`: a CD import with AccurateRip and a library batch.
 - `browse` and `navigation`: back and forward, scroll restore and paging.
 - Mobile-width checks already inside these journeys (no horizontal overflow,

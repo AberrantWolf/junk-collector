@@ -1,6 +1,6 @@
 import { waitForServer } from './support/runtime.mjs';
 import { stopProcess } from './support/runtime.mjs';
-// FX-04 review regressions against a temporary real server and browser profile.
+// Review regressions against a temporary real server and browser profile.
 import { chromium, expect } from './support/browser.mjs';
 import { spawn, spawnSync } from './support/runtime.mjs';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
@@ -13,7 +13,7 @@ const ports = await fixturePorts(3);
 import { openEntry } from './shell.mjs';
 
 const root = path.resolve(import.meta.dirname, '../..');
-const scratch = await mkdtemp(path.join(tmpdir(), 'collector-fx04-review-'));
+const scratch = await mkdtemp(path.join(tmpdir(), 'collector-review-regressions-'));
 const config = path.join(scratch, 'collector.toml');
 const binary =
   process.env.COLLECTOR_SERVER_BINARY || path.join(root, 'target/debug/collector-server');
@@ -612,7 +612,7 @@ try {
 
   assert.deepEqual(errors, []);
   console.log(
-    'FX-04 review browser passed: existing destination drafts, preserved fields, stable section during background updates, album-match/history disclosure, and cover upload/retry/use at once/delete/reload with mobile layout.',
+    'Review regressions browser passed: existing destination drafts, preserved fields, stable section during background updates, album-match/history disclosure, and cover upload/retry/use at once/delete/reload with mobile layout.',
   );
 } catch (error) {
   if (page) {

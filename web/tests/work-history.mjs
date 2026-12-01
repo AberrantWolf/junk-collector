@@ -1,6 +1,6 @@
 import { waitForServer } from './support/runtime.mjs';
 import { stopProcess } from './support/runtime.mjs';
-// FX-03 real-server history lifecycle regression. All archive/state roots are temporary.
+// Real-server history lifecycle regression. All archive/state roots are temporary.
 import { chromium, expect } from './support/browser.mjs';
 import { spawn, spawnSync } from './support/runtime.mjs';
 import { mkdtemp, writeFile, readFile, rm, mkdir, readdir, stat, chmod } from 'node:fs/promises';
@@ -226,7 +226,7 @@ try {
   await work.getByLabel('Show dismissed history').check();
   await rows.filter({ hasText: 'Package 01' }).waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.screenshot({ path: '/tmp/fx03-work-mobile.png', fullPage: true });
+  await page.screenshot({ path: '/tmp/work-history-mobile.png', fullPage: true });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await work.getByLabel('Show dismissed history').uncheck();
   await work.getByLabel('Search work', { exact: true }).fill('Package 02');
@@ -671,7 +671,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    `FX-07 work browser passed (${await browser.version()}): 53-import paging, three-import failed-twice analysis, mixed eligibility, measured cleanup, failure/retry, and restart reclamation.`,
+    `Work history browser passed (${await browser.version()}): 53-import paging, three-import failed-twice analysis, mixed eligibility, measured cleanup, failure/retry, and restart reclamation.`,
   );
 } catch (error) {
   if (page) {
@@ -682,7 +682,7 @@ try {
         .catch(() => '[browser diagnostic unavailable]'),
     );
     await page
-      .screenshot({ path: '/tmp/fx03-browser-failure.png', fullPage: true, timeout: 2000 })
+      .screenshot({ path: '/tmp/work-history-browser-failure.png', fullPage: true, timeout: 2000 })
       .catch(() => {});
   }
   throw error;

@@ -1,6 +1,6 @@
 import { waitForServer } from './support/runtime.mjs';
 import { stopProcess } from './support/runtime.mjs';
-// FX-02 real-server scan lifecycle regression. All archive/state roots are temporary.
+// Real-server scan lifecycle regression. All archive/state roots are temporary.
 import { chromium, expect } from './support/browser.mjs';
 import { spawn, spawnSync } from './support/runtime.mjs';
 import { mkdtemp, writeFile, readFile, rm, mkdir } from 'node:fs/promises';
@@ -412,7 +412,7 @@ try {
   await expect(unmatchedDocket.locator('.stored-file')).toHaveCount(1);
   assert.deepEqual(errors, []);
   console.log(
-    `FX-07 scan browser passed (${await browser.version()}): real 64 MiB scan, concurrent admission, repeat consolidation, invalid submission without a Job, and ambiguous/no-match DAT verification through the UI.`,
+    `Scan browser passed (${await browser.version()}): real 64 MiB scan, concurrent admission, repeat consolidation, invalid submission without a Job, and ambiguous/no-match DAT verification through the UI.`,
   );
 } catch (error) {
   if (page) {
@@ -423,7 +423,7 @@ try {
         .catch(() => '[browser diagnostic unavailable]'),
     );
     await page
-      .screenshot({ path: '/tmp/fx02-browser-failure.png', fullPage: true, timeout: 2000 })
+      .screenshot({ path: '/tmp/scans-browser-failure.png', fullPage: true, timeout: 2000 })
       .catch(() => {});
   }
   throw error;

@@ -1,7 +1,7 @@
 import { waitForServer } from './support/runtime.mjs';
 import { stopProcess } from './support/runtime.mjs';
 import { clickAction } from './actions.mjs';
-// FX-01 real-server navigation regression. All archive/state roots are temporary.
+// Real-server navigation regression. All archive/state roots are temporary.
 import { chromium, expect, readEntry } from './support/browser.mjs';
 import { spawn, spawnSync } from './support/runtime.mjs';
 import { mkdtemp, writeFile, readFile, rm, mkdir } from 'node:fs/promises';
@@ -870,7 +870,7 @@ while True:
   await expect(progressEntry.getByRole('button', { name: /^Needs you: / })).toHaveCount(1);
   assert.deepEqual(errors, []);
   console.log(
-    `FX-01 browser journey passed (${await browser.version()}): pagination/history/edit, nested work return and intentional browser Back/Forward, sorting/filtering, responsive keyboard navigation, delayed evidence, read recovery and live import progress.`,
+    `Browse journey passed (${await browser.version()}): pagination/history/edit, nested work return and intentional browser Back/Forward, sorting/filtering, responsive keyboard navigation, delayed evidence, read recovery and live import progress.`,
   );
 } catch (error) {
   if (page) {
@@ -881,7 +881,7 @@ while True:
         .catch(() => '[browser diagnostic unavailable]'),
     );
     await page
-      .screenshot({ path: '/tmp/fx01-browser-failure.png', fullPage: true, timeout: 2000 })
+      .screenshot({ path: '/tmp/browse-browser-failure.png', fullPage: true, timeout: 2000 })
       .catch(() => {});
   }
   throw error;

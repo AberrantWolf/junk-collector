@@ -12,7 +12,7 @@ const ports = await fixturePorts(3);
 import { settingsSection } from './shell.mjs';
 
 const root = path.resolve(import.meta.dirname, '../..');
-const scratch = await mkdtemp(path.join(tmpdir(), 'collector-fx06-'));
+const scratch = await mkdtemp(path.join(tmpdir(), 'collector-account-sessions-'));
 const binary =
   process.env.COLLECTOR_SERVER_BINARY || path.join(root, 'target/debug/collector-server');
 const config = path.join(scratch, 'collector.toml');
@@ -445,7 +445,7 @@ try {
   await viewerContext.close();
   assert.deepEqual(errors, []);
   console.log(
-    'FX-06/07 browser passed: paged account search, 55-collection navigation and browser sessions, collection scope isolation, cancelled/in-flight/successful recent-auth, current-session revocation after reauth, invalid and consumed code denial, recovery session, old-session revocation.',
+    'Account sessions browser passed: paged account search, 55-collection navigation and browser sessions, collection scope isolation, cancelled/in-flight/successful recent-auth, current-session revocation after reauth, invalid and consumed code denial, recovery session, old-session revocation.',
   );
 } catch (error) {
   if (page) {

@@ -1,26 +1,17 @@
 // Model tests for the Attachments tab: which files can be attached, what a
 // new attachment is called and belongs to, what a failed upload may change
 // before it is sent again, and that a delete names exactly one attachment.
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
 import assert from 'node:assert/strict';
-const source = fileURLToPath(new URL('../src/', import.meta.url));
-const result = await build({
-  entryPoints: [source + 'entry/attachments-model.ts'],
-  bundle: true,
-  write: false,
-  format: 'esm',
-  platform: 'neutral',
-});
-const model = await import(
-  'data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64')
-);
+import test from 'node:test';
+import { loadSource } from './support/load-source.mjs';
+
+const model = await loadSource('entry/attachments-model');
 
 const MiB = 1024 * 1024;
 const file = (name, size = 1000, type = '') => ({ name, size, type });
 
-// Kinds come from the browser's type, or from the name when it gives none.
-{
+test('file kinds, validation, and download names', () => {
+  // Kinds come from the browser's type, or from the name when it gives none.
   assert.equal(model.fileKind(file('a.png', 1, 'image/png')), 'image');
   assert.equal(model.fileKind(file('scan.JPEG')), 'image', 'an upper-case ending without a type');
   assert.equal(model.fileKind(file('manual.pdf', 1, 'application/pdf')), 'document');
@@ -37,10 +28,8 @@ const file = (name, size = 1000, type = '') => ({ name, size, type });
   );
   assert.equal(model.fileKind(file('song.flac')), undefined);
   assert.equal(model.fileKind(file('README')), undefined);
-}
 
-// Files the server would turn away are caught before anything is sent.
-{
+  // Files the server would turn away are caught before anything is sent.
   assert.equal(
     model.fileProblem(file('ok.png', 20 * MiB, 'image/png')),
     undefined,
@@ -55,10 +44,8 @@ const file = (name, size = 1000, type = '') => ({ name, size, type });
     'a cover takes pictures only',
   );
   assert.equal(model.fileProblem(file('front.webp', 10, 'image/webp'), ['image']), undefined);
-}
 
-// Names and download names.
-{
+  // Names and download names.
   assert.equal(model.labelFromName('Booklet scan.JPG'), 'Booklet scan');
   assert.equal(model.labelFromName('.hidden'), '.hidden', 'a leading dot is not an ending');
   assert.equal(model.labelFromName('archive.tar.gz'), 'archive.tar');
@@ -76,7 +63,7 @@ const file = (name, size = 1000, type = '') => ({ name, size, type });
   );
   assert.equal(model.downloadName('  ', 'application/pdf'), 'document.pdf');
   assert.equal(model.downloadName('...', 'image/png'), 'picture.png');
-}
+});
 
 const item = {
   id: 'item-1',
@@ -110,8 +97,8 @@ const item = {
   ],
 };
 
-// Covers belong to Identity and removed attachments are never listed.
-{
+test('attachment groups, subject choices, staging, failure recovery, and deletion', () => {
+  // Covers belong to Identity and removed attachments are never listed.
   const groups = model.attachmentGroups(item);
   assert.deepEqual(
     groups.pictures.map((asset) => asset.id),
@@ -121,10 +108,8 @@ const item = {
     groups.documents.map((asset) => asset.id),
     ['doc'],
   );
-}
 
-// What a new attachment can belong to, and what an old one says it belongs to.
-{
+  // What a new attachment can belong to, and what an old one says it belongs to.
   const choices = model.subjectChoices(item);
   assert.deepEqual(
     choices.map((choice) => choice.value),
@@ -153,11 +138,9 @@ const item = {
   assert.equal(model.subjectLabel(item, { kind: 'specimen', specimen_id: 'unknown' }), 'A copy');
   assert.equal(model.sharedWithOtherEntries({ kind: 'work', work_id: 'w' }), true);
   assert.equal(model.sharedWithOtherEntries({ kind: 'specimen', specimen_id: 'copy-a' }), false);
-}
 
-// New rows: documents start private, pictures shared; bad files are marked
-// and never sent.
-{
+  // New rows: documents start private, pictures shared; bad files are marked
+  // and never sent.
   let n = 0;
   const rows = model.stageFiles(
     [
@@ -193,12 +176,10 @@ const item = {
     },
     'an emptied name falls back to the file name',
   );
-}
 
-// A refused upload saved nothing: the row may change and gets a new key. A
-// failure without a clear answer may have saved it: the row keeps its key
-// and choices, so the retry cannot add a second copy.
-{
+  // A refused upload saved nothing: the row may change and gets a new key. A
+  // failure without a clear answer may have saved it: the row keeps its key
+  // and choices, so the retry cannot add a second copy.
   const row = {
     id: 'r',
     file: file('a.png', 10, 'image/png'),
@@ -241,11 +222,9 @@ const item = {
     );
     assert.equal(model.canSend(unsure), true, 'it can be tried again');
   }
-}
 
-// The upload bar's label and reason count the same files: a batch of 3
-// with 2 failures reads "2 attachments … 2 files were not added".
-{
+  // The upload bar's label and reason count the same files: a batch of 3
+  // with 2 failures reads "2 attachments … 2 files were not added".
   assert.equal(model.uploadBarLabel(3, 'Harbour Lights'), '3 attachments for “Harbour Lights”');
   const two = model.stoppedUpload([{ error: 'A' }, { error: 'B' }], 'Harbour Lights');
   assert.match(two.label, /^2 attachments /);
@@ -253,14 +232,10 @@ const item = {
   const one = model.stoppedUpload([{ error: 'Too large.' }], 'Harbour Lights');
   assert.match(one.label, /^1 attachment for/);
   assert.match(one.reason, /^Too large\./);
-}
 
-// A delete names one attachment and the version the person saw.
-{
+  // A delete names one attachment and the version the person saw.
   assert.deepEqual(model.deleteRequest('col 1', { id: 'asset/1', revision: 3 }), {
     path: '/collections/col%201/assets/asset%2F1/purge',
     body: '{"expected_revision":3}',
   });
-}
-
-console.log('Attachments model tests passed.');
+});
