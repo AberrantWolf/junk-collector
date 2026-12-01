@@ -99,7 +99,7 @@ Journeys run side by side, half as many at once as the machine has cores; set
 `COLLECTOR_TEST_JOBS=1` to run them one after another. Each journey has its own
 server, ports, data directory and browser. Output from each journey is printed
 in one piece when it ends. The journeys that measure timing or play real audio
-(`opus-preparation`, `local-playback`, `library-paging`, `remote-media`, `scale`) run
+(`cd-library`, `opus-preparation`, `local-playback`, `library-paging`, `remote-media`, `scale`) run
 afterwards, one at a time.
 
 When you change a screen, run its

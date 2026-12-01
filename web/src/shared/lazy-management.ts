@@ -53,35 +53,41 @@ export default function LazyManagement({
   props: Record<string, unknown>;
   loadingLabel?: string;
 }) {
-  const [Component, setComponent] = useState<
-    React.ComponentType<Record<string, unknown>> | undefined
-  >(() => resolved.get(name)?.[part] as React.ComponentType<Record<string, unknown>> | undefined);
-  const [error, setError] = useState('');
+  const target = `${name}:${part}`;
+  const cached = resolved.get(name)?.[part] as
+    | React.ComponentType<Record<string, unknown>>
+    | undefined;
+  const [state, setState] = useState<{
+    target: string;
+    component?: React.ComponentType<Record<string, unknown>>;
+    error?: string;
+  }>(() => ({ target, component: cached }));
   const [attempt, setAttempt] = useState(0);
+
   useEffect(() => {
-    const cached = resolved.get(name)?.[part] as
-      | React.ComponentType<Record<string, unknown>>
-      | undefined;
-    if (cached) {
-      setComponent(() => cached);
-      setError('');
-      return;
-    }
+    if (cached) return;
     let current = true;
-    setComponent(undefined);
-    setError('');
+    setState({ target });
     load(name)
       .then((module) => {
-        if (current)
-          setComponent(() => module[part] as React.ComponentType<Record<string, unknown>>);
+        if (current) {
+          setState({
+            target,
+            component: module[part] as React.ComponentType<Record<string, unknown>>,
+          });
+        }
       })
       .catch((e) => {
-        if (current) setError(requestErrorMessage(e));
+        if (current) setState({ target, error: requestErrorMessage(e) });
       });
     return () => {
       current = false;
     };
-  }, [name, part, attempt]);
+  }, [name, part, target, cached, attempt]);
+
+  const Component = cached ?? (state.target === target ? state.component : undefined);
+  const error = !cached && state.target === target ? (state.error ?? '') : '';
+
   if (error) {
     return React.createElement(
       'p',

@@ -20,6 +20,7 @@ if (models.length)
   );
 // These measure timing or play real audio, so they run alone after the others.
 const serial = new Set([
+  'cd-library',
   'opus-preparation',
   'local-playback',
   'scale',

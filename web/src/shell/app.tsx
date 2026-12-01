@@ -893,6 +893,7 @@ function App() {
       case 'preparation':
         return (
           <LazyManagement
+            key="library-preparation"
             name="library-preparation"
             loadingLabel="Opening extra formats…"
             props={{
@@ -916,6 +917,7 @@ function App() {
       case 'activity':
         return (
           <LazyManagement
+            key="library-activity"
             name="library-activity"
             loadingLabel="Opening activity…"
             props={{
@@ -954,7 +956,7 @@ function App() {
       case 'imports':
         return (
           <LazyManagement
-            key={`${actor!.user_id}:${collection}`}
+            key={`library-imports:${actor!.user_id}:${collection}`}
             name="library-imports"
             loadingLabel="Opening Add…"
             props={{
@@ -985,6 +987,7 @@ function App() {
       case 'metadata':
         return (
           <LazyManagement
+            key="library-metadata"
             name="library-metadata"
             loadingLabel="Opening Review…"
             props={{
