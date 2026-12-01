@@ -1,0 +1,135 @@
+name: Container images
+# Builds, smoke-tests and publishes the container images and installation
+# bundle for an existing GitHub release. Called by container-release.yml (a
+# release published by a person) and beta-release.yml (automatic betas).
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag, vVERSION; must match the workspace version at that tag
+        type: string
+        required: true
+      prerelease:
+        description: Tag the images preview (true) or latest (false)
+        type: boolean
+        required: true
+permissions:
+  contents: read
+env:
+  IMAGE: ghcr.io/aberrantwolf/junk-collector
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+      - name: Release tag matches the workspace version
+        env:
+          TAG: ${{ inputs.tag }}
+        run: test "$TAG" = "v$(python3 -c "import tomllib;print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")"
+
+  build:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - architecture: amd64
+            runner: ubuntu-24.04
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+      - name: Commit being built
+        id: revision
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - name: Build for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.architecture }}
+          load: true
+          tags: junk-collector:smoke
+          cache-from: type=gha,scope=collector-${{ matrix.architecture }}
+          cache-to: type=gha,scope=collector-${{ matrix.architecture }},mode=max
+      - run: python3 scripts/check_container.py junk-collector:smoke --smoke
+      - run: python3 scripts/check_media_container.py junk-collector:smoke
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push by digest
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.architecture }}
+          labels: |
+            org.opencontainers.image.version=${{ inputs.tag }}
+            org.opencontainers.image.revision=${{ steps.revision.outputs.sha }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=collector-${{ matrix.architecture }}
+      - run: |
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.architecture }}
+          path: /tmp/digests/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          path: /tmp/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag multi-platform image
+        env:
+          TAG: ${{ inputs.tag }}
+          CHANNEL: ${{ inputs.prerelease && 'preview' || 'latest' }}
+        run: |
+          sources=()
+          for digest in /tmp/digests/*; do sources+=("$IMAGE@sha256:$(basename "$digest")"); done
+          docker buildx imagetools create -t "$IMAGE:$TAG" -t "$IMAGE:$CHANNEL" "${sources[@]}"
+          docker buildx imagetools inspect "$IMAGE:$TAG"
+      - name: Attach installation bundle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          bundle=/tmp/bundle/junk-collector-container
+          mkdir -p "$bundle/scripts"
+          cp -r deploy/container/. "$bundle/"
+          cp -r deploy/proton-bridge "$bundle/proton-bridge"
+          cp scripts/configure_proton_mail.py scripts/bridge_status.py "$bundle/scripts/"
+          sed -i "s|^COLLECTOR_IMAGE=.*|COLLECTOR_IMAGE=$IMAGE:$TAG|" "$bundle/.env.example"
+          sed -i -e "s|\.\./proton-bridge/|proton-bridge/|g" -e "s|\.\./container/|../|g" \
+                 -e "s|\.\./\.\./docs/|https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/|g" "$bundle"/*.md "$bundle"/proton-bridge/*.md
+          tar -czf junk-collector-container.tar.gz -C /tmp/bundle junk-collector-container
+          gh release upload "$TAG" junk-collector-container.tar.gz --clobber

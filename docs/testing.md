@@ -133,9 +133,29 @@ This clears `target/debug` and keeps `target/release`.
 
 ## Releases
 
-Publishing a GitHub release runs `.github/workflows/container-release.yml`:
+Every push to `main` that passes the Checks workflow becomes the next beta
+automatically (`.github/workflows/beta-release.yml`):
 
-1. The full check workflow above runs first.
+1. `scripts/beta_release.py plan` picks the version: one past the newest
+   `vX.Y.Z-beta.N` tag for the workspace's `X.Y.Z`, or the workspace version itself
+   when it was raised by hand and isn't tagged yet. It never reuses a tag.
+2. It releases nothing, and says why in the log, when `main` has moved on (the newer
+   push is released instead), when the commit is a `Prepare v…` version commit or
+   already tagged, when its message contains `[skip release]`, or when only files
+   that don't ship changed since the previous beta (`docs/`, top-level `*.md`,
+   `.github/` apart from the release workflows, `scripts/test_*.py`, crate and web
+   tests).
+3. Otherwise it commits `Prepare vVERSION` to `main` (only the version lines of
+   `Cargo.toml` and `Cargo.lock` change; GitHub signs the commit), tags it, and
+   publishes a prerelease with generated notes.
+4. It then runs `.github/workflows/container-images.yml` for the new tag. The full
+   checks are not repeated, since they just passed on the same code; the tag must
+   still match the workspace version.
+
+Publishing a GitHub release by hand runs `.github/workflows/container-release.yml`,
+which runs the full checks and then the same `container-images.yml`:
+
+1. The tag must match the workspace version.
 2. Images are built natively on amd64 and arm64 runners and each is checked with
    `scripts/check_container.py IMAGE --smoke` (Compose setup, health, sign-in, mounts,
    shutdown) and `scripts/check_media_container.py`.
@@ -147,8 +167,17 @@ Publishing a GitHub release runs `.github/workflows/container-release.yml`:
    Proton/update helper scripts) is attached to the release, with `.env.example`
    pinning `COLLECTOR_IMAGE` to the version tag.
 
-To release: bump the workspace version, make sure `main` passes CI, tag `vVERSION`,
-and publish the GitHub release (mark it as a prerelease for preview builds).
+Stable releases stay manual. To release by hand (stable, or a beta you want to
+control): push a commit titled `Prepare vVERSION` that sets the workspace version
+(the automatic workflow skips such commits), make sure `main` passes CI, then
+publish the GitHub release for tag `vVERSION`, marked as a prerelease for preview
+builds. After a stable `X.Y.Z` release, automatic betas pause until the workspace
+version is set to the next `-beta.N` by hand.
+
+To keep one push from being released, put `[skip release]` in its commit message;
+the next released beta still includes it. To pause automatic betas, disable the
+Beta release workflow in the Actions tab. To run one by hand, start it from the
+Actions tab; it releases the tip of `main` only if Checks passed on it.
 
 ### Rust toolchain
 

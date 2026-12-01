@@ -1,0 +1,118 @@
+name: Beta release
+# Releases each push to main that passed Checks as the next beta: bumps the
+# workspace version in a "Prepare vVERSION" commit on main, tags it, publishes a
+# GitHub prerelease and builds the images. See docs/testing.md#releases.
+on:
+  workflow_run:
+    workflows: [Checks]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: beta-release
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      release: ${{ steps.release.outputs.release }}
+      tag: ${{ steps.plan.outputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Decide what to release
+        id: plan
+        env:
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          head="${RUN_SHA:-$(git rev-parse HEAD)}"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          python3 scripts/beta_release.py plan --head "$head"
+      - name: Checks passed on this commit
+        if: steps.plan.outputs.release == 'true' && github.event_name == 'workflow_dispatch'
+        env:
+          HEAD: ${{ steps.plan.outputs.head }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?head_sha=$HEAD&event=push&status=success" --jq .total_count)
+          if [ "$passed" = 0 ]; then
+            echo "::error::Checks have not passed for a push of $HEAD; not releasing it."
+            exit 1
+          fi
+      - name: Bump the workspace version
+        if: steps.plan.outputs.release == 'true' && steps.plan.outputs.bump == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          python3 scripts/beta_release.py bump "$VERSION"
+          python3 scripts/beta_release.py check-diff
+          # Fails if Cargo.lock still needs changes Cargo would make itself.
+          cargo metadata --locked --format-version 1 > /dev/null
+          git diff
+      - name: Commit the version to main and publish the prerelease
+        id: release
+        if: steps.plan.outputs.release == 'true'
+        env:
+          HEAD: ${{ steps.plan.outputs.head }}
+          BUMP: ${{ steps.plan.outputs.bump }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          PREVIOUS_TAG: ${{ steps.plan.outputs.previous_tag }}
+        run: |
+          target="$HEAD"
+          if [ "$BUMP" = true ]; then
+            # Committing through the API lets GitHub sign the commit.
+            tree=$(jq -n --arg base "$(git rev-parse "$HEAD^{tree}")" \
+                     --rawfile toml Cargo.toml --rawfile lock Cargo.lock \
+                     '{base_tree: $base, tree: [
+                        {path: "Cargo.toml", mode: "100644", type: "blob", content: $toml},
+                        {path: "Cargo.lock", mode: "100644", type: "blob", content: $lock}]}' \
+                   | gh api "repos/$GITHUB_REPOSITORY/git/trees" --input - --jq .sha)
+            git add Cargo.toml Cargo.lock
+            if [ "$tree" != "$(git write-tree)" ]; then
+              echo "::error::The tree GitHub built ($tree) differs from the checked bump."
+              exit 1
+            fi
+            target=$(jq -n --arg tree "$tree" --arg parent "$HEAD" --arg message "Prepare $TAG" \
+                       '{message: $message, tree: $tree, parents: [$parent]}' \
+                     | gh api "repos/$GITHUB_REPOSITORY/git/commits" --input - --jq .sha)
+            # force=false only moves main forward from $HEAD; it fails if main moved.
+            if ! gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" \
+                   -f sha="$target" -F force=false > /dev/null; then
+              now=$(git ls-remote origin refs/heads/main | cut -f1)
+              if [ "$now" != "$HEAD" ]; then
+                echo "Not releasing: main moved on to $now; that push will be released instead."
+                echo "release=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "::error::Could not move main to $target."
+              exit 1
+            fi
+            echo "Committed Prepare $TAG as $target"
+          fi
+          gh release create "$TAG" --target "$target" --prerelease --title "$TAG" \
+            --generate-notes ${PREVIOUS_TAG:+--notes-start-tag "$PREVIOUS_TAG"}
+          echo "release=true" >> "$GITHUB_OUTPUT"
+
+  images:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/container-images.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      prerelease: true

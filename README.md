@@ -36,7 +36,9 @@ See [implementation status](docs/implementation-status.md),
 Container images are published to `ghcr.io/aberrantwolf/junk-collector` for each
 [GitHub release](https://github.com/AberrantWolf/junk-collector/releases), tagged
 with the version. `preview` follows prereleases and `latest` follows stable
-releases. Each release also attaches an installation bundle pinned to its image.
+releases. Each push to `main` that passes the checks is released as the next
+beta; stable releases are made by hand (see [testing and releases](docs/testing.md#releases)).
+Each release also attaches an installation bundle pinned to its image.
 
 This is prerelease software: storage and interfaces can still change. Make a
 backup before updating and read the release notes.
