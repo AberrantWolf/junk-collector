@@ -611,3 +611,151 @@ async fn paired_lan_authentication_and_ranged_download_work_without_a_public_rou
 fn reqwest_status_partial() -> u16 {
     206
 }
+
+struct FailingSaveStorage;
+impl NativeCredentialStorage for FailingSaveStorage {
+    fn save(&self, _: &EnrolledCredential) -> Result<()> {
+        Err(Error::Storage("keychain locked".into()))
+    }
+    fn load(&self, _: ConnectionKey) -> Result<Option<EnrolledCredential>> {
+        Ok(None)
+    }
+    fn remove(&self, _: ConnectionKey) -> Result<()> {
+        Ok(())
+    }
+    fn load_legacy(&self, _: ServerId) -> Result<Option<EnrolledCredential>> {
+        Ok(None)
+    }
+    fn remove_legacy(&self, _: ServerId) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn enrolled_client_renews_in_storage_and_shares_updated_token_across_clones() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let root = tempfile::tempdir().unwrap();
+    let store =
+        Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
+    let owner = store
+        .create_user("owner", "long test password", true)
+        .unwrap();
+    let cert =
+        rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
+    let config = axum_server::tls_rustls::RustlsConfig::from_pem(
+        cert.cert.pem().into_bytes(),
+        cert.key_pair.serialize_pem().into_bytes(),
+    )
+    .await
+    .unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let base = format!("https://{address}");
+    let handle = axum_server::Handle::new();
+    let stop = handle.clone();
+    let server_id = store.server_id().unwrap();
+    let pem = cert.cert.pem();
+    let pairing = Pairing {
+        server_id,
+        certificate_sha256: Digest::sha256(pem.as_bytes()).hex,
+        certificate_pem: pem,
+        endpoints: vec![Endpoint {
+            url: base.parse().unwrap(),
+            route: Route::Lan,
+            latency_ms: None,
+            healthy: true,
+        }],
+    };
+    let mut state = AppState::new(store.clone(), pairing.clone());
+    state.ingress = Ingress::Private;
+    state.allowed_origins = Arc::new(vec![base.clone()]);
+    let app = router(state);
+    let task = tokio::spawn(async move {
+        axum_server::from_tcp_rustls(listener, config)
+            .unwrap()
+            .handle(handle)
+            .serve(app.into_make_service())
+            .await
+            .unwrap();
+    });
+
+    let start = store
+        .start_enrollment(Some(owner), "Trash Amp iOS", "/pair")
+        .unwrap();
+    store.approve_enrollment(owner, &start.user_code).unwrap();
+    let issued = store
+        .complete_enrollment(start.id, &start.completion_secret)
+        .unwrap();
+
+    // Simulate a credential within the 14-day renewal window.
+    let initial = EnrolledCredential {
+        user_id: Some(owner),
+        username: issued.username.clone(),
+        display_name: issued.display_name.clone(),
+        server_id,
+        credential_id: issued.device_id,
+        credential: issued.credential.clone(),
+        expires_at: chrono::Utc::now() + chrono::Duration::days(5),
+        pairing: pairing.clone(),
+        trust: collector_client::ConnectionTrust::PinnedCertificate,
+    };
+    let connection_key = ConnectionKey {
+        server_id,
+        user_id: owner,
+    };
+    let storage = TestCredentialStorage::default();
+    storage.save(&initial).unwrap();
+
+    let client = EnrolledClient::from_storage(&storage, connection_key).unwrap();
+    let clone = client.clone();
+    assert!(client.needs_renewal(EnrolledClient::DEFAULT_RENEWAL_THRESHOLD));
+
+    // If storage fails, in-memory credential stays untouched.
+    assert!(matches!(
+        client.renew(&FailingSaveStorage).await,
+        Err(Error::Storage(_))
+    ));
+    assert_eq!(client.credential().credential, initial.credential);
+
+    // Concurrent renew_if_needed across clones performs a single rotation and updates both.
+    let (first, second) = tokio::join!(
+        client.renew_if_needed(&storage, EnrolledClient::DEFAULT_RENEWAL_THRESHOLD),
+        clone.renew_if_needed(&storage, EnrolledClient::DEFAULT_RENEWAL_THRESHOLD),
+    );
+    let results = [first.unwrap(), second.unwrap()];
+    assert_eq!(results.into_iter().filter(|renewed| *renewed).count(), 1);
+
+    let persisted = storage.load(connection_key).unwrap().unwrap();
+    assert_ne!(persisted.credential, initial.credential);
+    assert_eq!(persisted.credential_id, initial.credential_id);
+    assert!(persisted.expires_at > chrono::Utc::now() + chrono::Duration::days(29));
+    assert_eq!(
+        persisted.pairing.certificate_sha256,
+        pairing.certificate_sha256
+    );
+    assert!(matches!(
+        persisted.trust,
+        collector_client::ConnectionTrust::PinnedCertificate
+    ));
+    assert_eq!(client.credential().credential, persisted.credential);
+    assert_eq!(clone.credential().credential, persisted.credential);
+    assert!(!client.needs_renewal(EnrolledClient::DEFAULT_RENEWAL_THRESHOLD));
+    assert_eq!(clone.principal().await.unwrap().user_id, owner);
+
+    // After server-side revocation, renewal fails and does not overwrite storage.
+    store
+        .revoke_native_device(owner, issued.device_id, Revision(1))
+        .unwrap();
+    assert!(matches!(
+        client.renew(&storage).await,
+        Err(Error::CredentialRevoked)
+    ));
+    assert_eq!(
+        storage.load(connection_key).unwrap().unwrap().credential,
+        persisted.credential
+    );
+
+    stop.shutdown();
+    task.await.unwrap();
+}

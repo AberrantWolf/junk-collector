@@ -51,6 +51,8 @@ try {
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByLabel('Approval code', { exact: true })).toHaveValue(enrollment.user_code);
+  await expect(page.getByText('Trash Amp pairing test', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Approve this app', exact: true })).toBeVisible();
   await expect(page.getByRole('main').getByText('owner', { exact: true })).toBeVisible();
   await page.getByLabel('Approval code', { exact: true }).fill('WRONG-CODE');
   await page.getByRole('button', { name: 'Check code', exact: true }).click();
@@ -69,8 +71,6 @@ try {
   await page.getByLabel('Approval code', { exact: true }).waitFor();
   if (multiUser)
     await expect(page.getByRole('main').getByText('second', { exact: true })).toBeVisible();
-  await page.getByLabel('Approval code', { exact: true }).fill(enrollment.user_code);
-  await page.getByRole('button', { name: 'Check code', exact: true }).click();
   await expect(page.getByText('Trash Amp pairing test', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Approve this app', exact: true }).click();
   await expect(page.getByRole('status')).toBeVisible();

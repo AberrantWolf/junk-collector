@@ -34,6 +34,7 @@ pub(crate) async fn security(
     }
     let mut request = request;
     if modifying && !accepted_origin && !enrollment_bootstrap {
+        let has_cookie = browser_session_cookie(request.headers()).is_some();
         let bearer = request
             .headers()
             .get(header::AUTHORIZATION)
@@ -41,21 +42,18 @@ pub(crate) async fn security(
             .and_then(|value| value.strip_prefix("Bearer "))
             .map(str::to_owned);
         let native_auth = match bearer {
-            Some(credential) => {
+            Some(credential) if !has_cookie => {
                 let service = state.service.clone();
-                blocking(move || Ok(service.authenticate_native(&credential).ok()))
-                    .await
-                    .ok()
-                    .flatten()
+                match blocking(move || service.authenticate_native(&credential)).await {
+                    Ok(auth) => auth,
+                    Err(error) => return error.into_response(),
+                }
             }
-            None => None,
+            _ => {
+                return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": {"code": "origin_not_allowed", "message": "This address is not in allowed_origins. Run doctor on the server."}}))).into_response();
+            }
         };
-        let Some(native_auth) = native_auth else {
-            return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": {"code": "origin_not_allowed", "message": "This address is not in allowed_origins. Run doctor on the server."}}))).into_response();
-        };
-        if browser_session_cookie(request.headers()).is_none()
-            && request.headers().get("x-collector-actor").is_none()
-        {
+        if request.headers().get("x-collector-actor").is_none() {
             request.extensions_mut().insert(native_auth);
         }
     }

@@ -22,7 +22,8 @@ impl MediaRoute {
         method: Method,
         url: Url,
     ) -> Result<RequestBuilder> {
-        if url.origin() != self.base.origin() || owner.enrolled.expires_at <= chrono::Utc::now() {
+        let enrolled = owner.read_enrolled();
+        if url.origin() != self.base.origin() || enrolled.expires_at <= chrono::Utc::now() {
             return Err(Error::CredentialRevoked);
         }
         let credential = if self.remote {
@@ -40,7 +41,7 @@ impl MediaRoute {
                 .map(|g| g.token.as_str())
                 .ok_or(Error::CredentialRevoked)?
         } else {
-            &owner.enrolled.credential
+            &enrolled.credential
         };
         Ok(self.client.request(method, url).bearer_auth(credential))
     }
@@ -78,7 +79,7 @@ impl MediaRoute {
             .map_err(|_| Error::Invalid("invalid direct media URL".into()))?;
         if url.origin() != self.base.origin()
             || url.path() != self.base.join("read").map_err(|_| Error::Forbidden)?.path()
-            || grant.server_id != owner.enrolled.server_id
+            || grant.server_id != owner.read_enrolled().server_id
             || grant.expires_at <= chrono::Utc::now()
             || !url.username().is_empty()
             || url.password().is_some()
@@ -155,12 +156,13 @@ impl EnrolledClient {
         }
         let descriptor: LocalPlaybackDescriptor = serde_json::from_slice(&bytes)
             .map_err(|_| Error::Invalid("invalid playback descriptor".into()))?;
-        if descriptor.server_id != self.enrolled.server_id || descriptor.endpoints.len() > 8 {
+        let expected_server_id = self.read_enrolled().server_id;
+        if descriptor.server_id != expected_server_id || descriptor.endpoints.len() > 8 {
             return Err(Error::Invalid("playback server identity mismatch".into()));
         }
         let mut probes = tokio::task::JoinSet::new();
         for endpoint in descriptor.endpoints {
-            let id = self.enrolled.server_id;
+            let id = expected_server_id;
             probes.spawn(async move {
                 let base = Url::parse(&endpoint.https_url).ok()?;
                 let ip = base
@@ -243,7 +245,7 @@ impl EnrolledClient {
                 || base.query().is_some()
                 || base.fragment().is_some()
                 || !base.path().ends_with('/')
-                || endpoint.server_id != self.enrolled.server_id
+                || endpoint.server_id != expected_server_id
             {
                 return Err(Error::Forbidden);
             }
@@ -255,7 +257,7 @@ impl EnrolledClient {
                 .await
                 .map_err(|_| Error::Unavailable("direct HTTPS media is unreachable".into()))?;
             let identity: crate::Identity = crate::bounded_json(identity, 4096).await?;
-            if identity.server_id != self.enrolled.server_id {
+            if identity.server_id != expected_server_id {
                 return Err(Error::Forbidden);
             }
             return Ok(MediaRoute {

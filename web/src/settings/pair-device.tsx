@@ -42,7 +42,11 @@ export default function PairDevice({
         <h1>{approved ? 'App approved' : 'Connect Trash Amp'}</h1>
         {!approved && (
           <>
-            <p>Enter the code shown in Trash Amp. Only approve a connection you started.</p>
+            <p>
+              {code
+                ? 'Confirm the code matches Trash Amp. Only approve a connection you started.'
+                : 'Enter the code shown in Trash Amp. Only approve a connection you started.'}
+            </p>
             <p>
               Signed in as <strong>{account || 'your current account'}</strong>.
             </p>

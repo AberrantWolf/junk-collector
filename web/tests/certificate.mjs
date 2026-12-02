@@ -118,7 +118,7 @@ try {
   const enrollment = start.body;
   // Explicit certificate trust in Trash Amp does not establish browser trust: use local management approval.
   await page.goto(origin + '/pair?code=' + encodeURIComponent(enrollment.user_code));
-  await page.getByRole('button', { name: 'Check code', exact: true }).click();
+  await expect(page.getByText('Certificate download acceptance', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Approve this app', exact: true }).click();
   await expect(page.getByRole('status')).toBeVisible();
   await expect(page.getByLabel('Approval code', { exact: true })).toHaveCount(0);

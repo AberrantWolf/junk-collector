@@ -118,6 +118,7 @@ pub(crate) fn client_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(complete_enrollment))
         .routes(routes!(cancel_enrollment))
         .routes(routes!(native_devices))
+        .routes(routes!(renew_native_device))
         .routes(routes!(revoke_native_device))
         .routes(routes!(collection_types))
         .routes(routes!(collection_search))
