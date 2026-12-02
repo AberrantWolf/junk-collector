@@ -1436,12 +1436,15 @@ impl CollectionService {
                 if recorded_only
                     && let Some(collector_modules::music::CdProcessingResult::Layout {
                         tracks: layout,
+                        limitations,
                         ..
                     }) = self.recorded_music_layout(item.collection_id, source.id)?
                 {
                     // A current recorded layout permits admission from committed
                     // inventory; the worker validates actual bytes before encoding.
                     source_readable = readable_music_schema
+                        && collector_modules::music::redumper_rip_error_limitation(&limitations)
+                            .is_none()
                         && self
                             .detect_music_selection(item.collection_id, source.id)
                             .is_ok();

@@ -461,7 +461,8 @@ impl CollectionService {
             "automatic-album-group",
             &key,
         ));
-        let (mut publication, conflicts) = self.compose_album_group(&records, &command, group)?;
+        let (mut publication, conflicts) =
+            self.compose_album_group(&records, &command, group, &BTreeMap::new())?;
         if !conflicts.is_empty() {
             return Ok(false);
         }

@@ -10,10 +10,14 @@ import type { components } from '../generated/api';
 import { copySummary } from '../entry/copies-model';
 import {
   buildGroupingDiscSummary,
+  buildSamePhysicalCopyAssembly,
+  canAssembleSamePhysicalCopy,
   canCombinePhysicalCopies,
+  defaultDestinationId,
   entryDetailLine,
   entryLabel,
   metadataDiffers,
+  sanitizeCopyMap,
 } from './album-grouping-model';
 
 type Item = components['schemas']['PresentedItem'];
@@ -158,7 +162,7 @@ export default function AlbumGrouping({
     if (focusOnOpen) screen.current?.focus();
   }, []);
   const coverages = useMusicCoverages(items);
-  const [destination, setDestination] = useState(items[0]?.id || '');
+  const [destination, setDestination] = useState(() => defaultDestinationId(items));
   const [choices, setChoices] = useState<Choices>({});
   const [preview, setPreview] = useState<Preview>();
   const [request, setRequest] = useState<Request>();
@@ -167,6 +171,7 @@ export default function AlbumGrouping({
   const [copyMap, setCopyMap] = useState<Record<string, string>>({});
   const [positions, setPositions] = useState<Record<string, number>>({});
   const [discAssignments, setDiscAssignments] = useState<Record<string, number>>({});
+  const [sameCopyChoice, setSameCopyChoice] = useState<boolean | null>(null);
   const lifetime = useRef(new AbortController());
   useEffect(() => () => lifetime.current.abort(), []);
   const copies = items.flatMap((item, index) =>
@@ -176,12 +181,31 @@ export default function AlbumGrouping({
     })),
   );
   const discSummary = React.useMemo(
-    () => buildGroupingDiscSummary(items, destination, coverages, discAssignments),
-    [items, destination, coverages, discAssignments],
+    () =>
+      buildGroupingDiscSummary(
+        items,
+        choices.identity_from || destination,
+        coverages,
+        discAssignments,
+      ),
+    [items, choices.identity_from, destination, coverages, discAssignments],
   );
   const showCopyCombine = canCombinePhysicalCopies(items);
+  const canSameCopy = canAssembleSamePhysicalCopy(items, discSummary);
+  const useSameCopy = canSameCopy && !showCopyCombine && (sameCopyChoice ?? true);
   const hasPhysicalDiscs = copies.some((copy) =>
     copy.components.some((component) => component.kind === 'optical_disc'),
+  );
+  const hasMetadataConflict = Boolean(
+    preview?.conflicts.some((c) =>
+      [
+        'manual_title',
+        'manual_subtitle',
+        'identity_link',
+        'domain_information',
+        'artwork',
+      ].includes(c.kind),
+    ),
   );
   const hasMetadataChoice = Boolean(
     choices.title_from ||
@@ -190,7 +214,7 @@ export default function AlbumGrouping({
       choices.domain_from ||
       choices.artwork_from,
   );
-  const showMetadataOpen = metadataDiffers(items) || hasMetadataChoice;
+  const showMetadataOpen = metadataDiffers(items) || hasMetadataChoice || hasMetadataConflict;
   function change(next: Choices) {
     setChoices(next);
     setPreview(undefined);
@@ -203,41 +227,50 @@ export default function AlbumGrouping({
     try {
       const draft = JSON.parse(sessionStorage.getItem(draftKey) || 'null');
       if (draft) {
-        if (draft.destination) setDestination(draft.destination);
+        if (draft.destination && items.some((i) => i.id === draft.destination)) {
+          setDestination(draft.destination);
+        }
         if (draft.choices) setChoices(draft.choices);
-        if (draft.copyMap) setCopyMap(draft.copyMap);
+        if (draft.copyMap) setCopyMap(sanitizeCopyMap(items, draft.copyMap));
         if (draft.positions) setPositions(draft.positions);
         if (draft.discAssignments) setDiscAssignments(draft.discAssignments);
+        if (typeof draft.sameCopyChoice === 'boolean') setSameCopyChoice(draft.sameCopyChoice);
       }
     } catch {}
   }, [draftKey]);
   useEffect(() => {
     sessionStorage.setItem(
       draftKey,
-      JSON.stringify({ destination, choices, copyMap, positions, discAssignments }),
+      JSON.stringify({ destination, choices, copyMap, positions, discAssignments, sameCopyChoice }),
     );
-  }, [draftKey, destination, choices, copyMap, positions, discAssignments]);
+  }, [draftKey, destination, choices, copyMap, positions, discAssignments, sameCopyChoice]);
   async function review() {
     setBusy(true);
     setError('');
     try {
-      const assemblies = Object.entries(copyMap).reduce<
-        { destination: string; sources: string[] }[]
-      >((groups, [source, target]) => {
-        if (!target) return groups;
-        let group = groups.find((group) => group.destination === target);
-        if (!group) {
-          group = { destination: target, sources: [] };
-          groups.push(group);
-        }
-        group.sources.push(source);
-        return groups;
-      }, []);
+      const assemblies = useSameCopy
+        ? buildSamePhysicalCopyAssembly(items, destination)
+        : Object.entries(sanitizeCopyMap(items, copyMap)).reduce<
+            { destination: string; sources: string[] }[]
+          >((groups, [source, target]) => {
+            if (!target) return groups;
+            let group = groups.find((group) => group.destination === target);
+            if (!group) {
+              group = { destination: target, sources: [] };
+              groups.push(group);
+            }
+            group.sources.push(source);
+            return groups;
+          }, []);
+      const sameDisplayTitle = items.every((item) => item.title === items[0]?.title);
+      const sameDisplaySubtitle = items.every((item) => item.subtitle === items[0]?.subtitle);
       const command: Request = {
         destination,
         entries: items.map((item) => ({ item_id: item.id, expected_revision: item.revision })),
         choices: {
           ...choices,
+          title_from: choices.title_from ?? (sameDisplayTitle ? destination : null),
+          subtitle_from: choices.subtitle_from ?? (sameDisplaySubtitle ? destination : null),
           assemblies,
           disc_positions: Object.entries(positions).map(([component_id, position]) => ({
             component_id,
@@ -305,8 +338,8 @@ export default function AlbumGrouping({
           <p className="muted">
             Verify which album disc each import belongs to before combining.
             {discSummary.media.length > 1
-              ? ` This release has ${discSummary.media.length} discs.`
-              : ''}
+              ? ` This release has ${discSummary.media.length} discs; partial sets are fine and you can add missing discs later.`
+              : ' Disc order will be inferred from tags or folder names and can be edited afterward.'}
           </p>
           {discSummary.duplicatePositions.length > 0 && (
             <p className="notice error" role="alert">
@@ -323,6 +356,15 @@ export default function AlbumGrouping({
               {discSummary.media.length > 1
                 ? 'Choose its disc below.'
                 : 'You can assign discs after grouping.'}
+            </p>
+          )}
+          {discSummary.missingPositions.length > 0 && (
+            <p className="notice" role="status">
+              Not yet included:{' '}
+              {discSummary.missingPositions.map((position) => `Disc ${position}`).join(', ')}. You
+              can combine these now; Review will note the missing{' '}
+              {discSummary.missingPositions.length === 1 ? 'disc' : 'discs'} under Needs you until
+              added or accepted as is.
             </p>
           )}
           <ul className="grouping-disc-list">
@@ -347,6 +389,12 @@ export default function AlbumGrouping({
                       {name}
                     </strong>
                     <small>{[tracks, row.statusLabel].filter(Boolean).join(' · ')}</small>
+                    {row.trackCountMismatch && (
+                      <small className="grouping-disc-warning">
+                        Track count ({row.source.track_count}) differs from Disc{' '}
+                        {row.effectivePosition} on the release ({row.expectedTrackCount} tracks).
+                      </small>
+                    )}
                   </div>
                   {discSummary.media.length > 1 && (
                     <label>
@@ -381,6 +429,22 @@ export default function AlbumGrouping({
               );
             })}
           </ul>
+          {canSameCopy && !showCopyCombine && (
+            <label className="grouping-same-copy">
+              <input
+                type="checkbox"
+                checked={useSameCopy}
+                onChange={(event) => {
+                  setSameCopyChoice(event.target.checked);
+                  setPreview(undefined);
+                }}
+              />
+              <span>
+                These discs are from the same physical copy (combine into 1 copy with{' '}
+                {discSummary.rows.length} {discSummary.rows.length === 1 ? 'disc' : 'discs'})
+              </span>
+            </label>
+          )}
         </section>
       )}
       <label>
@@ -554,6 +618,12 @@ export default function AlbumGrouping({
                 );
               })}
             </ul>
+          )}
+          {discSummary.missingPositions.length > 0 && (
+            <p className="muted">
+              Still missing from this {discSummary.media.length}-disc release:{' '}
+              {discSummary.missingPositions.map((position) => `Disc ${position}`).join(', ')}.
+            </p>
           )}
           <p>You can undo this until one of these entries changes.</p>
           {preview.conflicts.map((conflict, index) => (

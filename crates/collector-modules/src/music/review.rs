@@ -12,14 +12,19 @@ pub const NO_AUDIO: ReviewReason = ReviewReason::new("no_audio");
 pub const UNSUPPORTED_AUDIO: ReviewReason = ReviewReason::new("unsupported_audio");
 /// A CD image without the .cue or .toc that says where its tracks are.
 pub const CD_IMAGE_WITHOUT_SHEET: ReviewReason = ReviewReason::new("cd_image_without_sheet");
+/// A redumper CD rip contains unrecovered SCSI or C2 audio read errors.
+pub const RIP_READ_ERRORS: ReviewReason = ReviewReason::new("rip_read_errors");
 /// A CD import's disc ID or track layout doesn't fit the chosen release.
 pub const DISC_MATCH_ISSUE: ReviewReason = ReviewReason::new("disc_match_issue");
+/// A multi-disc release is missing one or more of its discs.
+pub const MISSING_DISCS: ReviewReason = ReviewReason::new("missing_discs");
 /// AccurateRip found that a rip differs from other people's copies, or
 /// could not confirm it.
 pub const AUDIO_CHECK_MISMATCH: ReviewReason = ReviewReason::new("audio_check_mismatch");
 
 const REASONS: &[ReviewReason] = &[
     reasons::INTEGRITY_MISMATCH,
+    RIP_READ_ERRORS,
     reasons::DISCS_NEED_NUMBERS,
     reasons::ALBUM_PLAYBACK,
     reasons::CDS_NEED_PLACING,
@@ -37,6 +42,7 @@ const REASONS: &[ReviewReason] = &[
     reasons::MANUAL_CONFLICT,
     reasons::GROUPING_PROPOSAL,
     DISC_MATCH_ISSUE,
+    MISSING_DISCS,
     AUDIO_CHECK_MISMATCH,
     reasons::PARTIAL_SAVED_FORMAT,
     reasons::WORK_FAILED,
@@ -112,6 +118,18 @@ impl ReviewCatalog for MusicReview {
                 ),
                 keep(),
             ),
+            RIP_READ_ERRORS => text(
+                Blocked,
+                "CD rip has unrecovered read errors",
+                match facts.cause {
+                    Some(cause) => sentence_end(cause),
+                    None => {
+                        "This CD dump has unrecovered SCSI or C2 read errors. Clean the disc and re-rip or refine."
+                            .into()
+                    }
+                },
+                vec![way(DELETE, "Delete"), way(ACCEPT_AS_IS, "Accept as is")],
+            ),
             DISC_MATCH_ISSUE => text(
                 Decision,
                 "Disc doesn't fit the release",
@@ -123,6 +141,15 @@ impl ReviewCatalog for MusicReview {
                     way(CHOOSE_MATCH, "Choose the release"),
                     way(EDIT_TRACKS, "Choose the disc"),
                 ],
+            ),
+            MISSING_DISCS => text(
+                Decision,
+                "Not all discs included",
+                match facts.cause {
+                    Some(cause) => sentence_end(cause),
+                    None => "Not all discs of the chosen release are included yet.".into(),
+                },
+                vec![way(ACCEPT_AS_IS, "Accept as is")],
             ),
             AUDIO_CHECK_MISMATCH => text(
                 Decision,

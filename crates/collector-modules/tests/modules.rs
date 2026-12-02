@@ -1365,6 +1365,72 @@ fn redumper_package_keeps_signed_lead_in_and_uses_bounded_opened_sidecars() {
 }
 
 #[test]
+fn redumper_analysis_surfaces_unrecovered_c2_and_skipped_errors() {
+    const ORIGIN_FRAMES: u64 = 45_150 * 588;
+    let collection_id = CollectionId::new();
+    let representation_id = RepresentationId::new();
+    let toc_id = PackageFileId::new();
+    let scram_id = PackageFileId::new();
+    let state_id = PackageFileId::new();
+    let subcode_id = PackageFileId::new();
+    let toc = redumper_toc(0, 1, 0x10);
+    let state_len = ORIGIN_FRAMES + 588;
+    let inventory = PackageInventory {
+        collection_id,
+        scope: PackageScope::Representation(representation_id),
+        files: vec![
+            PackageInventoryFile {
+                id: toc_id,
+                display_name: PackageFileName::new("disc.toc").unwrap(),
+                bytes: ByteLength(toc.len() as u64),
+            },
+            PackageInventoryFile {
+                id: scram_id,
+                display_name: PackageFileName::new("disc.scram").unwrap(),
+                bytes: ByteLength(state_len * 4),
+            },
+            PackageInventoryFile {
+                id: state_id,
+                display_name: PackageFileName::new("disc.state").unwrap(),
+                bytes: ByteLength(state_len),
+            },
+            PackageInventoryFile {
+                id: subcode_id,
+                display_name: PackageFileName::new("disc.subcode").unwrap(),
+                bytes: ByteLength((45_150 + 1) * 96),
+            },
+        ],
+    };
+    // Patch 3 skipped (0) and 2 C2 error (1) samples inside the audio track range.
+    let open = |id: PackageFileId| -> ModuleResult<Box<dyn RepresentationReader>> {
+        if id == toc_id {
+            Ok(Box::new(std::io::Cursor::new(toc.clone())))
+        } else if id == state_id {
+            Ok(Box::new(VirtualReader {
+                len: state_len,
+                position: 0,
+                fill: 4,
+                patch_offset: ORIGIN_FRAMES + 10,
+                patch: vec![0, 0, 0, 1, 1],
+            }))
+        } else {
+            Err(ModuleError::MissingPackageFile(id))
+        }
+    };
+    let result = analyze_redumper_package(toc_id, &inventory, open).unwrap();
+    let CdProcessingResult::Layout { limitations, .. } = &result else {
+        panic!("expected redumper layout");
+    };
+    let err = collector_modules::music::redumper_rip_error_limitation(limitations)
+        .expect("expected unrecovered redumper audio error limitation");
+    assert!(
+        err.contains("3 skipped (SCSI), 2 C2 error samples"),
+        "{err}"
+    );
+    assert!(collector_modules::music::accuraterip_query_from_structure(&result).is_err());
+}
+
+#[test]
 fn redumper_package_rejects_missing_truncated_and_mixed_mode_sidecars() {
     const ORIGIN_FRAMES: u64 = 45_150 * 588;
     let collection_id = CollectionId::new();

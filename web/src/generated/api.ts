@@ -7291,7 +7291,7 @@ export interface components {
          * @description A stable reason code. Each collection type uses the shared codes it lists and its own.
          * @enum {string}
          */
-        ReviewReason: "album_ambiguity" | "album_playback" | "audio_check_mismatch" | "catalog_ambiguity" | "cd_image_without_sheet" | "cds_need_placing" | "disc_match_issue" | "discs_need_numbers" | "grouping_proposal" | "import_failed" | "import_waiting" | "incomplete_provider_information" | "integrity_mismatch" | "lookup_failed" | "manual_conflict" | "missing_artwork" | "missing_name" | "needs_main_file" | "no_audio" | "no_catalog" | "no_match" | "partial_saved_format" | "tracks_not_read" | "unsupported_audio" | "unsupported_format" | "upload_interrupted" | "weak_catalog_match" | "work_failed";
+        ReviewReason: "album_ambiguity" | "album_playback" | "audio_check_mismatch" | "catalog_ambiguity" | "cd_image_without_sheet" | "cds_need_placing" | "disc_match_issue" | "discs_need_numbers" | "grouping_proposal" | "import_failed" | "import_waiting" | "incomplete_provider_information" | "integrity_mismatch" | "lookup_failed" | "manual_conflict" | "missing_artwork" | "missing_discs" | "missing_name" | "needs_main_file" | "no_audio" | "no_catalog" | "no_match" | "partial_saved_format" | "rip_read_errors" | "tracks_not_read" | "unsupported_audio" | "unsupported_format" | "upload_interrupted" | "weak_catalog_match" | "work_failed";
         /** @description The reasons one collection type offers to Review's reason filter. */
         ReviewReasonGroup: {
             /** @description The type's name, such as Music, to head the group. */

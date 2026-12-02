@@ -205,6 +205,8 @@ const labels: Record<string, string> = {
   lookup_failed: 'Lookup failed',
   manual_conflict: 'Differs from the name you typed',
   grouping_proposal: 'Possible album grouping',
+  missing_discs: 'Not all discs included',
+  rip_read_errors: 'CD rip has unrecovered read errors',
   disc_layout: 'Matches the disc layout',
   identifier: 'Matches the recorded identifier',
   name: 'Text match',

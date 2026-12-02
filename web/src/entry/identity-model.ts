@@ -81,7 +81,7 @@ export function fileLengths(rows: Availability[]): FileLengths {
   const lengths: FileLengths = new Map();
   for (const row of [...rows.filter((row) => !row.profile), ...rows.filter((row) => row.profile)]) {
     if (lengths.get(row.source_representation_id)?.has(row.track_position)) continue;
-    const rate = row.audio_format?.sample_rate;
+    const rate = row.audio_format?.sample_rate ?? (row.profile ? 44100 : undefined);
     const frames = Number(row.frame_count);
     const ms =
       rate && Number.isFinite(frames) && frames > 0 ? Math.round((frames * 1000) / rate) : null;
@@ -116,6 +116,31 @@ function place(layout: Layout, sources: FileSource[]): Map<number, FileSource[]>
   if (empty.length === 1 && left.length === 1) {
     placed.get(empty[0].position)!.push(left[0]);
     left.length = 0;
+  } else if (empty.length > 0 && left.length > 0) {
+    // When disc IDs and manual disc numbers aren't available yet (e.g. a new
+    // multi-disc release without Disc IDs), line up any import whose track
+    // count uniquely matches one remaining disc so the user can compare lengths.
+    const remainingEmpty = [...empty];
+    const stillLeft: FileSource[] = [];
+    for (const source of left) {
+      if (source.trackCount == null) {
+        stillLeft.push(source);
+        continue;
+      }
+      const sameCountSources = left.filter((other) => other.trackCount === source.trackCount);
+      const matchingDiscs = remainingEmpty.filter(
+        (disc) => disc.tracks.length === source.trackCount,
+      );
+      if (sameCountSources.length === 1 && matchingDiscs.length === 1) {
+        const target = matchingDiscs[0];
+        placed.get(target.position)!.push(source);
+        remainingEmpty.splice(remainingEmpty.indexOf(target), 1);
+      } else {
+        stillLeft.push(source);
+      }
+    }
+    left.length = 0;
+    left.push(...stillLeft);
   }
   placed.set(-1, left);
   return placed;

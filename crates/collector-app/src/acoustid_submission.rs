@@ -145,15 +145,33 @@ impl CollectionService {
                     // Recorded fingerprints describe file bytes, so check current
                     // visibility separately after waiting for provider admission.
                     for (source, index) in &submitted_files {
-                        let file = item
+                        let representation = item
                             .captures
                             .iter()
                             .flat_map(|capture| &capture.representations)
                             .find(|representation| representation.id == *source)
-                            .and_then(|representation| representation.files.get(*index))
                             .ok_or(Error::Conflict)?;
-                        if file.visibility != Visibility::Shared {
-                            return Err(Error::Forbidden);
+                        let is_cd = frozen.sources.iter().any(|job| {
+                            job.source == PackageScope::Representation(*source)
+                                && job
+                                    .selection
+                                    .parse::<collector_modules::music::DigitalFingerprintSelection>(
+                                    )
+                                    .is_ok_and(|sel| sel.cd_package.is_some())
+                        });
+                        if is_cd {
+                            if representation
+                                .files
+                                .iter()
+                                .any(|file| file.visibility != Visibility::Shared)
+                            {
+                                return Err(Error::Forbidden);
+                            }
+                        } else {
+                            let file = representation.files.get(*index).ok_or(Error::Conflict)?;
+                            if file.visibility != Visibility::Shared {
+                                return Err(Error::Forbidden);
+                            }
                         }
                     }
                     Ok(())

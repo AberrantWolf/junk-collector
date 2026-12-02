@@ -67,6 +67,60 @@ pub fn compute<R: Read + Seek + Send>(
     checkpoint()?;
     Ok(result)
 }
+
+/// Compute a Chromaprint Test2 fingerprint from a stereo 16-bit PCM frame
+/// reader (such as a CD audio track at 44.1 kHz).
+pub fn compute_stereo_i16(
+    sample_rate: u32,
+    total_frames: u64,
+    read_frames: &mut dyn FnMut(&mut [[i16; 2]]) -> Result<usize>,
+    checkpoint: &mut dyn FnMut() -> Result<()>,
+) -> Result<AudioFingerprint> {
+    checkpoint()?;
+    let cap = total_frames.min(u64::from(sample_rate) * MAX_FINGERPRINT_SECONDS);
+    let mut printer = chromaprint::Fingerprinter::new(chromaprint::Algorithm::Test2);
+    printer
+        .start(sample_rate, 2)
+        .map_err(|e| Error::Invalid(e.to_string()))?;
+    let mut frames = vec![[0_i16; 2]; 4096];
+    let mut interleaved = Vec::with_capacity(4096 * 2);
+    let mut position = 0u64;
+    while position < cap {
+        checkpoint()?;
+        let wanted = (cap - position).min(frames.len() as u64) as usize;
+        let count = read_frames(&mut frames[..wanted])?;
+        if count == 0 || count > wanted {
+            return Err(Error::Invalid("stereo PCM fingerprint length".into()));
+        }
+        interleaved.clear();
+        for &[left, right] in &frames[..count] {
+            interleaved.push(left);
+            interleaved.push(right);
+        }
+        printer
+            .feed(&interleaved)
+            .map_err(|e| Error::Invalid(e.to_string()))?;
+        position += count as u64;
+    }
+    checkpoint()?;
+    printer
+        .finish()
+        .map_err(|e| Error::Invalid(e.to_string()))?;
+    let result = AudioFingerprint {
+        algorithm: 1,
+        implementation: IMPLEMENTATION.into(),
+        sample_rate,
+        channels: 2,
+        decoded_frames: cap,
+        total_frames: Some(total_frames),
+        analyzed_frames: cap,
+        duration_ms: total_frames * 1000 / u64::from(sample_rate),
+        fingerprint: printer.encode(),
+    };
+    result.validate()?;
+    checkpoint()?;
+    Ok(result)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,6 +140,41 @@ mod tests {
         );
         assert!(matches!(
             compute(std::io::Cursor::new(bytes), &mut || Err(Error::Cancelled)),
+            Err(Error::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn stereo_i16_fingerprints_compute_and_cancel() {
+        let total_frames = 44_100 * 3;
+        let mut produced = 0u64;
+        let mut reader = |out: &mut [[i16; 2]]| {
+            let count = out.len().min((total_frames - produced) as usize);
+            for (i, frame) in out[..count].iter_mut().enumerate() {
+                let t = (produced + i as u64) as f32 / 44_100.0;
+                let s = ((t * 440.0 * std::f32::consts::TAU).sin() * 16000.0) as i16;
+                *frame = [s, s];
+            }
+            produced += count as u64;
+            Ok(count)
+        };
+        let result = compute_stereo_i16(44_100, total_frames, &mut reader, &mut || Ok(())).unwrap();
+        assert_eq!(
+            (
+                result.sample_rate,
+                result.channels,
+                result.decoded_frames,
+                result.duration_ms
+            ),
+            (44_100, 2, total_frames, 3000)
+        );
+        assert!(!result.fingerprint.is_empty());
+
+        let mut dummy = |_out: &mut [[i16; 2]]| Ok(0);
+        assert!(matches!(
+            compute_stereo_i16(44_100, total_frames, &mut dummy, &mut || Err(
+                Error::Cancelled
+            )),
             Err(Error::Cancelled)
         ));
     }

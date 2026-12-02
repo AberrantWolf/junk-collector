@@ -35,6 +35,15 @@ use crate::{
 
 pub const CD_STRUCTURE_OPERATION: &str = "org.junk.music.cd-structure";
 pub const ACCURATERIP_VERIFICATION_OPERATION: &str = "org.junk.music.accuraterip-verification";
+pub const REDUMPER_RIP_ERROR_LIMITATION_PREFIX: &str = "unrecovered redumper audio errors:";
+
+/// Return the recorded unrecovered redumper audio error limitation, if any.
+pub fn redumper_rip_error_limitation(limitations: &[String]) -> Option<&str> {
+    limitations
+        .iter()
+        .find(|line| line.starts_with(REDUMPER_RIP_ERROR_LIMITATION_PREFIX))
+        .map(String::as_str)
+}
 const ACCURATERIP_PROVIDER_ID: &str = "org.junk.providers.accuraterip";
 const MAX_CUE_BYTES: u64 = 1024 * 1024;
 
@@ -1381,12 +1390,86 @@ fn prepare_redumper(
     ))
 }
 
+fn scan_redumper_state_errors(
+    state: &mut dyn crate::RepresentationReader,
+    start_frame: i64,
+    end_frame: i64,
+    checkpoint: &mut dyn FnMut() -> ModuleResult<()>,
+) -> ModuleResult<(u64, u64)> {
+    let start = start_frame
+        .checked_add(REDUMPER_ORIGIN_FRAMES)
+        .and_then(|f| u64::try_from(f).ok())
+        .ok_or_else(|| ModuleError::FailedOperation("redumper state range overflow".into()))?;
+    let end = end_frame
+        .checked_add(REDUMPER_ORIGIN_FRAMES)
+        .and_then(|f| u64::try_from(f).ok())
+        .ok_or_else(|| ModuleError::FailedOperation("redumper state range overflow".into()))?;
+    if end <= start {
+        return Ok((0, 0));
+    }
+    state
+        .seek(SeekFrom::Start(start))
+        .map_err(|error| ModuleError::FailedOperation(error.to_string()))?;
+    let mut remaining = end - start;
+    let mut buf = [0_u8; 65_536];
+    let mut skipped = 0_u64;
+    let mut c2_errors = 0_u64;
+    while remaining > 0 {
+        checkpoint()?;
+        let want = (remaining as usize).min(buf.len());
+        state
+            .read_exact(&mut buf[..want])
+            .map_err(|error| ModuleError::FailedOperation(error.to_string()))?;
+        for &byte in &buf[..want] {
+            match byte {
+                0 => skipped += 1,
+                1 => c2_errors += 1,
+                2..=4 => {}
+                other => {
+                    return Err(ModuleError::FailedOperation(format!(
+                        "unknown redumper state byte {other}"
+                    )));
+                }
+            }
+        }
+        remaining -= want as u64;
+    }
+    Ok((skipped, c2_errors))
+}
+
 pub fn analyze_redumper_package(
     toc_file_id: PackageFileId,
     inventory: &PackageInventory,
     open_file: impl FnMut(PackageFileId) -> ModuleResult<Box<dyn crate::RepresentationReader>>,
 ) -> ModuleResult<CdProcessingResult> {
-    Ok(prepare_redumper(toc_file_id, inventory, open_file)?.0)
+    analyze_redumper_package_with_checkpoint(toc_file_id, inventory, open_file, &mut || Ok(()))
+}
+
+fn analyze_redumper_package_with_checkpoint(
+    toc_file_id: PackageFileId,
+    inventory: &PackageInventory,
+    mut open_file: impl FnMut(PackageFileId) -> ModuleResult<Box<dyn crate::RepresentationReader>>,
+    checkpoint: &mut dyn FnMut() -> ModuleResult<()>,
+) -> ModuleResult<CdProcessingResult> {
+    let (mut result, raw_tracks) = prepare_redumper(toc_file_id, inventory, &mut open_file)?;
+    if let (Some(first), Some(last)) = (raw_tracks.first(), raw_tracks.last()) {
+        let state_file = required_redumper_member(toc_file_id, inventory, "state")?;
+        let mut reader = open_file(state_file.id)?;
+        let (skipped, c2_errors) = scan_redumper_state_errors(
+            reader.as_mut(),
+            first.start_frame,
+            last.end_frame,
+            checkpoint,
+        )?;
+        if (skipped > 0 || c2_errors > 0)
+            && let CdProcessingResult::Layout { limitations, .. } = &mut result
+        {
+            limitations.push(format!(
+                "{REDUMPER_RIP_ERROR_LIMITATION_PREFIX} {skipped} skipped (SCSI), {c2_errors} C2 error samples in audio tracks. Clean the disc and re-rip or refine."
+            ));
+        }
+    }
+    Ok(result)
 }
 
 pub fn open_redumper_pcm_package(
@@ -1518,7 +1601,12 @@ fn analyze_selection(
         }
         AudioPackageKind::Redumper => {
             let file = anchor_file(inventory, selection.anchor_file_index)?;
-            analyze_redumper_package(file.id, inventory, |id| host.package_file(access, id))
+            analyze_redumper_package_with_checkpoint(
+                file.id,
+                inventory,
+                |id| host.package_file(access, id),
+                &mut || host.checkpoint(),
+            )
         }
     }
 }

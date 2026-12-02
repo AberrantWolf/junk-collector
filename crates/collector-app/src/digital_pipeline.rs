@@ -284,7 +284,12 @@ impl CollectionService {
             }
             let out: DigitalFingerprintOutput = o.typed_result.payload.parse()?;
             let selection: DigitalFingerprintSelection = source.selection.parse()?;
-            let expected: BTreeSet<_> = selection.files.iter().copied().collect();
+            let is_cd = selection.cd_package.is_some();
+            let expected: BTreeSet<_> = if is_cd {
+                selection.cd_tracks.iter().map(|t| t.file_id).collect()
+            } else {
+                selection.files.iter().copied().collect()
+            };
             let actual: BTreeSet<_> = out.tracks.iter().map(|t| t.file_id).collect();
             if expected != actual || actual.len() != out.tracks.len() {
                 return Err(Error::Conflict);
@@ -298,13 +303,18 @@ impl CollectionService {
                             && PackageScope::Representation(v.source) == source.source
                     })
                     .ok_or(Error::Conflict)?;
-                if track.frames != t.audio.total_frames()
-                    || track.sample_rate != t.audio.sample_rate
-                    || source
+                let index_ok = if is_cd {
+                    t.file_index == usize::from(track.source_position)
+                } else {
+                    source
                         .source_fingerprint
                         .files
                         .get(t.file_index)
-                        .is_none_or(|v| v.id != t.file_id)
+                        .is_some_and(|v| v.id == t.file_id)
+                };
+                if track.frames != t.audio.total_frames()
+                    || track.sample_rate != t.audio.sample_rate
+                    || !index_ok
                 {
                     return Err(Error::Conflict);
                 }

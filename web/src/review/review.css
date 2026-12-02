@@ -381,6 +381,75 @@
 .grouping-disc-meta small {
   color: var(--muted);
 }
+.grouping-disc-warning {
+  color: var(--danger, #c62828);
+}
+.grouping-same-copy {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.65rem;
+}
+.review-import-origin {
+  margin: 0.2rem 0 0.4rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.review-toc-details {
+  margin: 0.5rem 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.review-toc-details > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.review-toc-body {
+  margin-top: 0.5rem;
+  display: grid;
+  gap: 0.75rem;
+}
+.review-toc-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  align-items: baseline;
+  margin-bottom: 0.35rem;
+}
+.review-toc-header small {
+  color: var(--muted);
+}
+.review-toc-tracks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.2rem;
+  font-size: 0.875rem;
+}
+.review-toc-tracks li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+}
+.review-toc-track-num {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.review-toc-track-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-toc-track-len {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
 .grouping-details {
   margin: 0.75rem 0;
 }
