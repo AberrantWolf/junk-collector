@@ -202,9 +202,8 @@ export default function DigitalAlbumMatching({
     }
   }
   if (
-    !item.captures.some((c) =>
-      c.representations.some((r) => r.format === 'original-file-audio-package'),
-    )
+    !item.supports_listening ||
+    !item.captures.some((c) => c.representations.some((r) => r.role === 'preservation_master'))
   )
     return null;
   return (

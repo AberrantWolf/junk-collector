@@ -71,8 +71,17 @@ impl FrozenDigitalMatching {
             if !keys.insert((t.source, t.file))
                 || t.source_position == 0
                 || !self.sources.iter().any(|s| {
-                    s.source == PackageScope::Representation(t.source)
-                        && s.source_fingerprint.files.iter().any(|f| f.id == t.file)
+                    if s.source != PackageScope::Representation(t.source) {
+                        return false;
+                    }
+                    if let Ok(sel) = s.selection.parse::<DigitalFingerprintSelection>()
+                        && sel.cd_package.is_some()
+                    {
+                        return sel.cd_tracks.iter().any(|target| {
+                            target.file_id == t.file && target.track_position == t.source_position
+                        });
+                    }
+                    s.source_fingerprint.files.iter().any(|f| f.id == t.file)
                 })
             {
                 return Err(Error::Conflict);
@@ -296,6 +305,7 @@ impl CollectionService {
         }
         let mut sources = Vec::new();
         let mut tracks = Vec::new();
+        let mut skipped_rip_error: Option<String> = None;
         for capture in item
             .captures
             .iter()
@@ -308,6 +318,106 @@ impl CollectionService {
             {
                 let Some(manifest) = self.recorded_file_tracks(item.collection_id, source.id)?
                 else {
+                    let Some(collector_modules::music::CdProcessingResult::Layout {
+                        tracks: layout_tracks,
+                        limitations,
+                        ..
+                    }) = self.recorded_music_layout(item.collection_id, source.id)?
+                    else {
+                        continue;
+                    };
+                    if let Some(error) =
+                        collector_modules::music::redumper_rip_error_limitation(&limitations)
+                    {
+                        skipped_rip_error.get_or_insert_with(|| error.to_string());
+                        continue;
+                    }
+                    let cd_package = self.detect_music_selection(item.collection_id, source.id)?;
+                    if !matches!(
+                        cd_package.package_kind,
+                        collector_modules::music::AudioPackageKind::Cue
+                            | collector_modules::music::AudioPackageKind::Redumper
+                    ) {
+                        continue;
+                    }
+                    if source
+                        .files
+                        .iter()
+                        .any(|file| file.visibility != Visibility::Shared)
+                    {
+                        return Err(Error::Unavailable(
+                            "Private audio files can't be sent for identification".into(),
+                        ));
+                    }
+                    let mut cd_targets = Vec::new();
+                    for track in layout_tracks
+                        .into_iter()
+                        .filter(|t| t.kind == collector_core::CdTrackKind::Audio)
+                    {
+                        let Some(length) = track.pcm_length.filter(|l| l.0 > 0) else {
+                            continue;
+                        };
+                        let pos = u16::from(track.position);
+                        let file_id = PackageFileId(deterministic_inventory_uuid(
+                            UserId(source.id.0),
+                            "cd.track.fingerprint",
+                            &pos.to_string(),
+                        ));
+                        cd_targets.push((pos, file_id));
+                        tracks.push(FrozenMatchTrack {
+                            name: format!("Track {pos:02}"),
+                            source: source.id,
+                            file: file_id,
+                            source_position: pos,
+                            frames: length.0,
+                            sample_rate: 44_100,
+                            disc: None,
+                            position: Some(pos),
+                        });
+                    }
+                    if cd_targets.is_empty() {
+                        continue;
+                    }
+                    let fingerprint = self.processing.recorded_source(
+                        item.collection_id,
+                        PackageScope::Representation(source.id),
+                    )?;
+                    let op_version = self
+                        .modules
+                        .capability_owner(&OperationId::new(DIGITAL_FINGERPRINT_OPERATION)?)?
+                        .1;
+                    for (pos, file_id) in cd_targets {
+                        let selection = RawJson::from_value(serde_json::json!({
+                            "cd_package": &cd_package,
+                            "cd_tracks": [{"track_position": pos, "file_id": file_id}],
+                        }));
+                        let computation = Digest::sha256(
+                            &serde_json::to_vec(&(
+                                &fingerprint,
+                                &selection,
+                                op_version,
+                                crate::digital_pipeline::FINGERPRINT_IDENTITY,
+                            ))
+                            .map_err(|e| Error::Storage(e.to_string()))?,
+                        );
+                        let observation_id = ObservationId(deterministic_inventory_uuid(
+                            actor.user_id,
+                            "digital.fingerprint",
+                            &computation.hex,
+                        ));
+                        sources.push(FrozenProcessingJob {
+                            collection_id: item.collection_id,
+                            collection_binding: eligibility.binding.clone(),
+                            operation: OperationId::new(DIGITAL_FINGERPRINT_OPERATION)?,
+                            operation_version: op_version,
+                            source: PackageScope::Representation(source.id),
+                            source_fingerprint: fingerprint.clone(),
+                            snapshot_id: None,
+                            observation_id,
+                            selection,
+                            created_at: self.authentication.now(),
+                        });
+                    }
                     continue;
                 };
                 // Ordinals for playback are not source metadata for matching.
@@ -403,6 +513,11 @@ impl CollectionService {
                 }
             }
         }
+        if tracks.is_empty()
+            && let Some(error) = skipped_rip_error
+        {
+            return Err(Error::Unavailable(error));
+        }
         let metadata_revision = self
             .processing
             .metadata_authority(item.collection_id, item.id)?
@@ -456,23 +571,32 @@ impl CollectionService {
                 .iter()
                 .filter(|source| source.role == RepresentationRole::PreservationMaster)
             {
-                let Some(manifest) = self.recorded_file_tracks(item.collection_id, source.id)?
-                else {
-                    continue;
-                };
-                for row in self
-                    .file_track_rows(item, capture, source, manifest, user, false)?
-                    .into_iter()
-                    .filter(MusicTrackAvailability::primary_playback)
+                if let Some(manifest) = self.recorded_file_tracks(item.collection_id, source.id)? {
+                    for row in self
+                        .file_track_rows(item, capture, source, manifest, user, false)?
+                        .into_iter()
+                        .filter(MusicTrackAvailability::primary_playback)
+                    {
+                        match row.album_selection {
+                            collector_api_types::MusicAlbumSelection::Excluded => {}
+                            collector_api_types::MusicAlbumSelection::NeedsReview => {
+                                return Err(Error::Conflict);
+                            }
+                            _ => {
+                                current.insert((source.id, row.track_position));
+                            }
+                        }
+                    }
+                } else if let Some(collector_modules::music::CdProcessingResult::Layout {
+                    tracks,
+                    ..
+                }) = self.recorded_music_layout(item.collection_id, source.id)?
                 {
-                    match row.album_selection {
-                        collector_api_types::MusicAlbumSelection::Excluded => {}
-                        collector_api_types::MusicAlbumSelection::NeedsReview => {
-                            return Err(Error::Conflict);
-                        }
-                        _ => {
-                            current.insert((source.id, row.track_position));
-                        }
+                    for track in tracks.into_iter().filter(|t| {
+                        t.kind == collector_core::CdTrackKind::Audio
+                            && t.pcm_length.is_some_and(|l| l.0 > 0)
+                    }) {
+                        current.insert((source.id, u16::from(track.position)));
                     }
                 }
             }

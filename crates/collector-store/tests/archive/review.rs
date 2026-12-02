@@ -4277,3 +4277,183 @@ fn album_group_disc_assignments_persist_and_validate() {
         Some(&(Some(3), MusicDiscMatchState::CuratorAssigned))
     );
 }
+
+#[test]
+fn album_group_assembles_imported_cd_copies_and_reports_missing_discs() {
+    use collector_app::{
+        AlbumGroupChoices, ConfirmAlbumGroup, GroupEntry, PhysicalSetAssembly, PreviewAlbumGroup,
+        ReviewLevel,
+    };
+    use collector_modules::music::MISSING_DISCS;
+    use collector_modules::review::actions;
+    let (_root, store, actor, service, collection) = setup();
+    let (item_a, discs_a) = cd_entry(&service, &store, &actor, collection.id, &[0]);
+    let (item_b, discs_b) = cd_entry(&service, &store, &actor, collection.id, &[1]);
+    let release = boxed_release(&[&[&discs_a[0].1], &[], &[&discs_b[0].1]], "1");
+    choose_release(&service, &actor, item_a, &release);
+    choose_release(&service, &actor, item_b, &release);
+
+    // Attach one bare "Imported copy" (0 physical components) to each entry's capture.
+    let mut saved_a = Catalog::item(&*store, item_a).unwrap();
+    let spec_a = SpecimenId::new();
+    saved_a.specimens.push(Specimen {
+        id: spec_a,
+        label: "Imported copy".into(),
+        condition: Condition::Unknown,
+        ownership: Ownership::Owned,
+        possession: Possession::Present,
+        acquisition: None,
+        private_notes: None,
+        loans: vec![],
+        components: vec![],
+    });
+    let mut cap_a = saved_a.captures[0].clone();
+    let cap_rev_a = cap_a.revision;
+    cap_a.association.specimen_id = Some(spec_a);
+    cap_a.revision = Revision(cap_rev_a.0 + 1);
+    let rev_a = saved_a.revision;
+    saved_a.revision = Revision(rev_a.0 + 1);
+    let saved_a = Catalog::save(store.as_ref(), saved_a, rev_a).unwrap();
+    Catalog::save_capture(store.as_ref(), cap_a, cap_rev_a).unwrap();
+
+    let mut saved_b = Catalog::item(&*store, item_b).unwrap();
+    let spec_b = SpecimenId::new();
+    saved_b.specimens.push(Specimen {
+        id: spec_b,
+        label: "Imported copy".into(),
+        condition: Condition::Unknown,
+        ownership: Ownership::Owned,
+        possession: Possession::Present,
+        acquisition: None,
+        private_notes: None,
+        loans: vec![],
+        components: vec![],
+    });
+    let mut cap_b = saved_b.captures[0].clone();
+    let cap_rev_b = cap_b.revision;
+    cap_b.association.specimen_id = Some(spec_b);
+    cap_b.revision = Revision(cap_rev_b.0 + 1);
+    let rev_b = saved_b.revision;
+    saved_b.revision = Revision(rev_b.0 + 1);
+    let saved_b = Catalog::save(store.as_ref(), saved_b, rev_b).unwrap();
+    Catalog::save_capture(store.as_ref(), cap_b, cap_rev_b).unwrap();
+
+    let request = PreviewAlbumGroup {
+        destination: saved_a.id,
+        entries: vec![
+            GroupEntry {
+                item_id: saved_a.id,
+                expected_revision: saved_a.revision,
+            },
+            GroupEntry {
+                item_id: saved_b.id,
+                expected_revision: saved_b.revision,
+            },
+        ],
+        choices: AlbumGroupChoices {
+            title_from: Some(saved_a.id),
+            subtitle_from: Some(saved_a.id),
+            assemblies: vec![PhysicalSetAssembly {
+                destination: spec_a,
+                sources: vec![spec_b],
+            }],
+            ..Default::default()
+        },
+    };
+    let preview = service
+        .preview_album_group(&actor, request.clone())
+        .unwrap();
+    assert!(preview.can_confirm, "{:?}", preview.conflicts);
+    assert_eq!(preview.physical_copies, 1);
+
+    let result = service
+        .confirm_album_group(
+            &actor,
+            ConfirmAlbumGroup {
+                preview: request,
+                token: preview.token,
+            },
+            &command(),
+        )
+        .unwrap();
+
+    let merged = Catalog::item(&*store, saved_a.id).unwrap();
+    assert_eq!(merged.specimens.len(), 1);
+    let positions: Vec<u16> = merged.specimens[0]
+        .components
+        .iter()
+        .map(|c| c.position)
+        .collect();
+    assert_eq!(positions, vec![1, 3]);
+    assert!(
+        merged
+            .captures
+            .iter()
+            .all(|capture| capture.association.component_id.is_some())
+    );
+
+    // Partial set (Discs 1 & 3 of 3) surfaces a Decision-level missing_discs reason.
+    let reason = reason_on(&service, &actor, saved_a.id, MISSING_DISCS)
+        .expect("partial multi-disc album reports missing_discs");
+    assert_eq!(reason.level, ReviewLevel::Decision);
+    assert!(
+        reason.sentence.contains("Missing Disc 2"),
+        "{}",
+        reason.sentence
+    );
+    assert_eq!(ways(&reason), [actions::ACCEPT_AS_IS]);
+
+    // Undoing restores both original entries cleanly.
+    service
+        .undo_album_group(&actor, result.group_id, &command())
+        .unwrap();
+    let restored_a = Catalog::item(&*store, saved_a.id).unwrap();
+    let restored_b = Catalog::item(&*store, saved_b.id).unwrap();
+    assert!(restored_a.specimens[0].components.is_empty());
+    assert!(restored_b.specimens[0].components.is_empty());
+}
+
+#[test]
+fn cd_album_matching_fingerprints_raw_cd_pcm_and_completes() {
+    use collector_app::FindDigitalAlbums;
+    use collector_modules::music::*;
+    let (_root, store, actor, base, collection) = setup();
+    let (item_id, _discs) = cd_entry(&base, &store, &actor, collection.id, &[0]);
+    let saved = store.item(item_id).unwrap();
+    let provider = Arc::new(DigitalMatchingFixtureProvider {
+        fail_lookup: false.into(),
+        partial: false,
+        covers: Default::default(),
+        fingerprints: Default::default(),
+        calls: 0.into(),
+        musicbrainz_requests: Default::default(),
+        scenario: DigitalDiscoveryScenario::Normal,
+    });
+    drop(base);
+    let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()))
+        .with_streaming_provider(ModuleId(ACOUSTID_PROVIDER_ID.into()), provider.clone())
+        .unwrap()
+        .with_streaming_provider(ModuleId(MUSICBRAINZ_PROVIDER_ID.into()), provider.clone())
+        .unwrap();
+    let job_id = service
+        .find_digital_albums(
+            &actor,
+            saved.id,
+            FindDigitalAlbums {
+                expected_revision: saved.revision,
+                extended: false,
+                refresh: false,
+            },
+            &command(),
+        )
+        .unwrap();
+    while service.run_next_job("cd-acoustid").unwrap() {}
+    let job = service.job(&actor, job_id).unwrap();
+    assert_eq!(job.state, JobState::Completed, "{:?}", job.error);
+    let status = service
+        .digital_album_matches(&actor, saved.id, None)
+        .unwrap();
+    assert!(status.available);
+    assert_eq!(status.jobs.len(), 1);
+    assert!(!status.jobs[0].stale);
+}

@@ -363,21 +363,98 @@ impl CollectionService {
             }
         }
         // An entry with no imported files has no CD imports to fit.
-        if used.contains(&collector_modules::music::DISC_MATCH_ISSUE)
+        if used.contains(&collector_modules::music::RIP_READ_ERRORS)
+            && !item.deleted
+            && crate::entry_has_originals(&item)
+        {
+            'rip_errors: for capture in item
+                .captures
+                .iter()
+                .filter(|capture| capture.association.item_id == Some(item.id))
+            {
+                for source in capture.representations.iter().filter(|representation| {
+                    representation.role == collector_core::RepresentationRole::PreservationMaster
+                }) {
+                    if let Some(collector_modules::music::CdProcessingResult::Layout {
+                        limitations,
+                        ..
+                    }) = self.recorded_music_layout(item.collection_id, source.id)?
+                        && let Some(cause) =
+                            collector_modules::music::redumper_rip_error_limitation(&limitations)
+                    {
+                        found.push((
+                            collector_modules::music::RIP_READ_ERRORS,
+                            StoredReasonFacts {
+                                cause: Some(cause.to_string()),
+                                ..Default::default()
+                            },
+                        ));
+                        break 'rip_errors;
+                    }
+                }
+            }
+        }
+        if (used.contains(&collector_modules::music::DISC_MATCH_ISSUE)
+            || used.contains(&collector_modules::music::MISSING_DISCS))
             && !item.deleted
             && crate::entry_has_originals(&item)
         {
             let coverage = self.music_album_coverage(actor, item.id)?;
-            for source in &coverage.sources {
-                if let Some(code) = classify(State::DiscMatch(source.match_state)).reason() {
-                    found.push((
-                        code,
-                        StoredReasonFacts {
-                            cause: Some(disc_match_cause(&source.match_state).into()),
-                            ..Default::default()
-                        },
-                    ));
-                    break;
+            if used.contains(&collector_modules::music::DISC_MATCH_ISSUE) {
+                for source in &coverage.sources {
+                    if let Some(code) = classify(State::DiscMatch(source.match_state)).reason() {
+                        found.push((
+                            code,
+                            StoredReasonFacts {
+                                cause: Some(disc_match_cause(&source.match_state).into()),
+                                ..Default::default()
+                            },
+                        ));
+                        break;
+                    }
+                }
+            }
+            if used.contains(&collector_modules::music::MISSING_DISCS)
+                && coverage.media.len() > 1
+                && !coverage.sources.is_empty()
+            {
+                let covered: std::collections::BTreeSet<u16> = coverage
+                    .sources
+                    .iter()
+                    .filter_map(|source| source.medium_position)
+                    .collect();
+                if !covered.is_empty() {
+                    let missing: Vec<u16> = coverage
+                        .media
+                        .iter()
+                        .map(|medium| medium.position)
+                        .filter(|pos| !covered.contains(pos))
+                        .collect();
+                    if !missing.is_empty() {
+                        let list = missing
+                            .iter()
+                            .map(|pos| pos.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let cause = if missing.len() == 1 {
+                            format!(
+                                "Missing Disc {list} of this {}-disc release.",
+                                coverage.media.len()
+                            )
+                        } else {
+                            format!(
+                                "Missing Discs {list} of this {}-disc release.",
+                                coverage.media.len()
+                            )
+                        };
+                        found.push((
+                            collector_modules::music::MISSING_DISCS,
+                            StoredReasonFacts {
+                                cause: Some(cause),
+                                ..Default::default()
+                            },
+                        ));
+                    }
                 }
             }
         }

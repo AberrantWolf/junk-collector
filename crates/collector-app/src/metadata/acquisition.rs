@@ -1448,6 +1448,42 @@ impl CollectionService {
                 overrides.track_overrides.push(proposed);
             }
         }
+        // For CD sources whose tracks all mapped to one release medium, also record
+        // the disc assignment so music disc coverage reflects the chosen disc.
+        let mut cd_discs: std::collections::BTreeMap<
+            RepresentationId,
+            std::collections::BTreeSet<u16>,
+        > = std::collections::BTreeMap::new();
+        for proposed in &reviewed.tracks {
+            if let Some(disc) = proposed.disc_position {
+                cd_discs
+                    .entry(proposed.source_representation_id)
+                    .or_default()
+                    .insert(disc);
+            }
+        }
+        for (source_id, discs) in cd_discs {
+            if discs.len() == 1
+                && self
+                    .recorded_music_layout(item.collection_id, source_id)?
+                    .is_some()
+                && !overrides.disc_assignments.iter().any(|a| {
+                    a.source_representation_id == source_id && a.release_id == reviewed.release_id
+                })
+            {
+                let medium_position = *discs.iter().next().unwrap();
+                overrides
+                    .disc_assignments
+                    .retain(|a| a.source_representation_id != source_id);
+                overrides
+                    .disc_assignments
+                    .push(collector_modules::music::MusicDiscAssignment {
+                        release_id: reviewed.release_id.clone(),
+                        source_representation_id: source_id,
+                        medium_position,
+                    });
+            }
+        }
         authority.selected_candidate = Some(candidate.identity.clone());
         authority.domain_overrides = Some(ModuleData {
             module: item.domain.module.clone(),

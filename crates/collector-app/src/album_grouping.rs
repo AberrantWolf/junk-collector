@@ -265,6 +265,44 @@ impl CollectionService {
             })
             .collect())
     }
+    fn capture_disc_positions(
+        &self,
+        actor: &Principal,
+        records: &[(Item, Option<MetadataAuthorityRecord>)],
+        command: &PreviewAlbumGroup,
+    ) -> Result<BTreeMap<CaptureId, u16>> {
+        let override_by_rep: BTreeMap<RepresentationId, u16> = command
+            .choices
+            .disc_assignments
+            .iter()
+            .map(|a| (a.source_representation_id, a.medium_position))
+            .collect();
+        let mut positions = BTreeMap::new();
+        for (item, _) in records {
+            if item.domain.module.0 != "org.junk.music" {
+                continue;
+            }
+            let coverage = self.music_album_coverage(actor, item.id)?;
+            for source in coverage.sources {
+                let pos = override_by_rep
+                    .get(&source.source_representation_id)
+                    .copied()
+                    .or(source.assigned_medium_position)
+                    .or(source.medium_position);
+                if let Some(pos) = pos {
+                    positions.insert(source.capture_id, pos);
+                }
+            }
+            for capture in &item.captures {
+                for rep in &capture.representations {
+                    if let Some(&pos) = override_by_rep.get(&rep.id) {
+                        positions.insert(capture.id, pos);
+                    }
+                }
+            }
+        }
+        Ok(positions)
+    }
     pub fn preview_album_group(
         &self,
         actor: &Principal,
@@ -272,25 +310,43 @@ impl CollectionService {
     ) -> Result<AlbumGroupPreview> {
         let records = self.album_group_records(actor, &command)?;
         let proposed_disc_positions = self.automatic_group_positions(actor, &records, &command)?;
+        let capture_positions = self.capture_disc_positions(actor, &records, &command)?;
         let mut effective = command.clone();
         effective
             .choices
             .disc_positions
             .extend(proposed_disc_positions.clone());
-        let (_, conflicts) =
-            self.compose_album_group(&records, &effective, TransactionId::new())?;
+        let (publication, conflicts) = self.compose_album_group(
+            &records,
+            &effective,
+            TransactionId::new(),
+            &capture_positions,
+        )?;
+        let physical_copies = publication
+            .entries
+            .iter()
+            .find(|entry| entry.after.id == command.destination)
+            .map(|entry| entry.after.specimens.len() as u32)
+            .unwrap_or_else(|| {
+                records
+                    .iter()
+                    .map(|(item, _)| item.specimens.len() as u32)
+                    .sum()
+            });
         let token = Digest::sha256(
-            &serde_json::to_vec(&(&command, &records, &proposed_disc_positions))
-                .map_err(|error| Error::Invalid(error.to_string()))?,
+            &serde_json::to_vec(&(
+                &command,
+                &records,
+                &proposed_disc_positions,
+                &capture_positions,
+            ))
+            .map_err(|error| Error::Invalid(error.to_string()))?,
         )
         .hex;
         Ok(AlbumGroupPreview {
             token,
             destination: command.destination,
-            physical_copies: records
-                .iter()
-                .map(|(item, _)| item.specimens.len() as u32)
-                .sum(),
+            physical_copies,
             entries: records.into_iter().map(|(item, _)| item).collect(),
             proposed_disc_positions,
             can_confirm: conflicts.is_empty(),
@@ -307,9 +363,16 @@ impl CollectionService {
             let records = self.album_group_records(actor, &command.preview)?;
             let proposed_disc_positions =
                 self.automatic_group_positions(actor, &records, &command.preview)?;
+            let capture_positions =
+                self.capture_disc_positions(actor, &records, &command.preview)?;
             let token = Digest::sha256(
-                &serde_json::to_vec(&(&command.preview, &records, &proposed_disc_positions))
-                    .map_err(|error| Error::Invalid(error.to_string()))?,
+                &serde_json::to_vec(&(
+                    &command.preview,
+                    &records,
+                    &proposed_disc_positions,
+                    &capture_positions,
+                ))
+                .map_err(|error| Error::Invalid(error.to_string()))?,
             )
             .hex;
             if command.token != token {
@@ -331,6 +394,7 @@ impl CollectionService {
                     effective
                 },
                 group,
+                &capture_positions,
             )?;
             if !conflicts.is_empty() {
                 return Err(Error::Invalid(
@@ -345,6 +409,7 @@ impl CollectionService {
         records: &[(Item, Option<MetadataAuthorityRecord>)],
         command: &PreviewAlbumGroup,
         group: TransactionId,
+        capture_positions: &BTreeMap<CaptureId, u16>,
     ) -> Result<(AlbumGroupPublication, Vec<GroupConflict>)> {
         let destination = records
             .iter()
@@ -490,6 +555,7 @@ impl CollectionService {
         }
         let mut assembled = BTreeSet::new();
         let mut specimen_map = BTreeMap::new();
+        let mut capture_component_map = BTreeMap::new();
         for assembly in &command.choices.assemblies {
             let mut all = vec![assembly.destination];
             all.extend(assembly.sources.clone());
@@ -498,7 +564,7 @@ impl CollectionService {
                     "Map each physical copy to at most one complete set.".into(),
                 ));
             }
-            let members = all
+            let mut members = all
                 .iter()
                 .map(|id| {
                     result
@@ -531,7 +597,45 @@ impl CollectionService {
                 ));
                 continue;
             }
-            if members.iter().any(|copy| copy.components.is_empty()) {
+            let mut pending_links = Vec::new();
+            let mut missing_inventory = false;
+            for copy in &mut members {
+                if !copy.components.is_empty() {
+                    continue;
+                }
+                let mut copy_discs = records
+                    .iter()
+                    .flat_map(|(item, _)| &item.captures)
+                    .filter(|capture| capture.association.specimen_id == Some(copy.id))
+                    .filter_map(|capture| {
+                        capture_positions
+                            .get(&capture.id)
+                            .map(|&position| (position, capture.id))
+                    })
+                    .collect::<Vec<_>>();
+                copy_discs.sort();
+                if copy_discs.is_empty() {
+                    missing_inventory = true;
+                    break;
+                }
+                for (position, capture_id) in copy_discs {
+                    let component_id = ComponentId(deterministic_inventory_uuid(
+                        UserId(copy.id.0),
+                        "album.group.disc",
+                        &capture_id.0.to_string(),
+                    ));
+                    copy.components.push(Component {
+                        id: component_id,
+                        label: format!("Disc {position}"),
+                        kind: ComponentKind::OpticalDisc,
+                        position,
+                        carrier: None,
+                        migration_provenance: None,
+                    });
+                    pending_links.push((capture_id, component_id));
+                }
+            }
+            if missing_inventory {
                 conflicts.push(conflict(
                     GroupConflictKind::PhysicalInventory,
                     "Add each copy's discs under Copies before combining them.",
@@ -543,6 +647,7 @@ impl CollectionService {
                 .iter()
                 .flat_map(|value| value.components.clone())
                 .collect();
+            merged.components.sort_by_key(|value| value.position);
             merged.loans = members
                 .iter()
                 .flat_map(|value| value.loans.clone())
@@ -559,6 +664,9 @@ impl CollectionService {
                     "Two discs have the same position; set their positions.",
                 ));
                 continue;
+            }
+            for (capture_id, component_id) in pending_links {
+                capture_component_map.insert(capture_id, component_id);
             }
             for id in &all {
                 specimen_map.insert(*id, assembly.destination);
@@ -577,6 +685,9 @@ impl CollectionService {
                     .and_then(|id| specimen_map.get(&id))
                 {
                     capture.association.specimen_id = Some(*id);
+                }
+                if let Some(component_id) = capture_component_map.get(&capture.id) {
+                    capture.association.component_id = Some(*component_id);
                 }
                 capture
             })

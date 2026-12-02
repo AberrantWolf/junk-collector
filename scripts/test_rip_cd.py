@@ -51,16 +51,28 @@ if stage == 'eject':
         print('warning: failed to eject, SCSI (fixture refusal)')
     sys.exit(23 if os.environ.get('TEST_FAIL_STAGE') == stage else 0)
 output = Path(options['image-path'])
+if stage == 'dump' and os.environ.get('TEST_EMPTY_FAIL'):
+    sys.exit(23)
 with (output / 'calls').open('a') as calls:
     calls.write(stage + '\\n')
 if stage == 'dump':
-    for suffix in ['toc', 'scram', 'state', 'subcode', 'fulltoc']:
-        (output / ('disc.' + suffix)).write_bytes(b'raw fixture')
+    profile = os.environ.get('TEST_PROFILE', '')
+    extra_log = os.environ.get('TEST_EXTRA_LOG', '')
+    profile_line = f'  profile: {profile}\\n' if profile else ''
+    if os.environ.get('TEST_MEDIA') == 'dvd':
+        for suffix in ['iso', 'physical', 'manufacturer']:
+            (output / ('disc.' + suffix)).write_bytes(b'dvd fixture')
+        if os.environ.get('TEST_MISSING_REQUIRED'):
+            (output / 'disc.iso').unlink()
+    else:
+        for suffix in ['toc', 'scram', 'state', 'subcode', 'fulltoc']:
+            (output / ('disc.' + suffix)).write_bytes(b'raw fixture')
+        if os.environ.get('TEST_MISSING_REQUIRED'):
+            (output / 'disc.toc').unlink()
     (output / 'disc.log').write_text(
-        'drive information\\n  path: disk11\\n\\n'
+        'drive information\\n  path: disk11\\n' + profile_line + '\\n'
+        + (extra_log + '\\n' if extra_log else '')
         + os.environ['TEST_SUMMARY'] + '\\n\\n*** END\\n')
-    if os.environ.get('TEST_MISSING_REQUIRED'):
-        (output / 'disc.toc').unlink()
 else:
     assert options['drive'] == os.environ.get('TEST_EXPECTED_DRIVE', 'disk11'), 'selected drive was not retained'
     if os.environ.get('TEST_FAIL_STAGE') == stage:
@@ -209,6 +221,169 @@ class ArgumentOrderTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("DESTINATION [DRIVE] NAME", result.stderr)
                 self.assertEqual(sorted(p.name for p in root.iterdir()), [])
+
+
+class RipDvdTests(unittest.TestCase):
+    def run_dvd(self, summary, profile="DVD-ROM", fail_stage="", extra_log="",
+                name="Movie - Disc 1", missing_required=False, extra_env=None):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        install_eject_tools(root)
+        fake = root / "fake redumper"
+        fake.write_text(FAKE)
+        fake.chmod(0o755)
+        marker = root / "eject.called"
+        env = dict(
+            os.environ,
+            REDUMPER=str(fake),
+            TEST_MEDIA="dvd",
+            TEST_PROFILE=profile,
+            TEST_EXTRA_LOG=extra_log,
+            TEST_SUMMARY=summary,
+            PATH=str(root) + os.pathsep + os.environ["PATH"],
+            TEST_PLATFORM="Darwin",
+            TEST_FAIL_STAGE=fail_stage,
+            TEST_EJECT_MARKER=str(marker),
+            TEST_EXPECTED_DRIVE="disk11",
+            TEST_MISSING_REQUIRED="1" if missing_required else "",
+            MAC_DISK_WAIT="2",
+        )
+        if extra_env:
+            env.update(extra_env)
+        dumps = root / "dump path"
+        result = subprocess.run(
+            ["bash", str(SCRIPT), str(dumps), name],
+            env=env, text=True, capture_output=True, timeout=30,
+        )
+        folders = [p for p in dumps.iterdir() if p.is_dir()] if dumps.exists() else []
+        output = folders[0] if folders else None
+        calls = (output / "calls").read_text().splitlines() if output and (output / "calls").exists() else []
+        return result, output, calls, marker
+
+    def test_clean_dvd_runs_dump_and_dvdkey_and_reports_clean_banner(self):
+        result, output, calls, marker = self.run_dvd(
+            "media errors:\n  SCSI: 0",
+            profile="DVD-ROM",
+            extra_log="protection: CSS/CPPM",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["dump", "dvdkey"])
+        self.assertTrue((output / "disc.iso").exists())
+        self.assertTrue((output / "disc.physical").exists())
+        self.assertTrue(marker.exists())
+        self.assertIn("✅ CLEAN DVD RIP", result.stdout)
+        self.assertIn("DVD (DVD-ROM)", result.stdout)
+        self.assertIn("CSS/CPPM detected", result.stdout)
+        self.assertNotIn("CHECK THIS DISC", result.stderr)
+
+    def test_dvd_auto_uses_dvd_prefix_and_skips_cd_naming(self):
+        result, output, calls, marker = self.run_dvd("media errors:\n  SCSI: 0", profile="DVD-R DL", name="--auto")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["dump", "dvdkey"])
+        self.assertTrue(output.name.startswith("dvd-"), output)
+        self.assertIn("skipping CD MusicBrainz naming", result.stdout)
+        self.assertTrue(marker.exists())
+
+    def test_dvd_scsi_and_edc_errors_are_flagged_with_refine_command(self):
+        for summary, expected in (
+            ("media errors:\n  SCSI: 4", "4 SCSI errors"),
+            ("media errors:\n  SCSI: 0\n  EDC: 3", "0 SCSI and 3 EDC errors"),
+        ):
+            with self.subTest(summary=summary):
+                result, _, calls, _ = self.run_dvd(summary)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, ["dump", "dvdkey"])
+                self.assertIn("CHECK THIS DISC", result.stderr)
+                self.assertIn(expected, result.stderr)
+                self.assertIn(" refine --image-path=", result.stderr)
+
+    def test_dvd_unknown_summary_is_flagged(self):
+        result, _, _, _ = self.run_dvd("media errors:\n  SCSI: bad")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CHECK THIS DISC", result.stderr)
+        self.assertIn("could not read the SCSI error summary", result.stderr)
+
+    def test_dvdkey_failure_retains_iso_and_suggests_dvdisokey(self):
+        result, output, calls, marker = self.run_dvd("media errors:\n  SCSI: 0", fail_stage="dvdkey")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["dump", "dvdkey"])
+        self.assertTrue((output / "disc.iso").exists())
+        self.assertTrue(marker.exists())
+        self.assertIn("SAVED WITH WARNINGS", result.stderr)
+        self.assertIn("dvdisokey --image-path=", result.stderr)
+
+    def test_dvd_missing_iso_fails_and_leaves_disc_inserted(self):
+        result, _, _, marker = self.run_dvd("media errors:\n  SCSI: 0", missing_required=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("disc.iso", result.stderr)
+        self.assertIn("❌ RIP FAILED", result.stderr)
+        self.assertFalse(marker.exists())
+
+    def test_unsupported_profile_is_refused(self):
+        result, _, calls, marker = self.run_dvd("media errors:\n  SCSI: 0", profile="BD-ROM")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, ["dump"])
+        self.assertIn("Unsupported disc profile: BD-ROM", result.stderr)
+        self.assertFalse(marker.exists())
+
+
+class HelperOutputTests(unittest.TestCase):
+    def test_empty_folder_is_cleaned_up_when_dump_fails_immediately(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        install_eject_tools(root)
+        fake = root / "fake redumper"
+        fake.write_text(FAKE)
+        fake.chmod(0o755)
+        dumps = root / "dumps"
+        result = subprocess.run(
+            ["bash", str(SCRIPT), str(dumps), "Empty Rip"],
+            env=dict(os.environ, REDUMPER=str(fake), TEST_EMPTY_FAIL="1",
+                     PATH=str(root) + os.pathsep + os.environ["PATH"],
+                     TEST_PLATFORM="Darwin", TEST_SUMMARY="", TEST_EJECT_MARKER=str(root / "eject")),
+            text=True, capture_output=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 23)
+        self.assertFalse((dumps / "Empty Rip").exists())
+        self.assertIn("❌ RIP FAILED", result.stderr)
+        self.assertIn("removed empty folder", result.stderr)
+
+    def test_ansi_colors_respect_force_color_and_no_color(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        install_eject_tools(root)
+        fake = root / "fake redumper"
+        fake.write_text(FAKE)
+        fake.chmod(0o755)
+        base_env = dict(
+            os.environ, REDUMPER=str(fake),
+            PATH=str(root) + os.pathsep + os.environ["PATH"],
+            TEST_PLATFORM="Darwin",
+            TEST_SUMMARY="media errors:\n  SCSI: 0 samples\n  C2: 0 samples",
+            TEST_EJECT_MARKER=str(root / "eject"),
+            MAC_DISK_WAIT="2",
+        )
+        base_env.pop("NO_COLOR", None)
+        base_env.pop("FORCE_COLOR", None)
+        colored = subprocess.run(
+            ["bash", str(SCRIPT), str(root / "c1"), "Disc 1"],
+            env=dict(base_env, FORCE_COLOR="1"),
+            text=True, capture_output=True, timeout=30,
+        )
+        self.assertEqual(colored.returncode, 0, colored.stderr)
+        self.assertIn("\033[1;32m✅ CLEAN CD RIP", colored.stdout)
+
+        plain = subprocess.run(
+            ["bash", str(SCRIPT), str(root / "c2"), "Disc 2"],
+            env=dict(base_env, FORCE_COLOR="1", NO_COLOR="1"),
+            text=True, capture_output=True, timeout=30,
+        )
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertNotIn("\033[", plain.stdout)
+        self.assertIn("✅ CLEAN CD RIP", plain.stdout)
 
 
 if __name__ == "__main__":

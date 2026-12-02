@@ -172,11 +172,19 @@ test('file lengths, sources, names, covers, match facts, and identity tools', ()
         audio_format: { sample_rate: 48000, channels: 2, codec: 'opus' },
       },
       { source_representation_id: 'b', track_position: 1, frame_count: 441000, audio_format: null },
+      {
+        source_representation_id: 'cd',
+        track_position: 1,
+        frame_count: 441000,
+        profile: { codec: 'flac' },
+        audio_format: null,
+      },
     ];
     const found = model.fileLengths(rows);
     assert.equal(found.get('a').get(1), 10000);
     assert.equal(found.get('a').get(2), 2000);
     assert.equal(found.get('b').get(1), null);
+    assert.equal(found.get('cd').get(1), 10000);
     const versions = model.fileLengths([
       {
         source_representation_id: 'c',

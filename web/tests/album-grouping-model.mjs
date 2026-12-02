@@ -215,4 +215,76 @@ test('metadataDiffers and canCombinePhysicalCopies reflect entry agreement and p
   });
   assert.equal(model.canCombinePhysicalCopies([withPart1, b]), false);
   assert.equal(model.canCombinePhysicalCopies([withPart1, withPart2]), true);
+  assert.deepEqual(model.sanitizeCopyMap([a, b], { 'spec-a': 'spec-b' }), {});
+  assert.deepEqual(
+    model.sanitizeCopyMap([withPart1, withPart2, a], {
+      'spec-p1': 'spec-p2',
+      'spec-a': 'spec-p2',
+    }),
+    { 'spec-p1': 'spec-p2' },
+  );
+  // Original inventory_title takes precedence over a generic inbox folder like "cds".
+  const fromInbox = makeItem('i1', { folder: 'cds', inventoryTitle: 'ff6 balance 1' });
+  assert.equal(model.entryOriginLabel(fromInbox), 'ff6 balance 1');
+});
+
+test('defaultDestinationId prefers existing multi-disc album and same-copy assembly checks compatibility', () => {
+  const single = makeItem('new-disc-2', { inventoryTitle: 'ff6 balance 2' });
+  const existing = makeItem('album-134', { inventoryTitle: 'ff6 balance 1' });
+  existing.captures = [
+    { id: 'c1', origin: { kind: 'server_folder', folder: 'cds' }, representations: [] },
+    { id: 'c3', origin: { kind: 'server_folder', folder: 'cds' }, representations: [] },
+    { id: 'c4', origin: { kind: 'server_folder', folder: 'cds' }, representations: [] },
+  ];
+  assert.equal(model.defaultDestinationId([single, existing]), 'album-134');
+
+  const d1 = makeItem('d1', { inventoryTitle: 'ff6 balance 1' });
+  const d3 = makeItem('d3', { inventoryTitle: 'ff6 balance 3' });
+  d1.specimens[0].ownership = 'owned';
+  d1.specimens[0].possession = 'present';
+  d3.specimens[0].ownership = 'owned';
+  d3.specimens[0].possession = 'present';
+  d1.accuraterip = [{ status: 'verified' }];
+  d3.accuraterip = [{ status: 'mismatched' }];
+  assert.equal(model.ripHealthSummary(d1), 'AccurateRip verified');
+  assert.equal(model.ripHealthSummary(d3), 'AccurateRip mismatch');
+
+  const coverages = {
+    d1: makeCoverage([
+      {
+        capture_id: 'cap-d1',
+        source_representation_id: 'rep-1',
+        file_label: 'disc.toc',
+        file_count: 5,
+        track_count: 17,
+        medium_position: 1,
+        assigned_medium_position: null,
+        match_state: 'disc_id_matched',
+      },
+    ]),
+    d3: makeCoverage([
+      {
+        capture_id: 'cap-d3',
+        source_representation_id: 'rep-3',
+        file_label: 'disc.toc',
+        file_count: 5,
+        track_count: 12,
+        medium_position: 3,
+        assigned_medium_position: null,
+        match_state: 'disc_id_matched',
+      },
+    ]),
+  };
+  const summary = model.buildGroupingDiscSummary([d1, d3], 'd1', coverages, {});
+  assert.deepEqual(summary.missingPositions, [2, 4]);
+  assert.equal(summary.rows[0].trackCountMismatch, false);
+  assert.equal(summary.rows[1].trackCountMismatch, true);
+  assert.equal(model.canAssembleSamePhysicalCopy([d1, d3], summary), true);
+  assert.deepEqual(model.buildSamePhysicalCopyAssembly([d1, d3], 'd1'), [
+    { destination: 'spec-d1', sources: ['spec-d3'] },
+  ]);
+
+  // Active loan blocks same-copy assembly.
+  d3.specimens[0].loans = [{ returned_at: null }];
+  assert.equal(model.canAssembleSamePhysicalCopy([d1, d3], summary), false);
 });

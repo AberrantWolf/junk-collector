@@ -12,6 +12,7 @@ import ProblemStrip, { reachSection } from './problem-strip';
 import { LazyManagement } from '@collector/runtime';
 import IdentityParts from '../entry/identity-parts';
 import { Thumbnail } from './album-grouping';
+import { ReviewImportOrigin, ReviewTocSummary } from './review-toc-summary';
 
 // Review's fix panel for one entry, beside the list (in place of it on a
 // narrow screen). It holds the fixes about what the entry is: the problem
@@ -129,6 +130,7 @@ export default function ReviewEntryPanel({
         <div>
           <h2>{item.title}</h2>
           {item.subtitle && <p>{item.subtitle}</p>}
+          <ReviewImportOrigin item={item} />
           {canEdit && (
             <div className="button-row">
               <button type="button" onClick={onRemove}>
@@ -138,6 +140,7 @@ export default function ReviewEntryPanel({
           )}
         </div>
       </header>
+      <ReviewTocSummary item={item} />
       <ProblemStrip
         item={item}
         curation={canEdit}
