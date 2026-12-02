@@ -187,7 +187,7 @@ export async function intakeReviewJourney(page, { scratch, startProviderFixture,
       await group
         .getByLabel('Album title (optional)', { exact: true })
         .fill('My explicit review title');
-    for (const name of packageNames) {
+    for (const [index, name] of packageNames.entries()) {
       const row = group
         .locator('.check-folder')
         .filter({ has: page.getByText(name, { exact: true }) });
