@@ -3482,6 +3482,7 @@ export interface components {
         AlbumGroupChoices: {
             artwork_from?: components["schemas"]["ItemId"] | null;
             assemblies?: components["schemas"]["PhysicalSetAssembly"][];
+            disc_assignments?: components["schemas"]["GroupDiscAssignment"][];
             disc_positions?: components["schemas"]["GroupDiscPosition"][];
             domain_from?: components["schemas"]["ItemId"] | null;
             identity_from?: components["schemas"]["ItemId"] | null;
@@ -4661,6 +4662,11 @@ export interface components {
         };
         /** @enum {string} */
         GroupConflictKind: "manual_title" | "manual_subtitle" | "identity_link" | "domain_information" | "artwork" | "physical_inventory" | "active_loan" | "possession" | "changed_record";
+        GroupDiscAssignment: {
+            /** Format: int32 */
+            medium_position: number;
+            source_representation_id: components["schemas"]["RepresentationId"];
+        };
         GroupDiscPosition: {
             component_id: components["schemas"]["ComponentId"];
             /** Format: int32 */
