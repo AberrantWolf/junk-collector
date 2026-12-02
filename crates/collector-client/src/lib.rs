@@ -309,6 +309,10 @@ impl EnrolledClient {
         let now = chrono::Utc::now();
         enrolled.expires_at > now && enrolled.expires_at <= now + threshold
     }
+    /// Rotate the native credential and persist the replacement before updating
+    /// in-memory state. If `storage.save` fails (for example, a locked OS keychain
+    /// during background refresh), the previous credential remains valid until its
+    /// original expiry so a later retry can rotate and save again.
     pub async fn renew(&self, storage: &dyn NativeCredentialStorage) -> Result<EnrolledCredential> {
         let _guard = self.renewal.lock().await;
         self.renew_locked(storage).await
@@ -334,6 +338,23 @@ impl EnrolledClient {
         }
         if enrolled.expires_at > now + threshold {
             return Ok(false);
+        }
+        if let Some(user_id) = enrolled.user_id
+            && let Some(stored) = storage.load(ConnectionKey {
+                server_id: enrolled.server_id,
+                user_id,
+            })?
+            && stored.server_id == enrolled.server_id
+            && stored.credential_id == enrolled.credential_id
+            && stored.expires_at > enrolled.expires_at
+        {
+            *self
+                .enrolled
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner()) = stored.clone();
+            if stored.expires_at > now + threshold {
+                return Ok(false);
+            }
         }
         self.renew_locked(storage).await?;
         Ok(true)

@@ -5133,18 +5133,23 @@ fn native_credential_renewal_rotates_with_grace_window_and_honors_revocation() {
     assert_eq!(devices[0].revision, Revision(1));
     assert_eq!(devices[0].expires_at, renewed.expires_at);
 
-    // Within the 60s grace window, both new and previous credentials authenticate
-    // and the previous credential can still trigger a recovery re-rotation.
-    clock.advance(30);
+    // The previous credential remains valid until its original 30-day expiry so an
+    // interrupted renewal or locked mobile keychain can recover even hours/days later.
+    clock.advance(5 * 24 * 60 * 60);
     assert!(store.authenticate_native(&renewed.credential).is_ok());
     assert!(store.authenticate_native(&issued.credential).is_ok());
     let recovered = store
         .renew_native_credential(owner, issued.device_id)
         .unwrap();
     assert_ne!(recovered.credential, renewed.credential);
+    // A subsequent rotation overwrites the previous slot, so the oldest token is retired immediately.
+    assert_eq!(
+        store.authenticate_native(&issued.credential).unwrap_err(),
+        Error::CredentialRevoked
+    );
 
-    // Once the 60s grace window elapses, the previous credential stops working.
-    clock.advance(61);
+    // Once the previous credential's original expiry passes, it stops working while current stays valid.
+    clock.advance(25 * 24 * 60 * 60 + 1);
     assert_eq!(
         store.authenticate_native(&renewed.credential).unwrap_err(),
         Error::CredentialRevoked

@@ -503,7 +503,6 @@ impl Store {
         credential_id: NativeCredentialId,
     ) -> Result<NativeCredentialIssue> {
         const NATIVE_CREDENTIAL_TTL_DAYS: i64 = 30;
-        const NATIVE_CREDENTIAL_GRACE_SECONDS: i64 = 60;
 
         let mut credential_bytes = [0u8; 32];
         OsRng.fill_bytes(&mut credential_bytes);
@@ -511,7 +510,6 @@ impl Store {
         let new_hash = Digest::sha256(credential.as_bytes()).hex;
         let now = self.clock.now();
         let expires_at = now + chrono::Duration::days(NATIVE_CREDENTIAL_TTL_DAYS);
-        let previous_expires_at = now + chrono::Duration::seconds(NATIVE_CREDENTIAL_GRACE_SECONDS);
 
         let mut db = lock(&self.db)?;
         let tx = db
@@ -528,9 +526,8 @@ impl Store {
             .ok_or(Error::CredentialRevoked)?;
         if tx
             .execute(
-                "UPDATE private.native_credentials SET previous_credential_hash=credential_hash,previous_expires_at=?1,credential_hash=?2,expires_at=?3 WHERE id=?4 AND user_id=?5 AND revoked_at IS NULL AND expires_at>?6",
+                "UPDATE private.native_credentials SET previous_credential_hash=credential_hash,previous_expires_at=expires_at,credential_hash=?1,expires_at=?2 WHERE id=?3 AND user_id=?4 AND revoked_at IS NULL AND expires_at>?5",
                 params![
-                    previous_expires_at.timestamp(),
                     new_hash,
                     expires_at.timestamp(),
                     credential_id.to_string(),

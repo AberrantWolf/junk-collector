@@ -527,10 +527,28 @@ pub(crate) fn migrate_databases(db: &mut Connection) -> Result<()> {
         ").map_err(storage)?;
     if private_version < 24 {
         let tx = db.transaction().map_err(storage)?;
+        let has_column = |name: &str| -> Result<bool> {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM private.pragma_table_info('native_credentials') WHERE name=?1)",
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(storage)
+        };
+        if !has_column("previous_credential_hash")? {
+            tx.execute_batch(
+                "ALTER TABLE private.native_credentials ADD COLUMN previous_credential_hash TEXT;",
+            )
+            .map_err(storage)?;
+        }
+        if !has_column("previous_expires_at")? {
+            tx.execute_batch(
+                "ALTER TABLE private.native_credentials ADD COLUMN previous_expires_at INTEGER;",
+            )
+            .map_err(storage)?;
+        }
         tx.execute_batch(
-            "ALTER TABLE private.native_credentials ADD COLUMN previous_credential_hash TEXT;
-            ALTER TABLE private.native_credentials ADD COLUMN previous_expires_at INTEGER;
-            CREATE UNIQUE INDEX private.native_credentials_previous_hash
+            "CREATE UNIQUE INDEX IF NOT EXISTS private.native_credentials_previous_hash
               ON native_credentials(previous_credential_hash)
               WHERE previous_credential_hash IS NOT NULL;",
         )

@@ -709,6 +709,7 @@ async fn enrolled_client_renews_in_storage_and_shares_updated_token_across_clone
 
     let client = EnrolledClient::from_storage(&storage, connection_key).unwrap();
     let clone = client.clone();
+    let separate_instance = EnrolledClient::from_storage(&storage, connection_key).unwrap();
     assert!(client.needs_renewal(EnrolledClient::DEFAULT_RENEWAL_THRESHOLD));
 
     // If storage fails, in-memory credential stays untouched.
@@ -742,6 +743,23 @@ async fn enrolled_client_renews_in_storage_and_shares_updated_token_across_clone
     assert_eq!(clone.credential().credential, persisted.credential);
     assert!(!client.needs_renewal(EnrolledClient::DEFAULT_RENEWAL_THRESHOLD));
     assert_eq!(clone.principal().await.unwrap().user_id, owner);
+
+    // A separate EnrolledClient instance loaded before the renewal adopts the fresher
+    // credential from storage without triggering a redundant server rotation.
+    assert!(
+        !separate_instance
+            .renew_if_needed(&storage, EnrolledClient::DEFAULT_RENEWAL_THRESHOLD)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        separate_instance.credential().credential,
+        persisted.credential
+    );
+    assert_eq!(
+        storage.load(connection_key).unwrap().unwrap().credential,
+        persisted.credential
+    );
 
     // After server-side revocation, renewal fails and does not overwrite storage.
     store
