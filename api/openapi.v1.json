@@ -11567,6 +11567,12 @@
               "$ref": "#/components/schemas/PhysicalSetAssembly"
             }
           },
+          "disc_assignments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GroupDiscAssignment"
+            }
+          },
           "disc_positions": {
             "type": "array",
             "items": {
@@ -16026,6 +16032,24 @@
           "possession",
           "changed_record"
         ]
+      },
+      "GroupDiscAssignment": {
+        "type": "object",
+        "required": [
+          "source_representation_id",
+          "medium_position"
+        ],
+        "properties": {
+          "medium_position": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "source_representation_id": {
+            "$ref": "#/components/schemas/RepresentationId"
+          }
+        },
+        "additionalProperties": false
       },
       "GroupDiscPosition": {
         "type": "object",

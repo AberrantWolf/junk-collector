@@ -8,11 +8,64 @@ import React, {
 } from '@collector/runtime';
 import type { components } from '../generated/api';
 import { copySummary } from '../entry/copies-model';
+import {
+  buildGroupingDiscSummary,
+  canCombinePhysicalCopies,
+  entryDetailLine,
+  entryLabel,
+  metadataDiffers,
+} from './album-grouping-model';
+
 type Item = components['schemas']['PresentedItem'];
+type Coverage = components['schemas']['MusicAlbumCoverage'];
 type Preview = components['schemas']['AlbumGroupPreview'];
 type Request = components['schemas']['PreviewAlbumGroup'];
 type Choices = components['schemas']['AlbumGroupChoices'];
 type Undo = components['schemas']['AlbumGroupUndo'];
+
+/**
+ * Load music disc coverage for each music item in the list so grouping screens
+ * can display disc numbers, track counts and match state. Read-only catalog
+ * lookup; never opens payload files.
+ */
+function useMusicCoverages(items: readonly Item[]): Record<string, Coverage> {
+  const key = items
+    .filter((item) => item.supports_listening)
+    .map((item) => `${item.id}:${item.revision}`)
+    .join(',');
+  const [coverages, setCoverages] = useState<Record<string, Coverage>>({});
+  useEffect(() => {
+    const musicItems = items.filter((item) => item.supports_listening);
+    if (musicItems.length === 0) {
+      setCoverages({});
+      return;
+    }
+    const controller = new AbortController();
+    Promise.all(
+      musicItems.map(async (item) => {
+        try {
+          const coverage = await api<Coverage>(
+            `/items/${encodeURIComponent(item.id)}/music-disc-coverage`,
+            { signal: controller.signal },
+          );
+          return [item.id, coverage] as const;
+        } catch {
+          return null;
+        }
+      }),
+    ).then((results) => {
+      if (controller.signal.aborted) return;
+      const next: Record<string, Coverage> = {};
+      for (const entry of results) {
+        if (entry) next[entry[0]] = entry[1];
+      }
+      setCoverages(next);
+    });
+    return () => controller.abort();
+  }, [key]);
+  return coverages;
+}
+
 export function GroupUndo({
   groupId,
   item,
@@ -80,16 +133,7 @@ export function GroupUndo({
     </section>
   );
 }
-// An entry's name in the choosers: its title and artist, with its place in
-// the list when two read the same.
-function entryName(items: Item[], index: number) {
-  const item = items[index];
-  const name = [item.title, item.subtitle].filter(Boolean).join(' · ');
-  const same =
-    items.filter((other) => [other.title, other.subtitle].filter(Boolean).join(' · ') === name)
-      .length > 1;
-  return same ? `${name} (entry ${index + 1})` : name;
-}
+
 // `cancelLabel` names where leaving goes back to: Review's and the
 // Library's list, or the entry page's grouping section. `focusOnOpen`
 // moves focus to the screen once it is drawn, for a caller that shows it in
@@ -113,6 +157,7 @@ export default function AlbumGrouping({
   useEffect(() => {
     if (focusOnOpen) screen.current?.focus();
   }, []);
+  const coverages = useMusicCoverages(items);
   const [destination, setDestination] = useState(items[0]?.id || '');
   const [choices, setChoices] = useState<Choices>({});
   const [preview, setPreview] = useState<Preview>();
@@ -121,11 +166,31 @@ export default function AlbumGrouping({
   const [busy, setBusy] = useState(false);
   const [copyMap, setCopyMap] = useState<Record<string, string>>({});
   const [positions, setPositions] = useState<Record<string, number>>({});
+  const [discAssignments, setDiscAssignments] = useState<Record<string, number>>({});
   const lifetime = useRef(new AbortController());
   useEffect(() => () => lifetime.current.abort(), []);
-  const copies = items.flatMap((item) =>
-    item.specimens.map((copy) => ({ ...copy, album: item.title })),
+  const copies = items.flatMap((item, index) =>
+    item.specimens.map((copy) => ({
+      ...copy,
+      album: entryLabel(items, index, coverages),
+    })),
   );
+  const discSummary = React.useMemo(
+    () => buildGroupingDiscSummary(items, destination, coverages, discAssignments),
+    [items, destination, coverages, discAssignments],
+  );
+  const showCopyCombine = canCombinePhysicalCopies(items);
+  const hasPhysicalDiscs = copies.some((copy) =>
+    copy.components.some((component) => component.kind === 'optical_disc'),
+  );
+  const hasMetadataChoice = Boolean(
+    choices.title_from ||
+      choices.subtitle_from ||
+      choices.identity_from ||
+      choices.domain_from ||
+      choices.artwork_from,
+  );
+  const showMetadataOpen = metadataDiffers(items) || hasMetadataChoice;
   function change(next: Choices) {
     setChoices(next);
     setPreview(undefined);
@@ -138,16 +203,20 @@ export default function AlbumGrouping({
     try {
       const draft = JSON.parse(sessionStorage.getItem(draftKey) || 'null');
       if (draft) {
-        setDestination(draft.destination);
-        setChoices(draft.choices);
-        setCopyMap(draft.copyMap);
-        setPositions(draft.positions);
+        if (draft.destination) setDestination(draft.destination);
+        if (draft.choices) setChoices(draft.choices);
+        if (draft.copyMap) setCopyMap(draft.copyMap);
+        if (draft.positions) setPositions(draft.positions);
+        if (draft.discAssignments) setDiscAssignments(draft.discAssignments);
       }
     } catch {}
   }, [draftKey]);
   useEffect(() => {
-    sessionStorage.setItem(draftKey, JSON.stringify({ destination, choices, copyMap, positions }));
-  }, [draftKey, destination, choices, copyMap, positions]);
+    sessionStorage.setItem(
+      draftKey,
+      JSON.stringify({ destination, choices, copyMap, positions, discAssignments }),
+    );
+  }, [draftKey, destination, choices, copyMap, positions, discAssignments]);
   async function review() {
     setBusy(true);
     setError('');
@@ -174,6 +243,12 @@ export default function AlbumGrouping({
             component_id,
             position,
           })),
+          disc_assignments: Object.entries(discAssignments).map(
+            ([source_representation_id, medium_position]) => ({
+              source_representation_id,
+              medium_position,
+            }),
+          ),
         },
       };
       const result = await api<Preview>('/album-groups/preview', {
@@ -198,6 +273,7 @@ export default function AlbumGrouping({
       <h3>Entries to combine</h3>
       {items.map((item) => {
         const art = item.assets.find((a) => a.id === item.primary_artwork);
+        const detail = entryDetailLine(item, coverages[item.id]);
         return (
           <div className="care-row" key={item.id}>
             {art ? (
@@ -212,14 +288,101 @@ export default function AlbumGrouping({
             )}
             <div className="row-text">
               <strong>{item.title}</strong>
-              <small>{item.subtitle || 'No artist / edition text'}</small>
+              {detail && <small className="grouping-entry-detail">{detail}</small>}
               <small>
-                {item.specimens.length === 1 ? '1 copy' : `${item.specimens.length} copies`}
+                {[
+                  item.subtitle || 'No artist / edition text',
+                  item.specimens.length === 1 ? '1 copy' : `${item.specimens.length} copies`,
+                ].join(' · ')}
               </small>
             </div>
           </div>
         );
       })}
+      {discSummary.rows.length > 0 && (
+        <section className="grouping-discs" aria-label="Discs in this album">
+          <h3>Discs in this album</h3>
+          <p className="muted">
+            Verify which album disc each import belongs to before combining.
+            {discSummary.media.length > 1
+              ? ` This release has ${discSummary.media.length} discs.`
+              : ''}
+          </p>
+          {discSummary.duplicatePositions.length > 0 && (
+            <p className="notice error" role="alert">
+              More than one import is set to{' '}
+              {discSummary.duplicatePositions.map((position) => `Disc ${position}`).join(', ')}.
+              Check whether one is a duplicate rip or choose different discs below.
+            </p>
+          )}
+          {discSummary.unassignedCount > 0 && (
+            <p className="notice" role="status">
+              {discSummary.unassignedCount === 1
+                ? '1 import isn’t matched to a disc yet.'
+                : `${discSummary.unassignedCount} imports aren’t matched to a disc yet.`}{' '}
+              {discSummary.media.length > 1
+                ? 'Choose its disc below.'
+                : 'You can assign discs after grouping.'}
+            </p>
+          )}
+          <ul className="grouping-disc-list">
+            {discSummary.rows.map((row) => {
+              const sourceId = row.source.source_representation_id;
+              const name = row.originLabel || row.source.file_label || row.itemTitle;
+              const tracks =
+                row.source.track_count != null
+                  ? row.source.track_count === 1
+                    ? '1 track'
+                    : `${row.source.track_count} tracks`
+                  : null;
+              const autoPos = row.source.assigned_medium_position ?? row.source.medium_position;
+              return (
+                <li className="grouping-disc-row" key={sourceId}>
+                  <div className="grouping-disc-meta">
+                    <strong>
+                      {row.effectivePosition != null
+                        ? `Disc ${row.effectivePosition}`
+                        : 'Disc unassigned'}
+                      {' · '}
+                      {name}
+                    </strong>
+                    <small>{[tracks, row.statusLabel].filter(Boolean).join(' · ')}</small>
+                  </div>
+                  {discSummary.media.length > 1 && (
+                    <label>
+                      Album disc
+                      <select
+                        aria-label={`Album disc for ${name}`}
+                        value={discAssignments[sourceId] ?? ''}
+                        onChange={(event) => {
+                          const raw = event.target.value;
+                          setDiscAssignments((current) => {
+                            const next = { ...current };
+                            if (!raw) delete next[sourceId];
+                            else next[sourceId] = Number(raw);
+                            return next;
+                          });
+                          setPreview(undefined);
+                        }}
+                      >
+                        <option value="">
+                          {autoPos != null ? `Keep current (Disc ${autoPos})` : 'Not assigned'}
+                        </option>
+                        {discSummary.media.map((medium) => (
+                          <option key={medium.position} value={medium.position}>
+                            Disc {medium.position} ({medium.track_count}{' '}
+                            {medium.track_count === 1 ? 'track' : 'tracks'})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
       <label>
         Destination album
         <select
@@ -232,101 +395,125 @@ export default function AlbumGrouping({
         >
           {items.map((item, index) => (
             <option key={item.id} value={item.id}>
-              {entryName(items, index)}
+              {entryLabel(items, index, coverages)}
             </option>
           ))}
         </select>
       </label>
-      <h3>Information to keep</h3>
-      {(
-        [
-          ['title_from', 'Title'],
-          ['subtitle_from', 'Artist / edition text'],
-          ['identity_from', 'Match'],
-          ['domain_from', 'Album information'],
-          ['artwork_from', 'Cover'],
-        ] as const
-      ).map(([field, label]) => (
-        <label key={field}>
-          {label}
-          <select
-            aria-label={label}
-            value={choices[field] || ''}
-            onChange={(event) => change({ ...choices, [field]: event.target.value || null })}
-          >
-            <option value="">Keep destination value</option>
-            {items.map((item, index) => (
-              <option key={item.id} value={item.id}>
-                {entryName(items, index)}
-              </option>
-            ))}
-          </select>
-        </label>
-      ))}
-      <h3>Copies and disc order</h3>
-      <ul>
-        <li>Combined copies keep the destination copy’s label, condition and purchase details.</li>
-        <li>Copies on loan can’t be combined.</li>
-      </ul>
-      {copies.map((copy) => (
-        <section key={copy.id}>
-          <h4>
-            {copy.album} · {copy.label}
-          </h4>
-          <p>
-            {[
-              copySummary(copy),
-              copy.components.length === 1 ? '1 part' : `${copy.components.length} parts`,
-              (copy.loans || []).some((l) => !l.returned_at) ? 'On loan' : '',
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          </p>
-          <label>
-            Copy
+      <details className="grouping-details" open={showMetadataOpen}>
+        <summary>
+          Information to keep
+          {!showMetadataOpen && ' (all entries currently have the same details)'}
+        </summary>
+        {(
+          [
+            ['title_from', 'Title'],
+            ['subtitle_from', 'Artist / edition text'],
+            ['identity_from', 'Match'],
+            ['domain_from', 'Album information'],
+            ['artwork_from', 'Cover'],
+          ] as const
+        ).map(([field, label]) => (
+          <label key={field}>
+            {label}
             <select
-              aria-label={`Copy for ${copy.album} · ${copy.label}`}
-              value={copyMap[copy.id] || ''}
-              onChange={(event) => {
-                setCopyMap({ ...copyMap, [copy.id]: event.target.value });
-                setPreview(undefined);
-              }}
+              aria-label={label}
+              value={choices[field] || ''}
+              onChange={(event) => change({ ...choices, [field]: event.target.value || null })}
             >
-              <option value="">Keep this copy distinct</option>
-              {copies
-                .filter((target) => target.id !== copy.id && !copyMap[target.id])
-                .map((target) => (
-                  <option key={target.id} value={target.id}>
-                    Combine with {target.album} · {target.label}
-                  </option>
-                ))}
+              <option value="">Keep destination value</option>
+              {items.map((item, index) => (
+                <option key={item.id} value={item.id}>
+                  {entryLabel(items, index, coverages)}
+                </option>
+              ))}
             </select>
           </label>
-          {copy.components
-            .filter((component) => component.kind === 'optical_disc')
-            .sort((left, right) => left.position - right.position)
-            .map((component) => (
-              <label key={component.id}>
-                {component.label || 'Disc'} position
-                <input
-                  type="number"
-                  min="1"
-                  max="65535"
-                  value={
-                    positions[component.id] ??
-                    preview?.proposed_disc_positions.find((p) => p.component_id === component.id)
-                      ?.position ??
-                    component.position
-                  }
-                  onChange={(event) => {
-                    setPositions({ ...positions, [component.id]: Number(event.target.value) });
-                    setPreview(undefined);
-                  }}
-                />
-              </label>
+        ))}
+      </details>
+      {(showCopyCombine || hasPhysicalDiscs) && (
+        <>
+          <h3>Copies and disc order</h3>
+          <ul>
+            <li>
+              Combined copies keep the destination copy’s label, condition and purchase details.
+            </li>
+            <li>Copies on loan can’t be combined.</li>
+          </ul>
+          {copies
+            .filter((copy) => copy.components.length > 0)
+            .map((copy) => (
+              <section key={copy.id}>
+                <h4>
+                  {copy.album} · {copy.label}
+                </h4>
+                <p>
+                  {[
+                    copySummary(copy),
+                    copy.components.length === 1 ? '1 part' : `${copy.components.length} parts`,
+                    (copy.loans || []).some((l) => !l.returned_at) ? 'On loan' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+                {showCopyCombine && (
+                  <label>
+                    Copy
+                    <select
+                      aria-label={`Copy for ${copy.album} · ${copy.label}`}
+                      value={copyMap[copy.id] || ''}
+                      onChange={(event) => {
+                        setCopyMap({ ...copyMap, [copy.id]: event.target.value });
+                        setPreview(undefined);
+                      }}
+                    >
+                      <option value="">Keep this copy distinct</option>
+                      {copies
+                        .filter(
+                          (target) =>
+                            target.id !== copy.id &&
+                            target.components.length > 0 &&
+                            !copyMap[target.id],
+                        )
+                        .map((target) => (
+                          <option key={target.id} value={target.id}>
+                            Combine with {target.album} · {target.label}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                )}
+                {copy.components
+                  .filter((component) => component.kind === 'optical_disc')
+                  .sort((left, right) => left.position - right.position)
+                  .map((component) => (
+                    <label key={component.id}>
+                      {component.label || 'Disc'} position
+                      <input
+                        type="number"
+                        min="1"
+                        max="65535"
+                        value={
+                          positions[component.id] ??
+                          preview?.proposed_disc_positions.find(
+                            (p) => p.component_id === component.id,
+                          )?.position ??
+                          component.position
+                        }
+                        onChange={(event) => {
+                          setPositions({
+                            ...positions,
+                            [component.id]: Number(event.target.value),
+                          });
+                          setPreview(undefined);
+                        }}
+                      />
+                    </label>
+                  ))}
+              </section>
             ))}
-        </section>
-      ))}
+        </>
+      )}
       {error && (
         <p role="alert" className="notice error">
           {error}
@@ -343,6 +530,31 @@ export default function AlbumGrouping({
             {preview.physical_copies === 1 ? '1 copy' : `${preview.physical_copies} copies`} between
             them.
           </p>
+          {discSummary.previewRows.length > 0 && (
+            <ul className="grouping-preview-discs" aria-label="Resulting disc order">
+              {discSummary.previewRows.map((row) => {
+                const name = row.originLabel || row.source.file_label || row.itemTitle;
+                const tracks =
+                  row.source.track_count != null
+                    ? row.source.track_count === 1
+                      ? '1 track'
+                      : `${row.source.track_count} tracks`
+                    : null;
+                return (
+                  <li key={row.source.source_representation_id}>
+                    <strong>
+                      {row.effectivePosition != null
+                        ? `Disc ${row.effectivePosition}`
+                        : 'Disc unassigned'}
+                    </strong>
+                    {' — '}
+                    {name}
+                    {tracks ? ` · ${tracks}` : ''} · {row.statusLabel}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
           <p>You can undo this until one of these entries changes.</p>
           {preview.conflicts.map((conflict, index) => (
             <p className="notice error" role="alert" key={index}>
@@ -424,6 +636,8 @@ export function EntryGrouping({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [reads, setReads] = useState(0);
+  const proposalItems = React.useMemo(() => [item, ...(items || [])], [item, items]);
+  const coverages = useMusicCoverages(proposalItems);
   const fail = (e: unknown) => {
     if (isApiRequestError(e) && e.code === 'unauthenticated') onSessionExpired();
     else setError(requestErrorMessage(e));
@@ -534,6 +748,7 @@ export function EntryGrouping({
         </button>
       </p>
     ) : null;
+  const currentDetail = entryDetailLine(item, coverages[item.id]);
   return (
     <section
       id="fix-group"
@@ -553,32 +768,43 @@ export function EntryGrouping({
       {proposals.length > 0 && (
         <section aria-label="Album grouping proposals">
           <p className="muted">
+            {currentDetail ? (
+              <>
+                This entry is <strong>{currentDetail}</strong>.{' '}
+              </>
+            ) : null}
             These entries matched the same album. Tick the ones that belong with this entry and
             choose Check the grouping to combine them into one album that keeps every copy. If they
             are different albums, choose These are separate. If one is the same disc imported twice,
             open it and choose Remove or delete.
           </p>
-          {proposals.map((i) => (
-            <div className="grouping-proposal" key={i.id}>
-              <label className="care-row">
-                <input
-                  type="checkbox"
-                  checked={selected.includes(i.id)}
-                  onChange={(e) =>
-                    setSelected((v) =>
-                      e.target.checked ? [...v, i.id] : v.filter((id) => id !== i.id),
-                    )
-                  }
-                />
-                <Thumbnail item={i} />
-                <strong>{i.title}</strong>
-                {i.subtitle && <small>{i.subtitle}</small>}
-              </label>
-              <button type="button" onClick={() => onOpenEntry(i.id)}>
-                Open
-              </button>
-            </div>
-          ))}
+          {proposals.map((i) => {
+            const detail = entryDetailLine(i, coverages[i.id]);
+            return (
+              <div className="grouping-proposal" key={i.id}>
+                <label className="care-row">
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(i.id)}
+                    onChange={(e) =>
+                      setSelected((v) =>
+                        e.target.checked ? [...v, i.id] : v.filter((id) => id !== i.id),
+                      )
+                    }
+                  />
+                  <Thumbnail item={i} />
+                  <span className="row-text">
+                    <strong>{i.title}</strong>
+                    {detail && <small className="grouping-entry-detail">{detail}</small>}
+                    {i.subtitle && <small>{i.subtitle}</small>}
+                  </span>
+                </label>
+                <button type="button" onClick={() => onOpenEntry(i.id)}>
+                  Open
+                </button>
+              </div>
+            );
+          })}
           {cursor && (
             <button type="button" onClick={() => void more()}>
               More proposals

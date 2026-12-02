@@ -4181,3 +4181,99 @@ fn album_group_after_a_failed_metadata_save_needs_no_restart() {
             .any(|value| value.value == "Saved before the failure")
     );
 }
+
+#[test]
+fn album_group_disc_assignments_persist_and_validate() {
+    use collector_app::{
+        AlbumGroupChoices, ConfirmAlbumGroup, GroupDiscAssignment, GroupEntry, MusicDiscMatchState,
+        PreviewAlbumGroup,
+    };
+    let (_root, store, actor, service, collection) = setup();
+    let (item_a, discs_a) = cd_entry(&service, &store, &actor, collection.id, &[0]);
+    let (item_b, discs_b) = cd_entry(&service, &store, &actor, collection.id, &[1]);
+    let release = boxed_release(&[&[], &[], &[]], "1");
+    choose_release(&service, &actor, item_a, &release);
+    choose_release(&service, &actor, item_b, &release);
+
+    let saved_a = Catalog::item(&*store, item_a).unwrap();
+    let saved_b = Catalog::item(&*store, item_b).unwrap();
+    let rep_a = discs_a[0].0;
+    let rep_b = discs_b[0].0;
+
+    let base_request = PreviewAlbumGroup {
+        destination: saved_a.id,
+        entries: vec![
+            GroupEntry {
+                item_id: saved_a.id,
+                expected_revision: saved_a.revision,
+            },
+            GroupEntry {
+                item_id: saved_b.id,
+                expected_revision: saved_b.revision,
+            },
+        ],
+        choices: AlbumGroupChoices {
+            title_from: Some(saved_a.id),
+            subtitle_from: Some(saved_a.id),
+            ..Default::default()
+        },
+    };
+
+    // An out-of-range medium position is refused.
+    let mut bad_request = base_request.clone();
+    bad_request.choices.disc_assignments = vec![GroupDiscAssignment {
+        source_representation_id: rep_a,
+        medium_position: 9,
+    }];
+    assert!(matches!(
+        service.preview_album_group(&actor, bad_request),
+        Err(Error::Invalid(_))
+    ));
+
+    // Assigning entry A to Disc 1 and entry B to Disc 3 succeeds and persists.
+    let mut request = base_request;
+    request.choices.disc_assignments = vec![
+        GroupDiscAssignment {
+            source_representation_id: rep_a,
+            medium_position: 1,
+        },
+        GroupDiscAssignment {
+            source_representation_id: rep_b,
+            medium_position: 3,
+        },
+    ];
+    let preview = service
+        .preview_album_group(&actor, request.clone())
+        .unwrap();
+    assert!(preview.can_confirm, "{:?}", preview.conflicts);
+    service
+        .confirm_album_group(
+            &actor,
+            ConfirmAlbumGroup {
+                preview: request,
+                token: preview.token,
+            },
+            &command(),
+        )
+        .unwrap();
+
+    let coverage = service.music_album_coverage(&actor, saved_a.id).unwrap();
+    let by_rep: std::collections::BTreeMap<_, _> = coverage
+        .sources
+        .iter()
+        .map(|s| {
+            (
+                s.source_representation_id,
+                (s.medium_position, s.match_state),
+            )
+        })
+        .collect();
+    assert_eq!(
+        by_rep.get(&rep_a),
+        Some(&(Some(1), MusicDiscMatchState::CuratorAssigned))
+    );
+    assert_eq!(
+        by_rep.get(&rep_b),
+        Some(&(Some(3), MusicDiscMatchState::CuratorAssigned))
+    );
+}

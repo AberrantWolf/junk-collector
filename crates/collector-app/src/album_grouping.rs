@@ -21,6 +21,8 @@ pub struct AlbumGroupChoices {
     pub assemblies: Vec<PhysicalSetAssembly>,
     #[serde(default)]
     pub disc_positions: Vec<GroupDiscPosition>,
+    #[serde(default)]
+    pub disc_assignments: Vec<GroupDiscAssignment>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +35,12 @@ pub struct PhysicalSetAssembly {
 pub struct GroupDiscPosition {
     pub component_id: ComponentId,
     pub position: u16,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupDiscAssignment {
+    pub source_representation_id: RepresentationId,
+    pub medium_position: u16,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -139,6 +147,7 @@ impl CollectionService {
         if !(2..=1024).contains(&command.entries.len())
             || command.choices.assemblies.len() > 1024
             || command.choices.disc_positions.len() > 1024
+            || command.choices.disc_assignments.len() > 1024
         {
             return Err(Error::Invalid(
                 "Choose 2–1,024 entries for one album group.".into(),
@@ -688,6 +697,7 @@ impl CollectionService {
         command: &PreviewAlbumGroup,
         item: &Item,
         authority: &mut MetadataAuthority,
+        candidates: &[MetadataCandidateObservation],
     ) -> Result<()> {
         let parse = |data: Option<&ModuleData>| crate::disc_numbering::read_music_overrides(data);
         let mut overrides = parse(authority.domain_overrides.as_ref())?;
@@ -710,6 +720,75 @@ impl CollectionService {
                 }) {
                     overrides.track_overrides.push(edit);
                 }
+            }
+        }
+        if !command.choices.disc_assignments.is_empty() {
+            let display = resolve_metadata_display(
+                item,
+                authority,
+                candidates,
+                authority
+                    .automatic_language
+                    .as_ref()
+                    .map_or("en", LanguageTag::as_str),
+            )?;
+            let release = display
+                .candidate
+                .as_ref()
+                .filter(|identity| {
+                    identity.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID
+                })
+                .and_then(|identity| {
+                    candidates
+                        .iter()
+                        .find(|candidate| &candidate.identity == identity)
+                })
+                .and_then(|candidate| {
+                    candidate
+                        .observation
+                        .parse::<collector_modules::music::MusicBrainzReleaseObservation>()
+                        .ok()
+                })
+                .ok_or_else(|| {
+                    Error::Invalid("select a MusicBrainz release before assigning discs".into())
+                })?;
+            let mut seen = BTreeSet::new();
+            for assignment in &command.choices.disc_assignments {
+                if assignment.medium_position == 0
+                    || !seen.insert(assignment.source_representation_id)
+                {
+                    return Err(Error::Invalid(
+                        "Disc assignments must be positive and each import mapped once.".into(),
+                    ));
+                }
+                if !release
+                    .media
+                    .iter()
+                    .any(|medium| medium.position == assignment.medium_position)
+                    || !item.captures.iter().any(|capture| {
+                        capture.association.item_id == Some(item.id)
+                            && capture.representations.iter().any(|representation| {
+                                representation.id == assignment.source_representation_id
+                                    && representation.role
+                                        == collector_core::RepresentationRole::PreservationMaster
+                            })
+                    })
+                {
+                    return Err(Error::Invalid(
+                        "disc assignment must reference a current original and release medium"
+                            .into(),
+                    ));
+                }
+                overrides.disc_assignments.retain(|existing| {
+                    existing.source_representation_id != assignment.source_representation_id
+                });
+                overrides
+                    .disc_assignments
+                    .push(collector_modules::music::MusicDiscAssignment {
+                        release_id: release.release_id.clone(),
+                        source_representation_id: assignment.source_representation_id,
+                        medium_position: assignment.medium_position,
+                    });
             }
         }
         // The order the person picked the entries in.
@@ -814,11 +893,6 @@ impl CollectionService {
             authority.domain_overrides =
                 source_authority(source)?.and_then(|value| value.domain_overrides);
         }
-        if collector_modules::review::reasons_for(&item.domain.module.0)
-            .contains(&collector_modules::review::reasons::DISCS_NEED_NUMBERS)
-        {
-            self.group_album_discs(records, command, item, &mut authority)?;
-        }
         if let Some(source) = command.choices.identity_from {
             let selected = source_authority(source)?;
             authority.selected_candidate = selected
@@ -849,6 +923,15 @@ impl CollectionService {
             ));
         }
         let candidates = candidates.into_values().collect::<Vec<_>>();
+        if collector_modules::review::reasons_for(&item.domain.module.0)
+            .contains(&collector_modules::review::reasons::DISCS_NEED_NUMBERS)
+        {
+            self.group_album_discs(records, command, item, &mut authority, &candidates)?;
+        } else if !command.choices.disc_assignments.is_empty() {
+            return Err(Error::Invalid(
+                "Disc assignments are only supported for music albums.".into(),
+            ));
+        }
         let current_candidates = Some(
             candidates
                 .iter()
