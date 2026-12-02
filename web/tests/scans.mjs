@@ -244,7 +244,8 @@ try {
   await expect(
     docket
       .getByRole('progressbar')
-      .or(docket.getByRole('button', { name: 'View result', exact: true })),
+      .or(docket.getByRole('button', { name: 'View result', exact: true }))
+      .first(),
   ).toBeVisible();
   assert.equal(await docket.getByRole('button', { name: 'Run check', exact: true }).count(), 0);
   await docket
