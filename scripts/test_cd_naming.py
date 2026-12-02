@@ -257,7 +257,7 @@ class AutomaticCaptureTests(unittest.TestCase):
         if missing_tool:
             environment["COLLECTOR_CD_IDENTITY"] = str(root / "missing-identity")
         process = subprocess.Popen(
-            ["bash", str(SCRIPT), "--auto", str(destination)],
+            ["bash", str(SCRIPT), str(destination), "--auto"],
             env=dict(environment, PATH=str(root) + os.pathsep + os.environ["PATH"],
                      REDUMPER=str(fake), TEST_SUMMARY="media errors:\n  SCSI: 0 samples\n  C2: 0 samples",
                      TEST_FAIL_STAGE=fail_stage, TEST_HTTP_MARKER=str(marker),

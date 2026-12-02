@@ -122,34 +122,29 @@ or verification is unavailable. One import can hold up to 10,000 folders / 100,0
 files; split larger folders between albums. Synology/macOS housekeeping files
 are skipped; other hidden files are kept.
 
-### Ripping a CD
+### Ripping a CD or DVD
 
 With redumper installed:
 
 ```sh
-cargo build --release --locked -p collector-cd-identity   # once, for automatic naming
+cargo build --release --locked -p collector-cd-identity   # once, for automatic CD naming
 ./scripts/rip-cd.sh /path/to/dumps disk7 --auto
 ./scripts/rip-cd.sh /path/to/dumps disk7 "Album - Disc 1"  # fixed folder name, no lookup
 ```
 
 The folder name (or `--auto`) comes last, so for the next disc you can recall the
 command and change only the name. The middle argument is the drive (`diskN` on macOS,
-`/dev/sgN` on Linux); omit it to use the first drive. Linux media must be unmounted. `RETRIES` (default 100) and
+`/dev/sgN` on Linux); omit it to use the first drive. Linux media must be unmounted. `RETRIES` (default 100), `SPEED`, `NO_COLOR`/`FORCE_COLOR` and
 `REDUMPER=/path/to/redumper` are honoured. See `./scripts/rip-cd.sh --help`.
 
-The helper writes `disc.*` raw files and logs into a new `cd-<timestamp>-<suffix>`
-folder. It never refines: if the dump reports SCSI or C2 errors, it finishes with a
-"check this disc" message and a `redumper refine` command you can run by hand after
-cleaning or inspecting the disc. With
-`--auto` it then spends up to 15 seconds on a MusicBrainz lookup and renames the folder
-(for example `SQEX-11226`, with ` - Disc N` for multi-disc releases) only when exactly
-one release matches; otherwise the generated name stays. Naming needs Python 3 and
-`collector-cd-identity` on PATH or in `target/release` (override with
-`COLLECTOR_CD_IDENTITY`). After a successful capture the disc is ejected.
+The helper detects CD and DVD media automatically from redumper's drive profile:
 
-Check `disc.log` for errors, then import the folder with `disc.toc` as the analysis
-anchor. Q-subchannel errors alone are acceptable for ordinary music CDs; run
-**Check audio with AccurateRip** to check the audio itself.
+- **CD:** runs `dump` and `dump::extra`, keeping `disc.scram`, `disc.state`, `disc.subcode`, `disc.toc`, `disc.log` and all extra sidecars. With `--auto`, it spends up to 15 seconds on a MusicBrainz lookup and renames the generated `cd-<timestamp>-<suffix>` folder (for example `SQEX-11226`, with ` - Disc N` for multi-disc releases) only when exactly one release matches. Naming needs Python 3 and `collector-cd-identity` on PATH or in `target/release` (override with `COLLECTOR_CD_IDENTITY`).
+- **DVD:** runs `dump` and `dvdkey` (for CSS key extraction/recovery), keeping `disc.iso`, `disc.log` and all redumper sidecars for Video collections. With `--auto`, it uses a `dvd-<timestamp>-<suffix>` folder and skips CD MusicBrainz lookup.
+
+The helper never refines: if the dump reports SCSI/C2 (CD) or SCSI/EDC (DVD) errors, it finishes with a warning banner and a `redumper refine` command you can run by hand after cleaning or inspecting the disc. After a successful capture the disc is ejected and a summary banner reports the result.
+
+Check `disc.log` for errors. For CDs, import the folder with `disc.toc` as the analysis anchor; Q-subchannel errors alone are acceptable for ordinary music CDs, and you can run **Check audio with AccurateRip** to check the audio itself. For DVDs, import the folder (`disc.iso` and sidecars) into a Video collection.
 
 ## Find your way around
 
