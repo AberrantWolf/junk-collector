@@ -269,10 +269,13 @@ impl PendingEnrollment {
 #[derive(Clone)]
 pub struct EnrolledClient {
     client: reqwest::Client,
-    enrolled: EnrolledCredential,
+    enrolled: std::sync::Arc<std::sync::RwLock<EnrolledCredential>>,
+    renewal: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl EnrolledClient {
+    pub const DEFAULT_RENEWAL_THRESHOLD: chrono::Duration = chrono::Duration::days(14);
+
     pub fn from_storage(storage: &dyn NativeCredentialStorage, key: ConnectionKey) -> Result<Self> {
         let enrolled = storage.load(key)?.ok_or(Error::Unauthenticated)?;
         if enrolled.user_id != Some(key.user_id) {
@@ -292,8 +295,107 @@ impl EnrolledClient {
             server,
         )
     }
-    pub fn credential(&self) -> &EnrolledCredential {
-        &self.enrolled
+    pub fn credential(&self) -> EnrolledCredential {
+        self.read_enrolled()
+    }
+    pub(crate) fn read_enrolled(&self) -> EnrolledCredential {
+        self.enrolled
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+    pub fn needs_renewal(&self, threshold: chrono::Duration) -> bool {
+        let enrolled = self.read_enrolled();
+        let now = chrono::Utc::now();
+        enrolled.expires_at > now && enrolled.expires_at <= now + threshold
+    }
+    /// Rotate the native credential and persist the replacement before updating
+    /// in-memory state. If `storage.save` fails (for example, a locked OS keychain
+    /// during background refresh), the previous credential remains valid until its
+    /// original expiry so a later retry can rotate and save again.
+    pub async fn renew(&self, storage: &dyn NativeCredentialStorage) -> Result<EnrolledCredential> {
+        let _guard = self.renewal.lock().await;
+        self.renew_locked(storage).await
+    }
+    pub async fn renew_if_needed(
+        &self,
+        storage: &dyn NativeCredentialStorage,
+        threshold: chrono::Duration,
+    ) -> Result<bool> {
+        let now = chrono::Utc::now();
+        let enrolled = self.read_enrolled();
+        if enrolled.expires_at <= now {
+            return Err(Error::CredentialRevoked);
+        }
+        if enrolled.expires_at > now + threshold {
+            return Ok(false);
+        }
+        let _guard = self.renewal.lock().await;
+        let now = chrono::Utc::now();
+        let enrolled = self.read_enrolled();
+        if enrolled.expires_at <= now {
+            return Err(Error::CredentialRevoked);
+        }
+        if enrolled.expires_at > now + threshold {
+            return Ok(false);
+        }
+        if let Some(user_id) = enrolled.user_id
+            && let Some(stored) = storage.load(ConnectionKey {
+                server_id: enrolled.server_id,
+                user_id,
+            })?
+            && stored.server_id == enrolled.server_id
+            && stored.credential_id == enrolled.credential_id
+            && stored.expires_at > enrolled.expires_at
+        {
+            *self
+                .enrolled
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner()) = stored.clone();
+            if stored.expires_at > now + threshold {
+                return Ok(false);
+            }
+        }
+        self.renew_locked(storage).await?;
+        Ok(true)
+    }
+    async fn renew_locked(
+        &self,
+        storage: &dyn NativeCredentialStorage,
+    ) -> Result<EnrolledCredential> {
+        let enrolled = self.read_enrolled();
+        if enrolled.expires_at <= chrono::Utc::now() {
+            return Err(Error::CredentialRevoked);
+        }
+        let url = self.api_url("api/v1/security/native-devices/current/renew")?;
+        let issue: collector_api_types::NativeCredentialIssue =
+            library::decode_request(self.request(reqwest::Method::POST, url)?).await?;
+        if issue.device_id != enrolled.credential_id
+            || enrolled
+                .user_id
+                .is_some_and(|user_id| user_id != issue.user_id)
+            || issue.credential.is_empty()
+            || issue.expires_at <= chrono::Utc::now()
+        {
+            return Err(Error::Invalid("invalid credential renewal response".into()));
+        }
+        let updated = EnrolledCredential {
+            user_id: Some(issue.user_id),
+            username: issue.username,
+            display_name: issue.display_name,
+            server_id: enrolled.server_id,
+            credential_id: issue.device_id,
+            credential: issue.credential,
+            expires_at: issue.expires_at,
+            pairing: enrolled.pairing,
+            trust: enrolled.trust,
+        };
+        storage.save(&updated)?;
+        *self
+            .enrolled
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = updated.clone();
+        Ok(updated)
     }
     fn from_credential(enrolled: EnrolledCredential, server: ServerId) -> Result<Self> {
         if enrolled.server_id != server || enrolled.pairing.server_id != server {
@@ -305,7 +407,11 @@ impl EnrolledClient {
             return Err(Error::CredentialRevoked);
         }
         let client = credential_http_client(&enrolled)?;
-        Ok(Self { client, enrolled })
+        Ok(Self {
+            client,
+            enrolled: std::sync::Arc::new(std::sync::RwLock::new(enrolled)),
+            renewal: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        })
     }
 
     pub fn get(&self, url: Url) -> Result<reqwest::RequestBuilder> {
@@ -313,7 +419,8 @@ impl EnrolledClient {
     }
 
     pub fn request(&self, method: reqwest::Method, url: Url) -> Result<reqwest::RequestBuilder> {
-        if self.enrolled.expires_at <= chrono::Utc::now() {
+        let enrolled = self.read_enrolled();
+        if enrolled.expires_at <= chrono::Utc::now() {
             return Err(Error::CredentialRevoked);
         }
         if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
@@ -322,7 +429,7 @@ impl EnrolledClient {
             ));
         }
 
-        let allowed = self.enrolled.pairing.endpoints.iter().any(|endpoint| {
+        let allowed = enrolled.pairing.endpoints.iter().any(|endpoint| {
             endpoint.healthy
                 && endpoint.url.scheme() == url.scheme()
                 && endpoint.url.host_str() == url.host_str()
@@ -336,7 +443,7 @@ impl EnrolledClient {
         Ok(self
             .client
             .request(method, url)
-            .bearer_auth(&self.enrolled.credential))
+            .bearer_auth(&enrolled.credential))
     }
 }
 

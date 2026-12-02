@@ -1694,6 +1694,11 @@ pub trait EnrollmentPort: Send + Sync {
         enrollment: EnrollmentId,
         completion_secret: &str,
     ) -> Result<NativeCredentialIssue>;
+    fn renew_native_credential(
+        &self,
+        user: UserId,
+        credential: NativeCredentialId,
+    ) -> Result<NativeCredentialIssue>;
     fn native_devices(&self, user: UserId) -> Result<Vec<NativeDeviceView>>;
     fn native_devices_page(
         &self,

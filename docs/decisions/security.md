@@ -60,6 +60,12 @@ enabled administrator or the last owner of a collection is refused.
   authenticated browser session, and completion requires the server-generated
   secret (stored hashed). Native secrets are returned once and never stored in the
   archive.
+- Active native credentials renew through `POST /api/v1/security/native-devices/current/renew`
+  (native bearer only; browser sessions are rejected). Renewal rotates the bearer
+  secret and extends expiry by 30 days while keeping the device id and revision;
+  the previous secret remains accepted until its original expiry so in-flight
+  streams or interrupted saves recover without re-enrollment, and revocation or
+  account disable invalidates both hashes immediately.
 - Remote browser sign-in requires browser-trusted HTTPS. Chromium's localhost
   handling makes local Secure cookies work; that is not a promise for other
   browsers.

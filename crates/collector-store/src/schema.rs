@@ -525,6 +525,36 @@ pub(crate) fn migrate_databases(db: &mut Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS private.inbox_cleanup(import_id TEXT PRIMARY KEY, source_path TEXT NOT NULL, job_id TEXT NOT NULL UNIQUE, record TEXT NOT NULL CHECK(length(record)<=16777216));
         CREATE INDEX IF NOT EXISTS private.inbox_cleanup_source ON inbox_cleanup(source_path);
         ").map_err(storage)?;
+    if private_version < 24 {
+        let tx = db.transaction().map_err(storage)?;
+        let has_column = |name: &str| -> Result<bool> {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM private.pragma_table_info('native_credentials') WHERE name=?1)",
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(storage)
+        };
+        if !has_column("previous_credential_hash")? {
+            tx.execute_batch(
+                "ALTER TABLE private.native_credentials ADD COLUMN previous_credential_hash TEXT;",
+            )
+            .map_err(storage)?;
+        }
+        if !has_column("previous_expires_at")? {
+            tx.execute_batch(
+                "ALTER TABLE private.native_credentials ADD COLUMN previous_expires_at INTEGER;",
+            )
+            .map_err(storage)?;
+        }
+        tx.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS private.native_credentials_previous_hash
+              ON native_credentials(previous_credential_hash)
+              WHERE previous_credential_hash IS NOT NULL;",
+        )
+        .map_err(storage)?;
+        tx.commit().map_err(storage)?;
+    }
     db.execute_batch(&format!("PRAGMA private.user_version={PRIVATE_SCHEMA};"))
         .map_err(storage)?;
     let catalog_version: u32 = db

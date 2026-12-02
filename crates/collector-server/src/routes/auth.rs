@@ -1,5 +1,6 @@
 use crate::routes::*;
 use crate::*;
+use collector_api_types::NativeCredentialIssue;
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct IdentityResponse {
@@ -495,6 +496,24 @@ pub(crate) async fn native_devices(
             )
         })
         .await?,
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/security/native-devices/current/renew", responses((status = 200, body = NativeCredentialIssue), (status = 401), (status = 403), (status = 429)))]
+pub(crate) async fn renew_native_device(
+    State(state): State<AppState>,
+    peer: Option<axum::Extension<DirectPeer>>,
+    RequestAuth(actor): RequestAuth,
+) -> ApiResult<Json<NativeCredentialIssue>> {
+    let peer = peer
+        .as_ref()
+        .map(|peer| peer.0.0.as_str())
+        .unwrap_or("unknown-direct-peer");
+    state
+        .rate_limits
+        .check_enrollment(&actor.principal.user_id.to_string(), peer)?;
+    Ok(Json(
+        blocking(move || state.service.renew_native_credential(&actor)).await?,
     ))
 }
 

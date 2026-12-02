@@ -59,8 +59,9 @@ impl EnrolledClient {
         // another stopped/current-thread runtime can strand reused connections.
         // Trust and request policy still use the central client implementation.
         let worker_client = EnrolledClient {
-            client: crate::credential_http_client(&self.enrolled)?,
+            client: crate::credential_http_client(&self.read_enrolled())?,
             enrolled: self.enrolled.clone(),
+            renewal: self.renewal.clone(),
         };
         let target = collector_api_types::PlaybackTarget {
             item_id: item,

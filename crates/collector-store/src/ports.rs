@@ -974,6 +974,14 @@ impl EnrollmentPort for Store {
         Store::complete_enrollment(self, enrollment, completion_secret)
     }
 
+    fn renew_native_credential(
+        &self,
+        user: UserId,
+        credential: NativeCredentialId,
+    ) -> Result<NativeCredentialIssue> {
+        Store::renew_native_credential(self, user, credential)
+    }
+
     fn native_devices(&self, user: UserId) -> Result<Vec<NativeDeviceView>> {
         Store::native_devices(self, user)
     }

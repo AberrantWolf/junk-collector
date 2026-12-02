@@ -2091,6 +2091,125 @@ async fn browser_approved_enrollment_issues_and_revokes_native_credential() {
 }
 
 #[tokio::test]
+async fn native_credential_renew_endpoint_rotates_and_rejects_invalid_callers() {
+    let (_root, state) = state();
+    let owner = state
+        .store
+        .create_user("owner", "a sufficiently long password", true)
+        .unwrap();
+    let (session_token, _) = state.store.issue_session(owner, "owner browser").unwrap();
+    let cookie = format!("collector_session={session_token}");
+    let app = router(state.clone());
+
+    let start = state
+        .store
+        .start_enrollment(Some(owner), "Trash Amp Desktop", "/pair")
+        .unwrap();
+    state
+        .store
+        .approve_enrollment(owner, &start.user_code)
+        .unwrap();
+    let issued = state
+        .store
+        .complete_enrollment(start.id, &start.completion_secret)
+        .unwrap();
+
+    // Browser cookie session cannot call native renewal.
+    let browser_denied = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/security/native-devices/current/renew")
+                .header("origin", "https://collector.example")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(browser_denied.status(), StatusCode::FORBIDDEN);
+
+    // Native bearer token renews without an Origin header.
+    let renewed_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/security/native-devices/current/renew")
+                .header("authorization", format!("Bearer {}", issued.credential))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(renewed_response.status(), StatusCode::OK);
+    let renewed_body = axum::body::to_bytes(renewed_response.into_body(), 8192)
+        .await
+        .unwrap();
+    let renewed: serde_json::Value = serde_json::from_slice(&renewed_body).unwrap();
+    assert_eq!(renewed["device_id"], issued.device_id.to_string());
+    let new_token = renewed["credential"].as_str().unwrap().to_owned();
+    assert_ne!(new_token, issued.credential);
+
+    // Both the rotated token and the grace-window token work immediately after rotation.
+    for token in [&new_token, &issued.credential] {
+        let ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/me")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+    }
+
+    // Revoking with expected_revision=1 still succeeds (renewal does not bump revision).
+    let revoked = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!(
+                    "/api/v1/security/native-devices/{}?expected_revision=1",
+                    issued.device_id
+                ))
+                .header("origin", "https://collector.example")
+                .header("cookie", &cookie)
+                .header("idempotency-key", "revoke-renewed-native")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
+
+    // Calling renew with a revoked bearer token (and no Origin) returns 401 revoked_credential,
+    // not 403 origin_not_allowed.
+    let revoked_renew = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/security/native-devices/current/renew")
+                .header("authorization", format!("Bearer {new_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(revoked_renew.status(), StatusCode::UNAUTHORIZED);
+    let body = axum::body::to_bytes(revoked_renew.into_body(), 8192)
+        .await
+        .unwrap();
+    let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(error["error"]["code"], "revoked_credential");
+}
+
+#[tokio::test]
 async fn direct_grant_api_matches_owner_policy_and_removal_is_immediate() {
     let (_root, mut state) = state();
     state.exposure.public_curation = true;

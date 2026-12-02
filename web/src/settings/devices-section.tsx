@@ -257,7 +257,9 @@ export function ApproveApp({
     if (signedOut(value)) onSessionExpired();
     else setError(requestErrorMessage(value));
   };
-  async function inspect() {
+  async function inspect(targetCode = code) {
+    const trimmed = targetCode.trim();
+    if (!trimmed) return;
     setBusy(true);
     setError('');
     await command.run(
@@ -265,11 +267,14 @@ export function ApproveApp({
         api<Enrollment>('/enrollments/preview', {
           method: 'POST',
           signal: attempt.signal,
-          body: JSON.stringify({ user_code: code.trim() }),
+          body: JSON.stringify({ user_code: trimmed }),
         }),
       { success: setPreview, failure: failed, settled: () => setBusy(false) },
     );
   }
+  useEffect(() => {
+    if (initialCode.trim()) void inspect(initialCode);
+  }, [initialCode]);
   async function approve() {
     setBusy(true);
     setError('');

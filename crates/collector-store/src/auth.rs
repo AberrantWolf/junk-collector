@@ -474,10 +474,12 @@ impl Store {
         if credential.len() != 64 {
             return Err(Error::CredentialRevoked);
         }
+        let hash = Digest::sha256(credential.as_bytes()).hex;
+        let now = self.clock.now().timestamp();
         let row: Option<(String, bool, String)> = self.read_db()?
             .query_row(
-                "SELECT u.id,u.administrator,n.id FROM private.native_credentials n JOIN private.users u ON u.id=n.user_id WHERE n.credential_hash=? AND n.revoked_at IS NULL AND n.expires_at>? AND u.enabled=1",
-                params![Digest::sha256(credential.as_bytes()).hex, self.clock.now().timestamp()],
+                "SELECT u.id,u.administrator,n.id FROM private.native_credentials n JOIN private.users u ON u.id=n.user_id WHERE (n.credential_hash=?1 OR (n.previous_credential_hash=?1 AND n.previous_expires_at>?2)) AND n.revoked_at IS NULL AND n.expires_at>?2 AND u.enabled=1",
+                params![hash, now],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
@@ -492,6 +494,67 @@ impl Store {
             },
             credential_kind: CredentialKind::NativeCredential,
             authenticated_at: chrono::DateTime::UNIX_EPOCH,
+        })
+    }
+
+    pub fn renew_native_credential(
+        &self,
+        user: UserId,
+        credential_id: NativeCredentialId,
+    ) -> Result<NativeCredentialIssue> {
+        const NATIVE_CREDENTIAL_TTL_DAYS: i64 = 30;
+
+        let mut credential_bytes = [0u8; 32];
+        OsRng.fill_bytes(&mut credential_bytes);
+        let credential = hex::encode(credential_bytes);
+        let new_hash = Digest::sha256(credential.as_bytes()).hex;
+        let now = self.clock.now();
+        let expires_at = now + chrono::Duration::days(NATIVE_CREDENTIAL_TTL_DAYS);
+
+        let mut db = lock(&self.db)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        let (username, display_name): (String, String) = tx
+            .query_row(
+                "SELECT u.username,u.display_name FROM private.native_credentials n JOIN private.users u ON u.id=n.user_id WHERE n.id=?1 AND n.user_id=?2 AND n.revoked_at IS NULL AND n.expires_at>?3 AND u.enabled=1",
+                params![credential_id.to_string(), user.to_string(), now.timestamp()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(storage)?
+            .ok_or(Error::CredentialRevoked)?;
+        if tx
+            .execute(
+                "UPDATE private.native_credentials SET previous_credential_hash=credential_hash,previous_expires_at=expires_at,credential_hash=?1,expires_at=?2 WHERE id=?3 AND user_id=?4 AND revoked_at IS NULL AND expires_at>?5",
+                params![
+                    new_hash,
+                    expires_at.timestamp(),
+                    credential_id.to_string(),
+                    user.to_string(),
+                    now.timestamp(),
+                ],
+            )
+            .map_err(storage)?
+            != 1
+        {
+            return Err(Error::CredentialRevoked);
+        }
+        insert_security_audit(
+            &tx,
+            Some(user),
+            "native_credential_renewed",
+            serde_json::json!({"credential_id": credential_id}),
+            now.timestamp(),
+        )?;
+        tx.commit().map_err(storage)?;
+        Ok(NativeCredentialIssue {
+            user_id: user,
+            username,
+            display_name,
+            device_id: credential_id,
+            credential,
+            expires_at,
         })
     }
 

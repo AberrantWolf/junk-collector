@@ -5088,3 +5088,163 @@ fn wav_completion_retained_analysis_enriches_in_place_and_keeps_manual_authority
         "WAV title"
     );
 }
+
+#[test]
+fn native_credential_renewal_rotates_with_grace_window_and_honors_revocation() {
+    let root = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::new(1_800_000_000));
+    let store = Store::open_with_clock(
+        root.path().join("archive"),
+        root.path().join("state"),
+        clock.clone(),
+    )
+    .unwrap();
+    let owner = store
+        .create_user("owner", "a sufficiently long password", true)
+        .unwrap();
+    let enroll = |label: &str| {
+        let start = store.start_enrollment(Some(owner), label, "/pair").unwrap();
+        store.approve_enrollment(owner, &start.user_code).unwrap();
+        store
+            .complete_enrollment(start.id, &start.completion_secret)
+            .unwrap()
+    };
+
+    let issued = enroll("Trash Amp iOS");
+    assert_eq!(
+        issued.expires_at.timestamp(),
+        1_800_000_000 + 30 * 24 * 60 * 60
+    );
+
+    // Advance 20 days and renew: same device_id, fresh 30-day TTL, revision unchanged.
+    clock.advance(20 * 24 * 60 * 60);
+    let renewed = store
+        .renew_native_credential(owner, issued.device_id)
+        .unwrap();
+    assert_eq!(renewed.device_id, issued.device_id);
+    assert_ne!(renewed.credential, issued.credential);
+    assert_eq!(
+        renewed.expires_at.timestamp(),
+        1_800_000_000 + 50 * 24 * 60 * 60
+    );
+    let devices = store.native_devices(owner).unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].id, issued.device_id);
+    assert_eq!(devices[0].revision, Revision(1));
+    assert_eq!(devices[0].expires_at, renewed.expires_at);
+
+    // The previous credential remains valid until its original 30-day expiry so an
+    // interrupted renewal or locked mobile keychain can recover even hours/days later.
+    clock.advance(5 * 24 * 60 * 60);
+    assert!(store.authenticate_native(&renewed.credential).is_ok());
+    assert!(store.authenticate_native(&issued.credential).is_ok());
+    let recovered = store
+        .renew_native_credential(owner, issued.device_id)
+        .unwrap();
+    assert_ne!(recovered.credential, renewed.credential);
+    // A subsequent rotation overwrites the previous slot, so the oldest token is retired immediately.
+    assert_eq!(
+        store.authenticate_native(&issued.credential).unwrap_err(),
+        Error::CredentialRevoked
+    );
+
+    // Once the previous credential's original expiry passes, it stops working while current stays valid.
+    clock.advance(25 * 24 * 60 * 60 + 1);
+    assert_eq!(
+        store.authenticate_native(&renewed.credential).unwrap_err(),
+        Error::CredentialRevoked
+    );
+    assert!(store.authenticate_native(&recovered.credential).is_ok());
+
+    // Explicit revocation invalidates both current and grace-window hashes immediately.
+    let before_revoke = store
+        .renew_native_credential(owner, issued.device_id)
+        .unwrap();
+    store
+        .revoke_native_device(owner, issued.device_id, Revision(1))
+        .unwrap();
+    assert_eq!(
+        store
+            .authenticate_native(&before_revoke.credential)
+            .unwrap_err(),
+        Error::CredentialRevoked
+    );
+    assert_eq!(
+        store
+            .authenticate_native(&recovered.credential)
+            .unwrap_err(),
+        Error::CredentialRevoked
+    );
+    assert!(matches!(
+        store.renew_native_credential(owner, issued.device_id),
+        Err(Error::CredentialRevoked)
+    ));
+
+    // revoke_other_access immediately invalidates both current and grace-window hashes.
+    let second = enroll("Trash Amp Desktop");
+    let second_renewed = store
+        .renew_native_credential(owner, second.device_id)
+        .unwrap();
+    let (_, session_auth) = store.issue_session(owner, "owner browser").unwrap();
+    store
+        .revoke_other_access(owner, session_auth.principal.device_id.unwrap())
+        .unwrap();
+    assert_eq!(
+        store.authenticate_native(&second.credential).unwrap_err(),
+        Error::CredentialRevoked
+    );
+    assert_eq!(
+        store
+            .authenticate_native(&second_renewed.credential)
+            .unwrap_err(),
+        Error::CredentialRevoked
+    );
+
+    // Expired credentials cannot authenticate or renew.
+    let third = enroll("Trash Amp iPad");
+    clock.advance(30 * 24 * 60 * 60 + 1);
+    assert_eq!(
+        store.authenticate_native(&third.credential).unwrap_err(),
+        Error::CredentialRevoked
+    );
+    assert!(matches!(
+        store.renew_native_credential(owner, third.device_id),
+        Err(Error::CredentialRevoked)
+    ));
+
+    // Disabling an account invalidates active native credentials and blocks renewal.
+    let member = store
+        .create_user("member", "another sufficiently long password", false)
+        .unwrap();
+    let member_start = store
+        .start_enrollment(Some(member), "Member App", "/pair")
+        .unwrap();
+    store
+        .approve_enrollment(member, &member_start.user_code)
+        .unwrap();
+    let member_cred = store
+        .complete_enrollment(member_start.id, &member_start.completion_secret)
+        .unwrap();
+    let member_renewed = store
+        .renew_native_credential(member, member_cred.device_id)
+        .unwrap();
+    store
+        .update_account(member, Revision(1), "Disabled member", false, false)
+        .unwrap();
+    assert_eq!(
+        store
+            .authenticate_native(&member_cred.credential)
+            .unwrap_err(),
+        Error::CredentialRevoked
+    );
+    assert_eq!(
+        store
+            .authenticate_native(&member_renewed.credential)
+            .unwrap_err(),
+        Error::CredentialRevoked
+    );
+    assert!(matches!(
+        store.renew_native_credential(member, member_cred.device_id),
+        Err(Error::CredentialRevoked)
+    ));
+}

@@ -31,7 +31,7 @@ impl EnrolledClient {
     }
 
     pub fn api_url(&self, path: &str) -> Result<url::Url> {
-        self.enrolled
+        self.read_enrolled()
             .pairing
             .endpoints
             .iter()

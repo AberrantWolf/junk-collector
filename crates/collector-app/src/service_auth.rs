@@ -338,6 +338,21 @@ impl CollectionService {
         self.enrollments
             .complete_enrollment(enrollment, completion_secret)
     }
+    pub fn renew_native_credential(
+        &self,
+        authenticated: &AuthenticatedPrincipal,
+    ) -> Result<NativeCredentialIssue> {
+        if authenticated.credential_kind != CredentialKind::NativeCredential {
+            return Err(Error::Forbidden);
+        }
+        let credential = authenticated
+            .principal
+            .device_id
+            .map(|id| NativeCredentialId(id.0))
+            .ok_or(Error::CredentialRevoked)?;
+        self.enrollments
+            .renew_native_credential(authenticated.principal.user_id, credential)
+    }
     pub fn native_devices(
         &self,
         authenticated: &AuthenticatedPrincipal,

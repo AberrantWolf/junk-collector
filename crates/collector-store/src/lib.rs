@@ -68,7 +68,7 @@ pub(crate) use std::{
 };
 pub use storage_guard::{ArchiveMount, validate_remote_archive_target};
 
-pub(crate) const PRIVATE_SCHEMA: u32 = 23;
+pub(crate) const PRIVATE_SCHEMA: u32 = 24;
 
 pub(crate) fn storage(e: impl std::fmt::Display) -> Error {
     let message = e.to_string();
