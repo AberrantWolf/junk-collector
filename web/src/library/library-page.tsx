@@ -564,6 +564,7 @@ export default function LibraryPage(props: Props) {
         {cursor && (
           <MoreButton
             className="load-more"
+            auto={!listFailed && !error}
             loading={busy}
             loadingText="Loading entries…"
             onClick={() => {
