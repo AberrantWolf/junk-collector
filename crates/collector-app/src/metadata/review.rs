@@ -980,8 +980,12 @@ impl CollectionService {
             .filter(|candidate| current.contains(&candidate.identity))
             .cloned()
             .collect::<Vec<_>>();
-        let (ranked, _) =
-            automatic_metadata_candidate(&current_candidates, preferred_language.as_str());
+        let music_source = imported_music_source(&item);
+        let (ranked, _) = automatic_metadata_candidate_for_source(
+            &current_candidates,
+            preferred_language.as_str(),
+            music_source,
+        );
         let proposed = view
             .display
             .candidate
@@ -1093,6 +1097,7 @@ impl CollectionService {
                 .map(|(reason, files)| (*reason, files.as_str())),
             unnumbered_discs: (!disc_choices.is_empty()).then_some(disc_choices.len()),
             checks: &self.recorded_audio_check_reasons(&item)?,
+            music_source,
         })?;
         // The same facts and words the Review list shows for this entry.
         let module = item.domain.module.0.as_str();

@@ -3085,6 +3085,7 @@ pub(crate) fn automatic_group_sources(
             .unwrap();
         media.push(collector_modules::music::MusicBrainzMediumObservation {
             position: index as u16 + 1,
+            format: None,
             disc_ids: vec![disc],
             tracks: vec![
                 collector_modules::music::MusicBrainzTrackObservation {
@@ -5420,6 +5421,7 @@ pub(crate) fn boxed_release(
         .map(
             |(index, ids)| collector_modules::music::MusicBrainzMediumObservation {
                 position: index as u16 + 1,
+                format: None,
                 disc_ids: ids.iter().map(|id| (*id).into()).collect(),
                 tracks: [1, 2]
                     .map(

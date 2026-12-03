@@ -220,11 +220,18 @@ pub struct MetadataMusicLayout {
     pub album_id: Option<String>,
     pub artist: Option<String>,
     pub edition: Option<String>,
+    /// Whether MusicBrainz lists this release as a physical CD, digital-only,
+    /// or another format, when medium formats are recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_kind: Option<collector_modules::music::MusicBrainzReleaseKind>,
     pub discs: Vec<MetadataMediumLayout>,
 }
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
 pub struct MetadataMediumLayout {
     pub position: u16,
+    /// The medium format as MusicBrainz lists it (e.g. "CD", "Digital Media").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
     pub disc_ids: Vec<String>,
     pub tracks: Vec<MetadataTrackTitle>,
 }
@@ -246,16 +253,19 @@ pub(super) fn music_layout(
     if release.validate().is_err() || release.release_id != candidate.identity.provider_record_id {
         return None;
     }
+    let release_kind = release.release_kind();
     Some(MetadataMusicLayout {
         release_id: release.release_id,
         album_id: release.release_group_id,
         artist: release.artist_credit,
         edition: release.disambiguation,
+        release_kind,
         discs: release
             .media
             .into_iter()
             .map(|medium| MetadataMediumLayout {
                 position: medium.position,
+                format: medium.format,
                 disc_ids: medium.disc_ids,
                 tracks: medium
                     .tracks

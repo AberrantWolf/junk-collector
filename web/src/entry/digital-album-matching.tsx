@@ -9,6 +9,7 @@ import React, {
   retainUnchanged,
 } from '@collector/runtime';
 import type { components } from '../generated/api';
+import { digitalMatchFormatLabel } from './identity-model';
 type Item = components['schemas']['PresentedItem'];
 type Assignment = components['schemas']['DigitalTrackAssignment'];
 type Mapping = {
@@ -457,6 +458,7 @@ function AlbumCandidate({
     new Set(values).size === files.length;
   const canApply = !stale && (editing ? complete && confirmed : automatic);
   const cover = result.artwork.find((a) => a.release_id === candidate.release.id);
+  const releaseFormat = digitalMatchFormatLabel(candidate.release.media);
   function update(next: Record<string, string>) {
     setDraft(next);
     setConfirmed(false);
@@ -498,6 +500,7 @@ function AlbumCandidate({
         <strong>{candidate.release.title}</strong>
         <p className="digital-match-artist">{candidate.release.artist}</p>
         <div className="digital-match-edition">
+          {releaseFormat && <span className="digital-match-edition-badge">{releaseFormat}</span>}
           {candidate.release.disambiguation && (
             <span className="digital-match-edition-badge">{candidate.release.disambiguation}</span>
           )}

@@ -5732,6 +5732,8 @@ export interface components {
         };
         MetadataMediumLayout: {
             disc_ids: string[];
+            /** @description The medium format as MusicBrainz lists it (e.g. "CD", "Digital Media"). */
+            format?: string | null;
             /** Format: int32 */
             position: number;
             tracks: components["schemas"]["MetadataTrackTitle"][];
@@ -5742,6 +5744,7 @@ export interface components {
             discs: components["schemas"]["MetadataMediumLayout"][];
             edition?: string | null;
             release_id: string;
+            release_kind?: components["schemas"]["MusicBrainzReleaseKind"] | null;
         };
         MetadataPermissions: {
             can_update: boolean;
@@ -5985,6 +5988,8 @@ export interface components {
             /** Format: int32 */
             sample_rate: number;
         };
+        /** @enum {string} */
+        MusicBrainzReleaseKind: "physical_cd" | "digital_only" | "other";
         /** @enum {string} */
         MusicDiscMatchState: "no_release" | "no_layout" | "disc_id_matched" | "curator_assigned" | "single_medium" | "needs_assignment" | "disc_id_not_listed" | "ambiguous_disc_id" | "assignment_conflicts_with_disc_id" | "track_layout_mismatch";
         MusicDiscSourceCoverage: {

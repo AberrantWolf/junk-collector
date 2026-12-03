@@ -288,14 +288,69 @@ export function deleteBlocked(
     : undefined;
 }
 
+function uniqueFormats(formats: readonly (string | null | undefined)[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const format of formats) {
+    const trimmed = format?.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      result.push(trimmed);
+    }
+  }
+  return result;
+}
+
+function formatLabelForKind(
+  kind: Layout['release_kind'] | undefined,
+  formats: readonly string[],
+): string | undefined {
+  if (kind === 'digital_only') return 'Digital-only';
+  if (kind === 'physical_cd') {
+    if (!formats.length || formats.every((format) => format.toUpperCase() === 'CD')) {
+      return 'Physical CD';
+    }
+    return `Physical CD (${formats.join(', ')})`;
+  }
+  return formats.length ? formats.join(', ') : undefined;
+}
+
+export function musicReleaseFormatLabel(
+  layout: Pick<Layout, 'release_kind' | 'discs'> | null | undefined,
+): string | undefined {
+  if (!layout) return undefined;
+  const formats = uniqueFormats(layout.discs.map((disc) => disc.format));
+  return formatLabelForKind(layout.release_kind, formats);
+}
+
+export function digitalMatchFormatLabel(
+  media: readonly { format?: string | null }[] | undefined,
+): string | undefined {
+  if (!media?.length) return undefined;
+  const formats = uniqueFormats(media.map((medium) => medium.format));
+  if (!formats.length) return undefined;
+  const allKnown = media.every((medium) => !!medium.format?.trim());
+  const isDigital = (format: string) => format.toLowerCase() === 'digital media';
+  const isCd = (format: string) => {
+    const upper = format.toUpperCase();
+    return upper === 'DUALDISC' || (upper.includes('CD') && !upper.includes('VCD'));
+  };
+  if (allKnown && formats.every(isDigital)) return 'Digital-only';
+  if (formats.some(isCd) && !formats.some(isDigital)) {
+    return formatLabelForKind('physical_cd', formats);
+  }
+  return formats.join(', ');
+}
+
 // Plain facts that tell one match from another: for a MusicBrainz release
-// its ID (with a link), edition and language; for a game catalog row its
-// system, region, serial, version and category. Read only from the typed
-// details the server passes; anything else is left out.
+// its ID (with a link), edition, release format and language; for a game
+// catalog row its system, region, serial, version and category. Read only from
+// the typed details the server passes; anything else is left out.
 export type MatchFact = { label: string; value: string; href?: string };
 const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export function matchFacts(
-  candidate: Pick<S['MetadataCandidateView'], 'identity' | 'details'>,
+  candidate: Pick<S['MetadataCandidateView'], 'identity' | 'details'> &
+    Partial<Pick<S['MetadataCandidateView'], 'music_layout'>>,
 ): MatchFact[] {
   const details = (candidate.details ?? {}) as Record<string, unknown>;
   const text = (key: string) =>
@@ -314,6 +369,7 @@ export function matchFacts(
       MBID.test(id) ? `https://musicbrainz.org/release/${id}` : undefined,
     );
     add('Edition', text('disambiguation'));
+    add('Release format', musicReleaseFormatLabel(candidate.music_layout));
     add('Language', text('language'));
     const media = Array.isArray(details.media) ? details.media.length : 0;
     if (media) add('Discs', String(media));

@@ -794,8 +794,11 @@ impl CollectionService {
         }
         authority.automatic_language = Some(LanguageTag::new(preferred_language)?);
         if available && authority.selected_candidate.is_none() {
-            let (automatic, _) =
-                automatic_metadata_candidate(&command.observation.candidates, preferred_language);
+            let (automatic, _) = automatic_metadata_candidate_for_source(
+                &command.observation.candidates,
+                preferred_language,
+                imported_music_source(item),
+            );
             if let Some(automatic) = automatic {
                 authority.automatic_candidate = Some(automatic.identity.clone());
             }

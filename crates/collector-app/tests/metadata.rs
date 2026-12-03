@@ -427,3 +427,126 @@ fn domain_override_command_decodes_nested_payload_from_real_json() {
     let value: collector_modules::games::GameMetadataOverrides = overrides.payload.parse().unwrap();
     assert_eq!(value.platform.as_deref(), Some("Sega - Saturn"));
 }
+
+fn formatted_album_candidate(
+    release_id: &str,
+    release_group_id: &str,
+    title: &str,
+    format: Option<&str>,
+) -> MetadataCandidateObservation {
+    let media = format.map(|fmt| {
+        serde_json::json!([{
+            "position": 1,
+            "format": fmt,
+            "disc_ids": [],
+            "tracks": [{"position": 1, "title": "Track 1"}]
+        }])
+    });
+    let mut observation = serde_json::json!({
+        "release_id": release_id,
+        "title": title,
+        "disambiguation": null,
+        "language": "eng",
+        "script": "Latn",
+        "artist_credit": "Artist",
+        "artist_ids": [],
+        "release_group_id": release_group_id,
+        "disc_ids": []
+    });
+    if let Some(media) = media {
+        observation["media"] = media;
+    }
+    MetadataCandidateObservation {
+        identity: MetadataCandidateIdentity {
+            provider: ModuleId("org.junk.providers.musicbrainz".into()),
+            provider_record_id: release_id.into(),
+            provider_record_version: Some("v1".into()),
+        },
+        title: MetadataText {
+            value: title.into(),
+            language: Some(LanguageTag::new("en").unwrap()),
+        },
+        subtitle: Some(MetadataText {
+            value: "Artist".into(),
+            language: Some(LanguageTag::new("en").unwrap()),
+        }),
+        artwork: None,
+        complete_identity: true,
+        strength: MatchStrength::DiscLayout,
+        provider_priority: 20,
+        observation: RawJson::from_value(observation),
+    }
+}
+
+#[test]
+fn physical_cd_vs_digital_only_auto_selects_by_imported_source_kind() {
+    let cd = formatted_album_candidate(
+        "11111111-1111-4111-8111-111111111111",
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "Album (CD)",
+        Some("CD"),
+    );
+    let digital = formatted_album_candidate(
+        "22222222-2222-4222-8222-222222222222",
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "Album (Digital)",
+        Some("Digital Media"),
+    );
+    let pair = [cd.clone(), digital.clone()];
+
+    // Without knowing whether the import came from a disc or files, stay ambiguous.
+    let (chosen, reason) =
+        collector_app::automatic_metadata_candidate_for_source(&pair, "en", None);
+    assert!(chosen.is_none());
+    assert_eq!(reason, Some(collector_app::review_reasons::SEVERAL_MATCHES));
+
+    // Disc import auto-selects the physical CD album.
+    let (chosen, reason) = collector_app::automatic_metadata_candidate_for_source(
+        &pair,
+        "en",
+        Some(collector_app::ImportedMusicSource::PhysicalDisc),
+    );
+    assert_eq!(chosen.map(|c| &c.identity), Some(&cd.identity));
+    assert_eq!(reason, None);
+
+    // File collection import auto-selects the digital-only album.
+    let (chosen, reason) = collector_app::automatic_metadata_candidate_for_source(
+        &pair,
+        "en",
+        Some(collector_app::ImportedMusicSource::DigitalFiles),
+    );
+    assert_eq!(chosen.map(|c| &c.identity), Some(&digital.identity));
+    assert_eq!(reason, None);
+
+    // Two physical CD albums stay ambiguous for a disc import.
+    let second_cd = formatted_album_candidate(
+        "33333333-3333-4333-8333-333333333333",
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        "Other CD",
+        Some("SHM-CD"),
+    );
+    let two_cds = [cd.clone(), second_cd, digital];
+    let (chosen, reason) = collector_app::automatic_metadata_candidate_for_source(
+        &two_cds,
+        "en",
+        Some(collector_app::ImportedMusicSource::PhysicalDisc),
+    );
+    assert!(chosen.is_none());
+    assert_eq!(reason, Some(collector_app::review_reasons::SEVERAL_MATCHES));
+
+    // An album with an unknown format is never silently discarded.
+    let unknown = formatted_album_candidate(
+        "44444444-4444-4444-8444-444444444444",
+        "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        "Unknown Format Album",
+        None,
+    );
+    let with_unknown = [cd, unknown];
+    let (chosen, reason) = collector_app::automatic_metadata_candidate_for_source(
+        &with_unknown,
+        "en",
+        Some(collector_app::ImportedMusicSource::PhysicalDisc),
+    );
+    assert!(chosen.is_none());
+    assert_eq!(reason, Some(collector_app::review_reasons::SEVERAL_MATCHES));
+}
