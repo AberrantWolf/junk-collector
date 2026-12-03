@@ -296,6 +296,14 @@ test('file lengths, sources, names, covers, match facts, and identity tools', ()
         provider: 'org.junk.providers.musicbrainz',
         provider_record_id: '11111111-2222-4333-8444-555555555555',
       },
+      music_layout: {
+        release_id: '11111111-2222-4333-8444-555555555555',
+        release_kind: 'physical_cd',
+        discs: [
+          { position: 1, format: 'CD', disc_ids: [], tracks: [] },
+          { position: 2, format: 'CD', disc_ids: [], tracks: [] },
+        ],
+      },
       details: {
         disambiguation: 'Japanese edition',
         language: 'jpn',
@@ -308,10 +316,29 @@ test('file lengths, sources, names, covers, match facts, and identity tools', ()
       [
         ['MusicBrainz release', '11111111-2222-4333-8444-555555555555'],
         ['Edition', 'Japanese edition'],
+        ['Release format', 'Physical CD'],
         ['Language', 'jpn'],
         ['Discs', '2'],
       ],
     );
+    assert.equal(
+      model.musicReleaseFormatLabel({
+        release_kind: 'digital_only',
+        discs: [{ position: 1, format: 'Digital Media', disc_ids: [], tracks: [] }],
+      }),
+      'Digital-only',
+    );
+    assert.equal(
+      model.musicReleaseFormatLabel({
+        release_kind: 'physical_cd',
+        discs: [{ position: 1, format: 'SHM-CD', disc_ids: [], tracks: [] }],
+      }),
+      'Physical CD (SHM-CD)',
+    );
+    assert.equal(model.digitalMatchFormatLabel([{ format: 'Digital Media' }]), 'Digital-only');
+    assert.equal(model.digitalMatchFormatLabel([{ format: 'CD' }]), 'Physical CD');
+    assert.equal(model.digitalMatchFormatLabel([{ format: '12" Vinyl' }]), '12" Vinyl');
+    assert.equal(model.digitalMatchFormatLabel([{ format: null }]), undefined);
     assert.equal(
       mb[0].href,
       'https://musicbrainz.org/release/11111111-2222-4333-8444-555555555555',

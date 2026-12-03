@@ -165,6 +165,8 @@ pub struct MetadataHealthInput<'a> {
     pub unnumbered_discs: Option<usize>,
     /// Reasons from recorded checks of the files (an AccurateRip mismatch).
     pub checks: &'a [ReviewReason],
+    /// Whether a music entry's saved originals came from a disc image or files.
+    pub music_source: Option<crate::ImportedMusicSource>,
 }
 
 /// Whether an entry's original files hold nothing its collection type can
@@ -242,8 +244,11 @@ pub fn catalog_wait_names(key: &str) -> Vec<String> {
 }
 
 pub fn metadata_health(input: MetadataHealthInput<'_>) -> Result<MetadataHealth> {
-    let (ranked, uncertain) =
-        automatic_metadata_candidate(input.current_candidates, input.language);
+    let (ranked, uncertain) = automatic_metadata_candidate_for_source(
+        input.current_candidates,
+        input.language,
+        input.music_source,
+    );
     let proposed = input
         .display
         .candidate

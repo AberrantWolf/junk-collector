@@ -32,27 +32,32 @@ pub(super) fn metadata_candidate_adds_artwork(
 }
 
 // A release read again from a newer MusicBrainz snapshot can differ from the
-// accepted version only by the track lengths the older snapshot didn't keep.
-// That is the same release, so the choice moves to the version with lengths
-// (artwork may be filled in at the same time). Both versions stay stored.
+// accepted version only by fields the older snapshot didn't keep (track
+// lengths from schema 3, medium formats from schema 4). That is the same
+// release, so the choice moves to the richer version (artwork may be filled in
+// at the same time). Both versions stay stored.
 pub(super) fn metadata_candidate_adds_track_lengths(
     previous: &MetadataCandidateObservation,
     incoming: &MetadataCandidateObservation,
 ) -> bool {
-    fn strip(value: &mut serde_json::Value) -> bool {
-        let mut removed = false;
+    fn strip_fields(value: &mut serde_json::Value) -> (bool, bool) {
+        let mut removed_lengths = false;
+        let mut removed_formats = false;
         if let Some(media) = value.get_mut("media").and_then(|m| m.as_array_mut()) {
             for medium in media {
+                if let Some(obj) = medium.as_object_mut() {
+                    removed_formats |= obj.remove("format").is_some();
+                }
                 if let Some(tracks) = medium.get_mut("tracks").and_then(|t| t.as_array_mut()) {
                     for track in tracks {
                         if let Some(track) = track.as_object_mut() {
-                            removed |= track.remove("length_ms").is_some();
+                            removed_lengths |= track.remove("length_ms").is_some();
                         }
                     }
                 }
             }
         }
-        removed
+        (removed_lengths, removed_formats)
     }
     if previous.identity.provider.0 != collector_modules::music::MUSICBRAINZ_PROVIDER_ID {
         return false;
@@ -63,8 +68,15 @@ pub(super) fn metadata_candidate_adds_track_lengths(
     ) else {
         return false;
     };
-    // The accepted version must have had no lengths, and the new one some.
-    if strip(&mut old) || !strip(&mut new) || old != new {
+    let (old_lengths, old_formats) = strip_fields(&mut old);
+    let (new_lengths, new_formats) = strip_fields(&mut new);
+    // Only advance forward: never drop a field the accepted version already had,
+    // and require at least one newly added field.
+    let added_lengths = !old_lengths && new_lengths;
+    let added_formats = !old_formats && new_formats;
+    let dropped_lengths = old_lengths && !new_lengths;
+    let dropped_formats = old_formats && !new_formats;
+    if dropped_lengths || dropped_formats || (!added_lengths && !added_formats) || old != new {
         return false;
     }
     let mut enriched = previous.clone();
@@ -309,6 +321,34 @@ pub(crate) fn current_metadata_candidates(
         .collect()
 }
 
+pub fn imported_music_source(item: &Item) -> Option<crate::ImportedMusicSource> {
+    if item.domain.module.0 != "org.junk.music" {
+        return None;
+    }
+    let mut has_disc = false;
+    let mut has_files = false;
+    for representation in item
+        .captures
+        .iter()
+        .filter(|capture| capture.association.item_id == Some(item.id))
+        .flat_map(|capture| &capture.representations)
+        .filter(|representation| {
+            representation.role == collector_core::RepresentationRole::PreservationMaster
+        })
+    {
+        if representation.format.as_str() == "original-file-audio-package" {
+            has_files = true;
+        } else {
+            has_disc = true;
+        }
+    }
+    match (has_disc, has_files) {
+        (true, false) => Some(crate::ImportedMusicSource::PhysicalDisc),
+        (false, true) => Some(crate::ImportedMusicSource::DigitalFiles),
+        _ => None,
+    }
+}
+
 pub fn resolve_metadata_display(
     item: &Item,
     authority: &MetadataAuthority,
@@ -321,6 +361,7 @@ pub fn resolve_metadata_display(
         authority,
         candidates,
         preferred_language,
+        imported_music_source(item),
     )?;
     resolve_metadata_domain(&item.domain, authority, candidates, &mut display)?;
     Ok(display)
@@ -431,6 +472,7 @@ pub(crate) fn resolve_metadata_fields(
     authority: &MetadataAuthority,
     candidates: &[MetadataCandidateObservation],
     preferred_language: &str,
+    music_source: Option<crate::ImportedMusicSource>,
 ) -> Result<ResolvedMetadataDisplay> {
     resolve_metadata_fields_with_policy(
         inventory_title,
@@ -438,6 +480,7 @@ pub(crate) fn resolve_metadata_fields(
         authority,
         candidates,
         preferred_language,
+        music_source,
         crate::METADATA_RESOLUTION_POLICY,
     )
 }
@@ -448,6 +491,7 @@ pub(crate) fn resolve_metadata_fields_with_policy(
     authority: &MetadataAuthority,
     candidates: &[MetadataCandidateObservation],
     preferred_language: &str,
+    music_source: Option<crate::ImportedMusicSource>,
     resolution_policy: u32,
 ) -> Result<ResolvedMetadataDisplay> {
     authority.validate()?;
@@ -479,7 +523,8 @@ pub(crate) fn resolve_metadata_fields_with_policy(
             uncertain.then_some(crate::review_reasons::SEVERAL_MATCHES),
         )
     } else {
-        automatic_metadata_candidate(candidates, preferred_language)
+        let effective_source = (resolution_policy >= 6).then_some(music_source).flatten();
+        automatic_metadata_candidate_for_source(candidates, preferred_language, effective_source)
     };
     let accepted = authority
         .automatic_candidate
@@ -842,6 +887,49 @@ pub fn automatic_metadata_candidate<'a>(
     Option<&'a MetadataCandidateObservation>,
     Option<MetadataReviewReason>,
 ) {
+    automatic_metadata_candidate_for_source(candidates, language, None)
+}
+
+pub(super) fn candidate_musicbrainz_release_kind(
+    candidate: &MetadataCandidateObservation,
+) -> Option<collector_modules::music::MusicBrainzReleaseKind> {
+    if candidate.identity.provider.0 != collector_modules::music::MUSICBRAINZ_PROVIDER_ID {
+        return None;
+    }
+    let release = candidate
+        .observation
+        .parse::<collector_modules::music::MusicBrainzReleaseObservation>()
+        .ok()?;
+    if release.validate().is_err() || release.release_id != candidate.identity.provider_record_id {
+        return None;
+    }
+    release.release_kind()
+}
+
+pub(super) fn release_kind_matches_source(
+    kind: Option<collector_modules::music::MusicBrainzReleaseKind>,
+    source: crate::ImportedMusicSource,
+) -> bool {
+    matches!(
+        (kind, source),
+        (
+            Some(collector_modules::music::MusicBrainzReleaseKind::PhysicalCd),
+            crate::ImportedMusicSource::PhysicalDisc
+        ) | (
+            Some(collector_modules::music::MusicBrainzReleaseKind::DigitalOnly),
+            crate::ImportedMusicSource::DigitalFiles
+        )
+    )
+}
+
+pub fn automatic_metadata_candidate_for_source<'a>(
+    candidates: &'a [MetadataCandidateObservation],
+    language: &str,
+    music_source: Option<crate::ImportedMusicSource>,
+) -> (
+    Option<&'a MetadataCandidateObservation>,
+    Option<MetadataReviewReason>,
+) {
     let eligible = candidates
         .iter()
         .filter(|value| {
@@ -882,14 +970,85 @@ pub fn automatic_metadata_candidate<'a>(
     if alternatives.is_empty() {
         return (Some(best), None);
     }
-    let reason = if lacks_album_identity(best)
-        || alternatives.iter().any(|other| lacks_album_identity(other))
+    if lacks_album_identity(best) || alternatives.iter().any(|other| lacks_album_identity(other)) {
+        return (None, Some(crate::review_reasons::INCOMPLETE_MATCH));
+    }
+    if let Some(source) = music_source
+        && best.identity.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID
     {
-        crate::review_reasons::INCOMPLETE_MATCH
-    } else {
-        crate::review_reasons::SEVERAL_MATCHES
+        let tied = eligible
+            .iter()
+            .copied()
+            .filter(|candidate| {
+                candidate.strength == best.strength
+                    && candidate.provider_priority == best.provider_priority
+            })
+            .collect::<Vec<_>>();
+        if let Some(chosen) = disambiguate_musicbrainz_by_source(&tied, language, source) {
+            return (Some(chosen), None);
+        }
+    }
+    (None, Some(crate::review_reasons::SEVERAL_MATCHES))
+}
+
+/// When tied MusicBrainz albums split cleanly between physical CD and
+/// digital-only releases (no unknown/other-format album) and exactly one album
+/// matches the imported source kind, select its best candidate automatically.
+fn disambiguate_musicbrainz_by_source<'a>(
+    tied: &[&'a MetadataCandidateObservation],
+    language: &str,
+    source: crate::ImportedMusicSource,
+) -> Option<&'a MetadataCandidateObservation> {
+    use collector_modules::music::MusicBrainzReleaseKind;
+    let mut by_album: BTreeMap<String, Vec<&'a MetadataCandidateObservation>> = BTreeMap::new();
+    for &candidate in tied {
+        if candidate.identity.provider.0 != collector_modules::music::MUSICBRAINZ_PROVIDER_ID {
+            return None;
+        }
+        let release = candidate
+            .observation
+            .parse::<collector_modules::music::MusicBrainzReleaseObservation>()
+            .ok()?;
+        let group = release.release_group_id?;
+        by_album.entry(group).or_default().push(candidate);
+    }
+    let (wanted, opposite) = match source {
+        crate::ImportedMusicSource::PhysicalDisc => (
+            MusicBrainzReleaseKind::PhysicalCd,
+            MusicBrainzReleaseKind::DigitalOnly,
+        ),
+        crate::ImportedMusicSource::DigitalFiles => (
+            MusicBrainzReleaseKind::DigitalOnly,
+            MusicBrainzReleaseKind::PhysicalCd,
+        ),
     };
-    (None, Some(reason))
+    let mut matching_album: Option<Vec<&'a MetadataCandidateObservation>> = None;
+    let mut opposite_count = 0usize;
+    for group in by_album.into_values() {
+        let mut kinds = group
+            .iter()
+            .map(|candidate| candidate_musicbrainz_release_kind(candidate));
+        let first = kinds.next()??;
+        if !kinds.all(|k| k == Some(first)) {
+            return None;
+        }
+        if first == wanted {
+            if matching_album.is_some() {
+                return None;
+            }
+            matching_album = Some(group);
+        } else if first == opposite {
+            opposite_count += 1;
+        } else {
+            return None;
+        }
+    }
+    if opposite_count == 0 {
+        return None;
+    }
+    matching_album?
+        .into_iter()
+        .max_by(|left, right| compare_candidate(left, right, language))
 }
 
 pub(super) fn compare_candidate(
@@ -1137,6 +1296,15 @@ pub fn music_membership_candidates(
             candidate.complete_identity && candidate.strength != MatchStrength::Name
         })
         .collect::<Vec<_>>();
+    if let (Some(chosen), None) =
+        automatic_metadata_candidate_for_source(&eligible, "en", imported_music_source(item))
+    {
+        let chosen = chosen.clone();
+        return Ok(eligible
+            .into_iter()
+            .filter(|candidate| same_metadata_album(&chosen, candidate))
+            .collect());
+    }
     let Some(best) = eligible
         .iter()
         .max_by(|left, right| compare_candidate(left, right, "en"))

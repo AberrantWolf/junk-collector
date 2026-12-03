@@ -166,6 +166,7 @@ mod review_health_tests {
             missing_audio: None,
             unnumbered_discs: None,
             checks: &[],
+            music_source: None,
         })
         .unwrap()
     }
@@ -235,6 +236,7 @@ mod review_health_tests {
             missing_audio: None,
             unnumbered_discs: None,
             checks: &[],
+            music_source: None,
         })
         .unwrap()
         .reasons

@@ -1211,6 +1211,10 @@ fn normalize_musicbrainz_body_version(
                 .map(
                     |(index, m)| collector_modules::music::MusicBrainzMediumObservation {
                         position: m.position.unwrap_or((index + 1) as u16),
+                        // Schema 2 and 3 snapshots were saved without medium formats.
+                        format: (version >= 4)
+                            .then(|| m.format.filter(|s| !s.trim().is_empty()))
+                            .flatten(),
                         disc_ids: m.disc_ids,
                         tracks: m
                             .tracks
@@ -1304,6 +1308,7 @@ fn normalize_musicbrainz_release(release: MusicBrainzRelease) -> Result<RawJson>
         .map(
             |(index, medium)| collector_modules::music::MusicBrainzMediumObservation {
                 position: medium.position.unwrap_or((index + 1) as u16),
+                format: None,
                 disc_ids: medium.discs.into_iter().map(|disc| disc.id).collect(),
                 tracks: medium
                     .tracks
@@ -1952,6 +1957,25 @@ mod tests {
         assert_eq!(track(2).length_ms, None);
         let saved = normalize_musicbrainz_body_version(&query, body, 2).unwrap();
         assert!(!saved[0].get().contains("length_ms"));
+    }
+
+    #[test]
+    fn medium_formats_are_read_only_from_snapshots_saved_with_them() {
+        let query = MusicBrainzQuery::ReleaseId {
+            release_id: "00000000-0000-4000-8000-000000000001".into(),
+            refresh: false,
+        };
+        let body = br#"{"id":"00000000-0000-4000-8000-000000000001","title":"Album","artist-credit":[],"media":[{"id":"00000000-0000-4000-8000-000000000006","position":1,"format":"Digital Media","track-count":1,"discs":[],"tracks":[{"id":"00000000-0000-4000-8000-000000000003","position":1,"number":"1","title":"Track","artist-credit":[],"recording":{"id":"00000000-0000-4000-8000-000000000004","title":"Track","length":183000}}]}]}"#;
+        let medium = |version| {
+            let releases = normalize_musicbrainz_body_version(&query, body, version).unwrap();
+            let release: MusicBrainzReleaseObservation = releases[0].parse().unwrap();
+            release.media[0].clone()
+        };
+        assert_eq!(medium(4).format.as_deref(), Some("Digital Media"));
+        // Older schema 3 snapshots omit medium formats so their candidate versions never drift.
+        assert_eq!(medium(3).format, None);
+        let saved = normalize_musicbrainz_body_version(&query, body, 3).unwrap();
+        assert!(!saved[0].get().contains("\"format\""));
     }
 
     #[test]

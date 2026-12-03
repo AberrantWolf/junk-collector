@@ -4,6 +4,7 @@ import IdentityCover from './identity-cover';
 import { MatchFit, useFileFacts } from './identity-compare';
 import {
   matchFacts,
+  musicReleaseFormatLabel,
   nameSource,
   sourceName,
   identityTools,
@@ -796,6 +797,7 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
     const musicBrainz = candidate.identity.provider === onlineSearchProvider;
     const inUse = !!activeCandidate && key === identityKey(activeCandidate.identity);
     const facts = matchFacts(candidate);
+    const releaseFormat = musicReleaseFormatLabel(candidate.music_layout);
     return (
       <article
         className={`candidate ${candidate.current ? 'current' : 'historical'}${first ? ' in-use' : ''}`}
@@ -819,6 +821,7 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
           </span>
           <small>
             {candidate.provider_label} · {sourceLabel(candidate)}
+            {releaseFormat ? ` · ${releaseFormat}` : ''}
             {!candidate.current ? ' · Earlier result' : ''}
             {candidate.title.language ? ` · ${candidate.title.language}` : ''}
           </small>

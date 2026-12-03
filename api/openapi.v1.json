@@ -20107,6 +20107,13 @@
               "type": "string"
             }
           },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The medium format as MusicBrainz lists it (e.g. \"CD\", \"Digital Media\")."
+          },
           "position": {
             "type": "integer",
             "format": "int32",
@@ -20153,6 +20160,17 @@
           },
           "release_id": {
             "type": "string"
+          },
+          "release_kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MusicBrainzReleaseKind",
+                "description": "Whether MusicBrainz lists this release as a physical CD, digital-only,\nor another format, when medium formats are recorded."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -21012,6 +21030,14 @@
             "minimum": 0
           }
         }
+      },
+      "MusicBrainzReleaseKind": {
+        "type": "string",
+        "enum": [
+          "physical_cd",
+          "digital_only",
+          "other"
+        ]
       },
       "MusicDiscMatchState": {
         "type": "string",

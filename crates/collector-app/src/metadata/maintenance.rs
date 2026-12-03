@@ -54,12 +54,16 @@ struct DiscEvidence {
     sources: BTreeSet<RepresentationId>,
     ids: BTreeMap<RepresentationId, String>,
     assignments: Vec<collector_modules::music::MusicDiscAssignment>,
+    music_source: Option<crate::ImportedMusicSource>,
 }
 
 impl CollectionService {
     /// Only reads recorded, fingerprint-bound observations, never disc bytes.
     fn edition_evidence(&self, item: &Item, authority: &MetadataAuthority) -> Result<DiscEvidence> {
-        let mut evidence = DiscEvidence::default();
+        let mut evidence = DiscEvidence {
+            music_source: imported_music_source(item),
+            ..Default::default()
+        };
         if let Some(overrides) = &authority.domain_overrides
             && overrides.module.0 == "org.junk.music"
             && overrides.schema_version == 1
@@ -106,7 +110,9 @@ impl CollectionService {
                 .find(|candidate| &candidate.identity == id)
         });
         // An accepted album remains stable when another album appears in a later lookup.
-        let anchor = accepted.or_else(|| automatic_metadata_candidate(candidates, language).0);
+        let anchor = accepted.or_else(|| {
+            automatic_metadata_candidate_for_source(candidates, language, evidence.music_source).0
+        });
         let Some(anchor) = anchor else {
             return Ok(());
         };
@@ -269,9 +275,9 @@ impl CollectionService {
 fn edition_fit(
     candidate: &MetadataCandidateObservation,
     evidence: &DiscEvidence,
-) -> (bool, usize, std::cmp::Reverse<usize>) {
+) -> (bool, usize, std::cmp::Reverse<usize>, bool) {
     let Some(layout) = music_layout(candidate) else {
-        return (false, 0, std::cmp::Reverse(usize::MAX));
+        return (false, 0, std::cmp::Reverse(usize::MAX), false);
     };
     let mut matched = BTreeSet::new();
     let mut compatible = true;
@@ -323,7 +329,15 @@ fn edition_fit(
     } else {
         layout.discs.len().saturating_sub(matched.len())
     };
-    (compatible, matched.len(), std::cmp::Reverse(unrepresented))
+    let medium_matches = evidence
+        .music_source
+        .is_some_and(|source| release_kind_matches_source(layout.release_kind, source));
+    (
+        compatible,
+        matched.len(),
+        std::cmp::Reverse(unrepresented),
+        medium_matches,
+    )
 }
 
 #[cfg(test)]

@@ -2245,6 +2245,7 @@ pub(crate) fn project_health(db: &Connection, item: &Item) -> Result<()> {
                 .map(|(reason, files)| (*reason, files.as_str())),
             unnumbered_discs,
             checks: &audio_checks,
+            music_source: collector_app::imported_music_source(item),
         })?
         .reasons;
     } else if let Some(identification) = &identification {

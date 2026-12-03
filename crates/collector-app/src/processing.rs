@@ -576,11 +576,23 @@ pub struct AcquireAccurateRipCommand {
 }
 
 /// Inventory fields against which this authority revision was resolved.
+/// Whether a music entry's saved originals came from a physical disc image or
+/// from a collection of audio files. Absent when neither or both are present,
+/// or for non-music entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportedMusicSource {
+    PhysicalDisc,
+    DigitalFiles,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MetadataInventoryState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<collector_core::ModuleData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music_source: Option<ImportedMusicSource>,
     pub revision: collector_core::Revision,
     pub title: String,
     pub subtitle: String,
@@ -590,6 +602,7 @@ impl From<&collector_core::Item> for MetadataInventoryState {
     fn from(item: &collector_core::Item) -> Self {
         Self {
             domain: Some(item.domain.clone()),
+            music_source: crate::metadata::imported_music_source(item),
             revision: item.revision,
             title: item.title.clone(),
             subtitle: item.subtitle.clone(),
@@ -630,7 +643,9 @@ fn legacy_metadata_policy() -> u32 {
 /// are resolved needs a new version: records keep the one they were saved
 /// with, and startup checks each display against its own version.
 /// 5: a match without a cover may use another release of the same album's.
-pub const METADATA_RESOLUTION_POLICY: u32 = 5;
+/// 6: disambiguate physical CD vs digital-only MusicBrainz albums using the
+/// imported source kind (disc image vs collection of files).
+pub const METADATA_RESOLUTION_POLICY: u32 = 6;
 
 impl MetadataAuthorityRecord {
     /// Check the materialized projection against its frozen inventory inputs and
@@ -654,6 +669,7 @@ impl MetadataAuthorityRecord {
                     .automatic_language
                     .as_ref()
                     .map_or("en", collector_core::LanguageTag::as_str),
+                inventory.music_source,
                 self.resolution_policy,
             )?;
             if self.resolution_policy <= 2 {

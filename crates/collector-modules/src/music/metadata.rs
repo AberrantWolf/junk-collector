@@ -15,10 +15,11 @@ pub const MUSICBRAINZ_ACQUIRE_OPERATION: &str = "org.junk.providers.musicbrainz.
 pub const COVER_ART_ARCHIVE_PROVIDER_ID: &str = "org.junk.providers.cover-art-archive";
 pub const COVER_ART_ARCHIVE_ACQUIRE_OPERATION: &str =
     "org.junk.providers.cover-art-archive.acquire";
-/// 3 adds track lengths to the normalized releases. Snapshots saved under an
-/// older version keep reading the way they were saved, so the releases they
-/// describe (and the candidate versions worked out from them) never change.
-pub const MUSICBRAINZ_SNAPSHOT_SCHEMA_VERSION: u32 = 3;
+/// 3 adds track lengths to the normalized releases; 4 adds each medium's
+/// format (such as "CD" or "Digital Media"). Snapshots saved under an older
+/// version keep reading the way they were saved, so the releases they describe
+/// (and the candidate versions worked out from them) never change.
+pub const MUSICBRAINZ_SNAPSHOT_SCHEMA_VERSION: u32 = 4;
 pub const COVER_ART_ARCHIVE_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 pub const MUSICBRAINZ_PROVIDER_PRIORITY: u16 = 20;
 
@@ -136,7 +137,7 @@ impl MusicBrainzSnapshotObservation {
         self.query.validate()?;
         if !matches!(self.http_status, 200 | 404)
             || (self.http_status == 404 && self.outcome != MetadataProviderOutcome::NoMatch)
-            || !matches!(self.schema_version, 1..=3)
+            || !matches!(self.schema_version, 1..=4)
             || (matches!(self.outcome, MetadataProviderOutcome::Candidates)
                 != (self.release_count > 0))
             || self.release_count > 128
@@ -165,12 +166,68 @@ pub struct MusicBrainzReleaseObservation {
     pub media: Vec<MusicBrainzMediumObservation>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MusicBrainzReleaseKind {
+    PhysicalCd,
+    DigitalOnly,
+    Other,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MusicBrainzMediumObservation {
     pub position: u16,
+    /// The medium's format as MusicBrainz lists it (e.g. "CD", "Digital Media"),
+    /// from snapshot schema 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
     pub disc_ids: Vec<String>,
     pub tracks: Vec<MusicBrainzTrackObservation>,
+}
+
+/// Classify a release's MusicBrainz medium formats into physical CD,
+/// digital-only, other physical/mixed format, or unknown (`None`).
+pub fn classify_musicbrainz_formats<'a>(
+    formats: impl IntoIterator<Item = Option<&'a str>>,
+) -> Option<MusicBrainzReleaseKind> {
+    let mut saw_any = false;
+    let mut saw_unknown = false;
+    let mut saw_digital = false;
+    let mut saw_cd = false;
+    let mut saw_other = false;
+    for format in formats {
+        saw_any = true;
+        let Some(trimmed) = format.map(str::trim).filter(|s| !s.is_empty()) else {
+            saw_unknown = true;
+            continue;
+        };
+        if trimmed.eq_ignore_ascii_case("digital media") {
+            saw_digital = true;
+        } else if is_musicbrainz_cd_format(trimmed) {
+            saw_cd = true;
+        } else {
+            saw_other = true;
+        }
+    }
+    if !saw_any || (!saw_digital && !saw_cd && !saw_other) {
+        return None;
+    }
+    if saw_digital && !saw_cd && !saw_other && !saw_unknown {
+        return Some(MusicBrainzReleaseKind::DigitalOnly);
+    }
+    if saw_cd && !saw_digital {
+        return Some(MusicBrainzReleaseKind::PhysicalCd);
+    }
+    Some(MusicBrainzReleaseKind::Other)
+}
+
+fn is_musicbrainz_cd_format(format: &str) -> bool {
+    if format.eq_ignore_ascii_case("dualdisc") {
+        return true;
+    }
+    let upper = format.to_ascii_uppercase();
+    upper.contains("CD") && !upper.contains("VCD")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +241,10 @@ pub struct MusicBrainzTrackObservation {
 }
 
 impl MusicBrainzReleaseObservation {
+    pub fn release_kind(&self) -> Option<MusicBrainzReleaseKind> {
+        classify_musicbrainz_formats(self.media.iter().map(|m| m.format.as_deref()))
+    }
+
     pub fn validate(&self) -> Result<()> {
         validate_mbid(&self.release_id)?;
         validate_text(&self.title, false)?;
@@ -203,6 +264,9 @@ impl MusicBrainzReleaseObservation {
         for medium in &self.media {
             if medium.position == 0 || !positions.insert(medium.position) {
                 return Err(Error::Invalid("invalid MusicBrainz medium".into()));
+            }
+            if let Some(format) = &medium.format {
+                validate_text(format, false)?;
             }
             let mut track_positions = std::collections::BTreeSet::new();
             for track in &medium.tracks {
@@ -447,5 +511,60 @@ fn validate_text(value: &str, empty_allowed: bool) -> Result<()> {
         Err(Error::Invalid("invalid provider metadata text".into()))
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_musicbrainz_release_medium_formats() {
+        assert_eq!(
+            classify_musicbrainz_formats([Some("CD")]),
+            Some(MusicBrainzReleaseKind::PhysicalCd)
+        );
+        assert_eq!(
+            classify_musicbrainz_formats([Some("SHM-CD"), Some("Enhanced CD")]),
+            Some(MusicBrainzReleaseKind::PhysicalCd)
+        );
+        assert_eq!(
+            classify_musicbrainz_formats([Some("Hybrid SACD")]),
+            Some(MusicBrainzReleaseKind::PhysicalCd)
+        );
+        assert_eq!(
+            classify_musicbrainz_formats([Some("CD"), Some("DVD")]),
+            Some(MusicBrainzReleaseKind::PhysicalCd)
+        );
+        assert_eq!(
+            classify_musicbrainz_formats([Some("DualDisc")]),
+            Some(MusicBrainzReleaseKind::PhysicalCd)
+        );
+        assert_eq!(
+            classify_musicbrainz_formats([Some("Digital Media")]),
+            Some(MusicBrainzReleaseKind::DigitalOnly)
+        );
+        assert_eq!(
+            classify_musicbrainz_formats([Some("Digital Media"), Some("Digital Media")]),
+            Some(MusicBrainzReleaseKind::DigitalOnly)
+        );
+        assert_eq!(
+            classify_musicbrainz_formats([Some("12\" Vinyl")]),
+            Some(MusicBrainzReleaseKind::Other)
+        );
+        assert_eq!(
+            classify_musicbrainz_formats([Some("VCD")]),
+            Some(MusicBrainzReleaseKind::Other)
+        );
+        assert_eq!(
+            classify_musicbrainz_formats([Some("CD"), Some("Digital Media")]),
+            Some(MusicBrainzReleaseKind::Other)
+        );
+        assert_eq!(
+            classify_musicbrainz_formats([Some("Digital Media"), None]),
+            Some(MusicBrainzReleaseKind::Other)
+        );
+        assert_eq!(classify_musicbrainz_formats([None]), None);
+        assert_eq!(classify_musicbrainz_formats(std::iter::empty()), None);
     }
 }
