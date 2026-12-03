@@ -5827,6 +5827,111 @@ fn warning_states_follow_the_classification_table() {
             .any(|reason| reason.code == collector_app::review_reasons::WORK_FAILED),
         "a superseded failure is not a reason"
     );
+    // A failed digital album matching job whose entry or metadata has since
+    // moved on cannot be retried and must not stay stuck as a review reason.
+    let stale_matching = entry("Matched after failed digital search");
+    let stale_item = store.item(stale_matching).unwrap();
+    let stale_job = JobId::new();
+    let stale_source = RepresentationId::new();
+    let stale_file = PackageFileId::new();
+    store
+        .enqueue_job(JobSpec {
+            id: stale_job,
+            user_id: actor.user_id,
+            collection_id: Some(collection.id),
+            item_id: Some(stale_matching),
+            kind: "digital_album_matching".into(),
+            phase: "queued".into(),
+            total_units: 1,
+            request: serde_json::json!({}),
+            frozen_input: Some(FrozenJobInput::DigitalMatching(
+                collector_app::FrozenDigitalMatching {
+                    item_id: stale_matching,
+                    inventory_revision: stale_item.revision,
+                    generation: stale_item.lifecycle.generation,
+                    metadata_revision: Revision(0),
+                    release_limit: 8,
+                    refresh: false,
+                    sources: vec![collector_app::FrozenProcessingJob {
+                        collection_id: collection.id,
+                        collection_binding: CollectionBinding::Assigned {
+                            module: ModuleId("org.junk.music".into()),
+                        },
+                        operation: OperationId::new("org.junk.music.digital-fingerprint").unwrap(),
+                        operation_version: 1,
+                        source: PackageScope::Representation(stale_source),
+                        source_fingerprint: SourceFingerprint::calculate(
+                            PackageScope::Representation(stale_source),
+                            vec![PackageFileFingerprint {
+                                id: stale_file,
+                                bytes: ByteLength(16),
+                                sha256: Digest::sha256(b"test"),
+                            }],
+                            None,
+                            std::collections::BTreeMap::new(),
+                        )
+                        .unwrap(),
+                        snapshot_id: None,
+                        selection: RawJson::from_value(serde_json::json!({})),
+                        observation_id: ObservationId::new(),
+                        created_at: chrono::Utc::now(),
+                    }],
+                    tracks: vec![collector_app::FrozenMatchTrack {
+                        name: "01.flac".into(),
+                        source: stale_source,
+                        file: stale_file,
+                        source_position: 1,
+                        frames: 44_100,
+                        sample_rate: 44_100,
+                        disc: Some(1),
+                        position: Some(1),
+                    }],
+                },
+            )),
+        })
+        .unwrap();
+    let claim = store.claim_job("warning-states", 30).unwrap().unwrap();
+    assert_eq!(claim.id, stale_job);
+    store
+        .fail_job(claim.id, &claim.claim_token, "provider unavailable")
+        .unwrap();
+    // Before metadata changes, the failure is current and shown.
+    assert!(
+        service
+            .metadata_review(&actor, stale_matching)
+            .unwrap()
+            .review_reasons
+            .iter()
+            .any(|reason| reason.code == collector_app::review_reasons::WORK_FAILED)
+    );
+    // Once metadata moves to a new revision (e.g. matched on MusicBrainz),
+    // the stale job can no longer be retried and clears from review.
+    let review = service.metadata_review(&actor, stale_matching).unwrap();
+    service
+        .update_metadata_authority(
+            &actor,
+            stale_matching,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: review.revision,
+                change: MetadataAuthorityChange::SetFieldOverride {
+                    field: MetadataField::Title,
+                    value: "Adventime Come Along".into(),
+                    language: None,
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    assert!(
+        !service
+            .metadata_review(&actor, stale_matching)
+            .unwrap()
+            .review_reasons
+            .iter()
+            .any(|reason| reason.code == collector_app::review_reasons::WORK_FAILED),
+        "a stale digital_album_matching failure must clear once metadata advances"
+    );
+    assert_views_agree(&service, &actor, collection.id, stale_matching);
     // The Library marks exactly the rows Review lists under Needs you.
     let library = |principal: &Principal| {
         service
