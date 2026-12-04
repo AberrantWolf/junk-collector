@@ -274,19 +274,6 @@ fn finish(db: &Connection, archive: &Path, asset: AssetId, plan: &AssetPurgePlan
     Ok(())
 }
 
-/// `finish`, logging a failure. The deletion has happened by then; asking
-/// again, saving under the same id, or the next start finishes it.
-fn finish_or_log(
-    db: &Connection,
-    archive: &Path,
-    asset: AssetId,
-    plan: &AssetPurgePlan,
-) -> Result<()> {
-    finish(db, archive, asset, plan).inspect_err(|error| {
-        tracing::warn!(%asset, %error, "an attachment is deleted but its files couldn't all be removed yet; it will be finished later");
-    })
-}
-
 /// Finish, at startup and before the catalog is checked, every deletion a
 /// crash interrupted after its rows went. Never fails: one that fails again
 /// is logged and tried at the next start or the next request for it.
@@ -316,6 +303,28 @@ pub(crate) fn settle_at_startup(db: &mut Connection, archive: &Path) -> Result<(
 }
 
 impl Store {
+    /// Finish a deletion without holding the SQLite writer across disk removal.
+    fn finish_asset_purge(&self, asset: AssetId, plan: &AssetPurgePlan) -> Result<()> {
+        lock(&self.db)?
+            .execute("DELETE FROM assets WHERE id=?", [asset.to_string()])
+            .map_err(storage)?;
+        remove(&self.archive, plan)?;
+        faults::point("asset.done")?;
+        lock(&self.db)?
+            .execute(
+                "UPDATE private.asset_purges SET done=1,updated_at=? WHERE asset_id=?",
+                params![Utc::now().timestamp(), asset.to_string()],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    fn finish_asset_purge_or_log(&self, asset: AssetId, plan: &AssetPurgePlan) -> Result<()> {
+        self.finish_asset_purge(asset, plan).inspect_err(|error| {
+            tracing::warn!(%asset, %error, "an attachment is deleted but its files couldn't all be removed yet; it will be finished later");
+        })
+    }
+
     /// Finish an unfinished deletion of this id before anything is saved
     /// under it again. Some ids are worked out from their inputs (a fetched
     /// cover's is), so the same id can come back while the files of its
@@ -323,14 +332,13 @@ impl Store {
     /// the new attachment. Refuses the write while it can't be finished. The
     /// caller holds the archive writer.
     pub(crate) fn settle_asset_purge_under_writer(&self, asset: AssetId) -> Result<()> {
-        let db = lock(&self.db)?;
-        let Some(run) = run(&db, asset)? else {
+        let Some(run) = run(&*lock(&self.db)?, asset)? else {
             return Ok(());
         };
         if run.done {
             return Ok(());
         }
-        finish(&db, &self.archive, asset, &run.plan).map_err(|error| {
+        self.finish_asset_purge(asset, &run.plan).map_err(|error| {
             tracing::warn!(%asset, %error, "an earlier deletion of this attachment still can't remove its files");
             Error::Unavailable(
                 "An earlier deletion of this attachment couldn't remove all its files yet, so nothing can be saved under it. Try again later, or restart the server."
@@ -344,8 +352,8 @@ impl Store {
     /// The caller holds the archive writer.
     pub(crate) fn finish_asset_purges_under_writer(&self) -> Result<Vec<String>> {
         self.archive_guard.check()?;
-        let db = lock(&self.db)?;
         let ids = {
+            let db = lock(&self.db)?;
             let mut statement = db
                 .prepare("SELECT asset_id FROM private.asset_purges WHERE done=0 ORDER BY asset_id")
                 .map_err(storage)?;
@@ -359,8 +367,8 @@ impl Store {
         for id in ids {
             let result = (|| -> Result<()> {
                 let asset: AssetId = id.parse().map_err(storage)?;
-                let run = run(&db, asset)?.ok_or(Error::NotFound)?;
-                finish_or_log(&db, &self.archive, asset, &run.plan)
+                let run = run(&*lock(&self.db)?, asset)?.ok_or(Error::NotFound)?;
+                self.finish_asset_purge_or_log(asset, &run.plan)
             })();
             if let Err(error) = result {
                 left.push(format!("{id} ({error})"));
@@ -374,8 +382,7 @@ impl Store {
     /// are not counted.
     pub(crate) fn asset_purge_bytes(&self, asset: AssetId) -> Result<u64> {
         let record = self.asset_record_v3(asset)?;
-        let db = lock(&self.db)?;
-        let plan = plan(&db, &self.archive, &record)?;
+        let plan = plan(&*lock(&self.db)?, &self.archive, &record)?;
         Ok(removed_files(&self.archive, &plan)?.1)
     }
 
@@ -394,7 +401,7 @@ impl Store {
     ) -> Result<collector_app::AssetPurgeResult> {
         let _writer = lock(&self.writer)?;
         self.archive_guard.check()?;
-        {
+        let existing_run = {
             let db = lock(&self.db)?;
             if let Some(run) = run(&db, asset)? {
                 let again: bool = db
@@ -413,24 +420,30 @@ impl Store {
                         [asset.to_string()],
                     )
                     .map_err(storage)?;
+                    None
                 } else {
-                    if run.collection != collection_id.to_string() {
-                        return Err(Error::NotFound);
-                    }
-                    let cleanup_pending =
-                        !run.done && finish_or_log(&db, &self.archive, asset, &run.plan).is_err();
-                    return Ok(collector_app::AssetPurgeResult {
-                        freed_bytes: run.freed,
-                        cleanup_pending,
-                    });
+                    Some(run)
                 }
+            } else {
+                None
             }
-            if crate::item_purge::undoable_run_lists_asset(&db, asset)? {
-                return Err(Error::Unavailable(
-                    "A permanent deletion of this attachment's entry stopped part way and hasn't been undone yet, so nothing was deleted. Try again in a few minutes; the server undoes it in the background."
-                        .into(),
-                ));
+        };
+        if let Some(run) = existing_run {
+            if run.collection != collection_id.to_string() {
+                return Err(Error::NotFound);
             }
+            let cleanup_pending =
+                !run.done && self.finish_asset_purge_or_log(asset, &run.plan).is_err();
+            return Ok(collector_app::AssetPurgeResult {
+                freed_bytes: run.freed,
+                cleanup_pending,
+            });
+        }
+        if crate::item_purge::undoable_run_lists_asset(&*lock(&self.db)?, asset)? {
+            return Err(Error::Unavailable(
+                "A permanent deletion of this attachment's entry stopped part way and hasn't been undone yet, so nothing was deleted. Try again in a few minutes; the server undoes it in the background."
+                    .into(),
+            ));
         }
         let record = self.asset_record_v3(asset)?;
         if record.collection_id != collection_id {
@@ -439,50 +452,55 @@ impl Store {
         if record.revision != expected {
             return Err(Error::Conflict);
         }
-        let mut db = lock(&self.db)?;
-        // A picture an entry has chosen as its cover stays until another
-        // cover is chosen, so deleting never leaves a choice behind. Choices
-        // are saved under the writer lock held here, but the check that a
-        // newly chosen picture still exists runs before that lock, so a
-        // choice saved at the same moment as this delete can still name the
-        // deleted picture. The entry then shows its automatic cover, since
-        // presentation skips artwork that no longer exists.
-        if chosen_as_cover(&db, collection_id, asset)? {
-            return Err(Error::Invalid(
-                "This picture is chosen as an entry's cover. On that entry's Identity tab, choose another cover or the automatic cover first, then delete it.".into(),
-            ));
-        }
-        let plan = plan(&db, &self.archive, &record)?;
+        let plan = {
+            let db = lock(&self.db)?;
+            // A picture an entry has chosen as its cover stays until another
+            // cover is chosen, so deleting never leaves a choice behind. Choices
+            // are saved under the writer lock held here, but the check that a
+            // newly chosen picture still exists runs before that lock, so a
+            // choice saved at the same moment as this delete can still name the
+            // deleted picture. The entry then shows its automatic cover, since
+            // presentation skips artwork that no longer exists.
+            if chosen_as_cover(&db, collection_id, asset)? {
+                return Err(Error::Invalid(
+                    "This picture is chosen as an entry's cover. On that entry's Identity tab, choose another cover or the automatic cover first, then delete it.".into(),
+                ));
+            }
+            plan(&db, &self.archive, &record)?
+        };
         let (files, freed) = removed_files(&self.archive, &plan)?;
         faults::point("asset.unlist")?;
-        let archive_name = self
-            .archive
-            .canonicalize()
-            .map_err(storage)?
-            .to_string_lossy()
-            .into_owned();
-        let was_current = index_checkpoint::current(&db, &archive_name)?;
-        let tx = db.transaction().map_err(storage)?;
-        tx.execute("DELETE FROM assets WHERE id=?", [asset.to_string()])
-            .map_err(storage)?;
-        for file in &files {
-            tx.execute("DELETE FROM archive_index_files WHERE path=?", [file])
+        {
+            let mut db = lock(&self.db)?;
+            let archive_name = self
+                .archive
+                .canonicalize()
+                .map_err(storage)?
+                .to_string_lossy()
+                .into_owned();
+            let was_current = index_checkpoint::current(&db, &archive_name)?;
+            let tx = db.transaction().map_err(storage)?;
+            tx.execute("DELETE FROM assets WHERE id=?", [asset.to_string()])
                 .map_err(storage)?;
+            for file in &files {
+                tx.execute("DELETE FROM archive_index_files WHERE path=?", [file])
+                    .map_err(storage)?;
+            }
+            tx.execute(
+                "INSERT INTO private.asset_purges(asset_id,collection_id,plan,done,freed,updated_at) VALUES(?,?,?,0,?,?)",
+                params![
+                    asset.to_string(),
+                    collection_id.to_string(),
+                    serde_json::to_string(&plan).map_err(storage)?,
+                    i64::try_from(freed).unwrap_or(i64::MAX),
+                    Utc::now().timestamp()
+                ],
+            )
+            .map_err(storage)?;
+            index_checkpoint::reseal_if_current(&tx, &archive_name, was_current)?;
+            tx.commit().map_err(storage)?;
         }
-        tx.execute(
-            "INSERT INTO private.asset_purges(asset_id,collection_id,plan,done,freed,updated_at) VALUES(?,?,?,0,?,?)",
-            params![
-                asset.to_string(),
-                collection_id.to_string(),
-                serde_json::to_string(&plan).map_err(storage)?,
-                i64::try_from(freed).unwrap_or(i64::MAX),
-                Utc::now().timestamp()
-            ],
-        )
-        .map_err(storage)?;
-        index_checkpoint::reseal_if_current(&tx, &archive_name, was_current)?;
-        tx.commit().map_err(storage)?;
-        let cleanup_pending = finish_or_log(&db, &self.archive, asset, &plan).is_err();
+        let cleanup_pending = self.finish_asset_purge_or_log(asset, &plan).is_err();
         Ok(collector_app::AssetPurgeResult {
             freed_bytes: freed,
             cleanup_pending,

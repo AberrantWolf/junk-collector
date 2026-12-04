@@ -16,7 +16,7 @@ pub struct UpdateMetadataPreferences {
 
 pub trait LibraryCarePort: Send + Sync {
     fn metadata_item_scope(&self, item: ItemId) -> Result<CollectionId>;
-    fn metadata_read_clock(&self) -> Result<String>;
+    fn metadata_read_clock(&self, item: ItemId) -> Result<String>;
     fn library_item_scope(&self, item: ItemId) -> Result<CollectionId>;
     fn library_track_count(
         &self,
@@ -236,7 +236,6 @@ impl CollectionService {
         actor: &Principal,
         query: MetadataCareQuery,
     ) -> Result<Page<MetadataCareEntry>> {
-        let revision = self.care.library_revision()?;
         if let Some(collection) = query.collection_id {
             self.authorize(actor, collection, Action::Curate)?;
         }
@@ -261,9 +260,6 @@ impl CollectionService {
                 return Err(Error::Conflict);
             }
             items.push(source.entry);
-        }
-        if revision != self.care.library_revision()? {
-            return Err(Error::CatalogBusy);
         }
         Ok(Page {
             items,
@@ -659,7 +655,7 @@ impl CollectionService {
                 item,
                 role,
                 self.metadata_language(actor.user_id)?,
-                self.care.metadata_read_clock()?,
+                self.care.metadata_read_clock(item)?,
                 self.library_namespace()?,
                 self.streaming_providers.keys().collect::<Vec<_>>(),
             ))
