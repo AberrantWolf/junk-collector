@@ -482,7 +482,10 @@ try {
     )
     .toBe(true);
   await expect(matching.getByRole('img', { name: 'Cover of Matched album' })).toBeVisible();
-  await expect(matching.locator('.digital-match-edition-badge')).toHaveText('Steam');
+  await expect(matching.locator('.digital-match-edition-badge')).toHaveText([
+    'Digital-only',
+    'Steam',
+  ]);
   await expect(matching.locator('.digital-match-region')).toBeVisible();
   assert.equal(
     (await matchingJobs(item)).find((job) => job.result)?.result.matches[0].release.country,
