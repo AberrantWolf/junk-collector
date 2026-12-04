@@ -38,15 +38,7 @@ impl Store {
 
     /// Undo a saved deletion without holding the SQLite writer across disk I/O.
     fn undo_run(&self, plan: &ItemPurgePlan) -> Result<()> {
-        roll_back(&self.archive, plan)?;
-        faults::point("entry.forget")?;
-        lock(&self.db)?
-            .execute(
-                "DELETE FROM private.item_purge_runs WHERE item_id=? AND phase IN ('planned','moved')",
-                [plan.item_id.to_string()],
-            )
-            .map_err(storage)?;
-        Ok(())
+        undo_with_db(|run| run(&*lock(&self.db)?), &self.archive, plan)
     }
 
     /// Remove moved-aside folders and scratch without holding the SQLite writer

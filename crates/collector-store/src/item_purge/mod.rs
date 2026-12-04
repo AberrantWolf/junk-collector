@@ -190,16 +190,28 @@ pub(super) fn record_failure(db: &Connection, item: ItemId, error: &Error) {
 }
 
 /// Undo a deletion that hasn't passed the point of no return: move back what
-/// it moved aside, restore its combine records and forget it.
-pub(super) fn undo(db: &Connection, archive: &Path, plan: &ItemPurgePlan) -> Result<()> {
+/// it moved aside, restore its combine records and forget it. `with_db` lets
+/// runtime callers acquire the SQLite writer only for the final row delete.
+pub(super) fn undo_with_db(
+    mut with_db: impl FnMut(&dyn Fn(&Connection) -> Result<()>) -> Result<()>,
+    archive: &Path,
+    plan: &ItemPurgePlan,
+) -> Result<()> {
     roll_back(archive, plan)?;
     faults::point("entry.forget")?;
-    db.execute(
-        "DELETE FROM private.item_purge_runs WHERE item_id=? AND phase IN ('planned','moved')",
-        [plan.item_id.to_string()],
-    )
-    .map_err(storage)?;
-    Ok(())
+    let id = plan.item_id.to_string();
+    with_db(&|db| {
+        db.execute(
+            "DELETE FROM private.item_purge_runs WHERE item_id=? AND phase IN ('planned','moved')",
+            [&id],
+        )
+        .map_err(storage)?;
+        Ok(())
+    })
+}
+
+pub(super) fn undo(db: &Connection, archive: &Path, plan: &ItemPurgePlan) -> Result<()> {
+    undo_with_db(|run| run(db), archive, plan)
 }
 
 pub(super) fn roll_back(archive: &Path, plan: &ItemPurgePlan) -> Result<()> {

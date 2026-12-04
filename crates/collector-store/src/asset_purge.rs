@@ -260,18 +260,35 @@ fn prune_empty(path: &Path) -> Result<bool> {
 
 /// Finish a deletion whose rows are gone: remove its files and mark it done.
 /// A rebuild may have put the row back from files still on disk; it goes
-/// again.
-fn finish(db: &Connection, archive: &Path, asset: AssetId, plan: &AssetPurgePlan) -> Result<()> {
-    db.execute("DELETE FROM assets WHERE id=?", [asset.to_string()])
-        .map_err(storage)?;
+/// again. `with_db` lets runtime callers acquire the SQLite writer only for
+/// each statement while startup passes its open connection directly.
+fn finish_with_db(
+    mut with_db: impl FnMut(&dyn Fn(&Connection) -> Result<()>) -> Result<()>,
+    archive: &Path,
+    asset: AssetId,
+    plan: &AssetPurgePlan,
+) -> Result<()> {
+    let id = asset.to_string();
+    with_db(&|db| {
+        db.execute("DELETE FROM assets WHERE id=?", [&id])
+            .map_err(storage)?;
+        Ok(())
+    })?;
     remove(archive, plan)?;
     faults::point("asset.done")?;
-    db.execute(
-        "UPDATE private.asset_purges SET done=1,updated_at=? WHERE asset_id=?",
-        params![Utc::now().timestamp(), asset.to_string()],
-    )
-    .map_err(storage)?;
+    with_db(&|db| {
+        db.execute(
+            "UPDATE private.asset_purges SET done=1,updated_at=? WHERE asset_id=?",
+            params![Utc::now().timestamp(), &id],
+        )
+        .map_err(storage)?;
+        Ok(())
+    })?;
     Ok(())
+}
+
+fn finish(db: &Connection, archive: &Path, asset: AssetId, plan: &AssetPurgePlan) -> Result<()> {
+    finish_with_db(|run| run(db), archive, asset, plan)
 }
 
 /// Finish, at startup and before the catalog is checked, every deletion a
@@ -305,18 +322,7 @@ pub(crate) fn settle_at_startup(db: &mut Connection, archive: &Path) -> Result<(
 impl Store {
     /// Finish a deletion without holding the SQLite writer across disk removal.
     fn finish_asset_purge(&self, asset: AssetId, plan: &AssetPurgePlan) -> Result<()> {
-        lock(&self.db)?
-            .execute("DELETE FROM assets WHERE id=?", [asset.to_string()])
-            .map_err(storage)?;
-        remove(&self.archive, plan)?;
-        faults::point("asset.done")?;
-        lock(&self.db)?
-            .execute(
-                "UPDATE private.asset_purges SET done=1,updated_at=? WHERE asset_id=?",
-                params![Utc::now().timestamp(), asset.to_string()],
-            )
-            .map_err(storage)?;
-        Ok(())
+        finish_with_db(|run| run(&*lock(&self.db)?), &self.archive, asset, plan)
     }
 
     fn finish_asset_purge_or_log(&self, asset: AssetId, plan: &AssetPurgePlan) -> Result<()> {

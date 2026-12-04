@@ -1564,6 +1564,129 @@ mod tests {
             first_rev.revision
         );
 
+        // Edition-level and work-level artwork invalidate items linked to that
+        // edition/work without invalidating unrelated items.
+        let work_id = WorkId::new();
+        let edition_id = EditionId::new();
+        let linked = Catalog::save(
+            &*store,
+            Item {
+                id: ItemId::new(),
+                revision: Revision(0),
+                title: "Linked album".into(),
+                ..first.clone()
+            },
+            Revision(0),
+        )
+        .unwrap();
+        {
+            let db = lock(&store.db).unwrap();
+            db.execute(
+                "INSERT INTO works(id,collection_id,revision,record) VALUES(?,?,1,'{}')",
+                params![work_id.to_string(), first.collection_id.to_string()],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO editions(id,collection_id,revision,work_id,record) VALUES(?,?,1,?,'{}')",
+                params![
+                    edition_id.to_string(),
+                    first.collection_id.to_string(),
+                    work_id.to_string()
+                ],
+            )
+            .unwrap();
+            let link_json =
+                serde_json::to_string(&ItemIdentityLink::Edition { edition_id }).unwrap();
+            db.execute(
+                "UPDATE items SET record=json_set(record,'$.identity_link',json(?1)) WHERE id=?2",
+                params![link_json, linked.id.to_string()],
+            )
+            .unwrap();
+        }
+        let linked_before_edition_art = token(linked.id);
+        let first_before_edition_art = token(first.id);
+        let edition_asset_id = AssetId::new();
+        lock(&store.db)
+            .unwrap()
+            .execute(
+                "INSERT INTO assets(id,collection_id,revision,record,deleted) VALUES(?,?,1,?,0)",
+                params![
+                    edition_asset_id.to_string(),
+                    first.collection_id.to_string(),
+                    serde_json::json!({
+                        "asset": {
+                            "id": edition_asset_id,
+                            "subject": { "edition_id": edition_id }
+                        }
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        assert_eq!(token(first.id), first_before_edition_art);
+        assert_ne!(token(linked.id), linked_before_edition_art);
+
+        let linked_before_work_art = token(linked.id);
+        let work_asset_id = AssetId::new();
+        lock(&store.db)
+            .unwrap()
+            .execute(
+                "INSERT INTO assets(id,collection_id,revision,record,deleted) VALUES(?,?,1,?,0)",
+                params![
+                    work_asset_id.to_string(),
+                    first.collection_id.to_string(),
+                    serde_json::json!({
+                        "asset": {
+                            "id": work_asset_id,
+                            "subject": { "work_id": work_id }
+                        }
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        assert_eq!(token(first.id), first_before_edition_art);
+        assert_ne!(token(linked.id), linked_before_work_art);
+
+        // Choosing an asset as cover via metadata_authorities invalidates the
+        // choosing item when that asset changes, without invalidating others.
+        let chosen_asset_id = AssetId::new();
+        lock(&store.db)
+            .unwrap()
+            .execute(
+                "INSERT INTO metadata_authorities(id,collection_id,revision,record) VALUES(?,?,1,?)",
+                params![
+                    second.id.to_string(),
+                    second.collection_id.to_string(),
+                    serde_json::json!({
+                        "authority": { "artwork_choice": chosen_asset_id }
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        let second_before_chosen = token(second.id);
+        let first_before_chosen = token(first.id);
+        lock(&store.db)
+            .unwrap()
+            .execute(
+                "INSERT INTO assets(id,collection_id,revision,record,deleted) VALUES(?,?,1,?,0)",
+                params![
+                    chosen_asset_id.to_string(),
+                    second.collection_id.to_string(),
+                    serde_json::json!({
+                        "asset": {
+                            "id": chosen_asset_id,
+                            "subject": { "item_id": ItemId::new() }
+                        }
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        assert_eq!(token(first.id), first_before_chosen);
+        assert_ne!(token(second.id), second_before_chosen);
+
         // Changing `first` itself does advance `first`'s metadata read revision.
         Catalog::save(
             &*store,

@@ -106,7 +106,7 @@ fn import_rows(condition: &str) -> String {
 /// An earlier failure a later run replaced is not a reason, nor is a stale
 /// digital album matching job whose entry or metadata has since moved on (and
 /// which cannot be retried).
-const WORK_FAILED: &str = "EXISTS(SELECT 1 FROM private.jobs j WHERE j.item_id=i.id AND j.user_id=?1 AND j.state='failed' AND j.kind NOT IN ('metadata_resolution','inbox_cleanup') AND json_extract(j.request,'$.import_id') IS NULL AND NOT EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.guided_ingest_intents gi ON gi.preparation_batch_id=m.batch_id WHERE m.job_id=j.id) AND NOT EXISTS(SELECT 1 FROM private.jobs later WHERE later.item_id=j.item_id AND later.user_id=j.user_id AND later.kind=j.kind AND (later.created_at,later.id)>(j.created_at,j.id)) AND (j.kind<>'digital_album_matching' OR NOT EXISTS(SELECT 1 FROM private.processing_jobs p LEFT JOIN metadata_authorities ma ON ma.id=i.id WHERE p.job_id=j.id AND (json_extract(p.frozen_input,'$.input.inventory_revision')<>i.revision OR json_extract(p.frozen_input,'$.input.metadata_revision')<>COALESCE(ma.revision,0) OR json_extract(p.frozen_input,'$.input.generation')<>COALESCE(json_extract(i.record,'$.lifecycle.generation'),0)))))";
+const WORK_FAILED: &str = "EXISTS(SELECT 1 FROM private.jobs j WHERE j.item_id=i.id AND j.user_id=?1 AND j.state='failed' AND j.kind NOT IN ('metadata_resolution','inbox_cleanup') AND json_extract(j.request,'$.import_id') IS NULL AND NOT EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.guided_ingest_intents gi ON gi.preparation_batch_id=m.batch_id WHERE m.job_id=j.id) AND NOT EXISTS(SELECT 1 FROM private.jobs later WHERE later.item_id=j.item_id AND later.user_id=j.user_id AND later.kind=j.kind AND (later.created_at,later.id)>(j.created_at,j.id)) AND (j.kind<>'digital_album_matching' OR NOT EXISTS(SELECT 1 FROM private.processing_jobs p LEFT JOIN metadata_authorities ma ON ma.id=i.id WHERE p.job_id=j.id AND (json_extract(p.frozen_input,'$.input.inventory_revision')<>i.revision OR json_extract(p.frozen_input,'$.input.metadata_revision')<>COALESCE(ma.revision,0)))))";
 /// A saved file no longer matches what was imported: the newest integrity
 /// check of some import failed.
 const INTEGRITY_MISMATCH: &str = "EXISTS(SELECT 1 FROM evidence e WHERE e.item_id=i.id AND json_extract(e.record,'$.kind')='integrity' AND json_extract(e.record,'$.outcome')='failed' AND NOT EXISTS(SELECT 1 FROM evidence later WHERE later.item_id=e.item_id AND json_extract(later.record,'$.kind')='integrity' AND json_extract(later.record,'$.representation_ids')=json_extract(e.record,'$.representation_ids') AND json_extract(later.record,'$.created_at')>json_extract(e.record,'$.created_at')))";
@@ -2396,31 +2396,36 @@ pub(crate) fn refresh_review_reasons(db: &Connection) -> Result<()> {
 
 pub(crate) fn install_read_clock(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE INDEX IF NOT EXISTS snapshot_response_lookup ON snapshots(collection_id,json_extract(record,'$.digest.hex'),json_extract(record,'$.acquisition_key'),id);").map_err(storage)?;
-    for (schema, tables) in [
-        (
-            "main",
-            &[
-                "items",
-                "captures",
-                "metadata_authorities",
-                "metadata_candidates",
-                "metadata_refreshes",
-                "processing_observations",
-                "assets",
-                "works",
-                "editions",
-                "collections",
-                "evidence",
-                "album_group_members",
-            ][..],
-        ),
-        ("private", &["grants", "metadata_preferences", "users"][..]),
+    // Per-entry metadata reads now use `library_entry_versions` for catalog
+    // changes; drop the legacy server-wide catalog clock and its triggers so
+    // catalog writes don't pay an extra update on every commit.
+    for table in [
+        "items",
+        "captures",
+        "metadata_authorities",
+        "metadata_candidates",
+        "metadata_refreshes",
+        "processing_observations",
+        "assets",
+        "works",
+        "editions",
+        "collections",
+        "evidence",
+        "album_group_members",
     ] {
-        db.execute_batch(&format!("CREATE TABLE IF NOT EXISTS {schema}.metadata_read_clock(token TEXT NOT NULL);INSERT INTO {schema}.metadata_read_clock SELECT hex(randomblob(16)) WHERE NOT EXISTS(SELECT 1 FROM {schema}.metadata_read_clock);")).map_err(storage)?;
-        for table in tables {
-            for operation in ["INSERT", "UPDATE", "DELETE"] {
-                db.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS {schema}.metadata_read_{table}_{operation} AFTER {operation} ON {table} BEGIN UPDATE metadata_read_clock SET token=hex(randomblob(16)); END;")).map_err(storage)?;
-            }
+        for operation in ["INSERT", "UPDATE", "DELETE"] {
+            db.execute_batch(&format!(
+                "DROP TRIGGER IF EXISTS main.metadata_read_{table}_{operation};"
+            ))
+            .map_err(storage)?;
+        }
+    }
+    db.execute_batch("DROP TABLE IF EXISTS main.metadata_read_clock;")
+        .map_err(storage)?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS private.metadata_read_clock(token TEXT NOT NULL);INSERT INTO private.metadata_read_clock SELECT hex(randomblob(16)) WHERE NOT EXISTS(SELECT 1 FROM private.metadata_read_clock);").map_err(storage)?;
+    for table in ["grants", "metadata_preferences", "users"] {
+        for operation in ["INSERT", "UPDATE", "DELETE"] {
+            db.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS private.metadata_read_{table}_{operation} AFTER {operation} ON {table} BEGIN UPDATE metadata_read_clock SET token=hex(randomblob(16)); END;")).map_err(storage)?;
         }
     }
     Ok(())
