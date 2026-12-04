@@ -234,6 +234,17 @@ impl Store {
                 )));
             }
         }
+        // The catalog is a rebuildable projection of the archive, so NORMAL in
+        // WAL mode avoids an fsync per summary/projection commit without
+        // risking corruption; private state keeps FULL durability.
+        db.pragma_update(Some("main"), "synchronous", "NORMAL")
+            .map_err(storage)?;
+        db.pragma_update(Some("private"), "synchronous", "FULL")
+            .map_err(storage)?;
+        db.pragma_update(None, "temp_store", "MEMORY")
+            .map_err(storage)?;
+        db.pragma_update(None, "cache_size", -16000i64)
+            .map_err(storage)?;
         migrate_databases(&mut db)?;
         collection_management::install_indexes(&db)?;
         collection_management::finish_interrupted(&mut db, &archive)?;

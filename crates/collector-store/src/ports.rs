@@ -169,7 +169,7 @@ impl ContentPort for Store {
                 "archived cover limit must be positive".into(),
             ));
         }
-        let db = lock(&self.db)?;
+        let db = self.read_db()?;
         let mut statement = db.prepare("SELECT id,revision FROM assets WHERE json_extract(record,'$.asset.subject.item_id')=? AND deleted=1 AND json_extract(record,'$.asset.kind')='cover' ORDER BY id LIMIT ?").map_err(storage)?;
         statement
             .query_map(params![item.to_string(), limit], |row| {
@@ -353,7 +353,7 @@ impl JobPort for Store {
 
     fn scan_jobs(&self, user: UserId, key: &str) -> Result<Vec<JobRecord>> {
         let ids = {
-            let db = lock(&self.db)?;
+            let db = self.read_db()?;
             let mut stmt=db.prepare("SELECT j.id FROM private.scan_admissions a JOIN private.jobs j ON j.id=a.job_id WHERE a.scan_key=? AND j.user_id=? ORDER BY (j.state IN ('queued','running','cancel_requested')) DESC,j.created_at DESC,j.id DESC LIMIT 1").map_err(storage)?;
             stmt.query_map(params![key, user.to_string()], |row| {
                 row.get::<_, String>(0)
@@ -374,17 +374,17 @@ impl JobPort for Store {
         item: ItemId,
         representation: RepresentationId,
     ) -> Result<Option<JobRecord>> {
-        let id:Option<String>=lock(&self.db)?.query_row("SELECT m.job_id FROM private.game_scan_members m JOIN private.jobs j ON j.id=m.parent WHERE m.parent=? AND m.item_id=? AND m.representation_id=? AND j.user_id=?",params![parent.to_string(),item.to_string(),representation.to_string(),user.to_string()],|r|r.get(0)).optional().map_err(storage)?;
+        let id:Option<String>=self.read_db()?.query_row("SELECT m.job_id FROM private.game_scan_members m JOIN private.jobs j ON j.id=m.parent WHERE m.parent=? AND m.item_id=? AND m.representation_id=? AND j.user_id=?",params![parent.to_string(),item.to_string(),representation.to_string(),user.to_string()],|r|r.get(0)).optional().map_err(storage)?;
         id.map(|id| self.job_record(id.parse().map_err(storage)?, user))
             .transpose()
     }
     fn game_import_job(&self, user: UserId, import: ImportId) -> Result<Option<JobRecord>> {
-        let id: Option<String> = lock(&self.db)?.query_row("SELECT j.id FROM private.scan_requests r JOIN private.jobs j ON j.id=r.job_id WHERE r.kind='import' AND r.owner=? AND j.user_id=? AND j.kind='game_identification' ORDER BY j.created_at DESC,j.id DESC LIMIT 1", params![import.to_string(), user.to_string()], |r| r.get(0)).optional().map_err(storage)?;
+        let id: Option<String> = self.read_db()?.query_row("SELECT j.id FROM private.scan_requests r JOIN private.jobs j ON j.id=r.job_id WHERE r.kind='import' AND r.owner=? AND j.user_id=? AND j.kind='game_identification' ORDER BY j.created_at DESC,j.id DESC LIMIT 1", params![import.to_string(), user.to_string()], |r| r.get(0)).optional().map_err(storage)?;
         id.map(|id| self.job_record(id.parse().map_err(storage)?, user))
             .transpose()
     }
     fn game_scan_page(&self, claim: &JobClaim, after: Option<ItemId>) -> Result<Vec<ItemId>> {
-        let db = lock(&self.db)?;
+        let db = self.read_db()?;
         let mut stmt = db.prepare("SELECT i.id FROM items i JOIN private.grants g ON g.collection_id=i.collection_id AND g.user_id=? WHERE i.collection_id=? AND i.deleted=0 AND (? IS NULL OR i.id>?) ORDER BY i.id LIMIT 100").map_err(storage)?;
         stmt.query_map(
             params![
@@ -404,7 +404,7 @@ impl JobPort for Store {
         user: UserId,
         parent: JobId,
     ) -> Result<collector_app::GameScanStatus> {
-        lock(&self.db)?.query_row("SELECT COALESCE(SUM(j.state IN ('queued','running','cancel_requested')),0),COALESCE(SUM(j.state='completed'),0),COALESCE(SUM(j.state='failed'),0),COALESCE(SUM(j.state='cancelled'),0) FROM private.scan_requests r JOIN private.jobs j ON j.id=r.job_id WHERE r.kind='game_batch' AND r.owner=? AND j.user_id=?", params![parent.to_string(), user.to_string()], |r| Ok(collector_app::GameScanStatus { pending:r.get(0)?,completed:r.get(1)?,failed:r.get(2)?,cancelled:r.get(3)? })).map_err(storage)
+        self.read_db()?.query_row("SELECT COALESCE(SUM(j.state IN ('queued','running','cancel_requested')),0),COALESCE(SUM(j.state='completed'),0),COALESCE(SUM(j.state='failed'),0),COALESCE(SUM(j.state='cancelled'),0) FROM private.scan_requests r JOIN private.jobs j ON j.id=r.job_id WHERE r.kind='game_batch' AND r.owner=? AND j.user_id=?", params![parent.to_string(), user.to_string()], |r| Ok(collector_app::GameScanStatus { pending:r.get(0)?,completed:r.get(1)?,failed:r.get(2)?,cancelled:r.get(3)? })).map_err(storage)
     }
     fn reconcile_game_scans(&self) -> Result<()> {
         lock(&self.db)?.execute("UPDATE private.jobs SET phase='queued' WHERE kind='game_catalog_scan' AND state='queued' AND phase='waiting_games' AND NOT EXISTS(SELECT 1 FROM private.scan_requests r JOIN private.jobs child ON child.id=r.job_id WHERE r.kind='game_batch' AND r.owner=jobs.id AND child.state IN ('queued','running','cancel_requested'))", []).map_err(storage)?;
@@ -488,12 +488,12 @@ impl JobPort for Store {
         &self,
         claim: &JobClaim,
     ) -> Result<Option<collector_app::ProviderResponseStatus>> {
-        let raw:Option<String>=lock(&self.db)?.query_row("SELECT json_extract(a.result,'$.response_status') FROM private.acquisition_links l JOIN private.jobs a ON a.id=l.acquisition_job WHERE l.owner_job=? AND l.snapshot_id IS NOT NULL ORDER BY a.created_at LIMIT 1",[claim.id.to_string()],|r|r.get(0)).optional().map_err(storage)?.flatten();
+        let raw:Option<String>=self.read_db()?.query_row("SELECT json_extract(a.result,'$.response_status') FROM private.acquisition_links l JOIN private.jobs a ON a.id=l.acquisition_job WHERE l.owner_job=? AND l.snapshot_id IS NOT NULL ORDER BY a.created_at LIMIT 1",[claim.id.to_string()],|r|r.get(0)).optional().map_err(storage)?.flatten();
         raw.map(|v| serde_json::from_value(serde_json::Value::String(v)).map_err(storage))
             .transpose()
     }
     fn acquisition_committed_snapshot(&self, claim: &JobClaim) -> Result<Option<SnapshotId>> {
-        let value:Option<String>=lock(&self.db)?.query_row("SELECT json_extract(p.output_references,'$[0]') FROM private.processing_jobs p JOIN private.jobs j ON j.id=p.job_id WHERE p.job_id=? AND j.claim_token=? AND p.checkpoint='snapshot_committed'",params![claim.id.to_string(),claim.claim_token],|r|r.get(0)).optional().map_err(storage)?.flatten();
+        let value:Option<String>=self.read_db()?.query_row("SELECT json_extract(p.output_references,'$[0]') FROM private.processing_jobs p JOIN private.jobs j ON j.id=p.job_id WHERE p.job_id=? AND j.claim_token=? AND p.checkpoint='snapshot_committed'",params![claim.id.to_string(),claim.claim_token],|r|r.get(0)).optional().map_err(storage)?.flatten();
         value.map(|v| v.parse().map_err(storage)).transpose()
     }
     fn reconcile_acquisitions(&self) -> Result<()> {
