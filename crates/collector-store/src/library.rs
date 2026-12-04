@@ -27,6 +27,8 @@ pub(crate) fn install(connection: &Connection) -> Result<()> {
     }
     drop(rows);
     drop(statement);
+    db.execute_batch("CREATE INDEX IF NOT EXISTS editions_work ON editions(work_id);")
+        .map_err(storage)?;
     for (table, item) in [
         ("items", "SELECT {r}.id AS item_id"),
         (
@@ -44,23 +46,39 @@ pub(crate) fn install(connection: &Connection) -> Result<()> {
             "conversion_recipes",
             "SELECT c.item_id FROM entity_owners o JOIN captures c ON c.id=o.root_id WHERE o.kind='representation' AND o.id={r}.id AND o.collection_id={r}.collection_id AND o.root_kind='capture' AND c.item_id IS NOT NULL",
         ),
-        // Shared Work/Edition artwork and collection bindings can affect many
-        // rows. These infrequent changes invalidate that collection's rows.
+        // Scope asset, work, and edition invalidation to the items that
+        // actually reference them instead of the whole collection.
         (
             "assets",
-            "SELECT id AS item_id FROM items WHERE collection_id={r}.collection_id",
+            "SELECT i.id AS item_id FROM items i WHERE i.id=json_extract({r}.record,'$.asset.subject.item_id')
+             UNION SELECT o.root_id AS item_id FROM entity_owners o WHERE o.kind IN ('specimen','component') AND o.id IN (json_extract({r}.record,'$.asset.subject.specimen_id'),json_extract({r}.record,'$.asset.subject.component_id')) AND o.root_kind='item'
+             UNION SELECT c.item_id AS item_id FROM captures c WHERE c.id=json_extract({r}.record,'$.asset.subject.capture_id') AND c.item_id IS NOT NULL
+             UNION SELECT er.root_id AS item_id FROM entity_references er WHERE er.target_kind='work' AND er.target_id=json_extract({r}.record,'$.asset.subject.work_id') AND er.root_kind='item'
+             UNION SELECT er.root_id AS item_id FROM editions e JOIN entity_references er ON er.target_kind='edition' AND er.target_id=e.id AND er.root_kind='item' WHERE e.work_id=json_extract({r}.record,'$.asset.subject.work_id')
+             UNION SELECT er.root_id AS item_id FROM entity_references er WHERE er.target_kind='edition' AND er.target_id=json_extract({r}.record,'$.asset.subject.edition_id') AND er.root_kind='item'
+             UNION SELECT ma.id AS item_id FROM metadata_authorities ma WHERE ma.collection_id={r}.collection_id AND json_extract(ma.record,'$.authority.artwork_choice')={r}.id",
         ),
         (
             "works",
-            "SELECT id AS item_id FROM items WHERE collection_id={r}.collection_id",
+            "SELECT er.root_id AS item_id FROM entity_references er WHERE er.target_kind='work' AND er.target_id={r}.id AND er.root_kind='item'
+             UNION SELECT er.root_id AS item_id FROM editions e JOIN entity_references er ON er.target_kind='edition' AND er.target_id=e.id AND er.root_kind='item' WHERE e.work_id={r}.id",
         ),
         (
             "editions",
-            "SELECT id AS item_id FROM items WHERE collection_id={r}.collection_id",
+            "SELECT er.root_id AS item_id FROM entity_references er WHERE er.target_kind='edition' AND er.target_id={r}.id AND er.root_kind='item'
+             UNION SELECT er.root_id AS item_id FROM entity_references er WHERE er.target_kind='work' AND er.target_id={r}.work_id AND er.root_kind='item'",
         ),
         (
             "collections",
             "SELECT id AS item_id FROM items WHERE collection_id={r}.id",
+        ),
+        (
+            "evidence",
+            "SELECT i.id AS item_id FROM items i WHERE i.id={r}.item_id",
+        ),
+        (
+            "album_group_members",
+            "SELECT i.id AS item_id FROM items i WHERE i.id={r}.item_id",
         ),
     ] {
         for (operation, refs) in [
@@ -75,7 +93,7 @@ pub(crate) fn install(connection: &Connection) -> Result<()> {
                     "INSERT INTO library_entry_versions(item_id,token) SELECT item_id,hex(randomblob(16)) FROM ({selection}) WHERE 1 ON CONFLICT(item_id) DO UPDATE SET token=excluded.token;"
                 ));
             }
-            db.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS library_{table}_{operation} AFTER {operation} ON {table} BEGIN {body} END;")).map_err(storage)?;
+            db.execute_batch(&format!("DROP TRIGGER IF EXISTS library_{table}_{operation}; CREATE TRIGGER library_{table}_{operation} AFTER {operation} ON {table} BEGIN {body} END;")).map_err(storage)?;
         }
     }
     db.execute_batch("CREATE TABLE IF NOT EXISTS library_clock(token TEXT NOT NULL); INSERT INTO library_clock SELECT hex(randomblob(16)) WHERE NOT EXISTS(SELECT 1 FROM library_clock);
@@ -1469,5 +1487,100 @@ mod tests {
             ),
             Err(Error::Conflict)
         ));
+    }
+
+    #[test]
+    fn asset_and_item_changes_do_not_invalidate_unrelated_items_or_metadata_clock() {
+        let (_root, store, actor, service, first) = fixture();
+        let second = Catalog::save(
+            &*store,
+            Item {
+                id: ItemId::new(),
+                revision: Revision(0),
+                title: "Second album".into(),
+                ..first.clone()
+            },
+            Revision(0),
+        )
+        .unwrap();
+        drain(&service);
+        let token = |id: ItemId| -> String {
+            store
+                .read_db()
+                .unwrap()
+                .query_row(
+                    "SELECT token FROM library_entry_versions WHERE item_id=?",
+                    [id.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let first_token = token(first.id);
+        let second_token = token(second.id);
+        let first_rev = service.metadata_read_revision(&actor, first.id).unwrap();
+
+        // Adding and deleting a cover on `second` invalidates `second`, not `first`.
+        let asset_id = AssetId::new();
+        let record = serde_json::json!({
+            "asset": {
+                "id": asset_id,
+                "subject": { "item_id": second.id }
+            }
+        })
+        .to_string();
+        lock(&store.db)
+            .unwrap()
+            .execute(
+                "INSERT INTO assets(id,collection_id,revision,record,deleted) VALUES(?,?,1,?,0)",
+                params![
+                    asset_id.to_string(),
+                    second.collection_id.to_string(),
+                    record
+                ],
+            )
+            .unwrap();
+        assert_eq!(token(first.id), first_token);
+        assert_ne!(token(second.id), second_token);
+        assert_eq!(
+            service
+                .metadata_read_revision(&actor, first.id)
+                .unwrap()
+                .revision,
+            first_rev.revision
+        );
+
+        let second_after_insert = token(second.id);
+        lock(&store.db)
+            .unwrap()
+            .execute("DELETE FROM assets WHERE id=?", [asset_id.to_string()])
+            .unwrap();
+        assert_eq!(token(first.id), first_token);
+        assert_ne!(token(second.id), second_after_insert);
+        assert_eq!(
+            service
+                .metadata_read_revision(&actor, first.id)
+                .unwrap()
+                .revision,
+            first_rev.revision
+        );
+
+        // Changing `first` itself does advance `first`'s metadata read revision.
+        Catalog::save(
+            &*store,
+            Item {
+                title: "First album renamed".into(),
+                ..first.clone()
+            },
+            first.revision,
+        )
+        .unwrap();
+        assert_ne!(token(first.id), first_token);
+        assert_ne!(
+            service
+                .metadata_read_revision(&actor, first.id)
+                .unwrap()
+                .revision,
+            first_rev.revision
+        );
     }
 }

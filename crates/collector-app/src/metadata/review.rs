@@ -521,7 +521,16 @@ impl CollectionService {
         item: &Item,
         language: &str,
     ) -> Result<MetadataView> {
-        let generation = self.care.metadata_read_clock()?;
+        for attempt in 0..2 {
+            match self.metadata_view_for_language_once(item, language) {
+                Err(Error::CatalogBusy) if attempt == 0 => continue,
+                result => return result,
+            }
+        }
+        Err(Error::CatalogBusy)
+    }
+    fn metadata_view_for_language_once(&self, item: &Item, language: &str) -> Result<MetadataView> {
+        let generation = self.care.metadata_read_clock(item.id)?;
         let key = Digest::sha256(
             &serde_json::to_vec(&(item.id, item.revision, language, &generation))
                 .map_err(|e| Error::Storage(e.to_string()))?,
@@ -534,7 +543,7 @@ impl CollectionService {
             .get(&key)
             .map(|(view, _)| view.clone());
         if let Some(view) = cached {
-            if generation != self.care.metadata_read_clock()? {
+            if generation != self.care.metadata_read_clock(item.id)? {
                 return Err(Error::CatalogBusy);
             }
             return Ok(view);
@@ -582,7 +591,7 @@ impl CollectionService {
             candidates,
             current_candidates,
         };
-        if generation != self.care.metadata_read_clock()? {
+        if generation != self.care.metadata_read_clock(item.id)? {
             return Err(Error::CatalogBusy);
         }
         let bytes = serde_json::to_vec(&view)
@@ -753,6 +762,20 @@ impl CollectionService {
     }
 
     pub fn metadata_review(
+        &self,
+        actor: &Principal,
+        item_id: ItemId,
+    ) -> Result<MetadataReviewView> {
+        for attempt in 0..2 {
+            match self.metadata_review_once(actor, item_id) {
+                Err(Error::CatalogBusy) if attempt == 0 => continue,
+                result => return result,
+            }
+        }
+        Err(Error::CatalogBusy)
+    }
+
+    fn metadata_review_once(
         &self,
         actor: &Principal,
         item_id: ItemId,

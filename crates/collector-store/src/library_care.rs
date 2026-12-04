@@ -217,8 +217,14 @@ impl LibraryCarePort for Store {
             .map_err(storage)?;
         raw.ok_or(Error::NotFound)?.parse().map_err(storage)
     }
-    fn metadata_read_clock(&self) -> Result<String> {
-        self.read_db()?.query_row("SELECT a.token||b.token FROM main.metadata_read_clock a,private.metadata_read_clock b",[],|r|r.get(0)).map_err(storage)
+    fn metadata_read_clock(&self, item: ItemId) -> Result<String> {
+        self.read_db()?
+            .query_row(
+                "SELECT COALESCE((SELECT token FROM library_entry_versions WHERE item_id=?1),'')||':'||(SELECT token FROM private.metadata_read_clock)",
+                [item.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(storage)
     }
     fn library_item_scope(&self, item: ItemId) -> Result<CollectionId> {
         let db = self.read_db()?;
@@ -1169,10 +1175,11 @@ impl LibraryCarePort for Store {
         let order = review_order(query);
         let filter = review_filter(query, 12, 13, 14);
         let db = self.read_db()?;
+        let tx = db.unchecked_transaction().map_err(storage)?;
         let sql = format!(
             "SELECT COALESCE(c.record,json_set(b.record,'$.title',COALESCE(d.title,i.title),'$.subtitle',COALESCE(d.subtitle,i.subtitle))),{order},g.role,(SELECT json_object('id',j.id,'state',j.state,'phase',j.phase) FROM private.jobs j WHERE j.user_id=?1 AND j.item_id=i.id AND j.kind='digital_album_matching' ORDER BY j.created_at DESC,j.id DESC LIMIT 1),h.reasons,h.details FROM metadata_health h JOIN items i ON i.id=h.item_id LEFT JOIN metadata_language_display d ON d.item_id=i.id AND d.language=?9 JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 JOIN library_entry_basics b ON b.item_id=i.id LEFT JOIN library_entry_versions v ON v.item_id=i.id LEFT JOIN library_entries c ON c.item_id=i.id AND c.token=v.token AND c.namespace=?10 AND c.language=?11 AND c.role=g.role WHERE i.deleted=0 AND {filter} AND (?4='' OR instr(lower(COALESCE(d.title,i.title)||' '||COALESCE(d.subtitle,i.subtitle)),lower(?4))>0) AND (?5=0 OR ({order},i.id)>(?6,?7)) ORDER BY {order},i.id LIMIT ?8"
         );
-        let mut stmt = db.prepare(&sql).map_err(storage)?;
+        let mut stmt = tx.prepare(&sql).map_err(storage)?;
         let mut rows = stmt
             .query(params![
                 user.to_string(),
@@ -1205,7 +1212,7 @@ impl LibraryCarePort for Store {
                     .map_err(storage)?;
             let matching: Option<String> = row.get(3).map_err(storage)?;
             let reasons = entry_reasons(
-                &db,
+                &tx,
                 user,
                 item.id,
                 &item.module.0,

@@ -16,22 +16,95 @@ impl Store {
                 "An older version of Collector started deleting this entry permanently and couldn't finish yet, so it can't be restored. That deletion finishes at the next start once what stopped it is fixed (often permissions or a full or unavailable disk).".into(),
             ));
         }
-        let db = lock(&self.db)?;
-        for run in runs(&db, Some(id))? {
+        let saved = runs(&*lock(&self.db)?, Some(id))?;
+        for run in saved {
             // Deleting chosen files of an entry that stays doesn't conflict
             // with restoring it, and a whole entry past the point of no
             // return has no rows left to restore.
             if run.plan.edit.is_some() || !run.phase.undoable() {
                 continue;
             }
-            undo(&db, &self.archive, &run.plan).map_err(|error| {
-                record_failure(&db, id, &error);
+            self.undo_run(&run.plan).map_err(|error| {
+                if let Ok(db) = lock(&self.db) {
+                    record_failure(&db, id, &error);
+                }
                 Error::Invalid(format!(
                     "An unfinished permanent deletion of this entry couldn't be undone, so it can't be restored yet: {error}"
                 ))
             })?;
         }
         Ok(())
+    }
+
+    /// Undo a saved deletion without holding the SQLite writer across disk I/O.
+    fn undo_run(&self, plan: &ItemPurgePlan) -> Result<()> {
+        roll_back(&self.archive, plan)?;
+        faults::point("entry.forget")?;
+        lock(&self.db)?
+            .execute(
+                "DELETE FROM private.item_purge_runs WHERE item_id=? AND phase IN ('planned','moved')",
+                [plan.item_id.to_string()],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    /// Remove moved-aside folders and scratch without holding the SQLite writer
+    /// across disk I/O, then record completion.
+    fn remove_files_unlocked(
+        &self,
+        plan: &ItemPurgePlan,
+        phase: Phase,
+        freed: &mut u64,
+    ) -> Result<()> {
+        remove_files_from_disk(&self.archive, &self.state, plan, phase, freed)?;
+        finish_removed_files_db(&*lock(&self.db)?, plan, phase)
+    }
+
+    /// Run a new deletion from its first phase without holding the SQLite
+    /// writer across archive/state disk I/O. The caller holds the archive
+    /// writer and job publication gate.
+    fn delete_files_unlocked(&self, plan: &ItemPurgePlan) -> Result<ItemPurgeResult> {
+        let reversible = (|| -> Result<()> {
+            move_aside(&self.archive, plan)?;
+            faults::point("entry.moved")?;
+            set_phase(&*lock(&self.db)?, plan.item_id, Phase::Moved)?;
+            for record in &plan.groups {
+                retire_combine_record(&self.archive, record, &plan.folders)?;
+            }
+            faults::point("entry.unlist")?;
+            // Deletes the rows and writes "rows deleted" in one transaction.
+            unlist(&mut *lock(&self.db)?, &self.archive, plan)
+        })();
+        if let Err(error) = reversible {
+            // The row decides. Before the point of no return everything goes
+            // back; if even that fails, the next start or request undoes it.
+            let phase = runs(&*lock(&self.db)?, Some(plan.item_id))?
+                .pop()
+                .map(|run| run.phase);
+            if phase.is_none_or(Phase::undoable) {
+                tracing::warn!(item = %plan.item_id, %error, "a permanent deletion failed before deleting anything; undoing it");
+                if let Err(undo_error) = self.undo_run(plan) {
+                    tracing::warn!(item = %plan.item_id, %undo_error, "could not undo a failed permanent deletion yet; the next start or request will");
+                    if let Ok(db) = lock(&self.db) {
+                        record_failure(&db, plan.item_id, &undo_error);
+                    }
+                }
+                return Err(error);
+            }
+        }
+        let mut freed = 0;
+        let removed = self.remove_files_unlocked(plan, Phase::RowsDeleted, &mut freed);
+        if let Err(error) = &removed {
+            tracing::warn!(item = %plan.item_id, %error, "a permanent deletion is done but its files couldn't all be removed yet; it will be finished later");
+            if let Ok(db) = lock(&self.db) {
+                record_failure(&db, plan.item_id, error);
+            }
+        }
+        Ok(ItemPurgeResult {
+            freed_bytes: freed,
+            cleanup_pending: removed.is_err(),
+        })
     }
 
     /// Settle an earlier deletion of this entry: undo it before the point of
@@ -48,9 +121,10 @@ impl Store {
                 return Ok(None);
             };
             if run.phase.undoable() {
-                let db = lock(&self.db)?;
-                undo(&db, &self.archive, &run.plan).map_err(|error| {
-                    record_failure(&db, id, &error);
+                self.undo_run(&run.plan).map_err(|error| {
+                    if let Ok(db) = lock(&self.db) {
+                        record_failure(&db, id, &error);
+                    }
                     Error::Invalid(format!(
                         "An earlier permanent deletion of this entry stopped before deleting anything and couldn't be undone yet, so nothing was deleted: {error}"
                     ))
@@ -58,14 +132,7 @@ impl Store {
                 (None, run.hidden)
             } else {
                 let mut freed = 0;
-                let removed = remove_files(
-                    &*lock(&self.db)?,
-                    &self.archive,
-                    &self.state,
-                    &run.plan,
-                    run.phase,
-                    &mut freed,
-                );
+                let removed = self.remove_files_unlocked(&run.plan, run.phase, &mut freed);
                 let finished = removed.and_then(|()| self.finish_kept_entry(&run.plan));
                 if let Err(error) = &finished {
                     tracing::warn!(item = %id, %error, "an earlier permanent deletion is done but couldn't be cleaned up yet; it will be finished later");
@@ -426,8 +493,8 @@ impl Store {
     /// fail the request, since the deletion happened: the result says
     /// clean-up is still to do, and a retry or the next start finishes it.
     pub(super) fn run_plan(&self, plan: ItemPurgePlan) -> Result<ItemPurgeResult> {
-        let mut result = {
-            let mut db = lock(&self.db)?;
+        {
+            let db = lock(&self.db)?;
             faults::point("entry.plan_write")?;
             let added = db
                 .execute(
@@ -446,8 +513,8 @@ impl Store {
                 // Another deletion of this entry started meanwhile.
                 return Err(Error::Conflict);
             }
-            delete_files(&mut db, &self.archive, &self.state, &plan)?
-        };
+        }
+        let mut result = self.delete_files_unlocked(&plan)?;
         if !result.cleanup_pending
             && let Err(error) = self.finish_kept_entry(&plan)
         {
@@ -1006,52 +1073,6 @@ pub(super) fn strings(db: &Connection, sql: &str, value: &str) -> Result<Vec<Str
         .map_err(storage)
 }
 
-/// Run a new deletion from its first phase. Up to the point of no return a
-/// failure undoes it, so the person is told nothing was deleted and nothing
-/// was; after it, a failure leaves the deletion for the next start or
-/// request to finish, and the result says so.
-pub(super) fn delete_files(
-    db: &mut Connection,
-    archive: &Path,
-    state: &Path,
-    plan: &ItemPurgePlan,
-) -> Result<ItemPurgeResult> {
-    let reversible = (|| -> Result<()> {
-        move_aside(archive, plan)?;
-        faults::point("entry.moved")?;
-        set_phase(db, plan.item_id, Phase::Moved)?;
-        for record in &plan.groups {
-            retire_combine_record(archive, record, &plan.folders)?;
-        }
-        faults::point("entry.unlist")?;
-        // Deletes the rows and writes "rows deleted" in one transaction.
-        unlist(db, archive, plan)
-    })();
-    if let Err(error) = reversible {
-        // The row decides. Before the point of no return everything goes
-        // back; if even that fails, the next start or request undoes it.
-        let phase = runs(db, Some(plan.item_id))?.pop().map(|run| run.phase);
-        if phase.is_none_or(Phase::undoable) {
-            tracing::warn!(item = %plan.item_id, %error, "a permanent deletion failed before deleting anything; undoing it");
-            if let Err(undo_error) = undo(db, archive, plan) {
-                tracing::warn!(item = %plan.item_id, %undo_error, "could not undo a failed permanent deletion yet; the next start or request will");
-                record_failure(db, plan.item_id, &undo_error);
-            }
-            return Err(error);
-        }
-    }
-    let mut freed = 0;
-    let removed = remove_files(db, archive, state, plan, Phase::RowsDeleted, &mut freed);
-    if let Err(error) = &removed {
-        tracing::warn!(item = %plan.item_id, %error, "a permanent deletion is done but its files couldn't all be removed yet; it will be finished later");
-        record_failure(db, plan.item_id, error);
-    }
-    Ok(ItemPurgeResult {
-        freed_bytes: freed,
-        cleanup_pending: removed.is_err(),
-    })
-}
-
 /// A new deletion must not start while an earlier one of the same entry is
 /// still being cleaned up: its plan would replace one that has work left.
 pub(super) fn refuse_while_cleaning_up(finished: Option<&ItemPurgeResult>) -> Result<()> {
@@ -1103,6 +1124,17 @@ pub(super) fn remove_files(
     phase: Phase,
     freed: &mut u64,
 ) -> Result<()> {
+    remove_files_from_disk(archive, state, plan, phase, freed)?;
+    finish_removed_files_db(db, plan, phase)
+}
+
+pub(super) fn remove_files_from_disk(
+    archive: &Path,
+    state: &Path,
+    plan: &ItemPurgePlan,
+    phase: Phase,
+    freed: &mut u64,
+) -> Result<()> {
     if phase == Phase::RowsDeleted {
         let trash = archive.join(TRASH).join(plan.item_id.to_string());
         if trash.try_exists().map_err(storage)? {
@@ -1126,6 +1158,16 @@ pub(super) fn remove_files(
             }
         }
         faults::point("entry.files_removed")?;
+    }
+    Ok(())
+}
+
+pub(super) fn finish_removed_files_db(
+    db: &Connection,
+    plan: &ItemPurgePlan,
+    phase: Phase,
+) -> Result<()> {
+    if phase == Phase::RowsDeleted {
         set_phase(db, plan.item_id, Phase::FilesRemoved)?;
     }
     if plan.edit.is_none() {
