@@ -1947,12 +1947,6 @@ impl CollectionService {
         checkpoint()?;
         let validation = validation?;
         validation.validate_recipe(&frozen.recipe)?;
-        self.report_processing_phase(claim, "rechecking_source")?;
-        if self.fingerprint_inventory_checked(&inventory, &mut || checkpoint())?
-            != frozen.recipe.source_fingerprint
-        {
-            return Err(Error::Conflict);
-        }
         self.report_processing_phase(claim, "publishing")?;
         self.processing.publish_derivative(
             claim,
