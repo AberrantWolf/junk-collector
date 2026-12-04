@@ -780,7 +780,7 @@ impl Store {
     }
 
     pub fn accounts(&self) -> Result<Vec<AccountView>> {
-        let db = lock(&self.db)?;
+        let db = self.read_db()?;
         let mut statement = db
             .prepare("SELECT id,username,display_name,administrator,enabled,revision FROM private.users ORDER BY username,id")
             .map_err(storage)?;
@@ -817,7 +817,7 @@ impl Store {
         cursor: Option<&str>,
         limit: u16,
     ) -> Result<collector_core::Page<AccountView>> {
-        let db = lock(&self.db)?;
+        let db = self.read_db()?;
         let mut statement = db.prepare(
             "SELECT id,username,display_name,administrator,enabled,revision FROM private.users WHERE username>?1 AND (instr(lower(username),lower(?2))>0 OR instr(lower(display_name),lower(?2))>0) ORDER BY username LIMIT ?3"
         ).map_err(storage)?;
@@ -860,7 +860,7 @@ impl Store {
     }
 
     pub fn default_user_id(&self) -> Result<UserId> {
-        let db = lock(&self.db)?;
+        let db = self.read_db()?;
         let raw: String = db
             .query_row(
                 "SELECT value FROM private.settings WHERE key='default_user_id'",
@@ -954,7 +954,7 @@ impl Store {
         tx.commit().map_err(storage)
     }
     pub fn account(&self, user: UserId) -> Result<AccountView> {
-        let db = lock(&self.db)?;
+        let db = self.read_db()?;
         let row = db.query_row(
             "SELECT username,display_name,administrator,enabled,revision FROM private.users WHERE id=?",
             [user.to_string()],
@@ -1072,7 +1072,7 @@ impl Store {
     }
 
     pub fn enabled_administrators(&self) -> Result<u64> {
-        let db = lock(&self.db)?;
+        let db = self.read_db()?;
         db.query_row(
             "SELECT COUNT(*) FROM private.users WHERE enabled=1 AND administrator=1",
             [],
@@ -1222,7 +1222,7 @@ impl Store {
     /// The durable default UserId is selected once. Account order and multi-user
     /// presentation changes cannot silently select another profile.
     pub fn default_username(&self) -> Result<String> {
-        lock(&self.db)?
+        self.read_db()?
             .query_row(
                 "SELECT u.username FROM private.settings s JOIN private.users u ON u.id=s.value WHERE s.key='default_user_id'",
                 [],
@@ -1233,7 +1233,7 @@ impl Store {
             .ok_or_else(|| Error::Unavailable("default user is missing or deleted; assign it explicitly through the private recovery workflow".into()))
     }
     pub fn user_count(&self) -> Result<u64> {
-        lock(&self.db)?
+        self.read_db()?
             .query_row("SELECT COUNT(*) FROM private.users", [], |r| r.get(0))
             .map_err(storage)
     }
@@ -1316,7 +1316,8 @@ impl Store {
         ))
     }
     pub fn user_by_name(&self, name: &str) -> Result<UserId> {
-        let id: String = lock(&self.db)?
+        let id: String = self
+            .read_db()?
             .query_row(
                 "SELECT id FROM private.users WHERE username=? AND enabled=1",
                 [name],
@@ -1328,7 +1329,7 @@ impl Store {
         id.parse().map_err(storage)
     }
     pub fn username(&self, id: UserId) -> Result<String> {
-        lock(&self.db)?
+        self.read_db()?
             .query_row(
                 "SELECT username FROM private.users WHERE id=?",
                 [id.to_string()],
@@ -1339,7 +1340,7 @@ impl Store {
             .ok_or(Error::NotFound)
     }
     pub fn passkeys(&self, user: UserId) -> Result<Vec<StoredPasskey>> {
-        let db = lock(&self.db)?;
+        let db = self.read_db()?;
         let mut stmt = db
             .prepare("SELECT passkey_id,credential_id,label,revision,record,created_at FROM private.passkeys WHERE user_id=? AND revoked_at IS NULL ORDER BY created_at,passkey_id")
             .map_err(storage)?;
@@ -1621,7 +1622,7 @@ impl Store {
     ) -> Result<Page<SessionView>> {
         let (before, before_id) = security_cursor(cursor, i64::MAX)?;
         let now = self.clock.now().timestamp();
-        let db = lock(&self.db)?;
+        let db = self.read_db()?;
         let mut statement = db.prepare("SELECT session_id,label,created_at,expires FROM private.sessions WHERE user_id=?1 AND expires>?2 AND (created_at<?3 OR (created_at=?3 AND session_id>?4)) ORDER BY created_at DESC,session_id LIMIT ?5").map_err(storage)?;
         let rows = statement
             .query_map(

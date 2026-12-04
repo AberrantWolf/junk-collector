@@ -938,7 +938,7 @@ fn project_metadata_candidate(
 
 impl ProcessingReadPort for Store {
     fn scan_result(&self, key: &str) -> Result<Option<collector_app::ProcessingResultGroup>> {
-        let db = lock(&self.db)?;
+        let db = self.read_db()?;
         db.query_row("SELECT o.record,g.first_checked_at,g.last_checked_at,g.occurrences FROM processing_groups g JOIN processing_observations o ON o.id=g.id WHERE g.scan_key=? ORDER BY g.last_checked_at DESC,g.id DESC LIMIT 1",[key],read_group).optional().map_err(storage)?.map(parse_group).transpose()
     }
     fn grouped_observations(
@@ -947,9 +947,10 @@ impl ProcessingReadPort for Store {
     ) -> Result<Page<collector_app::ProcessingResultGroup>> {
         query.validate()?;
         let (scope, source) = scope_columns(query.source);
-        let db = lock(&self.db)?;
-        let cursor=query.after.map(|id|db.query_row("SELECT o.created_at,o.created_at_nanos,o.id FROM processing_observations o JOIN processing_groups g ON o.id=g.id WHERE o.id=? AND o.collection_id=? AND o.source_scope=? AND o.source_id=? AND (? IS NULL OR o.operation=?)",params![id.to_string(),query.collection_id.to_string(),scope,source,query.operation.as_ref().map(|op|op.as_str()),query.operation.as_ref().map(|op|op.as_str())],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).optional().map_err(storage)?.ok_or(Error::NotFound)).transpose()?;
-        let mut stmt=db.prepare("SELECT o.record,g.first_checked_at,g.last_checked_at,g.occurrences FROM processing_observations o JOIN processing_groups g ON o.id=g.id WHERE o.collection_id=? AND o.source_scope=? AND o.source_id=? AND (? IS NULL OR o.operation=?) AND (? IS NULL OR (o.created_at,o.created_at_nanos,o.id)<(?,?,?)) ORDER BY o.created_at DESC,o.created_at_nanos DESC,o.id DESC LIMIT ?").map_err(storage)?;
+        let db = self.read_db()?;
+        let tx = db.unchecked_transaction().map_err(storage)?;
+        let cursor=query.after.map(|id|tx.query_row("SELECT o.created_at,o.created_at_nanos,o.id FROM processing_observations o JOIN processing_groups g ON o.id=g.id WHERE o.id=? AND o.collection_id=? AND o.source_scope=? AND o.source_id=? AND (? IS NULL OR o.operation=?)",params![id.to_string(),query.collection_id.to_string(),scope,source,query.operation.as_ref().map(|op|op.as_str()),query.operation.as_ref().map(|op|op.as_str())],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).optional().map_err(storage)?.ok_or(Error::NotFound)).transpose()?;
+        let mut stmt=tx.prepare("SELECT o.record,g.first_checked_at,g.last_checked_at,g.occurrences FROM processing_observations o JOIN processing_groups g ON o.id=g.id WHERE o.collection_id=? AND o.source_scope=? AND o.source_id=? AND (? IS NULL OR o.operation=?) AND (? IS NULL OR (o.created_at,o.created_at_nanos,o.id)<(?,?,?)) ORDER BY o.created_at DESC,o.created_at_nanos DESC,o.id DESC LIMIT ?").map_err(storage)?;
         let rows = stmt
             .query_map(
                 params![
@@ -985,16 +986,17 @@ impl ProcessingReadPort for Store {
     fn observations(&self, query: &ProcessingQuery) -> Result<Page<ProcessingObservation>> {
         query.validate()?;
         let (scope, source_id) = scope_columns(query.source);
-        let db = lock(&self.db)?;
+        let db = self.read_db()?;
+        let tx = db.unchecked_transaction().map_err(storage)?;
         let cursor = query.after.map(|after| {
-            db.query_row(
+            tx.query_row(
                 "SELECT created_at,created_at_nanos,id FROM processing_observations WHERE id=? AND collection_id=? AND source_scope=? AND source_id=? AND (? IS NULL OR operation=?)",
                 params![after.to_string(), query.collection_id.to_string(), scope, source_id,
                     query.operation.as_ref().map(ToString::to_string), query.operation.as_ref().map(ToString::to_string)],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?)),
             ).optional().map_err(storage)?.ok_or_else(|| Error::Invalid("invalid processing cursor".into()))
         }).transpose()?;
-        let mut statement = db.prepare(
+        let mut statement = tx.prepare(
             "SELECT record FROM processing_observations WHERE collection_id=? AND source_scope=? AND source_id=? AND (? IS NULL OR operation=?) AND (? IS NULL OR (created_at,created_at_nanos,id) < (?,?,?)) ORDER BY created_at DESC,created_at_nanos DESC,id DESC LIMIT ?"
         ).map_err(storage)?;
         let rows = statement
@@ -1036,7 +1038,8 @@ impl ProcessingReadPort for Store {
 
 impl SnapshotPort for Store {
     fn snapshot(&self, query: SnapshotQuery) -> Result<SnapshotRecord> {
-        let record: String = lock(&self.db)?
+        let record: String = self
+            .read_db()?
             .query_row(
                 "SELECT record FROM snapshots WHERE id=? AND collection_id=?",
                 params![
@@ -1066,10 +1069,11 @@ impl SnapshotPort for Store {
         if !(1..=200).contains(&limit) {
             return Err(Error::Invalid("snapshot page limit must be 1..=200".into()));
         }
-        let db = lock(&self.db)?;
+        let db = self.read_db()?;
+        let tx = db.unchecked_transaction().map_err(storage)?;
         let cursor = after
             .map(|id| {
-                db.query_row(
+                tx.query_row(
                     "SELECT created_at,id FROM snapshots WHERE id=? AND collection_id=?",
                     params![id.to_string(), collection_id.to_string()],
                     |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
@@ -1079,7 +1083,7 @@ impl SnapshotPort for Store {
                 .ok_or_else(|| Error::Invalid("invalid snapshot cursor".into()))
             })
             .transpose()?;
-        let mut statement = db
+        let mut statement = tx
             .prepare(
                 "SELECT record FROM snapshots WHERE collection_id=? AND (? IS NULL OR (created_at,id) < (?,?)) ORDER BY created_at DESC,id DESC LIMIT ?",
             )
@@ -1112,7 +1116,7 @@ impl SnapshotPort for Store {
     }
 
     fn active_game_snapshots(&self, collection_id: CollectionId) -> Result<Vec<SnapshotId>> {
-        let db = lock(&self.db)?;
+        let db = self.read_db()?;
         let mut stmt=db.prepare("SELECT s.record FROM private.active_game_catalogs a JOIN snapshots s ON s.id=a.snapshot_id WHERE a.collection_id=?").map_err(storage)?;
         let records = stmt
             .query_map(params![collection_id.to_string()], |r| {
@@ -1145,7 +1149,8 @@ impl SnapshotPort for Store {
         collection_id: CollectionId,
         provider: &ModuleId,
     ) -> Result<Option<SnapshotId>> {
-        let value: Option<String> = lock(&self.db)?
+        let value: Option<String> = self
+            .read_db()?
             .query_row(
                 "SELECT snapshot_id FROM private.active_catalog_snapshots WHERE collection_id=? AND provider=?",
                 params![collection_id.to_string(), provider.0],
@@ -1165,7 +1170,7 @@ impl Store {
         record: &SnapshotRecord,
         after: Option<SnapshotId>,
     ) -> Result<Vec<(SnapshotId, Option<String>)>> {
-        let db = lock(&self.db)?;
+        let db = self.read_db()?;
         let mut statement=db.prepare("SELECT id,CASE WHEN length(record)<=2097152 THEN record ELSE NULL END FROM snapshots WHERE collection_id=?1 AND json_extract(record,'$.digest.hex')=?2 AND (json_extract(record,'$.acquisition_key')=?3 OR json_extract(record,'$.acquisition_key') IS NULL) AND (?4 IS NULL OR id>?4) ORDER BY id LIMIT 32").map_err(storage)?;
         statement
             .query_map(
@@ -1188,9 +1193,10 @@ impl Store {
 
 impl ProcessingPort for Store {
     fn ensure_snapshot_current(&self, item: ItemId, snapshot: SnapshotId) -> Result<()> {
-        let db = lock(&self.db)?;
-        let bound:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM private.snapshot_bindings b JOIN items i ON i.id=b.item_id WHERE b.snapshot_id=? AND b.item_id=? AND b.generation=COALESCE(json_extract(i.record,'$.lifecycle.generation'),0))",params![snapshot.to_string(),item.to_string()],|r|r.get(0)).map_err(storage)?;
-        let historical:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM private.snapshot_bindings WHERE snapshot_id=? AND item_id=?)",params![snapshot.to_string(),item.to_string()],|r|r.get(0)).map_err(storage)?;
+        let db = self.read_db()?;
+        let tx = db.unchecked_transaction().map_err(storage)?;
+        let bound:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM private.snapshot_bindings b JOIN items i ON i.id=b.item_id WHERE b.snapshot_id=? AND b.item_id=? AND b.generation=COALESCE(json_extract(i.record,'$.lifecycle.generation'),0))",params![snapshot.to_string(),item.to_string()],|r|r.get(0)).map_err(storage)?;
+        let historical:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM private.snapshot_bindings WHERE snapshot_id=? AND item_id=?)",params![snapshot.to_string(),item.to_string()],|r|r.get(0)).map_err(storage)?;
         if historical && !bound {
             Err(Error::Conflict)
         } else {
@@ -1229,7 +1235,7 @@ impl ProcessingPort for Store {
     ) -> Result<SourceFingerprint> {
         if let PackageScope::Representation(id) = source {
             let capture =
-                reference_index::capture_for_representation(&*lock(&self.db)?, collection, id)?;
+                reference_index::capture_for_representation(&*self.read_db()?, collection, id)?;
             let representation = capture
                 .representations
                 .iter()
@@ -1247,7 +1253,7 @@ impl ProcessingPort for Store {
                 .map(|file| file.digest.ok_or(Error::Conflict))
                 .collect::<Result<Vec<_>>>()?,
             PackageScope::Representation(id) => {
-                reference_index::capture_for_representation(&*lock(&self.db)?, collection, id)?
+                reference_index::capture_for_representation(&*self.read_db()?, collection, id)?
                     .representations
                     .into_iter()
                     .find(|value| value.id == id)
@@ -1619,7 +1625,8 @@ impl ProcessingPort for Store {
         collection: CollectionId,
         item: collector_core::ItemId,
     ) -> Result<Option<MetadataAuthorityRecord>> {
-        let record = lock(&self.db)?
+        let record = self
+            .read_db()?
             .query_row(
                 "SELECT record FROM metadata_authorities WHERE id=? AND collection_id=?",
                 params![item.to_string(), collection.to_string()],
@@ -1638,7 +1645,7 @@ impl ProcessingPort for Store {
         item: collector_core::ItemId,
         observation: collector_core::ObservationId,
     ) -> Result<bool> {
-        lock(&self.db)?.query_row("SELECT EXISTS(SELECT 1 FROM metadata_refreshes WHERE id=? AND collection_id=? AND item_id=?)", params![observation.to_string(), collection.to_string(), item.to_string()], |row| row.get(0)).map_err(storage)
+        self.read_db()?.query_row("SELECT EXISTS(SELECT 1 FROM metadata_refreshes WHERE id=? AND collection_id=? AND item_id=?)", params![observation.to_string(), collection.to_string(), item.to_string()], |row| row.get(0)).map_err(storage)
     }
 
     fn last_metadata_refresh_no_match(
@@ -1646,7 +1653,7 @@ impl ProcessingPort for Store {
         collection: CollectionId,
         item: collector_core::ItemId,
     ) -> Result<bool> {
-        crate::library_care::last_refresh_no_match(&*lock(&self.db)?, collection, item)
+        crate::library_care::last_refresh_no_match(&*self.read_db()?, collection, item)
     }
 
     fn publish_metadata_maintenance(
@@ -1667,7 +1674,7 @@ impl ProcessingPort for Store {
                 "Use a 1–200 metadata maintenance page.".into(),
             ));
         }
-        let db = lock(&self.db)?;
+        let db = self.read_db()?;
         let mut statement = db
             .prepare(
                 "SELECT m.id,
@@ -1701,7 +1708,7 @@ impl ProcessingPort for Store {
         collection: CollectionId,
         item: collector_core::ItemId,
     ) -> Result<Vec<collector_core::MetadataCandidateObservation>> {
-        let db = lock(&self.db)?;
+        let db = self.read_db()?;
         let mut statement = db
             .prepare(
                 "SELECT record FROM metadata_candidates WHERE collection_id=? AND item_id=? ORDER BY candidate_key LIMIT 4097",

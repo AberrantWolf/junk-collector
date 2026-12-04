@@ -1264,7 +1264,7 @@ impl ProvisionalImportPort for Store {
     }
 
     fn guided_ingest_intent(&self, id: ImportId) -> Result<Option<GuidedIngestIntent>> {
-        lock(&self.db)?
+        self.read_db()?
             .query_row(
                 "SELECT user_id,plan_token,target_item_id,default_title,enrichment,enrichment_error,created_at,updated_at,settled,cancelled,prepare_music,preparation_batch_id,preparation_error,anchor_file_index,created_item,analysis,clean_reimport,bulk_context,purchase,cd_check_settings,cd_check_error,opus_bitrate_kbps,preparation_skipped,preparation_skipped_copies FROM private.guided_ingest_intents WHERE import_id=?",
                 [id.to_string()],
@@ -1390,11 +1390,11 @@ impl ProvisionalImportPort for Store {
     }
 
     fn guided_cleanup_status(&self, id: ImportId) -> Result<Option<IngestDiscardResult>> {
-        lock(&self.db)?.query_row("SELECT reclaimed_bytes,pending_bytes,completed FROM private.import_cleanup WHERE import_id=?",[id.to_string()],|row| Ok((row.get::<_,u64>(0)?,row.get::<_,u64>(1)?,row.get::<_,bool>(2)?))).optional().map_err(storage).map(|value| value.map(|(reclaimed,pending,completed)| IngestDiscardResult { import_id:id,reclaimed_bytes:ByteLength(reclaimed),pending_bytes:ByteLength(pending),cleanup_pending:!completed }))
+        self.read_db()?.query_row("SELECT reclaimed_bytes,pending_bytes,completed FROM private.import_cleanup WHERE import_id=?",[id.to_string()],|row| Ok((row.get::<_,u64>(0)?,row.get::<_,u64>(1)?,row.get::<_,bool>(2)?))).optional().map_err(storage).map(|value| value.map(|(reclaimed,pending,completed)| IngestDiscardResult { import_id:id,reclaimed_bytes:ByteLength(reclaimed),pending_bytes:ByteLength(pending),cleanup_pending:!completed }))
     }
 
     fn unsettled_guided_intent_targets(&self, item: ItemId, except: ImportId) -> Result<bool> {
-        lock(&self.db)?
+        self.read_db()?
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM private.guided_ingest_intents WHERE target_item_id=?1 AND import_id<>?2 AND settled=0 AND cancelled=0)",
                 params![item.to_string(), except.to_string()],
@@ -1429,7 +1429,8 @@ impl ProvisionalImportPort for Store {
     }
 
     fn skipped_preparation_removal_due(&self, id: ImportId) -> Result<bool> {
-        Ok(lock(&self.db)?
+        Ok(self
+            .read_db()?
             .query_row(
                 "SELECT coalesce(preparation_removal_due_at, 0) <= ? FROM private.guided_ingest_intents WHERE import_id=?",
                 params![self.clock.now().timestamp(), id.to_string()],
@@ -1848,7 +1849,7 @@ impl Store {
 
 impl Store {
     fn ensure_import_not_clearing(&self, id: ImportId) -> Result<()> {
-        let blocked:bool=lock(&self.db)?.query_row("SELECT EXISTS(SELECT 1 FROM private.work_history WHERE target='import:'||?1 AND (pending=1 OR archived=1)) OR EXISTS(SELECT 1 FROM private.imports p JOIN items i ON i.id=p.item_id WHERE p.id=?1 AND COALESCE(json_extract(i.record,'$.lifecycle.generation'),0)<>COALESCE((SELECT generation FROM private.item_import_generations g WHERE g.import_id=p.id),0))",[id.to_string()],|r|r.get(0)).map_err(storage)?;
+        let blocked:bool=self.read_db()?.query_row("SELECT EXISTS(SELECT 1 FROM private.work_history WHERE target='import:'||?1 AND (pending=1 OR archived=1)) OR EXISTS(SELECT 1 FROM private.imports p JOIN items i ON i.id=p.item_id WHERE p.id=?1 AND COALESCE(json_extract(i.record,'$.lifecycle.generation'),0)<>COALESCE((SELECT generation FROM private.item_import_generations g WHERE g.import_id=p.id),0))",[id.to_string()],|r|r.get(0)).map_err(storage)?;
         if blocked {
             Err(Error::Conflict)
         } else {

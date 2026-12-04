@@ -45,6 +45,10 @@ impl ReadPool {
         }
         db.pragma_update(None, "query_only", true)
             .map_err(storage)?;
+        db.pragma_update(None, "temp_store", "MEMORY")
+            .map_err(storage)?;
+        db.pragma_update(None, "cache_size", -4000i64)
+            .map_err(storage)?;
         Ok(db)
     }
 

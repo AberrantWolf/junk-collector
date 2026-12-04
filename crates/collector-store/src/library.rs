@@ -1583,4 +1583,78 @@ mod tests {
             first_rev.revision
         );
     }
+
+    #[test]
+    fn wal_pragmas_and_entry_reads_do_not_block_on_writer_db_lock() {
+        let (_root, store, actor, service, saved) = fixture();
+        {
+            let db = lock(&store.db).unwrap();
+            let main_sync: i64 = db
+                .query_row("PRAGMA main.synchronous", [], |row| row.get(0))
+                .unwrap();
+            let private_sync: i64 = db
+                .query_row("PRAGMA private.synchronous", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(main_sync, 1, "catalog.sqlite should use synchronous=NORMAL");
+            assert_eq!(
+                private_sync, 2,
+                "private.sqlite should keep synchronous=FULL"
+            );
+        }
+
+        // Hold the sole SQLite writer mutex while running entry, processing,
+        // and auth reads on another thread; none of them may wait on self.db.
+        let held = lock(&store.db).unwrap();
+        let store_clone = store.clone();
+        let service_clone = service.clone();
+        let actor_clone = actor.clone();
+        let item_id = saved.id;
+        let collection_id = saved.collection_id;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<()> {
+                service_clone.library_entries(
+                    &actor_clone,
+                    BrowseQuery {
+                        collection_id: Some(collection_id),
+                        ..Default::default()
+                    },
+                )?;
+                service_clone.metadata_view(&actor_clone, item_id)?;
+                service_clone.metadata_review(&actor_clone, item_id)?;
+                let source = PackageScope::Representation(RepresentationId::new());
+                let source_fingerprint = SourceFingerprint::calculate(
+                    source,
+                    vec![PackageFileFingerprint {
+                        id: PackageFileId::new(),
+                        bytes: ByteLength(4),
+                        sha256: Digest::sha256(b"test"),
+                    }],
+                    None,
+                    std::collections::BTreeMap::new(),
+                )?;
+                collector_app::ProcessingReadPort::observations(
+                    &*store_clone,
+                    &collector_app::ProcessingQuery {
+                        collection_id,
+                        source,
+                        source_fingerprint,
+                        operation: None,
+                        after: None,
+                        limit: 10,
+                    },
+                )?;
+                collector_app::SnapshotPort::snapshots(&*store_clone, collection_id, None, 10)?;
+                store_clone.accounts()?;
+                store_clone.account(actor_clone.user_id)?;
+                Ok(())
+            })();
+            let _ = tx.send(result);
+        });
+        let outcome = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("read paths blocked while writer db lock was held");
+        drop(held);
+        outcome.unwrap();
+    }
 }
