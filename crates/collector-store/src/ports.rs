@@ -1345,6 +1345,22 @@ impl Catalog for Store {
     ) -> Result<Page<collector_app::MusicSearchRecord>> {
         music_search::search(&*self.read_db()?, collection, user, query)
     }
+    fn music_credit_people(
+        &self,
+        collection: CollectionId,
+        user: UserId,
+        query: collector_app::MusicCreditPeopleQuery,
+    ) -> Result<Page<collector_app::MusicCreditPerson>> {
+        music_credits::people(&*self.read_db()?, collection, user, query)
+    }
+    fn music_credit_entries(
+        &self,
+        collection: CollectionId,
+        user: UserId,
+        query: &collector_app::MusicCreditEntriesQuery,
+    ) -> Result<Page<collector_app::MusicCreditMatchRow>> {
+        music_credits::entries(&*self.read_db()?, collection, user, query)
+    }
 
     fn collections(&self, user: UserId) -> Result<Vec<Collection>> {
         let db = self.read_db()?;

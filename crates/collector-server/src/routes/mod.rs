@@ -128,6 +128,8 @@ pub(crate) fn client_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(browse))
         .routes(routes!(library_entries))
         .routes(routes!(music_search))
+        .routes(routes!(music_credit_people))
+        .routes(routes!(music_credit_entries))
         .routes(routes!(client_collections))
         .routes(routes!(client_albums))
         .routes(routes!(library_summary))

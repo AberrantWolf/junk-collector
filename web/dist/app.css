@@ -1692,6 +1692,73 @@ div.collection-row {
   background: var(--row-stripe);
 }
 
+.library-view-switch {
+  display: inline-flex;
+  gap: 0.35rem;
+  margin-bottom: 0.65rem;
+}
+.library-view-switch button[aria-selected="true"] {
+  background: var(--selected-paper, #d9e6bb);
+  border-color: var(--forest, #295744);
+  font-weight: 600;
+}
+.credits-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin-bottom: 0.75rem;
+}
+.credit-person-row {
+  border-bottom: 1px solid var(--rule, #dcdfd5);
+}
+.credit-person-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.6rem 0.7rem;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.credit-person-toggle strong {
+  margin-right: auto;
+}
+.credit-entries {
+  padding: 0.5rem 0.75rem 0.85rem 1.25rem;
+  display: grid;
+  gap: 0.65rem;
+}
+.credit-album {
+  border: 1px solid var(--rule, #dcdfd5);
+  border-radius: 5px;
+  padding: 0.6rem 0.75rem;
+  background: var(--paper, #f7f6f0);
+}
+.credit-album-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+.credit-track-list {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+}
+.credit-track-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0.4rem;
+}
+.credit-track-title {
+  margin-right: auto;
+}
+
 /* Review: tabs with counts, and rows that say what is wrong. */
 .review-tabs {
   grid-column: 1 / -1;

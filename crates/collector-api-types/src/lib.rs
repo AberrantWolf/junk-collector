@@ -222,6 +222,8 @@ pub struct MusicTrackCredit {
     pub role: String,
     pub role_label: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub person_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entity_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -306,6 +308,65 @@ pub struct MusicSearchRecord {
     pub disc_position: Option<u16>,
     pub track_position: u16,
 }
+#[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MusicCreditPeopleQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct MusicCreditPerson {
+    pub person_key: String,
+    pub display_name: String,
+    pub role: String,
+    pub role_label: String,
+    pub album_count: u32,
+    pub track_count: u32,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MusicCreditEntriesQuery {
+    pub person_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct MusicCreditTrackHit {
+    pub disc_position: u16,
+    pub track_position: u16,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub sources: Vec<MusicTrackAvailability>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct MusicCreditEntry {
+    pub item_id: ItemId,
+    pub collection_id: CollectionId,
+    pub album_title: String,
+    pub album_artist: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork: Option<AssetId>,
+    pub album_credit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_detail: Option<String>,
+    pub tracks: Vec<MusicCreditTrackHit>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct MusicSearchHit {
     pub song: MusicSearchRecord,

@@ -151,10 +151,13 @@ export function useBrowseNavigation() {
       remembered?.route.collection === (change.collection ?? route.collection)
         ? remembered
         : undefined;
+    const collectionChanged =
+      change.collection !== undefined && change.collection !== route.collection;
     const base = switching ? { ...route, ...pageFields } : route;
     const next = {
       ...base,
       ...(saved ? { ...saved.route, collection: route.collection } : {}),
+      ...(collectionChanged && change.person === undefined ? { person: '' } : {}),
       ...change,
     };
     if (browseUrl(next) === location.pathname + location.search) return true;

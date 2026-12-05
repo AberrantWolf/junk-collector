@@ -51,6 +51,7 @@ export type Props = {
   // The menu's actions for the loaded entry.
   actions: (item: Item) => EntryActions;
   onOpenEntry: (item: string) => void;
+  onOpenCredit?: (collection: string, role: string, personKey: string) => void;
   itemId: string;
   tab: string;
   from: string;
@@ -283,10 +284,14 @@ export default function EntryPage(props: Props) {
       }}
     />
   );
+  const openCredit = props.onOpenCredit
+    ? (role: string, personKey: string) => props.onOpenCredit!(entry.collection_id, role, personKey)
+    : undefined;
   const partProps: EntryPartProps = {
     item: entry,
     canEdit,
     onAddToList: listEditing ? (source, track) => onAddPartToList(entry, source, track) : undefined,
+    onOpenCredit: openCredit,
     onOpenFiles: () => onTab('files'),
     openWayOut: (action) => {
       const fix = problemFix({}, action, fixContext);
@@ -337,6 +342,7 @@ export default function EntryPage(props: Props) {
     onTab: (value) => onTab(value),
     onChanged: changed,
     onOpenEntry: props.onOpenEntry,
+    onOpenCredit: openCredit,
     onSessionExpired,
   };
   return (

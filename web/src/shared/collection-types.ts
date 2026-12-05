@@ -30,6 +30,7 @@ export type EntryPartProps = {
   item: Item;
   canEdit: boolean;
   onAddToList?: (source?: string, track?: number) => void;
+  onOpenCredit?: (role: string, personKey: string) => void;
   onOpenFiles: () => void;
   onOpenActivity: () => void;
   // For a Review way out the server sends (such as a refused Play's): what
@@ -93,6 +94,8 @@ export type CollectionTypeParts = {
   // Whether several entries of this type can be combined into one (an
   // album from its disc entries). Absent means they can't.
   albumGroups?: boolean;
+  // Whether this type offers a Credits browse view (Producers, Composers, Labels, etc.).
+  creditViews?: boolean;
   // Whether a purchase receipt can create a new entry of this type.
   purchasesCreateEntries: boolean;
   // Filled in by the type-*-parts.tsx files.
@@ -159,7 +162,7 @@ const registry = new Map<string, CollectionTypeParts>([
       rowFacts: plainRowFacts,
       sorts: [{ id: 'artist', label: 'Artist' }],
       filters: [{ id: 'playable', label: 'Playable audio' }],
-      searchFields: ['artist'],
+      searchFields: ['artist', 'producer', 'composer', 'label'],
       trackList: 'Tracks',
       lists: { whole: 'music_tracks', parts: 'music_tracks' },
       partKinds: parts('optical_disc', 'tape', 'case', 'booklet', 'insert', 'other_physical'),
@@ -167,6 +170,7 @@ const registry = new Map<string, CollectionTypeParts>([
       noDetails: 'No artist or edition details',
       add: { asksFolderLayout: true },
       albumGroups: true,
+      creditViews: true,
       purchasesCreateEntries: false,
       components: {},
     },

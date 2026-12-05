@@ -1754,7 +1754,9 @@ pub(crate) fn project_effective_metadata_search(
         .collect::<Result<Vec<_>>>()?;
     let display = collector_app::resolve_record_metadata(&item, record, &candidates)?;
     let artist = collector_app::music_search_artist_override(&item, record)?;
+    music_credits::project(tx, &item, Some(&display), &candidates, artist.as_deref())?;
     music_search::project(tx, &item, Some(&display), &candidates, artist.as_deref())?;
+    let extra_search = collector_app::music_search_extra_text(&item, Some(&display), &candidates);
     let platform = display
         .domain_fields
         .get("platform")
@@ -1784,14 +1786,15 @@ pub(crate) fn project_effective_metadata_search(
             item.id.to_string(),
             display.title.value,
             format!(
-                "{} {} {}",
+                "{} {} {} {}",
                 display
                     .subtitle
                     .as_ref()
                     .map(|value| value.value.as_str())
                     .unwrap_or(""),
                 collector_app::browse_sort_fields(&item).0,
-                platform
+                platform,
+                extra_search
             )
         ],
     )

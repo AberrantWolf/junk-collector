@@ -484,8 +484,10 @@ What a type supplies (`CollectionTypeParts`):
 - Library: `rowFacts`, `sorts` and `filters` (`{id, label}`), `searchFields`
   (what search matches besides the title; `searchPlaceholder()` words the
   search box from them) and `lists` (what a list holds for a whole entry or a
-  part), and `albumGroups` (whether several entries can be combined into one;
-  only then do Library ticks offer Group as one album). The Library offers only the selected collection's sorts and filters
+  part), `albumGroups` (whether several entries can be combined into one;
+  only then do Library ticks offer Group as one album), and `creditViews`
+  (whether a selected collection offers a Credits browse view for producers,
+  composers, labels and other credited roles). The Library offers only the selected collection's sorts and filters
   and corrects others. Show filters are about what you own and what plays;
   what needs fixing is Review's. A row's status is not a type part: the server
   marks a row that Review lists under Needs you (`needs_you`, curators only),

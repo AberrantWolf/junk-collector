@@ -23,6 +23,18 @@ pub trait Catalog: Send + Sync {
         user: UserId,
         query: MusicSearchQuery,
     ) -> Result<Page<MusicSearchRecord>>;
+    fn music_credit_people(
+        &self,
+        collection: CollectionId,
+        user: UserId,
+        query: MusicCreditPeopleQuery,
+    ) -> Result<Page<MusicCreditPerson>>;
+    fn music_credit_entries(
+        &self,
+        collection: CollectionId,
+        user: UserId,
+        query: &MusicCreditEntriesQuery,
+    ) -> Result<Page<MusicCreditMatchRow>>;
     fn item(&self, id: ItemId) -> Result<Item>;
     /// Who may finish or retry a permanent deletion of this entry that is
     /// past deleting its rows, whether it is still being cleaned up or done.
@@ -99,6 +111,18 @@ pub trait CollectionReadPort: Send + Sync {
         user: UserId,
         query: MusicSearchQuery,
     ) -> Result<Page<MusicSearchRecord>>;
+    fn music_credit_people(
+        &self,
+        collection: CollectionId,
+        user: UserId,
+        query: MusicCreditPeopleQuery,
+    ) -> Result<Page<MusicCreditPerson>>;
+    fn music_credit_entries(
+        &self,
+        collection: CollectionId,
+        user: UserId,
+        query: &MusicCreditEntriesQuery,
+    ) -> Result<Page<MusicCreditMatchRow>>;
     fn item(&self, id: ItemId) -> Result<Item>;
     /// Who may finish or retry a permanent deletion of this entry that is
     /// past deleting its rows, whether it is still being cleaned up or done.
@@ -147,6 +171,22 @@ impl<T: Catalog + ?Sized> CollectionReadPort for T {
         query: MusicSearchQuery,
     ) -> Result<Page<MusicSearchRecord>> {
         Catalog::music_search(self, collection, user, query)
+    }
+    fn music_credit_people(
+        &self,
+        collection: CollectionId,
+        user: UserId,
+        query: MusicCreditPeopleQuery,
+    ) -> Result<Page<MusicCreditPerson>> {
+        Catalog::music_credit_people(self, collection, user, query)
+    }
+    fn music_credit_entries(
+        &self,
+        collection: CollectionId,
+        user: UserId,
+        query: &MusicCreditEntriesQuery,
+    ) -> Result<Page<MusicCreditMatchRow>> {
+        Catalog::music_credit_entries(self, collection, user, query)
     }
     fn item(&self, id: ItemId) -> Result<Item> {
         Catalog::item(self, id)

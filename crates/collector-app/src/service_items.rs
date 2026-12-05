@@ -691,7 +691,16 @@ impl CollectionService {
             details.country = release.country;
             details.barcode = release.barcode;
             details.status = release.status;
-            details.labels = release.labels;
+            details.labels = release
+                .labels
+                .into_iter()
+                .map(|label| PresentedMusicLabel {
+                    person_key: crate::label_person_key(label.label_id.as_deref(), &label.name),
+                    name: label.name,
+                    catalog_number: label.catalog_number,
+                    label_id: label.label_id,
+                })
+                .collect();
             details.credits = music_credits_to_api(&release.credits);
             details.external_urls = release.external_urls;
         }
@@ -708,10 +717,12 @@ impl CollectionService {
                 }
             }
             if let Some(label) = data.label.filter(|s| !s.trim().is_empty()) {
-                details.labels = vec![collector_modules::music::MusicReleaseLabel {
+                let person_key = crate::label_person_key(None, &label);
+                details.labels = vec![PresentedMusicLabel {
                     name: label,
                     catalog_number: None,
                     label_id: None,
+                    person_key,
                 }];
             }
         }
@@ -740,6 +751,7 @@ pub(crate) fn music_credits_to_api(
                 .unwrap_or_else(|| "other".into()),
             role_label: credit.role.label().into(),
             name: credit.name.clone(),
+            person_key: crate::credit_person_key(credit.entity_id.as_deref(), &credit.name),
             entity_id: credit.entity_id.clone(),
             detail: credit.detail.clone(),
         })

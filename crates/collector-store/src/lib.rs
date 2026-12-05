@@ -29,6 +29,7 @@ mod library_care;
 mod library_settings;
 mod migration;
 mod migration_v3;
+mod music_credits;
 mod music_search;
 pub use backup::{restore_backup, validate_backup};
 mod snapshot_compaction;

@@ -57,3 +57,13 @@ test('an entry opened from Review stays under Review in the sidebar', () => {
   assert.equal(placeOf(at('/entry/i1')), 'library');
   assert.equal(placeOf(at('/activity')), 'settings');
 });
+
+test('Library Credits view addresses round-trip and do not leak onto other pages', () => {
+  const url = '/?collection=c1&view=credits&role=producer&person=musicbrainz%3A123';
+  const parsed = at(url);
+  assert.equal(parsed.view, 'credits');
+  assert.equal(parsed.role, 'producer');
+  assert.equal(parsed.person, 'musicbrainz:123');
+  assert.equal(browseUrl(parsed), url);
+  assert.equal(browseUrl({ ...parsed, page: 'metadata' }), '/review?collection=c1');
+});

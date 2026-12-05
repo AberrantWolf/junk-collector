@@ -16,6 +16,7 @@ export default function EntryOverview({
   partProps,
   canEdit,
   onTab,
+  onOpenCredit,
   onSessionExpired,
 }: EntryTabProps) {
   const { Overview } = type.components;
@@ -48,7 +49,11 @@ export default function EntryOverview({
         />
       )}
       {(details || !!entry.music_details || !!entry.purchase_orders?.length) && (
-        <EntryFacts item={shown} heading={`${noun[0].toUpperCase()}${noun.slice(1)} details`} />
+        <EntryFacts
+          item={shown}
+          heading={`${noun[0].toUpperCase()}${noun.slice(1)} details`}
+          onOpenCredit={onOpenCredit}
+        />
       )}
     </>
   );

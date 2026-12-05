@@ -503,6 +503,18 @@ pub struct PresentedAudioCheck {
     pub status: Option<collector_modules::music::AudioVerificationStatus>,
 }
 
+/// API view of a release label with its server-computed credit key.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct PresentedMusicLabel {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_id: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub person_key: String,
+}
+
 /// Structured release details and album-level credits for music entries,
 /// resolved from the adopted provider release with fallback to manual fields.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema)]
@@ -524,7 +536,7 @@ pub struct PresentedMusicDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub labels: Vec<collector_modules::music::MusicReleaseLabel>,
+    pub labels: Vec<PresentedMusicLabel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credits: Vec<collector_api_types::MusicTrackCredit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

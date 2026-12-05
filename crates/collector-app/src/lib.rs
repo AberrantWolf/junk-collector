@@ -35,6 +35,8 @@ mod game_identification;
 pub use game_identification::*;
 mod acquisitions;
 pub use acquisitions::*;
+mod music_credits;
+pub use music_credits::*;
 mod music_search;
 pub use music_search::*;
 mod collection_lists;

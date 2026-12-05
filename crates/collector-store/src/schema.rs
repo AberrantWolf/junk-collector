@@ -699,6 +699,7 @@ pub(crate) fn migrate_databases(db: &mut Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS processing_members(id TEXT PRIMARY KEY, result_id TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS processing_members_result ON processing_members(result_id,id);").map_err(storage)?;
     collection_lists::install(db)?;
+    music_credits::install(db)?;
     music_search::install(db)?;
     reference_index::install(db)?;
     db.execute_batch(

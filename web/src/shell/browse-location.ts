@@ -40,6 +40,9 @@ export type BrowseLocation = {
   search: string;
   sort: LibrarySort;
   filter: LibraryFilter;
+  view: '' | 'credits';
+  role: string;
+  person: string;
   item: string;
   tab: string;
   intake: string;
@@ -71,6 +74,9 @@ export const pageFields: Partial<BrowseLocation> = {
   search: '',
   sort: 'title',
   filter: 'all',
+  view: '',
+  role: '',
+  person: '',
   item: '',
   tab: '',
   intake: '',
@@ -137,6 +143,9 @@ export function readLocation(url: { pathname: string; search: string } = locatio
     search: q.get('search') || '',
     sort: (knownSorts() as string[]).includes(sort) ? (sort as LibrarySort) : 'title',
     filter: (knownFilters() as string[]).includes(filter) ? (filter as LibraryFilter) : 'all',
+    view: page === 'library' && q.get('view') === 'credits' ? 'credits' : '',
+    role: page === 'library' ? q.get('role') || '' : '',
+    person: page === 'library' ? q.get('person') || '' : '',
     item: (page === 'entry' ? path[1] : q.get('item')) || '',
     tab:
       page === 'entry'
@@ -178,6 +187,11 @@ export function browseUrl(value: BrowseLocation): string {
   if (value.search) q.set('search', value.search);
   if (value.page === 'library' && value.sort !== 'title') q.set('sort', value.sort);
   if (value.page === 'library' && value.filter !== 'all') q.set('filter', value.filter);
+  if (value.page === 'library' && value.view === 'credits') {
+    q.set('view', 'credits');
+    if (value.role) q.set('role', value.role);
+    if (value.person) q.set('person', value.person);
+  }
   if (value.item) q.set('item', value.item);
   if (value.batch) q.set('batch', value.batch);
   if (value.group) q.set('group', value.group);

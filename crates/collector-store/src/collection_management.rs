@@ -1363,6 +1363,7 @@ const COLLECTION_ROWS: &[&str] = &[
     "DELETE FROM album_group_separations WHERE owner_id IN (SELECT id FROM temp.purge_items) OR item_id IN (SELECT id FROM temp.purge_items) OR peer_id IN (SELECT id FROM temp.purge_items)",
     "DELETE FROM metadata_language_display WHERE item_id IN (SELECT id FROM temp.purge_items)",
     "DELETE FROM album_group_members WHERE collection_id=?1",
+    "DELETE FROM music_credits WHERE collection_id=?1",
     "DELETE FROM music_search WHERE collection_id=?1",
     "DELETE FROM works WHERE collection_id=?1",
     "DELETE FROM editions WHERE collection_id=?1",

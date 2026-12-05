@@ -172,6 +172,7 @@ function Tracks({
   item,
   canEdit,
   onAddToList,
+  onOpenCredit,
   onOpenFiles,
   onChanged,
   onSessionExpired,
@@ -184,6 +185,7 @@ function Tracks({
       canEditTracks={canEdit}
       onPrepared={onChanged}
       onAddToList={onAddToList}
+      onOpenCredit={onOpenCredit}
       onOpenFiles={onOpenFiles}
       onSessionExpired={onSessionExpired}
     />

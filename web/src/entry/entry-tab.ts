@@ -23,4 +23,6 @@ export type EntryTabProps = {
   onSessionExpired: () => void;
   // Opens another entry's page (an entry suggested as the same album).
   onOpenEntry: (item: string) => void;
+  // Opens the Library Credits view focused on a credited person or label.
+  onOpenCredit?: (role: string, personKey: string) => void;
 };

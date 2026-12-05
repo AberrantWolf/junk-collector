@@ -2983,6 +2983,138 @@
         }
       }
     },
+    "/api/v1/collections/{collection}/music-credits": {
+      "get": {
+        "operationId": "music_credit_people",
+        "parameters": [
+          {
+            "name": "collection",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_MusicCreditPerson"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/collections/{collection}/music-credits/entries": {
+      "get": {
+        "operationId": "music_credit_entries",
+        "parameters": [
+          {
+            "name": "collection",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          },
+          {
+            "name": "person_key",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_MusicCreditEntry"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
     "/api/v1/collections/{collection}/music-search": {
       "get": {
         "operationId": "music_search",
@@ -21039,6 +21171,127 @@
           "other"
         ]
       },
+      "MusicCreditEntry": {
+        "type": "object",
+        "required": [
+          "item_id",
+          "collection_id",
+          "album_title",
+          "album_artist",
+          "album_credit",
+          "tracks"
+        ],
+        "properties": {
+          "album_artist": {
+            "type": "string"
+          },
+          "album_credit": {
+            "type": "boolean"
+          },
+          "album_detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "album_title": {
+            "type": "string"
+          },
+          "artwork": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AssetId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "collection_id": {
+            "$ref": "#/components/schemas/CollectionId"
+          },
+          "item_id": {
+            "$ref": "#/components/schemas/ItemId"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MusicCreditTrackHit"
+            }
+          }
+        }
+      },
+      "MusicCreditPerson": {
+        "type": "object",
+        "required": [
+          "person_key",
+          "display_name",
+          "role",
+          "role_label",
+          "album_count",
+          "track_count"
+        ],
+        "properties": {
+          "album_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "person_key": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "role_label": {
+            "type": "string"
+          },
+          "track_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "MusicCreditTrackHit": {
+        "type": "object",
+        "required": [
+          "disc_position",
+          "track_position",
+          "title",
+          "sources"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disc_position": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MusicTrackAvailability"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "track_position": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "MusicDiscMatchState": {
         "type": "string",
         "enum": [
@@ -21390,30 +21643,6 @@
           }
         }
       },
-      "MusicReleaseLabel": {
-        "type": "object",
-        "required": [
-          "name"
-        ],
-        "properties": {
-          "catalog_number": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "label_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "name": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false
-      },
       "MusicSearchHit": {
         "type": "object",
         "required": [
@@ -21697,6 +21926,9 @@
             ]
           },
           "name": {
+            "type": "string"
+          },
+          "person_key": {
             "type": "string"
           },
           "role": {
@@ -23156,6 +23388,125 @@
                 },
                 "title": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Page_MusicCreditEntry": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "item_id",
+                "collection_id",
+                "album_title",
+                "album_artist",
+                "album_credit",
+                "tracks"
+              ],
+              "properties": {
+                "album_artist": {
+                  "type": "string"
+                },
+                "album_credit": {
+                  "type": "boolean"
+                },
+                "album_detail": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "album_title": {
+                  "type": "string"
+                },
+                "artwork": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/AssetId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "collection_id": {
+                  "$ref": "#/components/schemas/CollectionId"
+                },
+                "item_id": {
+                  "$ref": "#/components/schemas/ItemId"
+                },
+                "tracks": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MusicCreditTrackHit"
+                  }
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Page_MusicCreditPerson": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "person_key",
+                "display_name",
+                "role",
+                "role_label",
+                "album_count",
+                "track_count"
+              ],
+              "properties": {
+                "album_count": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "display_name": {
+                  "type": "string"
+                },
+                "person_key": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "role_label": {
+                  "type": "string"
+                },
+                "track_count": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
                 }
               }
             }
@@ -25033,7 +25384,7 @@
           "labels": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/MusicReleaseLabel"
+              "$ref": "#/components/schemas/PresentedMusicLabel"
             }
           },
           "musicbrainz_release_group_id": {
@@ -25065,6 +25416,33 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "PresentedMusicLabel": {
+        "type": "object",
+        "description": "API view of a release label with its server-computed credit key.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "catalog_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "person_key": {
+            "type": "string"
           }
         }
       },

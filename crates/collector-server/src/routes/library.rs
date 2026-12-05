@@ -1,5 +1,8 @@
 use crate::routes::*;
 use crate::*;
+use collector_app::{
+    MusicCreditEntriesQuery, MusicCreditEntry, MusicCreditPeopleQuery, MusicCreditPerson,
+};
 
 #[utoipa::path(get, path = "/api/v1/collection-types", responses((status = 200, body = Vec<ModuleDescriptor>), (status = 401)))]
 pub(crate) async fn collection_types(
@@ -141,6 +144,33 @@ pub(crate) async fn music_search(
 ) -> ApiResult<Json<Page<MusicSearchHit>>> {
     Ok(Json(
         blocking(move || state.service.music_search(&actor, collection, query)).await?,
+    ))
+}
+#[utoipa::path(get, path = "/api/v1/collections/{collection}/music-credits", params(("collection" = CollectionId, Path), ("role" = Option<String>, Query), ("search" = Option<String>, Query), ("limit" = Option<u16>, Query), ("offset" = Option<u32>, Query)), responses((status=200,body=Page<MusicCreditPerson>),(status=403)))]
+pub(crate) async fn music_credit_people(
+    State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
+    Path(collection): Path<CollectionId>,
+    Query(query): Query<MusicCreditPeopleQuery>,
+) -> ApiResult<Json<Page<MusicCreditPerson>>> {
+    Ok(Json(
+        blocking(move || state.service.music_credit_people(&actor, collection, query)).await?,
+    ))
+}
+#[utoipa::path(get, path = "/api/v1/collections/{collection}/music-credits/entries", params(("collection" = CollectionId, Path), ("person_key" = String, Query), ("role" = Option<String>, Query), ("limit" = Option<u16>, Query), ("offset" = Option<u32>, Query)), responses((status=200,body=Page<MusicCreditEntry>),(status=403)))]
+pub(crate) async fn music_credit_entries(
+    State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
+    Path(collection): Path<CollectionId>,
+    Query(query): Query<MusicCreditEntriesQuery>,
+) -> ApiResult<Json<Page<MusicCreditEntry>>> {
+    Ok(Json(
+        blocking(move || {
+            state
+                .service
+                .music_credit_entries(&actor, collection, query)
+        })
+        .await?,
     ))
 }
 #[derive(Deserialize)]

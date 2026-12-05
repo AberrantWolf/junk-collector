@@ -934,6 +934,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/collections/{collection}/music-credits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["music_credit_people"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/collections/{collection}/music-credits/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["music_credit_entries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/collections/{collection}/music-search": {
         parameters: {
             query?: never;
@@ -5990,6 +6022,35 @@ export interface components {
         };
         /** @enum {string} */
         MusicBrainzReleaseKind: "physical_cd" | "digital_only" | "other";
+        MusicCreditEntry: {
+            album_artist: string;
+            album_credit: boolean;
+            album_detail?: string | null;
+            album_title: string;
+            artwork?: components["schemas"]["AssetId"] | null;
+            collection_id: components["schemas"]["CollectionId"];
+            item_id: components["schemas"]["ItemId"];
+            tracks: components["schemas"]["MusicCreditTrackHit"][];
+        };
+        MusicCreditPerson: {
+            /** Format: int32 */
+            album_count: number;
+            display_name: string;
+            person_key: string;
+            role: string;
+            role_label: string;
+            /** Format: int32 */
+            track_count: number;
+        };
+        MusicCreditTrackHit: {
+            detail?: string | null;
+            /** Format: int32 */
+            disc_position: number;
+            sources: components["schemas"]["MusicTrackAvailability"][];
+            title: string;
+            /** Format: int32 */
+            track_position: number;
+        };
         /** @enum {string} */
         MusicDiscMatchState: "no_release" | "no_layout" | "disc_id_matched" | "curator_assigned" | "single_medium" | "needs_assignment" | "disc_id_not_listed" | "ambiguous_disc_id" | "assignment_conflicts_with_disc_id" | "track_layout_mismatch";
         MusicDiscSourceCoverage: {
@@ -6077,11 +6138,6 @@ export interface components {
             /** Format: int32 */
             track_position: number;
         };
-        MusicReleaseLabel: {
-            catalog_number?: string | null;
-            label_id?: string | null;
-            name: string;
-        };
         MusicSearchHit: {
             artwork?: components["schemas"]["AssetId"] | null;
             song: components["schemas"]["MusicSearchRecord"];
@@ -6148,6 +6204,7 @@ export interface components {
             detail?: string | null;
             entity_id?: string | null;
             name: string;
+            person_key?: string;
             role: string;
             role_label: string;
         };
@@ -6516,6 +6573,32 @@ export interface components {
                 subtitle: string;
                 summary_state: components["schemas"]["LibrarySummaryState"];
                 title: string;
+            }[];
+            next_cursor?: string | null;
+        };
+        Page_MusicCreditEntry: {
+            items: {
+                album_artist: string;
+                album_credit: boolean;
+                album_detail?: string | null;
+                album_title: string;
+                artwork?: components["schemas"]["AssetId"] | null;
+                collection_id: components["schemas"]["CollectionId"];
+                item_id: components["schemas"]["ItemId"];
+                tracks: components["schemas"]["MusicCreditTrackHit"][];
+            }[];
+            next_cursor?: string | null;
+        };
+        Page_MusicCreditPerson: {
+            items: {
+                /** Format: int32 */
+                album_count: number;
+                display_name: string;
+                person_key: string;
+                role: string;
+                role_label: string;
+                /** Format: int32 */
+                track_count: number;
             }[];
             next_cursor?: string | null;
         };
@@ -6977,12 +7060,19 @@ export interface components {
             credits?: components["schemas"]["MusicTrackCredit"][];
             details_fetched?: boolean;
             external_urls?: components["schemas"]["MusicExternalLink"][];
-            labels?: components["schemas"]["MusicReleaseLabel"][];
+            labels?: components["schemas"]["PresentedMusicLabel"][];
             musicbrainz_release_group_id?: string | null;
             musicbrainz_release_id?: string | null;
             original_release_date?: string | null;
             release_date?: string | null;
             status?: string | null;
+        };
+        /** @description API view of a release label with its server-computed credit key. */
+        PresentedMusicLabel: {
+            catalog_number?: string | null;
+            label_id?: string | null;
+            name: string;
+            person_key?: string;
         };
         PresentedRepresentation: {
             files: components["schemas"]["PresentedFile"][];
@@ -10580,6 +10670,74 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    music_credit_people: {
+        parameters: {
+            query?: {
+                role?: string;
+                search?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                collection: components["schemas"]["CollectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_MusicCreditPerson"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    music_credit_entries: {
+        parameters: {
+            query: {
+                person_key: string;
+                role?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                collection: components["schemas"]["CollectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_MusicCreditEntry"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

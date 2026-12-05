@@ -32,6 +32,7 @@ type Props = {
   onPrepared?: (item: Item) => void;
   onOpenFiles?: () => void;
   onAddToList?: (source?: string, track?: number) => void;
+  onOpenCredit?: (role: string, personKey: string) => void;
   // False where the page header already offers Play and Add to queue for the whole album.
   albumPlayback?: boolean;
   // Offers the "Edit tracks" switch: track titles, disc numbers and which
@@ -225,6 +226,7 @@ export default function MusicTracks({
   onPrepared,
   onOpenFiles,
   onAddToList,
+  onOpenCredit,
   canEditTracks = false,
 }: Props) {
   const [rows, setRows] = useState<Availability[]>([]);
@@ -597,18 +599,42 @@ export default function MusicTracks({
               {showCredits && (first.credits?.length ?? 0) > 0 && (
                 <small className="track-credits">
                   {(() => {
-                    const grouped = new Map<string, string[]>();
+                    const grouped = new Map<string, NonNullable<Availability['credits']>>();
                     for (const credit of first.credits ?? []) {
-                      const entry = credit.detail
-                        ? `${credit.name} (${credit.detail})`
-                        : credit.name;
                       const list = grouped.get(credit.role_label) ?? [];
-                      if (!list.includes(entry)) list.push(entry);
+                      if (
+                        !list.some(
+                          (existing) =>
+                            existing.name === credit.name && existing.detail === credit.detail,
+                        )
+                      ) {
+                        list.push(credit);
+                      }
                       grouped.set(credit.role_label, list);
                     }
-                    return [...grouped.entries()]
-                      .map(([role, names]) => `${role}: ${names.join(', ')}`)
-                      .join(' · ');
+                    return [...grouped.entries()].map(([roleLabel, credits], groupIndex) => (
+                      <React.Fragment key={roleLabel}>
+                        {groupIndex > 0 && ' · '}
+                        {roleLabel}:{' '}
+                        {credits.map((credit, idx) => (
+                          <React.Fragment key={`${credit.name}:${credit.detail ?? ''}`}>
+                            {idx > 0 && ', '}
+                            {onOpenCredit && credit.person_key ? (
+                              <button
+                                type="button"
+                                className="link-button"
+                                onClick={() => onOpenCredit(credit.role, credit.person_key!)}
+                              >
+                                {credit.name}
+                              </button>
+                            ) : (
+                              credit.name
+                            )}
+                            {credit.detail ? ` (${credit.detail})` : ''}
+                          </React.Fragment>
+                        ))}
+                      </React.Fragment>
+                    ));
                   })()}
                 </small>
               )}

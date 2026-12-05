@@ -167,13 +167,18 @@ export function entryMenuItems(
   return items;
 }
 
-function groupCredits(credits: NonNullable<Item['music_details']>['credits']) {
-  const groups = new Map<string, string[]>();
+type CreditItem = components['schemas']['MusicTrackCredit'];
+
+function groupCredits(credits: CreditItem[] | undefined) {
+  const groups = new Map<string, CreditItem[]>();
   for (const credit of credits ?? []) {
     const label = credit.role_label;
-    const text = credit.detail ? `${credit.name} (${credit.detail})` : credit.name;
     const list = groups.get(label) ?? [];
-    if (!list.includes(text)) list.push(text);
+    if (
+      !list.some((existing) => existing.name === credit.name && existing.detail === credit.detail)
+    ) {
+      list.push(credit);
+    }
     groups.set(label, list);
   }
   return [...groups.entries()];
@@ -189,7 +194,15 @@ function externalLinkLabel(kind: string): string {
 }
 
 // What the module says about the entry, plus music release details and accepted purchases.
-export function EntryFacts({ item, heading }: { item: Item; heading: string }) {
+export function EntryFacts({
+  item,
+  heading,
+  onOpenCredit,
+}: {
+  item: Item;
+  heading: string;
+  onOpenCredit?: (role: string, personKey: string) => void;
+}) {
   const presentation = item.presentation;
   const music = item.music_details;
   const releaseYear = music?.release_date?.trim().match(/^(\d{4})/)?.[1];
@@ -224,7 +237,26 @@ export function EntryFacts({ item, heading }: { item: Item; heading: string }) {
           )}
           {labels.length > 0 && (
             <p>
-              <strong>{labels.length === 1 ? 'Label' : 'Labels'}:</strong> {labels.join('; ')}
+              <strong>{labels.length === 1 ? 'Label' : 'Labels'}:</strong>{' '}
+              {(music?.labels ?? [])
+                .filter((label) => label.name || label.catalog_number)
+                .map((label, index) => (
+                  <React.Fragment key={`${label.name}:${label.catalog_number ?? ''}`}>
+                    {index > 0 && '; '}
+                    {label.name && onOpenCredit && label.person_key ? (
+                      <button
+                        type="button"
+                        className="link-button"
+                        onClick={() => onOpenCredit('label', label.person_key!)}
+                      >
+                        {label.name}
+                      </button>
+                    ) : (
+                      label.name
+                    )}
+                    {label.catalog_number ? ` · ${label.catalog_number}` : ''}
+                  </React.Fragment>
+                ))}
             </p>
           )}
           {music?.country && (
@@ -242,9 +274,26 @@ export function EntryFacts({ item, heading }: { item: Item; heading: string }) {
               <strong>Release status:</strong> {music!.status}
             </p>
           )}
-          {albumCredits.map(([role, names]) => (
-            <p key={role}>
-              <strong>{role}:</strong> {names.join(', ')}
+          {albumCredits.map(([roleLabel, credits]) => (
+            <p key={roleLabel}>
+              <strong>{roleLabel}:</strong>{' '}
+              {credits.map((credit, index) => (
+                <React.Fragment key={`${credit.name}:${credit.detail ?? ''}`}>
+                  {index > 0 && ', '}
+                  {onOpenCredit && credit.person_key ? (
+                    <button
+                      type="button"
+                      className="link-button"
+                      onClick={() => onOpenCredit(credit.role, credit.person_key!)}
+                    >
+                      {credit.name}
+                    </button>
+                  ) : (
+                    credit.name
+                  )}
+                  {credit.detail ? ` (${credit.detail})` : ''}
+                </React.Fragment>
+              ))}
             </p>
           ))}
           {presentationFields.map((field) => (

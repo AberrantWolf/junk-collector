@@ -14,6 +14,7 @@ import { useBrowseScrollRestore, type ScrollTarget } from '../shell/browse-scrol
 import MoreButton from '../shared/more-button';
 import { LibraryRowView, resetRowTrackCache } from './library-rows';
 import LibraryFilters from './library-filters';
+import LibraryCredits from './library-credits';
 import LibrarySelection, { LibraryGrouping, useLibrarySelection } from './library-selection';
 import type { BrowseLocation } from '../shell/browse-navigation';
 import type { EntryTab } from '../entry/entry-tab';
@@ -438,6 +439,7 @@ export default function LibraryPage(props: Props) {
   const canAddHere =
     props.canAddAnywhere &&
     (!selectedCollection || selectedCollection.content_permissions.can_edit);
+  const showCredits = !!collection && !!libraryType?.creditViews && route.view === 'credits';
   if (curation && canCurate && route.group)
     return <LibraryGrouping ids={route.group} {...selectionProps} />;
   return (
@@ -454,132 +456,173 @@ export default function LibraryPage(props: Props) {
         onAdd={props.onAdd}
         onNavigate={onNavigate}
       />
-      {libraryTotal !== null && (
-        <p role="status" className="muted">
-          {libraryLoaded} of {libraryTotal} entries loaded{busy ? '…' : ''}
-        </p>
-      )}
-      {summaryState !== 'ready' && (
-        <p role={summaryState === 'retrying' ? 'alert' : 'status'} className="muted">
-          {summaryState === 'retrying'
-            ? 'Some summaries could not be updated. Retrying…'
-            : 'Updating library summaries…'}
-        </p>
-      )}
-      {chosenFilter?.description && <p className="muted">{chosenFilter.description}</p>}
-      {filter === 'removed' && (
-        <p className="muted">
-          Removed entries keep their files and history. Open one to restore it or delete it
-          permanently.
-        </p>
-      )}
-      {error && (
-        <div role="alert" className="notice error">
-          {error}
-          <button onClick={() => setError('')} aria-label="Dismiss error">
-            ×
+      {collection && libraryType?.creditViews && (
+        <div className="library-view-switch" role="tablist" aria-label="Library view">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!showCredits}
+            className={!showCredits ? 'active' : undefined}
+            onClick={() => onNavigate({ view: '', role: '', person: '' })}
+          >
+            Albums
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={showCredits}
+            className={showCredits ? 'active' : undefined}
+            onClick={() =>
+              onNavigate({ view: 'credits', role: route.role || 'producer', item: '' })
+            }
+          >
+            Credits
           </button>
         </div>
       )}
-      {settled && !quiet && (
-        <p className="notice">
-          {cursor
-            ? 'That entry isn’t among the rows loaded so far.'
-            : narrowed
-              ? 'That entry isn’t in this list: the search or filter leaves it out.'
-              : 'That entry isn’t in this list.'}{' '}
-          <button
-            type="button"
-            onClick={() => props.onOpenEntry(route.item, 'overview', collection)}
-          >
-            Open it
-          </button>
-          {narrowed && (
-            <>
-              {' '}
-              <button type="button" onClick={() => onNavigate({ search: '', filter: 'all' }, true)}>
-                Show all entries
+      {showCredits ? (
+        <LibraryCredits
+          collection={collection}
+          search={search}
+          role={route.role}
+          person={route.person}
+          onNavigate={onNavigate}
+          onOpenEntry={(itemId, col) => props.onOpenEntry(itemId, 'overview', col)}
+          onSessionExpired={props.onSessionExpired}
+        />
+      ) : (
+        <>
+          {libraryTotal !== null && (
+            <p role="status" className="muted">
+              {libraryLoaded} of {libraryTotal} entries loaded{busy ? '…' : ''}
+            </p>
+          )}
+          {summaryState !== 'ready' && (
+            <p role={summaryState === 'retrying' ? 'alert' : 'status'} className="muted">
+              {summaryState === 'retrying'
+                ? 'Some summaries could not be updated. Retrying…'
+                : 'Updating library summaries…'}
+            </p>
+          )}
+          {chosenFilter?.description && <p className="muted">{chosenFilter.description}</p>}
+          {filter === 'removed' && (
+            <p className="muted">
+              Removed entries keep their files and history. Open one to restore it or delete it
+              permanently.
+            </p>
+          )}
+          {error && (
+            <div role="alert" className="notice error">
+              {error}
+              <button onClick={() => setError('')} aria-label="Dismiss error">
+                ×
               </button>
-            </>
-          )}{' '}
-          <button type="button" onClick={() => toggle(route.item)}>
-            Dismiss
-          </button>
-        </p>
+            </div>
+          )}
+          {settled && !quiet && (
+            <p className="notice">
+              {cursor
+                ? 'That entry isn’t among the rows loaded so far.'
+                : narrowed
+                  ? 'That entry isn’t in this list: the search or filter leaves it out.'
+                  : 'That entry isn’t in this list.'}{' '}
+              <button
+                type="button"
+                onClick={() => props.onOpenEntry(route.item, 'overview', collection)}
+              >
+                Open it
+              </button>
+              {narrowed && (
+                <>
+                  {' '}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate({ search: '', filter: 'all' }, true)}
+                  >
+                    Show all entries
+                  </button>
+                </>
+              )}{' '}
+              <button type="button" onClick={() => toggle(route.item)}>
+                Dismiss
+              </button>
+            </p>
+          )}
+          <section className="entry-list" aria-label="Collection entries" aria-busy={busy}>
+            {!items.length && !busy && !listFailed && summaryState === 'ready' ? (
+              <EmptyState
+                search={search || (filter !== 'all' ? 'filtered' : '')}
+                noCollections={props.noCollections}
+                canAdminister={canAdminister}
+                canCurate={canAddHere}
+                nouns={libraryType?.nouns.entry.many}
+                onCreate={props.onCreateCollection}
+                onAdd={props.onAdd}
+              />
+            ) : (
+              items.map((item) => (
+                <LibraryRowView
+                  key={item.id}
+                  row={item}
+                  collectionTypes={collectionTypes}
+                  expanded={route.item === item.id}
+                  tick={
+                    selection.offers(item)
+                      ? {
+                          checked: selection.ids.has(item.id),
+                          onChange: (on) => selection.toggle(item, on),
+                        }
+                      : undefined
+                  }
+                  onToggle={() => toggle(item.id)}
+                  onOpen={() => props.onOpenEntry(item.id, 'overview', item.collection_id)}
+                  onAddTrackToList={
+                    curation && item.can_edit && !item.deleted
+                      ? (source, track) =>
+                          props.onAddTrackToList(
+                            {
+                              id: item.id,
+                              collection_id: item.collection_id,
+                              title: item.title,
+                              module: item.module,
+                            },
+                            source,
+                            track,
+                          )
+                      : undefined
+                  }
+                  onSessionExpired={props.onSessionExpired}
+                />
+              ))
+            )}
+            <LibrarySelection {...selectionProps} />
+            {listFailed && (
+              <div className="empty">
+                <h2>Entries could not be loaded</h2>
+                <button onClick={() => setLocalRefresh((v) => v + 1)}>Retry loading entries</button>
+              </div>
+            )}
+            {cursor && (
+              <MoreButton
+                className="load-more"
+                auto={!listFailed && !error}
+                loading={busy}
+                loadingText="Loading entries…"
+                onClick={() => {
+                  if (cursor && !busy) props.onPages(pages + 1);
+                }}
+              >
+                Load more
+              </MoreButton>
+            )}
+            {busy && !cursor && (
+              <p role="status" className="muted">
+                Loading entries…
+              </p>
+            )}
+          </section>
+        </>
       )}
-      <section className="entry-list" aria-label="Collection entries" aria-busy={busy}>
-        {!items.length && !busy && !listFailed && summaryState === 'ready' ? (
-          <EmptyState
-            search={search || (filter !== 'all' ? 'filtered' : '')}
-            noCollections={props.noCollections}
-            canAdminister={canAdminister}
-            canCurate={canAddHere}
-            nouns={libraryType?.nouns.entry.many}
-            onCreate={props.onCreateCollection}
-            onAdd={props.onAdd}
-          />
-        ) : (
-          items.map((item) => (
-            <LibraryRowView
-              key={item.id}
-              row={item}
-              collectionTypes={collectionTypes}
-              expanded={route.item === item.id}
-              tick={
-                selection.offers(item)
-                  ? {
-                      checked: selection.ids.has(item.id),
-                      onChange: (on) => selection.toggle(item, on),
-                    }
-                  : undefined
-              }
-              onToggle={() => toggle(item.id)}
-              onOpen={() => props.onOpenEntry(item.id, 'overview', item.collection_id)}
-              onAddTrackToList={
-                curation && item.can_edit && !item.deleted
-                  ? (source, track) =>
-                      props.onAddTrackToList(
-                        {
-                          id: item.id,
-                          collection_id: item.collection_id,
-                          title: item.title,
-                          module: item.module,
-                        },
-                        source,
-                        track,
-                      )
-                  : undefined
-              }
-              onSessionExpired={props.onSessionExpired}
-            />
-          ))
-        )}
-        <LibrarySelection {...selectionProps} />
-        {listFailed && (
-          <div className="empty">
-            <h2>Entries could not be loaded</h2>
-            <button onClick={() => setLocalRefresh((v) => v + 1)}>Retry loading entries</button>
-          </div>
-        )}
-        {cursor && (
-          <MoreButton
-            className="load-more"
-            auto={!listFailed && !error}
-            loading={busy}
-            loadingText="Loading entries…"
-            onClick={() => {
-              if (cursor && !busy) props.onPages(pages + 1);
-            }}
-          >
-            Load more
-          </MoreButton>
-        )}
-        {busy && !cursor && (
-          <p role="status" className="muted">
-            Loading entries…
-          </p>
-        )}
-      </section>
     </>
   );
 }

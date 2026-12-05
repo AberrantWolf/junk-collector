@@ -279,7 +279,9 @@ pub(crate) fn project(tx: &Connection, record: &RevisionRecord, path: &str) -> R
     item.validate()?;
     tx.execute("INSERT INTO items VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,title=excluded.title,subtitle=excluded.subtitle,record=excluded.record,path=excluded.path,deleted=excluded.deleted", params![item.id.to_string(),item.collection_id.to_string(),item.revision.0,item.title,item.subtitle,serde_json::to_string(item).map_err(storage)?,path,item.deleted]).map_err(storage)?;
     browse::project(tx, item)?;
+    music_credits::project(tx, item, None, &[], None)?;
     music_search::project(tx, item, None, &[], None)?;
+    let extra_search = collector_app::music_search_extra_text(item, None, &[]);
     tx.execute("DELETE FROM search WHERE id=?", [item.id.to_string()])
         .map_err(storage)?;
     tx.execute(
@@ -288,10 +290,11 @@ pub(crate) fn project(tx: &Connection, record: &RevisionRecord, path: &str) -> R
             item.id.to_string(),
             item.title,
             format!(
-                "{} {} {}",
+                "{} {} {} {}",
                 item.subtitle,
                 collector_app::browse_sort_fields(item).0,
-                collector_app::browse_sort_fields(item).1
+                collector_app::browse_sort_fields(item).1,
+                extra_search
             )
         ],
     )

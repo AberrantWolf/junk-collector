@@ -1201,6 +1201,7 @@ pub(crate) fn entry_row_statements() -> Vec<String> {
         format!("DELETE FROM album_group_separations WHERE owner_id IN {ITEMS} OR item_id IN {ITEMS} OR peer_id IN {ITEMS}"),
         format!("DELETE FROM metadata_language_display WHERE item_id IN {ITEMS}"),
         format!("DELETE FROM album_group_members WHERE item_id IN {ITEMS}"),
+        format!("DELETE FROM music_credits WHERE item_id IN {ITEMS}"),
         format!("DELETE FROM music_search WHERE item_id IN {ITEMS}"),
         format!("DELETE FROM library_entries WHERE item_id IN {ITEMS}"),
         format!("DELETE FROM library_entry_attempts WHERE item_id IN {ITEMS}"),

@@ -798,6 +798,16 @@ function App() {
             curation={!!features?.curation}
             refresh={refresh}
             collectionTypes={collectionTypes}
+            onOpenCredit={(collection, role, person) =>
+              navigate({
+                page: 'library',
+                collection,
+                view: 'credits',
+                role,
+                person,
+                item: '',
+              })
+            }
             onTab={(tab, replace) => navigate({ tab }, replace ?? true)}
             onBack={() => {
               const queue = reviewQueue && decodeQueue(reviewQueue);
