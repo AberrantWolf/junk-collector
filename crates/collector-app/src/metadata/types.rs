@@ -31,6 +31,10 @@ pub enum MetadataAuthorityChange {
         candidate: MetadataCandidateIdentity,
     },
     ClearSelectedCandidate,
+    /// Explicitly detach from the current match without falling back to automatic matching.
+    DetachMatch,
+    /// Remove an explicitly linked supplemental Discogs release override.
+    ClearDiscogsLink,
     SetFieldOverride {
         field: MetadataField,
         value: String,
@@ -402,6 +406,64 @@ pub struct MetadataReviewView {
     /// entry's module's current one. Absent when the module isn't installed.
     pub domain_schema_version: Option<u32>,
     pub identification: Option<collector_modules::games::GameIdentification>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct MusicBrainzEditionSummary {
+    pub release_id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disambiguation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub barcode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    pub disc_count: u16,
+    pub track_count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    pub matches_disc_id: bool,
+    pub is_current: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct MusicBrainzEditionsPage {
+    pub editions: Vec<MusicBrainzEditionSummary>,
+    pub total_count: u32,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MusicBrainzEditionRecord {
+    pub release_id: String,
+    pub title: String,
+    pub disambiguation: Option<String>,
+    pub date: Option<String>,
+    pub country: Option<String>,
+    pub barcode: Option<String>,
+    pub format: Option<String>,
+    pub disc_count: u16,
+    pub track_count: u32,
+    pub labels: Vec<String>,
+    pub disc_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MusicBrainzEditionLookupResult {
+    pub editions: Vec<MusicBrainzEditionRecord>,
+    pub total_count: u32,
+    pub truncated: bool,
+}
+
+pub trait MusicBrainzEditionLookupPort: Send + Sync {
+    fn release_group_editions(
+        &self,
+        release_group_id: &str,
+    ) -> Result<MusicBrainzEditionLookupResult>;
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]

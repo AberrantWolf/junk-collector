@@ -189,6 +189,17 @@ pub(crate) async fn metadata_review(
     ))
 }
 
+#[utoipa::path(get, path = "/api/v1/items/{id}/metadata/musicbrainz-editions", params(("id" = ItemId, Path)), responses((status = 200, body = collector_app::MusicBrainzEditionsPage), (status = 403), (status = 404), (status = 503)))]
+pub(crate) async fn musicbrainz_editions(
+    State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
+    Path(id): Path<ItemId>,
+) -> ApiResult<Json<collector_app::MusicBrainzEditionsPage>> {
+    Ok(Json(
+        blocking(move || state.service.musicbrainz_editions(&actor, id)).await?,
+    ))
+}
+
 #[utoipa::path(put, path = "/api/v1/items/{id}/metadata", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = UpdateMetadataAuthorityCommand, responses((status = 200, body = MetadataReviewView), (status = 403), (status = 404), (status = 409), (status = 422)))]
 pub(crate) async fn update_metadata_authority(
     State(state): State<AppState>,

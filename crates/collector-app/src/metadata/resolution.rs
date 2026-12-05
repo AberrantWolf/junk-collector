@@ -225,6 +225,7 @@ pub fn metadata_authority_for_inventory(
     {
         authority.field_overrides.clear();
         authority.selected_candidate = None;
+        authority.detached = false;
         authority.domain_overrides = None;
     }
     if record.revision.0 <= item.lifecycle.automatic_metadata_through
@@ -582,8 +583,13 @@ pub(crate) fn resolve_metadata_fields_with_policy(
                 .unwrap_or(accepted)
         })
         .or(proposed);
-    let candidate = selected.or(automatic);
-    let ambiguous = selected.is_none() && accepted.is_none() && uncertain.is_some();
+    let candidate = if authority.detached {
+        None
+    } else {
+        selected.or(automatic)
+    };
+    let ambiguous =
+        !authority.detached && selected.is_none() && accepted.is_none() && uncertain.is_some();
     let field = |kind: MetadataField| {
         authority
             .field_overrides
@@ -704,8 +710,22 @@ pub(super) fn apply_authority_change(
                 ));
             }
             authority.selected_candidate = Some(candidate.clone());
+            authority.detached = false;
         }
-        MetadataAuthorityChange::ClearSelectedCandidate => authority.selected_candidate = None,
+        MetadataAuthorityChange::ClearSelectedCandidate => {
+            authority.selected_candidate = None;
+            authority.detached = false;
+        }
+        MetadataAuthorityChange::DetachMatch => {
+            authority.selected_candidate = None;
+            authority.detached = true;
+        }
+        MetadataAuthorityChange::ClearDiscogsLink => {
+            authority.domain_overrides = collector_modules::music::clear_discogs_release_id(
+                authority.domain_overrides.as_ref(),
+            )
+            .map_err(Error::from)?;
+        }
         MetadataAuthorityChange::SetFieldOverride {
             field,
             value,
@@ -1313,6 +1333,9 @@ pub fn music_membership_candidates(
     history: &[MetadataCandidateObservation],
 ) -> Result<Vec<MetadataCandidateObservation>> {
     let authority = metadata_authority_for_inventory(item, record)?;
+    if authority.detached {
+        return Ok(Vec::new());
+    }
     let current =
         current_metadata_candidates(&authority, history, record_current_candidates(item, record))?;
     if let Some(selected) = &authority.selected_candidate {

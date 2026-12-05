@@ -243,6 +243,7 @@ pub(crate) fn curation_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(cancel_music_preparation_batch))
         .routes(routes!(retry_music_preparation_batch))
         .routes(routes!(metadata_review, update_metadata_authority))
+        .routes(routes!(musicbrainz_editions))
         .routes(routes!(metadata_summary))
         .routes(routes!(identify_game_entry))
         .routes(routes!(resolve_metadata, metadata_resolutions))

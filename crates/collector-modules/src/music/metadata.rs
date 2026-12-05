@@ -772,6 +772,41 @@ pub fn musicbrainz_metadata_candidates(
     Ok(candidates)
 }
 
+pub fn parse_musicbrainz_release_id(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    if validate_mbid(&lowered).is_ok() {
+        return Some(lowered);
+    }
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))?;
+    let (host_port, rest) = without_scheme.split_once('/')?;
+    let host = host_port
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let allowed_host = host == "musicbrainz.org" || host.ends_with(".musicbrainz.org");
+    if !allowed_host {
+        return None;
+    }
+    let path = rest.split(['?', '#']).next().unwrap_or("");
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    for window in segments.windows(2) {
+        if window[0].eq_ignore_ascii_case("release") {
+            let candidate = window[1].to_ascii_lowercase();
+            if validate_mbid(&candidate).is_ok() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
 fn validate_mbid(value: &str) -> Result<()> {
     let valid = value.len() == 36
         && value.bytes().enumerate().all(|(index, byte)| {

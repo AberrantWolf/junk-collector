@@ -293,16 +293,23 @@ impl CollectionService {
             AcquireMetadataCommand::MusicBrainzRelease {
                 release_id,
                 refresh,
-            } => (
-                MUSICBRAINZ_PROVIDER_ID,
-                MUSICBRAINZ_ACQUIRE_OPERATION,
-                serde_json::to_value(MusicBrainzQuery::ReleaseId {
-                    release_id,
-                    refresh,
-                }),
-                8 * 1024 * 1024,
-                None,
-            ),
+            } => {
+                let release_id =
+                    collector_modules::music::parse_musicbrainz_release_id(&release_id)
+                        .ok_or_else(|| {
+                            Error::Invalid("Enter a valid MusicBrainz release ID or URL.".into())
+                        })?;
+                (
+                    MUSICBRAINZ_PROVIDER_ID,
+                    MUSICBRAINZ_ACQUIRE_OPERATION,
+                    serde_json::to_value(MusicBrainzQuery::ReleaseId {
+                        release_id,
+                        refresh,
+                    }),
+                    8 * 1024 * 1024,
+                    None,
+                )
+            }
             AcquireMetadataCommand::MusicBrainzDisc { disc_id, refresh } => (
                 MUSICBRAINZ_PROVIDER_ID,
                 MUSICBRAINZ_ACQUIRE_OPERATION,

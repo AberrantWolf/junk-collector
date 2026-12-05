@@ -29,6 +29,7 @@ pub struct CollectionService {
     pub(crate) management: Arc<dyn CollectionManagementPort>,
     pub(crate) audio_converter: Option<Arc<dyn AudioConversionPort>>,
     pub(crate) artwork_source: Option<Arc<dyn ArtworkSourcePort>>,
+    pub(crate) musicbrainz_edition_lookup: Option<Arc<dyn MusicBrainzEditionLookupPort>>,
     pub(crate) catalog_uploads: Option<Arc<dyn UploadedCatalogPort>>,
     pub(crate) backup_history: Option<Arc<dyn BackupHistoryPort>>,
     pub(crate) purchase_inbox: Option<Arc<dyn PurchaseInboxPort>>,

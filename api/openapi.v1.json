@@ -6818,6 +6818,42 @@
         }
       }
     },
+    "/api/v1/items/{id}/metadata/musicbrainz-editions": {
+      "get": {
+        "operationId": "musicbrainz_editions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MusicBrainzEditionsPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "503": {
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/items/{id}/metadata/refresh": {
       "post": {
         "operationId": "apply_metadata_snapshot",
@@ -19481,6 +19517,10 @@
               }
             ]
           },
+          "detached": {
+            "type": "boolean",
+            "description": "True when the curator explicitly detached from automatic/selected matches."
+          },
           "domain_overrides": {
             "oneOf": [
               {
@@ -19511,7 +19551,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/MetadataCandidateIdentity",
-                "description": "`None` means automatic candidate selection."
+                "description": "`None` means automatic candidate selection (unless `detached` is true)."
               },
               {
                 "type": "null"
@@ -19558,6 +19598,36 @@
                 "type": "string",
                 "enum": [
                   "clear_selected_candidate"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Explicitly detach from the current match without falling back to automatic matching.",
+            "required": [
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "detach_match"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Remove an explicitly linked supplemental Discogs release override.",
+            "required": [
+              "change"
+            ],
+            "properties": {
+              "change": {
+                "type": "string",
+                "enum": [
+                  "clear_discogs_link"
                 ]
               }
             }
@@ -21316,6 +21386,101 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "MusicBrainzEditionSummary": {
+        "type": "object",
+        "required": [
+          "release_id",
+          "title",
+          "disc_count",
+          "track_count",
+          "matches_disc_id",
+          "is_current"
+        ],
+        "properties": {
+          "barcode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disambiguation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disc_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_current": {
+            "type": "boolean"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "matches_disc_id": {
+            "type": "boolean"
+          },
+          "release_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "track_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "MusicBrainzEditionsPage": {
+        "type": "object",
+        "required": [
+          "editions",
+          "total_count",
+          "truncated"
+        ],
+        "properties": {
+          "editions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MusicBrainzEditionSummary"
+            }
+          },
+          "total_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
           }
         }
       },

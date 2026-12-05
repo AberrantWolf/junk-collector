@@ -2063,6 +2063,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/items/{id}/metadata/musicbrainz-editions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["musicbrainz_editions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/items/{id}/metadata/refresh": {
         parameters: {
             query?: never;
@@ -5587,6 +5603,8 @@ export interface components {
             artwork_choice?: components["schemas"]["AssetId"] | null;
             automatic_candidate?: components["schemas"]["MetadataCandidateIdentity"] | null;
             automatic_language?: components["schemas"]["LanguageTag"] | null;
+            /** @description True when the curator explicitly detached from automatic/selected matches. */
+            detached?: boolean;
             domain_overrides?: components["schemas"]["ModuleData"] | null;
             field_overrides: components["schemas"]["MetadataFieldOverride"][];
             /**
@@ -5611,6 +5629,12 @@ export interface components {
         } | {
             /** @enum {string} */
             change: "clear_selected_candidate";
+        } | {
+            /** @enum {string} */
+            change: "detach_match";
+        } | {
+            /** @enum {string} */
+            change: "clear_discogs_link";
         } | {
             /** @enum {string} */
             change: "set_field_override";
@@ -6066,6 +6090,28 @@ export interface components {
             padding_frames?: number | null;
             /** Format: int32 */
             sample_rate: number;
+        };
+        MusicBrainzEditionSummary: {
+            barcode?: string | null;
+            country?: string | null;
+            date?: string | null;
+            disambiguation?: string | null;
+            /** Format: int32 */
+            disc_count: number;
+            format?: string | null;
+            is_current: boolean;
+            labels?: string[];
+            matches_disc_id: boolean;
+            release_id: string;
+            title: string;
+            /** Format: int32 */
+            track_count: number;
+        };
+        MusicBrainzEditionsPage: {
+            editions: components["schemas"]["MusicBrainzEditionSummary"][];
+            /** Format: int32 */
+            total_count: number;
+            truncated: boolean;
         };
         /** @enum {string} */
         MusicBrainzReleaseKind: "physical_cd" | "digital_only" | "other";
@@ -14058,6 +14104,49 @@ export interface operations {
                 };
                 content: {
                     "image/jpeg": unknown;
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    musicbrainz_editions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["schemas"]["ItemId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MusicBrainzEditionsPage"];
                 };
             };
             /** @description Forbidden */

@@ -1009,6 +1009,7 @@ impl CollectionService {
             authority.selected_candidate = selected
                 .as_ref()
                 .and_then(|value| value.selected_candidate.clone());
+            authority.detached = selected.as_ref().is_some_and(|value| value.detached);
             authority.automatic_candidate = selected
                 .as_ref()
                 .and_then(|value| value.automatic_candidate.clone());

@@ -68,6 +68,9 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
   const [lookupKind, setLookupKind] = useState<LookupKind>('search');
   const [lookupValue, setLookupValue] = useState('');
   const [discogsDraft, setDiscogsDraft] = useState(item.music_details?.discogs_release_id ?? '');
+  const [editions, setEditions] = useState<components['schemas']['MusicBrainzEditionsPage']>();
+  const [editionsLoading, setEditionsLoading] = useState(false);
+  const [editionsError, setEditionsError] = useState('');
   const [forceRefresh, setForceRefresh] = useState(true);
   const [systemDraft, setSystemDraft] = useState('');
   const systemTouched = useRef(false);
@@ -92,6 +95,27 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
   useEffect(() => {
     setDiscogsDraft(item.music_details?.discogs_release_id ?? '');
   }, [item.id, item.music_details?.discogs_release_id]);
+  useEffect(() => {
+    setEditions(undefined);
+    setEditionsError('');
+  }, [item.id, item.music_details?.musicbrainz_release_id]);
+  async function loadEditions() {
+    setEditionsLoading(true);
+    setEditionsError('');
+    try {
+      const page = await api<components['schemas']['MusicBrainzEditionsPage']>(
+        `/items/${item.id}/metadata/musicbrainz-editions`,
+        { operation: 'Browse MusicBrainz editions' },
+      );
+      setEditions(page);
+    } catch (e) {
+      if (isApiRequestError(e) && e.code === 'unauthenticated')
+        callbacks.current.onSessionExpired();
+      else setEditionsError(requestErrorMessage(e));
+    } finally {
+      setEditionsLoading(false);
+    }
+  }
   const [titleDraft, setTitleDraft] = useState('');
   const [subtitleDraft, setSubtitleDraft] = useState('');
   const draftsTouched = useRef(false);
@@ -906,6 +930,15 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
               </button>
             )
           )}
+          {inUse && (
+            <button
+              type="button"
+              disabled={busy || !can}
+              onClick={() => void update({ change: 'detach_match' }, 'Match detached.')}
+            >
+              Detach match
+            </button>
+          )}
           {musicBrainz && (
             <a
               className="button-link"
@@ -1195,11 +1228,131 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
         </p>
         {chosen ? (
           card(chosen, true)
+        ) : review.authority.detached ? (
+          <div className="metadata-source">
+            <p>
+              Match detached. Manual details stay as you saved them, and you can search for a new
+              match below at any time.
+            </p>
+            <button
+              type="button"
+              disabled={busy || !can}
+              onClick={() =>
+                void update({ change: 'clear_selected_candidate' }, 'Matching is automatic again.')
+              }
+            >
+              Use automatic {terms.singular} matching
+            </button>
+          </div>
         ) : (
           <p>
             No match is in use. The name comes from{' '}
             {fromFiles ? 'the imported files' : 'what was typed when the entry was added'}.
           </p>
+        )}
+        {item.music_details?.musicbrainz_release_group_id && mb?.can_acquire && (
+          <div className="metadata-source">
+            <div className="button-row">
+              <button
+                type="button"
+                disabled={busy || editionsLoading}
+                onClick={() => void loadEditions()}
+              >
+                {editionsLoading
+                  ? 'Loading other editions…'
+                  : editions
+                    ? 'Reload other editions'
+                    : 'Browse other editions'}
+              </button>
+              {editions && (
+                <button type="button" onClick={() => setEditions(undefined)}>
+                  Hide editions
+                </button>
+              )}
+            </div>
+            {editionsError && (
+              <p role="alert" className="notice error">
+                {editionsError}
+              </p>
+            )}
+            {editions && (
+              <>
+                {editions.truncated && (
+                  <p className="muted">
+                    Showing {editions.editions.length} of {editions.total_count} editions in this
+                    release group.
+                  </p>
+                )}
+                {editions.editions.length === 0 ? (
+                  <p className="muted">
+                    No other editions found in this MusicBrainz release group.
+                  </p>
+                ) : (
+                  <ul className="striped-rows">
+                    {editions.editions.map((edition) => {
+                      const facts = [
+                        edition.format,
+                        edition.country,
+                        edition.date,
+                        edition.disc_count > 1
+                          ? `${edition.disc_count} discs · ${edition.track_count} tracks`
+                          : edition.track_count > 0
+                            ? `${edition.track_count} tracks`
+                            : undefined,
+                        (edition.labels ?? []).join('; ') || undefined,
+                        edition.barcode ? `Barcode ${edition.barcode}` : undefined,
+                      ].filter(Boolean);
+                      return (
+                        <li key={edition.release_id} className="source-row">
+                          <div>
+                            <strong>{edition.title}</strong>
+                            {edition.disambiguation && (
+                              <span className="muted"> ({edition.disambiguation})</span>
+                            )}
+                            {edition.is_current && (
+                              <span className="identity ok"> Current edition</span>
+                            )}
+                            {!edition.is_current && edition.matches_disc_id && (
+                              <span className="identity ok"> Matches your disc</span>
+                            )}
+                            {facts.length > 0 && <div className="muted">{facts.join(' · ')}</div>}
+                          </div>
+                          <div className="button-row">
+                            <a
+                              className="button-link"
+                              href={`https://musicbrainz.org/release/${edition.release_id}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              Open ↗
+                            </a>
+                            {!edition.is_current && (
+                              <button
+                                type="button"
+                                disabled={busy || !!pending || !can}
+                                onClick={() =>
+                                  void acquire(
+                                    {
+                                      source: 'music_brainz_release',
+                                      release_id: edition.release_id,
+                                      refresh: true,
+                                    },
+                                    { stage: 'metadata' },
+                                  )
+                                }
+                              >
+                                Fetch this edition
+                              </button>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </>
+            )}
+          </div>
         )}
         {(others.length > 0 || hiddenCandidates > 0) && (
           <div className="identity-others">
@@ -1278,6 +1431,23 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
                     ? 'Refresh Discogs credits'
                     : 'Fetch Discogs credits'}
                 </button>
+                {Boolean(
+                  (
+                    review.authority.domain_overrides?.payload as
+                      | { discogs_release_id?: string }
+                      | undefined
+                  )?.discogs_release_id,
+                ) && (
+                  <button
+                    type="button"
+                    disabled={busy || !!pending || !can}
+                    onClick={() =>
+                      void update({ change: 'clear_discogs_link' }, 'Discogs link removed.')
+                    }
+                  >
+                    Remove custom link
+                  </button>
+                )}
               </div>
             )}
             <div className="button-row">
@@ -1399,13 +1569,21 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
               disabled={busy || !!pending || !mb?.can_acquire}
               value={lookupId}
               onChange={(event) => {
-                const choice = review.lookup_choices.find(
-                  (value) => value.id === event.target.value,
-                );
-                setLookupId(event.target.value);
+                const next = event.target.value;
+                const choice = review.lookup_choices.find((value) => value.id === next);
+                setLookupId(next);
                 if (choice) {
                   setLookupKind(choice.kind);
                   setLookupValue(choice.value);
+                } else if (next === 'custom-release') {
+                  setLookupKind('release_id');
+                  setLookupValue('');
+                } else if (next === 'custom-disc') {
+                  setLookupKind('disc_id');
+                  setLookupValue('');
+                } else if (next === 'custom-search') {
+                  setLookupKind('search');
+                  setLookupValue('');
                 }
               }}
             >
@@ -1416,7 +1594,7 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
                 </option>
               ))}
               <option value="custom-search">Enter another search</option>
-              <option value="custom-release">Enter a MusicBrainz release ID</option>
+              <option value="custom-release">Enter a MusicBrainz release URL or ID</option>
               <option value="custom-disc">Enter a MusicBrainz disc ID</option>
             </select>
           </label>
@@ -1433,7 +1611,7 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
                   }}
                 >
                   <option value="search">Search text</option>
-                  <option value="release_id">MusicBrainz release ID</option>
+                  <option value="release_id">MusicBrainz release URL or ID</option>
                   <option value="disc_id">MusicBrainz disc ID</option>
                 </select>
               </label>
@@ -1441,6 +1619,11 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
                 Search value
                 <input
                   value={lookupValue}
+                  placeholder={
+                    lookupKind === 'release_id'
+                      ? 'https://musicbrainz.org/release/… or MBID'
+                      : undefined
+                  }
                   onChange={(event) => setLookupValue(event.target.value)}
                 />
               </label>

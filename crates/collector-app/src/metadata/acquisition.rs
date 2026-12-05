@@ -91,15 +91,22 @@ impl CollectionService {
             AcquireMetadataCommand::MusicBrainzRelease {
                 release_id,
                 refresh,
-            } => self.enqueue_musicbrainz_metadata_acquisition(
-                actor,
-                item_id,
-                collector_modules::music::MusicBrainzQuery::ReleaseId {
-                    release_id,
-                    refresh,
-                },
-                context,
-            ),
+            } => {
+                let release_id =
+                    collector_modules::music::parse_musicbrainz_release_id(&release_id)
+                        .ok_or_else(|| {
+                            Error::Invalid("Enter a valid MusicBrainz release ID or URL.".into())
+                        })?;
+                self.enqueue_musicbrainz_metadata_acquisition(
+                    actor,
+                    item_id,
+                    collector_modules::music::MusicBrainzQuery::ReleaseId {
+                        release_id,
+                        refresh,
+                    },
+                    context,
+                )
+            }
             AcquireMetadataCommand::MusicBrainzDisc { disc_id, refresh } => self
                 .enqueue_musicbrainz_metadata_acquisition(
                     actor,
@@ -189,6 +196,14 @@ impl CollectionService {
 
     pub fn with_artwork_source(mut self, provider: std::sync::Arc<dyn ArtworkSourcePort>) -> Self {
         self.artwork_source = Some(provider);
+        self
+    }
+
+    pub fn with_musicbrainz_edition_lookup(
+        mut self,
+        provider: std::sync::Arc<dyn MusicBrainzEditionLookupPort>,
+    ) -> Self {
+        self.musicbrainz_edition_lookup = Some(provider);
         self
     }
 
@@ -861,7 +876,11 @@ impl CollectionService {
             );
         }
         authority.automatic_language = Some(LanguageTag::new(preferred_language)?);
-        if !is_supplemental_discogs && available && authority.selected_candidate.is_none() {
+        if !is_supplemental_discogs
+            && available
+            && !authority.detached
+            && authority.selected_candidate.is_none()
+        {
             let (automatic, _) = automatic_metadata_candidate_for_source(
                 &command.observation.candidates,
                 preferred_language,
@@ -1365,6 +1384,7 @@ impl CollectionService {
                 && matches.next().is_none()
             {
                 authority.selected_candidate = Some(candidate.identity.clone());
+                authority.detached = false;
             }
         }
         authority.validate()?;
@@ -1558,6 +1578,7 @@ impl CollectionService {
             }
         }
         authority.selected_candidate = Some(candidate.identity.clone());
+        authority.detached = false;
         authority.domain_overrides = Some(ModuleData {
             module: item.domain.module.clone(),
             schema_version: item.domain.schema_version,

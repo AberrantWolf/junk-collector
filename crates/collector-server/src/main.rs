@@ -1168,7 +1168,8 @@ async fn main() -> Result<()> {
                         musicbrainz_id.clone(),
                         Arc::new(collector_app::BoundedProviderAdapter(musicbrainz.clone())),
                     )?
-                    .with_catalog_parser(musicbrainz_id, musicbrainz)?;
+                    .with_catalog_parser(musicbrainz_id, musicbrainz.clone())?
+                    .with_musicbrainz_edition_lookup(musicbrainz);
 
                 #[cfg(debug_assertions)]
                 let cover_art =

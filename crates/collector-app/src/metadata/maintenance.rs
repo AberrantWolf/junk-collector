@@ -99,6 +99,7 @@ impl CollectionService {
     ) -> Result<()> {
         if item.domain.module.0 != "org.junk.music"
             || item.domain.schema_version != 1
+            || authority.detached
             || authority.selected_candidate.is_some()
         {
             return Ok(());

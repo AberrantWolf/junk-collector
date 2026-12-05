@@ -67,6 +67,7 @@ impl CollectionService {
             management,
             audio_converter: None,
             artwork_source: None,
+            musicbrainz_edition_lookup: None,
             catalog_uploads: None,
             backup_history: None,
             purchase_inbox: None,

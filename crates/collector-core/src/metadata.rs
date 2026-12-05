@@ -181,11 +181,18 @@ pub struct MetadataFieldOverride {
     pub language: Option<LanguageTag>,
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Clone, Debug, Default, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MetadataAuthority {
-    /// `None` means automatic candidate selection.
+    /// `None` means automatic candidate selection (unless `detached` is true).
     pub selected_candidate: Option<MetadataCandidateIdentity>,
+    /// True when the curator explicitly detached from automatic/selected matches.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub detached: bool,
     /// Last accepted automatic decision, distinct from explicit user selection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic_candidate: Option<MetadataCandidateIdentity>,
@@ -235,6 +242,8 @@ impl<'de> Deserialize<'de> for MetadataAuthority {
         struct Wire {
             selected_candidate: Option<MetadataCandidateIdentity>,
             #[serde(default)]
+            detached: bool,
+            #[serde(default)]
             automatic_candidate: Option<MetadataCandidateIdentity>,
             #[serde(default)]
             automatic_language: Option<LanguageTag>,
@@ -257,6 +266,7 @@ impl<'de> Deserialize<'de> for MetadataAuthority {
         let wire = Wire::deserialize(deserializer)?;
         let mut result = Self {
             selected_candidate: wire.selected_candidate,
+            detached: wire.detached,
             automatic_candidate: wire.automatic_candidate,
             automatic_language: wire.automatic_language,
             field_overrides: Vec::new(),

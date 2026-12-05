@@ -556,6 +556,178 @@ impl CatalogParserPort for MusicBrainzProvider {
     }
 }
 
+struct InteractiveEditionContext;
+impl ProcessingExecutionContext for InteractiveEditionContext {
+    fn frozen_job(&self) -> &collector_app::FrozenJobInput {
+        panic!("interactive edition preview does not inspect frozen job inputs")
+    }
+    fn cancellation_requested(&self) -> Result<bool> {
+        Ok(false)
+    }
+    fn report_progress(&mut self, _phase: &str, _completed: u64, _total: u64) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl collector_app::MusicBrainzEditionLookupPort for MusicBrainzProvider {
+    fn release_group_editions(
+        &self,
+        release_group_id: &str,
+    ) -> Result<collector_app::MusicBrainzEditionLookupResult> {
+        const PAGE_SIZE: usize = 100;
+        const MAX_EDITIONS: usize = 200;
+        let mut editions = Vec::new();
+        let mut total_count = 0u32;
+        for page in 0..2 {
+            let offset = page * PAGE_SIZE;
+            let mut url = self
+                .origin
+                .join("/ws/2/release")
+                .map_err(|error| Error::Invalid(format!("invalid MusicBrainz URL: {error}")))?;
+            let limit_str = PAGE_SIZE.to_string();
+            let offset_str = offset.to_string();
+            url.query_pairs_mut().extend_pairs([
+                ("release-group", release_group_id),
+                ("inc", "media+labels+discids+artist-credits"),
+                ("limit", limit_str.as_str()),
+                ("offset", offset_str.as_str()),
+                ("fmt", "json"),
+            ]);
+            let cache_key = url.as_str().to_owned();
+            let (status, bytes) = if let Some(cached) = self.cached(&cache_key)? {
+                (cached.status, cached.bytes)
+            } else {
+                let mut ctx = InteractiveEditionContext;
+                let (status, bytes, media_type) =
+                    self.fetch_with_retries(url, MAX_JSON_BYTES, &mut ctx, true, "MusicBrainz")?;
+                if matches!(status, StatusCode::OK | StatusCode::NOT_FOUND) {
+                    let ttl = if status == StatusCode::OK {
+                        self.success_cache_ttl
+                    } else {
+                        self.negative_cache_ttl
+                    };
+                    if let Ok(mut cache) = self.cache.lock() {
+                        cache.retain(|_, entry| entry.expires_at > SystemTime::now());
+                        while cache.len() >= 128
+                            || cache.values().map(|entry| entry.bytes.len()).sum::<usize>()
+                                + bytes.len()
+                                > 32 * 1024 * 1024
+                        {
+                            let Some(oldest) = cache
+                                .iter()
+                                .min_by_key(|(_, entry)| entry.expires_at)
+                                .map(|(key, _)| key.clone())
+                            else {
+                                break;
+                            };
+                            cache.remove(&oldest);
+                        }
+                        cache.insert(
+                            cache_key,
+                            CachedResponse {
+                                status,
+                                bytes: bytes.clone(),
+                                media_type,
+                                expires_at: SystemTime::now() + ttl,
+                            },
+                        );
+                    }
+                }
+                (status, bytes)
+            };
+            if status == StatusCode::NOT_FOUND {
+                break;
+            }
+            if status != StatusCode::OK {
+                return Err(Error::Unavailable(format!(
+                    "MusicBrainz returned HTTP {}",
+                    status.as_u16()
+                )));
+            }
+            if let Ok(raw) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                && let Some(count) = raw.get("release-count").and_then(|v| v.as_u64())
+            {
+                total_count = u32::try_from(count).unwrap_or(u32::MAX);
+            }
+            let parsed =
+                junk_libs_music::provider::parse_releases(&bytes, false).map_err(|error| {
+                    Error::Invalid(format!("invalid MusicBrainz response: {error}"))
+                })?;
+            let page_len = parsed.releases.len();
+            for release in parsed.releases {
+                let mut formats = Vec::new();
+                for medium in &release.media {
+                    if let Some(fmt) = medium
+                        .format
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        && !formats.iter().any(|existing: &String| existing == fmt)
+                    {
+                        formats.push(fmt.to_owned());
+                    }
+                }
+                let disc_count = u16::try_from(release.media.len()).unwrap_or(u16::MAX);
+                let track_count: u32 = release
+                    .media
+                    .iter()
+                    .map(|m| {
+                        let listed = u32::try_from(m.tracks.len()).unwrap_or(0);
+                        if listed > 0 { listed } else { m.track_count }
+                    })
+                    .sum();
+                let labels = release
+                    .labels
+                    .iter()
+                    .filter_map(|l| {
+                        let name = l.name.trim();
+                        let cat = l.catalog_number.as_deref().map(str::trim).unwrap_or("");
+                        match (name.is_empty(), cat.is_empty()) {
+                            (true, true) => None,
+                            (false, true) => Some(name.to_owned()),
+                            (true, false) => Some(cat.to_owned()),
+                            (false, false) => Some(format!("{name} · {cat}")),
+                        }
+                    })
+                    .collect();
+                let mut disc_ids: Vec<String> = release
+                    .media
+                    .iter()
+                    .flat_map(|m| m.disc_ids.iter().cloned())
+                    .collect();
+                disc_ids.sort();
+                disc_ids.dedup();
+                editions.push(collector_app::MusicBrainzEditionRecord {
+                    release_id: release.id,
+                    title: release.title,
+                    disambiguation: release.disambiguation,
+                    date: release.date,
+                    country: release.country,
+                    barcode: release.barcode,
+                    format: (!formats.is_empty()).then(|| formats.join(" + ")),
+                    disc_count,
+                    track_count,
+                    labels,
+                    disc_ids,
+                });
+            }
+            if page_len < PAGE_SIZE
+                || editions.len() >= MAX_EDITIONS
+                || (total_count > 0 && editions.len() >= total_count as usize)
+            {
+                break;
+            }
+        }
+        let effective_total = total_count.max(u32::try_from(editions.len()).unwrap_or(u32::MAX));
+        let truncated = effective_total as usize > editions.len();
+        Ok(collector_app::MusicBrainzEditionLookupResult {
+            editions,
+            total_count: effective_total,
+            truncated,
+        })
+    }
+}
+
 pub struct CoverArtArchiveProvider {
     client: Option<Client>,
     origin: Url,

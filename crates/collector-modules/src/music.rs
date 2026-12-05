@@ -125,6 +125,19 @@ pub fn set_discogs_release_id(
     module_data_from_raw_object(current, object)
 }
 
+/// Remove the explicit linked Discogs release ID while retaining all other saved overrides.
+pub fn clear_discogs_release_id(previous: Option<&ModuleData>) -> ModuleResult<Option<ModuleData>> {
+    let Some(current) = previous else {
+        return Ok(None);
+    };
+    let mut object = raw_domain_object(current)?;
+    object.remove("discogs_release_id");
+    if object.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(module_data_from_raw_object(current, object)?))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MusicDiscAssignment {

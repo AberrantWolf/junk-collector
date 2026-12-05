@@ -218,6 +218,111 @@ impl CollectionService {
         )
     }
 
+    /// Preview sibling MusicBrainz editions in the adopted release's release group
+    /// without polluting the entry's stored candidate history.
+    pub fn musicbrainz_editions(
+        &self,
+        actor: &Principal,
+        item_id: ItemId,
+    ) -> Result<MusicBrainzEditionsPage> {
+        let item = self.reader.item(item_id)?;
+        let eligibility = self.content_write_eligibility(actor, item.collection_id)?;
+        if item.deleted || eligibility.owner.0 != "org.junk.music" {
+            return Err(Error::NotFound);
+        }
+        let lookup = self.musicbrainz_edition_lookup.as_ref().ok_or_else(|| {
+            Error::Unavailable(
+                "MusicBrainz is not configured. Add providers.musicbrainz_user_agent to the server configuration and restart the server."
+                    .into(),
+            )
+        })?;
+        let display = self.effective_metadata_for_user(&item, actor.user_id)?;
+        let candidates = self
+            .processing
+            .metadata_candidates(item.collection_id, item.id)?;
+        let adopted = (display.resolution != MetadataResolutionKind::Tentative)
+            .then_some(display.candidate.as_ref())
+            .flatten()
+            .filter(|id| id.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID)
+            .and_then(|id| candidates.iter().find(|c| &c.identity == id))
+            .and_then(|c| {
+                c.observation
+                    .parse::<collector_modules::music::MusicBrainzReleaseObservation>()
+                    .ok()
+            });
+        let Some(adopted) = adopted else {
+            return Ok(MusicBrainzEditionsPage {
+                editions: Vec::new(),
+                total_count: 0,
+                truncated: false,
+            });
+        };
+        let Some(release_group_id) = adopted.release_group_id.as_deref() else {
+            return Ok(MusicBrainzEditionsPage {
+                editions: Vec::new(),
+                total_count: 0,
+                truncated: false,
+            });
+        };
+        let computed_disc_ids: BTreeSet<String> = item
+            .captures
+            .iter()
+            .flat_map(|capture| &capture.representations)
+            .filter_map(|rep| {
+                self.recorded_music_layout(item.collection_id, rep.id)
+                    .ok()
+                    .flatten()
+            })
+            .filter_map(|layout| match layout {
+                collector_modules::music::CdProcessingResult::Layout {
+                    disc_ids: Some(ids),
+                    ..
+                } => Some(ids.musicbrainz),
+                _ => None,
+            })
+            .collect();
+        let result = lookup.release_group_editions(release_group_id)?;
+        let mut editions = Vec::with_capacity(result.editions.len());
+        for release in result.editions {
+            let matches_disc_id = release
+                .disc_ids
+                .iter()
+                .any(|disc_id| computed_disc_ids.contains(disc_id));
+            let is_current = release.release_id == adopted.release_id;
+            editions.push(MusicBrainzEditionSummary {
+                release_id: release.release_id,
+                title: release.title,
+                disambiguation: release.disambiguation,
+                date: release.date,
+                country: release.country,
+                barcode: release.barcode,
+                format: release.format,
+                disc_count: release.disc_count,
+                track_count: release.track_count,
+                labels: release.labels,
+                matches_disc_id,
+                is_current,
+            });
+        }
+        editions.sort_by(|a, b| {
+            b.is_current
+                .cmp(&a.is_current)
+                .then_with(|| b.matches_disc_id.cmp(&a.matches_disc_id))
+                .then_with(|| {
+                    a.date
+                        .as_deref()
+                        .unwrap_or("9999")
+                        .cmp(b.date.as_deref().unwrap_or("9999"))
+                })
+                .then_with(|| a.release_id.cmp(&b.release_id))
+        });
+        Ok(MusicBrainzEditionsPage {
+            editions,
+            total_count: result.total_count,
+            truncated: result.truncated,
+        })
+    }
+
     /// Publish a previously acquired Cover Art Archive image as an item Asset.
     pub fn publish_provider_artwork(
         &self,
