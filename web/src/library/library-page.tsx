@@ -159,7 +159,9 @@ export default function LibraryPage(props: Props) {
     const timer = setTimeout(() => setImportPoll((value) => value + 1), 2000);
     return () => clearTimeout(timer);
   }, [collection, search, sort, filter, items, summaryState, importPoll, busy]);
+  const showCredits = !!collection && !!libraryType?.creditViews && route.view === 'credits';
   useEffect(() => {
+    if (showCredits) return;
     const current = ++generation.current;
     const controller = new AbortController();
     const scope = scopeOf();
@@ -347,7 +349,18 @@ export default function LibraryPage(props: Props) {
       controller.abort();
       generation.current++;
     };
-  }, [userId, collection, search, sort, filter, refresh, localRefresh, importPoll, pages]);
+  }, [
+    userId,
+    collection,
+    search,
+    sort,
+    filter,
+    refresh,
+    localRefresh,
+    importPoll,
+    pages,
+    showCredits,
+  ]);
 
   // Expanding or closing a row keeps the page where it is. Opening a row
   // below an open one closes that one, which would pull the chosen row up by
@@ -439,7 +452,6 @@ export default function LibraryPage(props: Props) {
   const canAddHere =
     props.canAddAnywhere &&
     (!selectedCollection || selectedCollection.content_permissions.can_edit);
-  const showCredits = !!collection && !!libraryType?.creditViews && route.view === 'credits';
   if (curation && canCurate && route.group)
     return <LibraryGrouping ids={route.group} {...selectionProps} />;
   return (
@@ -453,6 +465,7 @@ export default function LibraryPage(props: Props) {
         types={shownTypes}
         canCurate={canCurate}
         canAdd={canAddHere}
+        hideSortAndFilter={showCredits}
         onAdd={props.onAdd}
         onNavigate={onNavigate}
       />

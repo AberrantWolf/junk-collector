@@ -3111,6 +3111,14 @@
             }
           },
           {
+            "name": "include_same_name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -11602,6 +11610,10 @@
               "source"
             ],
             "properties": {
+              "adopt": {
+                "type": "boolean",
+                "description": "When true, immediately select the fetched release (clearing detached state)."
+              },
               "refresh": {
                 "type": "boolean"
               },
@@ -11666,6 +11678,10 @@
               "source"
             ],
             "properties": {
+              "explicit_link": {
+                "type": "boolean",
+                "description": "True only when the curator manually entered/pasted this release ID or URL."
+              },
               "refresh": {
                 "type": "boolean"
               },
@@ -19604,7 +19620,7 @@
           },
           {
             "type": "object",
-            "description": "Explicitly detach from the current match without falling back to automatic matching.",
+            "description": "Explicitly detach from the current MusicBrainz match without falling back to automatic matching.\nSet `include_discogs: true` to detach any supplemental Discogs link at the same time.",
             "required": [
               "change"
             ],
@@ -19614,12 +19630,15 @@
                 "enum": [
                   "detach_match"
                 ]
+              },
+              "include_discogs": {
+                "type": "boolean"
               }
             }
           },
           {
             "type": "object",
-            "description": "Remove an explicitly linked supplemental Discogs release override.",
+            "description": "Detach supplemental Discogs (whether explicitly linked or auto-discovered from MusicBrainz).",
             "required": [
               "change"
             ],
@@ -20320,6 +20339,9 @@
           "unmatched"
         ],
         "properties": {
+          "discogs_configured": {
+            "type": "boolean"
+          },
           "discogs_fetched": {
             "type": "integer",
             "format": "int32",
@@ -21533,6 +21555,9 @@
           },
           "item_id": {
             "$ref": "#/components/schemas/ItemId"
+          },
+          "name_match_only": {
+            "type": "boolean"
           },
           "tracks": {
             "type": "array",
@@ -23792,6 +23817,9 @@
                 },
                 "item_id": {
                   "$ref": "#/components/schemas/ItemId"
+                },
+                "name_match_only": {
+                  "type": "boolean"
                 },
                 "tracks": {
                   "type": "array",

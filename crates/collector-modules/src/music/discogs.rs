@@ -20,6 +20,9 @@ pub enum DiscogsQuery {
         release_id: String,
         #[serde(default)]
         refresh: bool,
+        /// True only when the curator explicitly pasted/linked a Discogs release URL or ID.
+        #[serde(default)]
+        explicit_link: bool,
     },
 }
 

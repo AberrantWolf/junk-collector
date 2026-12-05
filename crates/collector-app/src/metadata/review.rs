@@ -88,6 +88,7 @@ impl CollectionService {
         item_id: ItemId,
         raw_release_id: &str,
         refresh: bool,
+        explicit_link: bool,
         context: &CommandContext,
     ) -> Result<JobId> {
         let release_id = collector_modules::music::parse_discogs_release_id(raw_release_id)
@@ -95,6 +96,7 @@ impl CollectionService {
         let query = collector_modules::music::DiscogsQuery::ReleaseId {
             release_id,
             refresh,
+            explicit_link,
         };
         query.validate()?;
         let item = self.reader.item(item_id)?;
@@ -237,20 +239,8 @@ impl CollectionService {
             )
         })?;
         let display = self.effective_metadata_for_user(&item, actor.user_id)?;
-        let candidates = self
-            .processing
-            .metadata_candidates(item.collection_id, item.id)?;
-        let adopted = (display.resolution != MetadataResolutionKind::Tentative)
-            .then_some(display.candidate.as_ref())
-            .flatten()
-            .filter(|id| id.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID)
-            .and_then(|id| candidates.iter().find(|c| &c.identity == id))
-            .and_then(|c| {
-                c.observation
-                    .parse::<collector_modules::music::MusicBrainzReleaseObservation>()
-                    .ok()
-            });
-        let Some(adopted) = adopted else {
+        let ctx = self.adopted_music_context(&item, Some(&display))?;
+        let Some(adopted) = ctx.musicbrainz else {
             return Ok(MusicBrainzEditionsPage {
                 editions: Vec::new(),
                 total_count: 0,
@@ -637,9 +627,20 @@ impl CollectionService {
                     &release,
                 )?);
             }
+            let explicit_link = parsed
+                .observation
+                .parse::<serde_json::Value>()
+                .ok()
+                .and_then(|v| {
+                    v.get("query")
+                        .and_then(|q| q.get("explicit_link"))
+                        .and_then(|b| b.as_bool())
+                })
+                .unwrap_or(false);
             let raw = RawJson::from_value(serde_json::json!({
                 "provider": collector_modules::music::DISCOGS_PROVIDER_ID,
                 "snapshot_id": snapshot.id,
+                "explicit_link": explicit_link,
             }));
             (candidates, raw)
         } else if owner.0 == "org.junk.games"
@@ -1500,6 +1501,12 @@ impl CollectionService {
                     ),
                     music,
                     "Find cover art, save an image, then choose it as the cover.",
+                ),
+                provider(
+                    collector_modules::music::DISCOGS_PROVIDER_ID,
+                    "Discogs",
+                    music,
+                    "Fetch supplemental credits, labels, and dates from Discogs.",
                 ),
             ],
             lookup_choices,

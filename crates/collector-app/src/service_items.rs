@@ -681,29 +681,10 @@ impl CollectionService {
                     .ok()
             })
             .flatten();
-        let candidates = self
-            .processing
-            .metadata_candidates(item.collection_id, item.id)?;
-        let authority = self
-            .processing
-            .metadata_authority(item.collection_id, item.id)?;
-        let explicit_discogs_id = authority.as_ref().and_then(|record| {
-            crate::discogs_release_id_from_domain_overrides(
-                record.authority.domain_overrides.as_ref(),
-            )
-        });
-        let mb = (effective_metadata.resolution != MetadataResolutionKind::Tentative)
-            .then_some(effective_metadata.candidate.as_ref())
-            .flatten()
-            .filter(|id| id.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID)
-            .and_then(|id| candidates.iter().find(|c| &c.identity == id))
-            .and_then(|c| {
-                c.observation
-                    .parse::<collector_modules::music::MusicBrainzReleaseObservation>()
-                    .ok()
-            });
-        let (discogs_id, discogs) =
-            crate::active_discogs_release(explicit_discogs_id.as_deref(), mb.as_ref(), &candidates);
+        let ctx = self.adopted_music_context(item, Some(effective_metadata))?;
+        let mb = ctx.musicbrainz;
+        let discogs_id = ctx.discogs_id;
+        let discogs = ctx.discogs;
         let mut details = PresentedMusicDetails {
             discogs_release_id: discogs_id.clone(),
             discogs_fetched: discogs.is_some(),

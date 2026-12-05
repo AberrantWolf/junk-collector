@@ -20,6 +20,7 @@ export default function LibraryFilters({
   types,
   canCurate,
   canAdd,
+  hideSortAndFilter,
   onAdd,
   onNavigate,
 }: {
@@ -31,6 +32,7 @@ export default function LibraryFilters({
   types: CollectionTypeParts[];
   canCurate: boolean;
   canAdd: boolean;
+  hideSortAndFilter?: boolean;
   onAdd: () => void;
   onNavigate: (change: Partial<BrowseLocation>, replace?: boolean) => void;
 }) {
@@ -65,63 +67,70 @@ export default function LibraryFilters({
             aria-label="Search collection"
           />
         </label>
-        <button
-          type="button"
-          className={narrowed ? 'options-toggle narrowed' : 'options-toggle'}
-          aria-expanded={open}
-          aria-controls="library-browse-options"
-          aria-label={`Sort & show: ${label(sortLabels, sort)}, ${label(filterLabels, filter)}`}
-          onClick={() => setOpen((value) => !value)}
-        >
-          <span aria-hidden="true">⇅</span>
-          <span className="options-toggle-text">Sort &amp; show</span>
-          {narrowed && <span className="options-dot" aria-hidden="true" />}
-        </button>
+        {!hideSortAndFilter && (
+          <button
+            type="button"
+            className={narrowed ? 'options-toggle narrowed' : 'options-toggle'}
+            aria-expanded={open}
+            aria-controls="library-browse-options"
+            aria-label={`Sort & show: ${label(sortLabels, sort)}, ${label(filterLabels, filter)}`}
+            onClick={() => setOpen((value) => !value)}
+          >
+            <span aria-hidden="true">⇅</span>
+            <span className="options-toggle-text">Sort &amp; show</span>
+            {narrowed && <span className="options-dot" aria-hidden="true" />}
+          </button>
+        )}
         {canAdd && (
           <button type="button" className="primary" onClick={onAdd}>
             Add
           </button>
         )}
       </div>
-      <div className="browse-options" id="library-browse-options">
-        <label>
-          Sort by
-          <select
-            aria-label="Sort by"
-            value={sort}
-            onChange={(e) =>
-              onNavigate({ sort: e.target.value as BrowseLocation['sort'], item: '' })
-            }
-          >
-            {sortLabels.map((choice) => (
-              <option key={choice.id} value={choice.id}>
-                {choice.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Show
-          <select
-            aria-label="Show"
-            value={filter}
-            onChange={(e) =>
-              onNavigate({ filter: e.target.value as BrowseLocation['filter'], item: '' })
-            }
-          >
-            {filterLabels.map((choice) => (
-              <option key={choice.id} value={choice.id}>
-                {choice.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        {(search || filter !== 'all') && (
-          <button type="button" onClick={() => onNavigate({ search: '', filter: 'all', item: '' })}>
-            Clear filters
-          </button>
-        )}
-      </div>
+      {!hideSortAndFilter && (
+        <div className="browse-options" id="library-browse-options">
+          <label>
+            Sort by
+            <select
+              aria-label="Sort by"
+              value={sort}
+              onChange={(e) =>
+                onNavigate({ sort: e.target.value as BrowseLocation['sort'], item: '' })
+              }
+            >
+              {sortLabels.map((choice) => (
+                <option key={choice.id} value={choice.id}>
+                  {choice.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Show
+            <select
+              aria-label="Show"
+              value={filter}
+              onChange={(e) =>
+                onNavigate({ filter: e.target.value as BrowseLocation['filter'], item: '' })
+              }
+            >
+              {filterLabels.map((choice) => (
+                <option key={choice.id} value={choice.id}>
+                  {choice.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {(search || filter !== 'all') && (
+            <button
+              type="button"
+              onClick={() => onNavigate({ search: '', filter: 'all', item: '' })}
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

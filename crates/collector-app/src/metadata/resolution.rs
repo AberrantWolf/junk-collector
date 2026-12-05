@@ -716,9 +716,15 @@ pub(super) fn apply_authority_change(
             authority.selected_candidate = None;
             authority.detached = false;
         }
-        MetadataAuthorityChange::DetachMatch => {
+        MetadataAuthorityChange::DetachMatch { include_discogs } => {
             authority.selected_candidate = None;
             authority.detached = true;
+            if *include_discogs {
+                authority.domain_overrides = collector_modules::music::clear_discogs_release_id(
+                    authority.domain_overrides.as_ref(),
+                )
+                .map_err(Error::from)?;
+            }
         }
         MetadataAuthorityChange::ClearDiscogsLink => {
             authority.domain_overrides = collector_modules::music::clear_discogs_release_id(

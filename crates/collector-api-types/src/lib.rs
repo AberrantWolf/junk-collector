@@ -331,12 +331,18 @@ pub struct MusicCreditPerson {
     pub track_count: u32,
 }
 
+fn default_include_same_name() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MusicCreditEntriesQuery {
     pub person_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    #[serde(default = "default_include_same_name")]
+    pub include_same_name: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -364,6 +370,8 @@ pub struct MusicCreditEntry {
     pub album_credit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album_detail: Option<String>,
+    #[serde(default)]
+    pub name_match_only: bool,
     pub tracks: Vec<MusicCreditTrackHit>,
 }
 

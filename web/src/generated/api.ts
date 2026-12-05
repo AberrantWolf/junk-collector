@@ -3499,6 +3499,8 @@ export interface components {
             /** @enum {string} */
             source: "digital_album_choice";
         } | {
+            /** @description When true, immediately select the fetched release (clearing detached state). */
+            adopt?: boolean;
             refresh?: boolean;
             release_id: string;
             /** @enum {string} */
@@ -3514,6 +3516,8 @@ export interface components {
             /** @enum {string} */
             source: "music_brainz_search";
         } | {
+            /** @description True only when the curator manually entered/pasted this release ID or URL. */
+            explicit_link?: boolean;
             refresh?: boolean;
             release_id: string;
             /** @enum {string} */
@@ -5632,6 +5636,7 @@ export interface components {
         } | {
             /** @enum {string} */
             change: "detach_match";
+            include_discogs?: boolean;
         } | {
             /** @enum {string} */
             change: "clear_discogs_link";
@@ -5793,6 +5798,7 @@ export interface components {
             snapshot_id: components["schemas"]["SnapshotId"];
         };
         MetadataCoverageSummary: {
+            discogs_configured?: boolean;
             /** Format: int32 */
             discogs_fetched?: number;
             /** Format: int32 */
@@ -6123,6 +6129,7 @@ export interface components {
             artwork?: components["schemas"]["AssetId"] | null;
             collection_id: components["schemas"]["CollectionId"];
             item_id: components["schemas"]["ItemId"];
+            name_match_only?: boolean;
             tracks: components["schemas"]["MusicCreditTrackHit"][];
         };
         MusicCreditPerson: {
@@ -6685,6 +6692,7 @@ export interface components {
                 artwork?: components["schemas"]["AssetId"] | null;
                 collection_id: components["schemas"]["CollectionId"];
                 item_id: components["schemas"]["ItemId"];
+                name_match_only?: boolean;
                 tracks: components["schemas"]["MusicCreditTrackHit"][];
             }[];
             next_cursor?: string | null;
@@ -10857,6 +10865,7 @@ export interface operations {
             query: {
                 person_key: string;
                 role?: string;
+                include_same_name?: boolean;
                 limit?: number;
                 offset?: number;
             };

@@ -1686,34 +1686,8 @@ impl CollectionService {
         item: &collector_core::Item,
         rows: &mut [MusicTrackAvailability],
     ) -> Result<()> {
-        let candidates = self
-            .processing
-            .metadata_candidates(item.collection_id, item.id)?;
-        let authority = self
-            .processing
-            .metadata_authority(item.collection_id, item.id)?;
-        let explicit_discogs_id = authority.as_ref().and_then(|record| {
-            crate::discogs_release_id_from_domain_overrides(
-                record.authority.domain_overrides.as_ref(),
-            )
-        });
-        let mb = authority
-            .as_ref()
-            .and_then(|record| record.display.as_ref())
-            .filter(|display| {
-                display.resolution != collector_core::MetadataResolutionKind::Tentative
-            })
-            .and_then(|display| display.candidate.as_ref())
-            .filter(|id| id.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID)
-            .and_then(|id| candidates.iter().find(|c| &c.identity == id))
-            .and_then(|c| {
-                c.observation
-                    .parse::<collector_modules::music::MusicBrainzReleaseObservation>()
-                    .ok()
-            });
-        let (_, Some(discogs)) =
-            crate::active_discogs_release(explicit_discogs_id.as_deref(), mb.as_ref(), &candidates)
-        else {
+        let ctx = self.adopted_music_context(item, None)?;
+        let Some(discogs) = ctx.discogs else {
             return Ok(());
         };
         if discogs.tracks.is_empty() {

@@ -1754,23 +1754,21 @@ pub(crate) fn project_effective_metadata_search(
         .collect::<Result<Vec<_>>>()?;
     let display = collector_app::resolve_record_metadata(&item, record, &candidates)?;
     let artist = collector_app::music_search_artist_override(&item, record)?;
-    let explicit_discogs_id = collector_app::discogs_release_id_from_domain_overrides(
-        record.authority.domain_overrides.as_ref(),
-    );
+    let domain_overrides = record.authority.domain_overrides.as_ref();
     music_credits::project(
         tx,
         &item,
         Some(&display),
         &candidates,
         artist.as_deref(),
-        explicit_discogs_id.as_deref(),
+        domain_overrides,
     )?;
     music_search::project(tx, &item, Some(&display), &candidates, artist.as_deref())?;
     let extra_search = collector_app::music_search_extra_text_with_discogs(
         &item,
         Some(&display),
         &candidates,
-        explicit_discogs_id.as_deref(),
+        domain_overrides,
     );
     let platform = display
         .domain_fields

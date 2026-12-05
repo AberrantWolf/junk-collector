@@ -3654,6 +3654,7 @@ pub(crate) fn digital_matching_full_workflow(
                 lookup: AcquireMetadataCommand::MusicBrainzRelease {
                     release_id: "00000000-0000-4000-8000-000000000091".into(),
                     refresh: false,
+                    adopt: false,
                 },
                 acquire_artwork: false,
             },

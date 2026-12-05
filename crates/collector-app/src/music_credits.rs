@@ -30,6 +30,7 @@ pub struct MusicCreditMatchRow {
     pub track: u16,
     pub role: String,
     pub detail: String,
+    pub exact_match: bool,
 }
 
 pub fn credit_person_key(entity_id: Option<&str>, name: &str) -> String {
@@ -73,7 +74,16 @@ fn adopted_musicbrainz(
         .ok()
 }
 
+pub fn discogs_detached_from_domain_overrides(raw: Option<&ModuleData>) -> bool {
+    raw.and_then(|v| v.payload.parse::<serde_json::Value>().ok())
+        .and_then(|v| v.get("discogs_detached").and_then(|b| b.as_bool()))
+        .unwrap_or(false)
+}
+
 pub fn discogs_release_id_from_domain_overrides(raw: Option<&ModuleData>) -> Option<String> {
+    if discogs_detached_from_domain_overrides(raw) {
+        return None;
+    }
     raw.and_then(|v| v.payload.parse::<serde_json::Value>().ok())
         .and_then(|v| {
             v.get("discogs_release_id")
@@ -92,6 +102,46 @@ pub fn discogs_release_id_from_musicbrainz(
             None
         }
     })
+}
+
+/// Single source of truth for which MusicBrainz and supplemental Discogs releases
+/// an album actively uses. Shared by Overview, Tracks, Credits, Search, Maintenance,
+/// and Edition preview so every surface agrees.
+#[derive(Clone, Debug, Default)]
+pub struct AdoptedMusicContext {
+    pub musicbrainz: Option<collector_modules::music::MusicBrainzReleaseObservation>,
+    pub discogs_id: Option<String>,
+    pub discogs_detached: bool,
+    pub discogs: Option<collector_modules::music::DiscogsReleaseObservation>,
+}
+
+pub fn resolve_adopted_music_context(
+    domain_overrides: Option<&ModuleData>,
+    display: Option<&ResolvedMetadataDisplay>,
+    candidates: &[MetadataCandidateObservation],
+) -> AdoptedMusicContext {
+    let musicbrainz = adopted_musicbrainz(display, candidates);
+    let discogs_detached = discogs_detached_from_domain_overrides(domain_overrides);
+    if discogs_detached {
+        return AdoptedMusicContext {
+            musicbrainz,
+            discogs_id: None,
+            discogs_detached: true,
+            discogs: None,
+        };
+    }
+    let explicit_discogs_id = discogs_release_id_from_domain_overrides(domain_overrides);
+    let (discogs_id, discogs) = active_discogs_release(
+        explicit_discogs_id.as_deref(),
+        musicbrainz.as_ref(),
+        candidates,
+    );
+    AdoptedMusicContext {
+        musicbrainz,
+        discogs_id,
+        discogs_detached: false,
+        discogs,
+    }
 }
 
 /// Resolve the active supplemental Discogs release ID (explicit `domain_overrides` link
@@ -142,7 +192,7 @@ pub fn music_credits_projection_with_discogs(
     display: Option<&ResolvedMetadataDisplay>,
     candidates: &[MetadataCandidateObservation],
     artist_override: Option<&str>,
-    explicit_discogs_id: Option<&str>,
+    domain_overrides: Option<&ModuleData>,
 ) -> Vec<MusicCreditRow> {
     if item.deleted || item.domain.module.0 != "org.junk.music" || item.domain.schema_version != 1 {
         return Vec::new();
@@ -281,8 +331,8 @@ pub fn music_credits_projection_with_discogs(
     // Deduplicate against already-projected MusicBrainz rows by normalized name so MusicBrainz's
     // canonical entity/label keys win and Library Credits never lists the same person/label twice.
     drop(push);
-    let (_, discogs) = active_discogs_release(explicit_discogs_id, release.as_ref(), candidates);
-    if let Some(discogs) = discogs {
+    let ctx = resolve_adopted_music_context(domain_overrides, display, candidates);
+    if let Some(discogs) = ctx.discogs {
         let mut seen_label_names: BTreeSet<String> = rows
             .iter()
             .filter(|r| r.role == "label")
@@ -399,30 +449,33 @@ pub fn music_search_extra_text_with_discogs(
     item: &Item,
     display: Option<&ResolvedMetadataDisplay>,
     candidates: &[MetadataCandidateObservation],
-    explicit_discogs_id: Option<&str>,
+    domain_overrides: Option<&ModuleData>,
 ) -> String {
     if item.deleted || item.domain.module.0 != "org.junk.music" || item.domain.schema_version != 1 {
         return String::new();
     }
     let mut terms = BTreeSet::<String>::new();
-    if let Ok(data) = item
+    let manual_label = item
         .domain
         .payload
         .parse::<collector_modules::music::MusicItemData>()
-        && let Some(label) = data.label.filter(|s| !s.trim().is_empty())
-    {
-        terms.insert(label);
+        .ok()
+        .and_then(|data| data.label.filter(|s| !s.trim().is_empty()));
+    if let Some(label) = &manual_label {
+        terms.insert(label.clone());
     }
     let mb = adopted_musicbrainz(display, candidates);
     if let Some(release) = &mb {
-        for label in &release.labels {
-            if !label.name.trim().is_empty() {
-                terms.insert(label.name.clone());
-            }
-            if let Some(cat) = &label.catalog_number
-                && !cat.trim().is_empty()
-            {
-                terms.insert(cat.clone());
+        if manual_label.is_none() {
+            for label in &release.labels {
+                if !label.name.trim().is_empty() {
+                    terms.insert(label.name.clone());
+                }
+                if let Some(cat) = &label.catalog_number
+                    && !cat.trim().is_empty()
+                {
+                    terms.insert(cat.clone());
+                }
             }
         }
         for credit in &release.credits {
@@ -441,24 +494,31 @@ pub fn music_search_extra_text_with_discogs(
             }
         }
     }
-    let (_, discogs) = active_discogs_release(explicit_discogs_id, mb.as_ref(), candidates);
-    if let Some(discogs) = discogs {
-        for label in &discogs.labels {
-            if !label.name.trim().is_empty() {
-                terms.insert(label.name.clone());
-            }
-            if let Some(cat) = &label.catalog_number
-                && !cat.trim().is_empty()
-            {
-                terms.insert(cat.clone());
+    let ctx = resolve_adopted_music_context(domain_overrides, display, candidates);
+    if let Some(discogs) = ctx.discogs {
+        if manual_label.is_none() {
+            for label in &discogs.labels {
+                if !label.name.trim().is_empty() {
+                    terms.insert(label.name.clone());
+                }
+                if let Some(cat) = &label.catalog_number
+                    && !cat.trim().is_empty()
+                {
+                    terms.insert(cat.clone());
+                }
             }
         }
         for credit in &discogs.credits {
             terms.insert(credit.name.clone());
         }
-        for track in &discogs.tracks {
-            for credit in &track.credits {
-                terms.insert(credit.name.clone());
+        if let Some(mb_release) = &mb {
+            let mb_track_count: usize = mb_release.media.iter().map(|m| m.tracks.len()).sum();
+            if mb_track_count > 0 && mb_track_count == discogs.tracks.len() {
+                for track in &discogs.tracks {
+                    for credit in &track.credits {
+                        terms.insert(credit.name.clone());
+                    }
+                }
             }
         }
     }
@@ -466,6 +526,31 @@ pub fn music_search_extra_text_with_discogs(
 }
 
 impl CollectionService {
+    pub(crate) fn adopted_music_context(
+        &self,
+        item: &Item,
+        display: Option<&ResolvedMetadataDisplay>,
+    ) -> Result<AdoptedMusicContext> {
+        let candidates = self
+            .processing
+            .metadata_candidates(item.collection_id, item.id)?;
+        let authority = self
+            .processing
+            .metadata_authority(item.collection_id, item.id)?;
+        let effective_display = display.or_else(|| {
+            authority
+                .as_ref()
+                .and_then(|record| record.display.as_ref())
+        });
+        Ok(resolve_adopted_music_context(
+            authority
+                .as_ref()
+                .and_then(|record| record.authority.domain_overrides.as_ref()),
+            effective_display,
+            &candidates,
+        ))
+    }
+
     pub fn music_credit_people(
         &self,
         actor: &Principal,
@@ -514,6 +599,7 @@ impl CollectionService {
                     .or_default()
                     .insert(avail.display_position.unwrap_or(avail.track_position));
             }
+            let name_match_only = !rows.iter().any(|r| r.exact_match);
             let mut album_credit = false;
             let mut album_detail = None;
             let mut track_hits = BTreeMap::<(u16, u16), MusicCreditTrackHit>::new();
@@ -586,6 +672,7 @@ impl CollectionService {
                 artwork: effective.artwork,
                 album_credit,
                 album_detail,
+                name_match_only,
                 tracks: track_hits.into_values().collect(),
             });
         }

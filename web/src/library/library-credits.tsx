@@ -35,6 +35,7 @@ const ROLES: { id: string; label: string }[] = [
   { id: 'remixer', label: 'Remixers' },
   { id: 'performer', label: 'Performers' },
   { id: 'label', label: 'Labels' },
+  { id: 'other', label: 'Other' },
   { id: 'all', label: 'All roles' },
 ];
 
@@ -85,6 +86,8 @@ export default function LibraryCredits({
   const [entriesLoading, setEntriesLoading] = useState(false);
   const [entriesLoadingMore, setEntriesLoadingMore] = useState(false);
   const [entriesError, setEntriesError] = useState('');
+  const [includeSameName, setIncludeSameName] = useState(true);
+  const [expandedRowKey, setExpandedRowKey] = useState('');
   const [note, setNote] = useState<{ error: boolean; text: string }>();
   const loadMoreController = useRef<AbortController | null>(null);
   const entriesMoreController = useRef<AbortController | null>(null);
@@ -135,7 +138,12 @@ export default function LibraryCredits({
     setEntriesLoading(true);
     setEntriesError('');
     setNote(undefined);
-    const params = new URLSearchParams({ person_key: person, role: activeRole, limit: '50' });
+    const params = new URLSearchParams({
+      person_key: person,
+      role: activeRole,
+      include_same_name: String(includeSameName),
+      limit: '50',
+    });
     api<CreditEntryPage>(`/collections/${collection}/music-credits/entries?${params}`, {
       signal: controller.signal,
       operation: 'Read credited albums and tracks',
@@ -157,7 +165,7 @@ export default function LibraryCredits({
       controller.abort();
       entriesMoreController.current?.abort();
     };
-  }, [collection, activeRole, person]);
+  }, [collection, activeRole, person, includeSameName]);
 
   async function loadMore() {
     if (!nextOffset || loadingMore) return;
@@ -200,6 +208,7 @@ export default function LibraryCredits({
       const params = new URLSearchParams({
         person_key: person,
         role: activeRole,
+        include_same_name: String(includeSameName),
         limit: '50',
         offset: entriesNext,
       });
@@ -273,6 +282,9 @@ export default function LibraryCredits({
                     {' '}
                     · Album credit{entry.album_detail ? ` (${entry.album_detail})` : ''}
                   </small>
+                )}
+                {entry.name_match_only && (
+                  <small className="muted"> · Same name (another source)</small>
                 )}
               </div>
               <button type="button" onClick={() => onOpenEntry(entry.item_id, entry.collection_id)}>
@@ -367,27 +379,50 @@ export default function LibraryCredits({
         <p role="status">Loading…</p>
       ) : people.length === 0 && !person ? (
         <div className="empty">
-          <h2>No {ROLES.find((r) => r.id === activeRole)?.label.toLowerCase() ?? 'credits'} yet</h2>
+          <h2>
+            {search.trim()
+              ? `No credits match “${search.trim()}”`
+              : `No ${ROLES.find((r) => r.id === activeRole)?.label.toLowerCase() ?? 'credits'} yet`}
+          </h2>
           <p>
-            Refresh MusicBrainz metadata on your matched albums to pull producer, composer, and
-            label credits.
+            {search.trim()
+              ? 'Clear or adjust the search box to see other credits.'
+              : 'Refresh MusicBrainz metadata on your matched albums to pull producer, composer, and label credits.'}
           </p>
         </div>
       ) : (
         <div className="credit-people-list striped-rows">
+          {person && (!includeSameName || entries?.some((e) => e.name_match_only)) && (
+            <label className="inline-check" style={{ padding: '6px 12px' }}>
+              <input
+                type="checkbox"
+                checked={includeSameName}
+                onChange={(e) => setIncludeSameName(e.target.checked)}
+              />
+              Include same-name matches from other sources
+            </label>
+          )}
           {person && !people.some((p) => p.person_key === person) && (
             <div className="credit-person-row expanded">{renderExpanded()}</div>
           )}
-          {people.map((row) => {
+          {people.map((row, idx) => {
             const key = `${row.person_key}:${row.role}`;
-            const expanded = person === row.person_key;
+            const firstMatchIndex = people.findIndex((p) => p.person_key === person);
+            const expanded =
+              person === row.person_key &&
+              (activeRole !== 'all' ||
+                expandedRowKey === key ||
+                (!expandedRowKey && idx === firstMatchIndex));
             return (
               <div className={`credit-person-row${expanded ? ' expanded' : ''}`} key={key}>
                 <button
                   type="button"
                   className="credit-person-toggle"
                   aria-expanded={expanded}
-                  onClick={() => onNavigate({ person: expanded ? '' : row.person_key }, true)}
+                  onClick={() => {
+                    setExpandedRowKey(expanded ? '' : key);
+                    onNavigate({ person: expanded ? '' : row.person_key }, true);
+                  }}
                 >
                   <strong>{row.display_name}</strong>
                   {activeRole === 'all' && <small className="muted">{row.role_label}</small>}

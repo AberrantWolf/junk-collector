@@ -219,6 +219,8 @@ pub struct MetadataCoverageSummary {
     pub discogs_link_pending: u32,
     #[serde(default)]
     pub discogs_fetched: u32,
+    #[serde(default)]
+    pub discogs_configured: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -304,8 +306,16 @@ impl CollectionService {
         collection_id: CollectionId,
     ) -> Result<MetadataCoverageSummary> {
         self.authorize(actor, collection_id, Action::Curate)?;
-        self.care
-            .metadata_coverage_summary(actor.user_id, collection_id)
+        let mut summary = self
+            .care
+            .metadata_coverage_summary(actor.user_id, collection_id)?;
+        summary.discogs_configured = self
+            .streaming_providers
+            .contains_key(collector_modules::music::DISCOGS_PROVIDER_ID)
+            && self
+                .catalog_parsers
+                .contains_key(collector_modules::music::DISCOGS_PROVIDER_ID);
+        Ok(summary)
     }
 }
 

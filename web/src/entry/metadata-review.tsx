@@ -747,6 +747,9 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
     review.authority.selected_candidate && identityKey(review.authority.selected_candidate);
   const mb = review.providers.find((value) => value.id === onlineSearchProvider);
   const caa = review.providers.find((value) => value.id === onlineCoverProvider);
+  const discogsProvider = review.providers.find(
+    (value) => value.id === 'org.junk.providers.discogs',
+  );
   const titleOverride = review.authority.field_overrides.find((value) => value.field === 'title');
   const subtitleOverride = review.authority.field_overrides.find(
     (value) => value.field === 'subtitle',
@@ -931,13 +934,31 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
             )
           )}
           {inUse && (
-            <button
-              type="button"
-              disabled={busy || !can}
-              onClick={() => void update({ change: 'detach_match' }, 'Match detached.')}
-            >
-              Detach match
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={busy || !can}
+                onClick={() =>
+                  void update({ change: 'detach_match', include_discogs: false }, 'Match detached.')
+                }
+              >
+                Detach match
+              </button>
+              {item.music_details?.discogs_release_id && (
+                <button
+                  type="button"
+                  disabled={busy || !can}
+                  onClick={() =>
+                    void update(
+                      { change: 'detach_match', include_discogs: true },
+                      'MusicBrainz and Discogs matches detached.',
+                    )
+                  }
+                >
+                  Detach both
+                </button>
+              )}
+            </>
           )}
           {musicBrainz && (
             <a
@@ -1336,12 +1357,13 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
                                       source: 'music_brainz_release',
                                       release_id: edition.release_id,
                                       refresh: true,
+                                      adopt: true,
                                     },
                                     { stage: 'metadata' },
                                   )
                                 }
                               >
-                                Fetch this edition
+                                Use this edition
                               </button>
                             )}
                           </div>
@@ -1403,6 +1425,12 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
               Add release-level and track-level credits, labels, and dates from Discogs alongside
               MusicBrainz. Cover art and disc layout remain controlled by MusicBrainz.
             </p>
+            {discogsProvider?.availability === 'unconfigured' && (
+              <p className="notice">
+                Discogs is not configured. Add <code>providers.musicbrainz_user_agent</code> or{' '}
+                <code>providers.discogs_token</code> in the server configuration and restart.
+              </p>
+            )}
             {item.music_details?.discogs_release_id && (
               <div className="button-row">
                 <a
@@ -1415,13 +1443,14 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
                 </a>
                 <button
                   type="button"
-                  disabled={busy || !!pending || !can}
+                  disabled={busy || !!pending || !discogsProvider?.can_acquire}
                   onClick={() =>
                     void acquire(
                       {
                         source: 'discogs_release',
                         release_id: item.music_details!.discogs_release_id!,
                         refresh: true,
+                        explicit_link: false,
                       },
                       { stage: 'metadata' },
                     )
@@ -1431,23 +1460,15 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
                     ? 'Refresh Discogs credits'
                     : 'Fetch Discogs credits'}
                 </button>
-                {Boolean(
-                  (
-                    review.authority.domain_overrides?.payload as
-                      | { discogs_release_id?: string }
-                      | undefined
-                  )?.discogs_release_id,
-                ) && (
-                  <button
-                    type="button"
-                    disabled={busy || !!pending || !can}
-                    onClick={() =>
-                      void update({ change: 'clear_discogs_link' }, 'Discogs link removed.')
-                    }
-                  >
-                    Remove custom link
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={busy || !!pending || !can}
+                  onClick={() =>
+                    void update({ change: 'clear_discogs_link' }, 'Discogs match detached.')
+                  }
+                >
+                  Detach Discogs
+                </button>
               </div>
             )}
             <div className="button-row">
@@ -1457,19 +1478,22 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
                   type="text"
                   value={discogsDraft}
                   placeholder="https://www.discogs.com/release/…"
-                  disabled={busy || !!pending || !can}
+                  disabled={busy || !!pending || !discogsProvider?.can_acquire}
                   onChange={(event) => setDiscogsDraft(event.target.value)}
                 />
               </label>
               <button
                 type="button"
-                disabled={busy || !!pending || !can || !discogsDraft.trim()}
+                disabled={
+                  busy || !!pending || !discogsProvider?.can_acquire || !discogsDraft.trim()
+                }
                 onClick={() =>
                   void acquire(
                     {
                       source: 'discogs_release',
                       release_id: discogsDraft.trim(),
                       refresh: true,
+                      explicit_link: true,
                     },
                     { stage: 'metadata' },
                   )

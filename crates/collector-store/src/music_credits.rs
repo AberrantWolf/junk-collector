@@ -34,7 +34,7 @@ pub(super) fn project(
     display: Option<&ResolvedMetadataDisplay>,
     candidates: &[MetadataCandidateObservation],
     artist: Option<&str>,
-    explicit_discogs_id: Option<&str>,
+    domain_overrides: Option<&collector_core::ModuleData>,
 ) -> Result<()> {
     db.execute(
         "DELETE FROM music_credits WHERE item_id=?",
@@ -46,7 +46,7 @@ pub(super) fn project(
         display,
         candidates,
         artist,
-        explicit_discogs_id,
+        domain_overrides,
     );
     if rows.is_empty() {
         return Ok(());
@@ -101,7 +101,11 @@ pub(super) fn people(
     let mut stmt = db
         .prepare(
             "SELECT
-                c.person_key,
+                MIN(CASE
+                    WHEN c.person_key LIKE 'musicbrainz%' THEN '0:' || c.person_key
+                    WHEN c.person_key LIKE 'discogs%' THEN '1:' || c.person_key
+                    ELSE '2:' || c.person_key
+                END) AS ranked_key,
                 MIN(c.display_name) AS display_name,
                 c.role,
                 MIN(c.role_label) AS role_label,
@@ -114,8 +118,8 @@ pub(super) fn people(
               AND i.deleted = 0
               AND (?3 IS NULL OR c.role = ?3)
               AND (?4 = '' OR instr(c.display_name_key, ?4) > 0)
-            GROUP BY c.person_key, c.role
-            ORDER BY MIN(c.display_name_key), c.person_key, c.role
+            GROUP BY c.display_name_key, c.role
+            ORDER BY c.display_name_key, c.role
             LIMIT ?5 OFFSET ?6",
         )
         .map_err(storage)?;
@@ -130,8 +134,13 @@ pub(super) fn people(
                 offset,
             ],
             |row| {
+                let ranked: String = row.get(0)?;
+                let person_key = ranked
+                    .split_once(':')
+                    .map(|(_, key)| key.to_owned())
+                    .unwrap_or(ranked);
                 Ok(MusicCreditPerson {
-                    person_key: row.get(0)?,
+                    person_key,
                     display_name: row.get(1)?,
                     role: row.get(2)?,
                     role_label: row.get(3)?,
@@ -177,6 +186,18 @@ pub(super) fn entries(
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "all")
         .map(str::to_ascii_lowercase);
+    let trimmed_key = query.person_key.trim();
+    let soft_name_key: Option<String> = if query.include_same_name {
+        db.query_row(
+            "SELECT display_name_key FROM music_credits WHERE collection_id = ?1 AND person_key = ?2 LIMIT 1",
+            params![collection.to_string(), trimmed_key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage)?
+    } else {
+        None
+    };
     // Page by distinct album (item_id) ordered by title_key so large credit lists
     // are never truncated silently and every returned album has all its rows.
     let mut id_stmt = db
@@ -188,7 +209,7 @@ pub(super) fn entries(
             JOIN private.grants g ON g.collection_id = c.collection_id AND g.user_id = ?1
             WHERE c.collection_id = ?2
               AND i.deleted = 0
-              AND c.person_key = ?3
+              AND (c.person_key = ?3 OR (?7 IS NOT NULL AND c.display_name_key = ?7))
               AND (?4 IS NULL OR c.role = ?4)
             GROUP BY c.item_id
             ORDER BY COALESCE(b.title_key, lower(i.title)), c.item_id
@@ -200,10 +221,11 @@ pub(super) fn entries(
             params![
                 user.to_string(),
                 collection.to_string(),
-                query.person_key.trim(),
+                trimmed_key,
                 role,
                 u32::from(limit) + 1,
                 offset,
+                soft_name_key,
             ],
             |row| row.get(0),
         )
@@ -219,11 +241,11 @@ pub(super) fn entries(
     let mut out = Vec::new();
     let mut row_stmt = db
         .prepare(
-            "SELECT c.item_id, c.disc, c.track, c.role, c.detail
+            "SELECT c.item_id, c.disc, c.track, c.role, c.detail, (c.person_key = ?3) AS exact_match
             FROM music_credits c
             WHERE c.collection_id = ?1
               AND c.item_id = ?2
-              AND c.person_key = ?3
+              AND (c.person_key = ?3 OR (?5 IS NOT NULL AND c.display_name_key = ?5))
               AND (?4 IS NULL OR c.role = ?4)
             ORDER BY c.disc, c.track, c.role",
         )
@@ -234,8 +256,9 @@ pub(super) fn entries(
                 params![
                     collection.to_string(),
                     item_id_str,
-                    query.person_key.trim(),
+                    trimmed_key,
                     role,
+                    soft_name_key,
                 ],
                 |row| {
                     Ok((
@@ -244,18 +267,20 @@ pub(super) fn entries(
                         row.get::<_, u16>(2)?,
                         row.get::<_, String>(3)?,
                         row.get::<_, String>(4)?,
+                        row.get::<_, bool>(5)?,
                     ))
                 },
             )
             .map_err(storage)?;
         for row in rows {
-            let (item_id, disc, track, role, detail) = row.map_err(storage)?;
+            let (item_id, disc, track, role, detail, exact_match) = row.map_err(storage)?;
             out.push(MusicCreditMatchRow {
                 item_id: item_id.parse().map_err(storage)?,
                 disc,
                 track,
                 role,
                 detail,
+                exact_match,
             });
         }
     }

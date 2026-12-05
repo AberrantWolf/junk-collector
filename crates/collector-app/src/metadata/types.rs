@@ -31,9 +31,13 @@ pub enum MetadataAuthorityChange {
         candidate: MetadataCandidateIdentity,
     },
     ClearSelectedCandidate,
-    /// Explicitly detach from the current match without falling back to automatic matching.
-    DetachMatch,
-    /// Remove an explicitly linked supplemental Discogs release override.
+    /// Explicitly detach from the current MusicBrainz match without falling back to automatic matching.
+    /// Set `include_discogs: true` to detach any supplemental Discogs link at the same time.
+    DetachMatch {
+        #[serde(default)]
+        include_discogs: bool,
+    },
+    /// Detach supplemental Discogs (whether explicitly linked or auto-discovered from MusicBrainz).
     ClearDiscogsLink,
     SetFieldOverride {
         field: MetadataField,
@@ -479,6 +483,9 @@ pub enum AcquireMetadataCommand {
         release_id: String,
         #[serde(default)]
         refresh: bool,
+        /// When true, immediately select the fetched release (clearing detached state).
+        #[serde(default)]
+        adopt: bool,
     },
     MusicBrainzDisc {
         disc_id: String,
@@ -495,6 +502,9 @@ pub enum AcquireMetadataCommand {
         release_id: String,
         #[serde(default)]
         refresh: bool,
+        /// True only when the curator manually entered/pasted this release ID or URL.
+        #[serde(default)]
+        explicit_link: bool,
     },
     CoverArtRelease {
         release_id: String,

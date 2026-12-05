@@ -293,6 +293,7 @@ impl DiscogsProvider {
         let DiscogsQuery::ReleaseId {
             release_id,
             refresh,
+            ..
         } = query;
         let url = self.release_url(release_id)?;
         let cache_key = url.as_str().to_owned();

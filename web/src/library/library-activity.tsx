@@ -123,7 +123,11 @@ export default function Activity({
               <span className="row-text">
                 <strong>
                   {b.kind === 'metadata'
-                    ? 'Name and cover lookup'
+                    ? b.metadata_mode === 'refresh_adopted'
+                      ? 'MusicBrainz metadata refresh'
+                      : b.metadata_mode === 'discogs_credits'
+                        ? 'Discogs credits'
+                        : 'Name and cover lookup'
                     : b.kind === 'accurate_rip'
                       ? 'AccurateRip checks'
                       : profileLabel(b.profile) + ' extra formats'}{' '}

@@ -91,6 +91,7 @@ impl CollectionService {
             AcquireMetadataCommand::MusicBrainzRelease {
                 release_id,
                 refresh,
+                ..
             } => {
                 let release_id =
                     collector_modules::music::parse_musicbrainz_release_id(&release_id)
@@ -124,11 +125,13 @@ impl CollectionService {
             AcquireMetadataCommand::DiscogsRelease {
                 release_id,
                 refresh,
+                explicit_link,
             } => self.enqueue_discogs_metadata_acquisition(
                 actor,
                 item_id,
                 &release_id,
                 refresh,
+                explicit_link,
                 context,
             ),
             AcquireMetadataCommand::CoverArtRelease {
@@ -813,32 +816,33 @@ impl CollectionService {
         }
         current.sort();
         current.dedup();
-        merge_metadata_candidates(&mut candidates, &command.observation.candidates)?;
         if is_supplemental_discogs {
-            if let Some(discogs) = command.observation.candidates.first() {
-                let adopted_mb_discogs_id = authority
-                    .selected_candidate
-                    .as_ref()
-                    .or(authority.automatic_candidate.as_ref())
-                    .filter(|id| id.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID)
-                    .and_then(|id| candidates.iter().find(|c| &c.identity == id))
-                    .and_then(|c| {
-                        c.observation
-                            .parse::<collector_modules::music::MusicBrainzReleaseObservation>()
-                            .ok()
+            // Skip inserting a duplicate candidate row when a Discogs refetch returns identical
+            // content to an already-stored candidate for the same release ID.
+            let incoming_for_merge: Vec<MetadataCandidateObservation> = command
+                .observation
+                .candidates
+                .iter()
+                .filter(|incoming| {
+                    !candidates.iter().any(|existing| {
+                        existing.identity.provider == incoming.identity.provider
+                            && existing.identity.provider_record_id
+                                == incoming.identity.provider_record_id
+                            && metadata_candidates_equivalent(existing, incoming)
                     })
-                    .and_then(|mb| crate::discogs_release_id_from_musicbrainz(&mb));
-                let explicit_override = crate::discogs_release_id_from_domain_overrides(
-                    authority.domain_overrides.as_ref(),
-                );
-                // Only persist an explicit Discogs override when the curator fetched a release
-                // different from the adopted MusicBrainz release's auto-discovered Discogs URL,
-                // or when updating an already-explicit override. That way switching MusicBrainz
-                // editions naturally switches to the new edition's Discogs link.
-                if explicit_override.is_some()
-                    || adopted_mb_discogs_id.as_deref()
-                        != Some(discogs.identity.provider_record_id.as_str())
-                {
+                })
+                .cloned()
+                .collect();
+            merge_metadata_candidates(&mut candidates, &incoming_for_merge)?;
+            let explicit_link = command
+                .observation
+                .raw_observation
+                .parse::<serde_json::Value>()
+                .ok()
+                .and_then(|v| v.get("explicit_link").and_then(|b| b.as_bool()))
+                .unwrap_or(false);
+            if let Some(discogs) = command.observation.candidates.first() {
+                if explicit_link {
                     authority.domain_overrides = Some(
                         collector_modules::music::set_discogs_release_id(
                             authority.domain_overrides.as_ref(),
@@ -846,34 +850,42 @@ impl CollectionService {
                         )
                         .map_err(Error::from)?,
                     );
+                } else {
+                    authority.domain_overrides = collector_modules::music::clear_discogs_detached(
+                        authority.domain_overrides.as_ref(),
+                    )
+                    .map_err(Error::from)?;
                 }
             }
-        } else if let Some(previous) = previous_choice.filter(|_| available) {
-            let explicit_same_release_refresh = command.observation.candidates.len() == 1
-                && command.observation.candidates[0].identity.provider
-                    == previous.identity.provider
-                && command.observation.candidates[0]
-                    .identity
-                    .provider_record_id
-                    == previous.identity.provider_record_id
-                && matches!(
-                    command.observation.candidates[0].strength,
-                    MatchStrength::Identifier | MatchStrength::DiscLayout
+        } else {
+            merge_metadata_candidates(&mut candidates, &command.observation.candidates)?;
+            if let Some(previous) = previous_choice.filter(|_| available) {
+                let explicit_same_release_refresh = command.observation.candidates.len() == 1
+                    && command.observation.candidates[0].identity.provider
+                        == previous.identity.provider
+                    && command.observation.candidates[0]
+                        .identity
+                        .provider_record_id
+                        == previous.identity.provider_record_id
+                    && matches!(
+                        command.observation.candidates[0].strength,
+                        MatchStrength::Identifier | MatchStrength::DiscLayout
+                    );
+                authority.selected_candidate = Some(
+                    command
+                        .observation
+                        .candidates
+                        .iter()
+                        .find(|incoming| {
+                            explicit_same_release_refresh
+                                || metadata_candidates_equivalent(&previous, incoming)
+                                || metadata_candidate_adds_artwork(&previous, incoming)
+                                || metadata_candidate_adds_track_lengths(&previous, incoming)
+                        })
+                        .map(|incoming| incoming.identity.clone())
+                        .unwrap_or(previous.identity),
                 );
-            authority.selected_candidate = Some(
-                command
-                    .observation
-                    .candidates
-                    .iter()
-                    .find(|incoming| {
-                        explicit_same_release_refresh
-                            || metadata_candidates_equivalent(&previous, incoming)
-                            || metadata_candidate_adds_artwork(&previous, incoming)
-                            || metadata_candidate_adds_track_lengths(&previous, incoming)
-                    })
-                    .map(|incoming| incoming.identity.clone())
-                    .unwrap_or(previous.identity),
-            );
+            }
         }
         authority.automatic_language = Some(LanguageTag::new(preferred_language)?);
         if !is_supplemental_discogs

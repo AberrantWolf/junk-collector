@@ -805,6 +805,7 @@ function App() {
                 view: 'credits',
                 role,
                 person,
+                search: '',
                 item: '',
               })
             }

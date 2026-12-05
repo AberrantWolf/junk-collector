@@ -77,6 +77,10 @@ pub struct MusicItemPatch {
     pub release_year: PatchValue<u16>,
 }
 
+fn is_false_bool(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MusicMetadataOverrides {
@@ -90,6 +94,9 @@ pub struct MusicMetadataOverrides {
     /// Linked supplemental Discogs release ID (independent of MusicBrainz primary identity).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discogs_release_id: Option<String>,
+    /// True when the curator explicitly detached Discogs (suppressing auto-discovered MB links too).
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub discogs_detached: bool,
 }
 
 /// Change only the storefront field while retaining the other saved overrides.
@@ -117,6 +124,7 @@ pub fn set_discogs_release_id(
     };
     let current = previous.unwrap_or(&empty);
     let mut object = raw_domain_object(current)?;
+    object.remove("discogs_detached");
     apply_patch_value(
         &mut object,
         "discogs_release_id",
@@ -125,13 +133,28 @@ pub fn set_discogs_release_id(
     module_data_from_raw_object(current, object)
 }
 
-/// Remove the explicit linked Discogs release ID while retaining all other saved overrides.
+/// Detach Discogs (removing any explicit release ID and suppressing auto-discovered MB links)
+/// while retaining all other saved overrides.
 pub fn clear_discogs_release_id(previous: Option<&ModuleData>) -> ModuleResult<Option<ModuleData>> {
+    let empty = ModuleData {
+        module: ModuleId("org.junk.music".into()),
+        schema_version: 1,
+        payload: RawJson::from_value(serde_json::json!({})),
+    };
+    let current = previous.unwrap_or(&empty);
+    let mut object = raw_domain_object(current)?;
+    object.remove("discogs_release_id");
+    apply_patch_value(&mut object, "discogs_detached", PatchValue::Set(true))?;
+    Ok(Some(module_data_from_raw_object(current, object)?))
+}
+
+/// Clear the `discogs_detached` flag while retaining all other saved overrides.
+pub fn clear_discogs_detached(previous: Option<&ModuleData>) -> ModuleResult<Option<ModuleData>> {
     let Some(current) = previous else {
         return Ok(None);
     };
     let mut object = raw_domain_object(current)?;
-    object.remove("discogs_release_id");
+    object.remove("discogs_detached");
     if object.is_empty() {
         return Ok(None);
     }

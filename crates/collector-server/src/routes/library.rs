@@ -157,7 +157,7 @@ pub(crate) async fn music_credit_people(
         blocking(move || state.service.music_credit_people(&actor, collection, query)).await?,
     ))
 }
-#[utoipa::path(get, path = "/api/v1/collections/{collection}/music-credits/entries", params(("collection" = CollectionId, Path), ("person_key" = String, Query), ("role" = Option<String>, Query), ("limit" = Option<u16>, Query), ("offset" = Option<u32>, Query)), responses((status=200,body=Page<MusicCreditEntry>),(status=403)))]
+#[utoipa::path(get, path = "/api/v1/collections/{collection}/music-credits/entries", params(("collection" = CollectionId, Path), ("person_key" = String, Query), ("role" = Option<String>, Query), ("include_same_name" = Option<bool>, Query), ("limit" = Option<u16>, Query), ("offset" = Option<u32>, Query)), responses((status=200,body=Page<MusicCreditEntry>),(status=403)))]
 pub(crate) async fn music_credit_entries(
     State(state): State<AppState>,
     RequestPrincipal(actor): RequestPrincipal,

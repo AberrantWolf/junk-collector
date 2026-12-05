@@ -403,7 +403,16 @@ export default function MusicTracks({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [item.id, item.revision, captureRevisions, availabilityRefresh]);
+  }, [
+    item.id,
+    item.revision,
+    captureRevisions,
+    availabilityRefresh,
+    item.music_details?.musicbrainz_release_id,
+    item.music_details?.details_fetched,
+    item.music_details?.discogs_release_id,
+    item.music_details?.discogs_fetched,
+  ]);
 
   // Excluded rows are files the album does not use, such as the MP3 copy of a
   // purchase that also has WAV files. List them apart so tracks are not doubled.

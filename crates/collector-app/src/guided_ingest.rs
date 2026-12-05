@@ -1786,6 +1786,7 @@ impl CollectionService {
             AcquireMetadataCommand::MusicBrainzRelease {
                 release_id: ids.first().unwrap().to_string(),
                 refresh: false,
+                adopt: false,
             }
         } else {
             let structure: collector_modules::music::CdProcessingResult = payload

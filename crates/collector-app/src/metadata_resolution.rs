@@ -26,6 +26,8 @@ pub struct FrozenMetadataResolution {
     pub language: LanguageTag,
     pub sources: Vec<SourceFingerprint>,
     pub acquire_artwork: bool,
+    #[serde(default)]
+    pub adopt_fetched: bool,
     pub artwork_candidate: Option<MetadataCandidateIdentity>,
     pub authority_revision: Revision,
     /// Only revisions already archived when this explicit image request was
@@ -259,6 +261,7 @@ impl CollectionService {
                         lookup: AcquireMetadataCommand::MusicBrainzRelease {
                             release_id,
                             refresh: false,
+                            adopt: false,
                         },
                         acquire_artwork: command.acquire_artwork,
                     },
@@ -288,12 +291,15 @@ impl CollectionService {
         } else {
             Default::default()
         };
+        let mut adopt_fetched = false;
         let (provider, operation, query, bound, artwork_candidate) = match command.lookup {
             AcquireMetadataCommand::DigitalAlbumChoice { .. } => return Err(Error::Conflict),
             AcquireMetadataCommand::MusicBrainzRelease {
                 release_id,
                 refresh,
+                adopt,
             } => {
+                adopt_fetched = adopt;
                 let release_id =
                     collector_modules::music::parse_musicbrainz_release_id(&release_id)
                         .ok_or_else(|| {
@@ -327,6 +333,7 @@ impl CollectionService {
             AcquireMetadataCommand::DiscogsRelease {
                 release_id,
                 refresh,
+                explicit_link,
             } => {
                 let release_id = collector_modules::music::parse_discogs_release_id(&release_id)
                     .ok_or_else(|| {
@@ -338,6 +345,7 @@ impl CollectionService {
                     serde_json::to_value(collector_modules::music::DiscogsQuery::ReleaseId {
                         release_id,
                         refresh,
+                        explicit_link,
                     }),
                     4 * 1024 * 1024,
                     None,
@@ -436,6 +444,7 @@ impl CollectionService {
             sources,
             acquire_artwork: command.acquire_artwork
                 && provider != collector_modules::music::DISCOGS_PROVIDER_ID,
+            adopt_fetched,
             artwork_candidate,
             archived_cover_restores,
             authority_revision: self
@@ -552,6 +561,40 @@ impl CollectionService {
             result.outcome = Some(outcome);
             if let Some(reviewed) = &frozen.reviewed_digital_match {
                 record = self.apply_reviewed_digital_metadata(claim, frozen, reviewed)?;
+            } else if frozen.adopt_fetched
+                && outcome == MetadataRefreshOutcome::Candidates
+                && let Ok(MusicBrainzQuery::ReleaseId { release_id, .. }) =
+                    frozen.acquisition.request.query.parse::<MusicBrainzQuery>()
+            {
+                let candidates = self
+                    .processing
+                    .metadata_candidates(item.collection_id, item.id)?;
+                if let Some(candidate) = candidates.iter().rev().find(|c| {
+                    c.identity.provider.0 == MUSICBRAINZ_PROVIDER_ID
+                        && c.identity.provider_record_id == release_id
+                }) {
+                    let actor = Principal {
+                        user_id: claim.user_id,
+                        administrator: false,
+                        device_id: None,
+                    };
+                    let key = format!("adopt:{}:{}", claim.id, release_id);
+                    if let Ok(ctx) = CommandContext::new(&key)
+                        && let Ok(updated) = self.update_metadata_authority(
+                            &actor,
+                            item.id,
+                            UpdateMetadataAuthorityCommand {
+                                expected_revision: record.revision,
+                                change: MetadataAuthorityChange::SelectCandidate {
+                                    candidate: candidate.identity.clone(),
+                                },
+                            },
+                            &ctx,
+                        )
+                    {
+                        record = updated;
+                    }
+                }
             }
             let mut active_snapshot_id = snapshot_id;
             // Disc-ID and search lookups use the short MusicBrainz `inc=` list without

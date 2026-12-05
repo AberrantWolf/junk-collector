@@ -449,7 +449,12 @@ export default function CollectionMaintenance({
                 </button>
                 <button
                   type="button"
-                  disabled={!hasSelection || actionBusy}
+                  disabled={!hasSelection || actionBusy || !summary?.discogs_configured}
+                  title={
+                    summary && !summary.discogs_configured
+                      ? 'Discogs is not configured on this server.'
+                      : undefined
+                  }
                   onClick={() => void startBatch('discogs_credits')}
                 >
                   Fetch Discogs credits
