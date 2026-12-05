@@ -16,6 +16,7 @@ import { roles, roleLabel, roleHelp, type Role } from '../shared/roles';
 // email connection. The server serves it only where curation is allowed, so
 // app.js, served to every viewer, does not carry them. Owned by chunk S2.
 export { RenameCollection } from './collection-general';
+export { default as CollectionMaintenance } from './collection-maintenance';
 export { default as CollectionStorage } from './collection-storage';
 export { default as MailConnection } from './mail-connection';
 

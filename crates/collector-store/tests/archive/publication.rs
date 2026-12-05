@@ -5537,6 +5537,7 @@ fn durable_metadata_resolution_preserves_language_receipts_manual_fields_and_reo
         setup_system: None,
         intake_id: None,
         include_polish: false,
+        metadata_status: None,
         module: None,
         item_id: None,
         cursor: None,

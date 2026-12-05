@@ -59,7 +59,7 @@ pub(crate) async fn intake_review_summary(
     ))
 }
 
-#[utoipa::path(get, path = "/api/v1/library-care/metadata", params(("collection_id" = Option<CollectionId>, Query), ("search" = Option<String>, Query), ("reason" = Option<collector_app::MetadataReviewReason>, Query), ("level" = Option<String>, Query, description = "polish or setup"), ("needs_attention" = Option<bool>, Query), ("setup_system" = Option<String>, Query, description = "a review counts setup_systems key"), ("intake_id" = Option<JobId>, Query, description = "only entries one batch import went into"), ("include_polish" = Option<bool>, Query, description = "with needs_attention, also entries with only nice-to-haves"), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<collector_app::MetadataCareEntry>), (status = 401), (status = 403)))]
+#[utoipa::path(get, path = "/api/v1/library-care/metadata", params(("collection_id" = Option<CollectionId>, Query), ("search" = Option<String>, Query), ("reason" = Option<collector_app::MetadataReviewReason>, Query), ("level" = Option<String>, Query, description = "polish or setup"), ("needs_attention" = Option<bool>, Query), ("metadata_status" = Option<collector_app::MetadataFreshnessFilter>, Query), ("setup_system" = Option<String>, Query, description = "a review counts setup_systems key"), ("intake_id" = Option<JobId>, Query, description = "only entries one batch import went into"), ("include_polish" = Option<bool>, Query, description = "with needs_attention, also entries with only nice-to-haves"), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = Page<collector_app::MetadataCareEntry>), (status = 401), (status = 403)))]
 pub(crate) async fn metadata_care(
     State(state): State<AppState>,
     RequestPrincipal(actor): RequestPrincipal,
@@ -67,6 +67,17 @@ pub(crate) async fn metadata_care(
 ) -> ApiResult<Json<Page<collector_app::MetadataCareEntry>>> {
     Ok(Json(
         blocking(move || state.service.metadata_care(&actor, query)).await?,
+    ))
+}
+
+#[utoipa::path(get, path = "/api/v1/collections/{collection}/maintenance/metadata-summary", params(("collection" = CollectionId, Path)), responses((status = 200, body = collector_app::MetadataCoverageSummary), (status = 401), (status = 403)))]
+pub(crate) async fn collection_metadata_summary(
+    State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
+    Path(collection): Path<CollectionId>,
+) -> ApiResult<Json<collector_app::MetadataCoverageSummary>> {
+    Ok(Json(
+        blocking(move || state.service.metadata_coverage_summary(&actor, collection)).await?,
     ))
 }
 

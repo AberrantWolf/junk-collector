@@ -5058,6 +5058,7 @@ pub(crate) fn review_query(collection: CollectionId) -> collector_app::MetadataC
         setup_system: None,
         intake_id: None,
         include_polish: false,
+        metadata_status: None,
         module: None,
         item_id: None,
         cursor: None,

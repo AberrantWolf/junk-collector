@@ -2160,6 +2160,8 @@ fn accurate_rip_member_pages_skip_exclusions_before_pagination() {
             PreviewBulkLibrary {
                 profile: collector_core::ConversionProfile::Flac,
                 kind: BulkLibraryKind::AccurateRip,
+                metadata_mode: collector_app::MetadataBatchMode::Lookup,
+                acquire_artwork: None,
                 selection: LibrarySelection::Explicit {
                     items: vec![saved.id],
                 },
@@ -2539,6 +2541,7 @@ fn review_lists_blocked_entries_first_across_pages() {
         setup_system: None,
         intake_id: None,
         include_polish: false,
+        metadata_status: None,
         module: None,
         item_id: None,
         cursor,
@@ -3982,6 +3985,7 @@ fn library_rows_mark_exactly_what_review_lists_under_needs_you() {
                 setup_system: None,
                 intake_id: None,
                 include_polish: false,
+                metadata_status: None,
                 module: None,
                 item_id: None,
                 cursor: None,

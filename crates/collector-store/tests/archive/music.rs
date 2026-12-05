@@ -593,6 +593,7 @@ fn preparation_readiness_requires_recorded_coverage_for_a_partially_prepared_cd(
                     setup_system: None,
                     intake_id: None,
                     include_polish: false,
+                    metadata_status: None,
                     module: None,
                     item_id: None,
                     cursor: None,
@@ -1644,6 +1645,7 @@ fn bulk_preparation_freezes_filter_membership_reuses_outputs_and_retries_only_fa
         setup_system: None,
         intake_id: None,
         include_polish: false,
+        metadata_status: None,
         module: None,
         item_id: None,
         cursor: None,
@@ -1666,6 +1668,8 @@ fn bulk_preparation_freezes_filter_membership_reuses_outputs_and_retries_only_fa
     let input = PreviewBulkLibrary {
         profile: collector_core::ConversionProfile::Flac,
         kind: BulkLibraryKind::MusicPreparation,
+        metadata_mode: collector_app::MetadataBatchMode::Lookup,
+        acquire_artwork: None,
         selection: LibrarySelection::AllMatching {
             query,
             exclusions: vec![],
@@ -1791,6 +1795,7 @@ fn bulk_preparation_freezes_filter_membership_reuses_outputs_and_retries_only_fa
                     setup_system: None,
                     intake_id: None,
                     include_polish: false,
+                    metadata_status: None,
                     module: None,
                     item_id: None,
                     cursor: None,
@@ -4016,6 +4021,8 @@ fn automatic_and_one_click_cd_checks_confirm_only_matching_audio_and_recover() {
             PreviewBulkLibrary {
                 profile: collector_core::ConversionProfile::Flac,
                 kind: BulkLibraryKind::AccurateRip,
+                metadata_mode: collector_app::MetadataBatchMode::Lookup,
+                acquire_artwork: None,
                 selection: LibrarySelection::Explicit { items: vec![item] },
                 sources: Default::default(),
             },
@@ -4079,6 +4086,8 @@ fn automatic_and_one_click_cd_checks_confirm_only_matching_audio_and_recover() {
             PreviewBulkLibrary {
                 profile: collector_core::ConversionProfile::Flac,
                 kind: BulkLibraryKind::AccurateRip,
+                metadata_mode: collector_app::MetadataBatchMode::Lookup,
+                acquire_artwork: None,
                 selection: LibrarySelection::AllMatching {
                     query: collector_app::MetadataCareQuery {
                         collection_id: Some(collection.id),
@@ -4089,6 +4098,7 @@ fn automatic_and_one_click_cd_checks_confirm_only_matching_audio_and_recover() {
                         setup_system: None,
                         intake_id: None,
                         include_polish: false,
+                        metadata_status: None,
                         module: None,
                         item_id: None,
                         cursor: None,

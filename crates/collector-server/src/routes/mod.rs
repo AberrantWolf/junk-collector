@@ -252,6 +252,7 @@ pub(crate) fn curation_api_router() -> OpenApiRouter<AppState> {
                 .layer(DefaultBodyLimit::max(ACOUSTID_SUBMISSION_BODY_LIMIT)),
         )
         .routes(routes!(metadata_care))
+        .routes(routes!(collection_metadata_summary))
         .routes(routes!(review_counts))
         .routes(routes!(review_reasons))
         .routes(routes!(review_done))

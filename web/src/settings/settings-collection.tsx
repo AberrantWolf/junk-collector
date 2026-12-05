@@ -76,6 +76,16 @@ function EmailReceipts({ userId, collection, canAdminister, onSessionExpired }: 
     </>
   );
 }
+function Maintenance({ collection, onSessionExpired }: SectionContext) {
+  return (
+    <LazyManagement
+      key={collection!.id}
+      name="collection-access"
+      part="CollectionMaintenance"
+      props={{ collection, onSessionExpired }}
+    />
+  );
+}
 function Storage({ collection, onPage, onSessionExpired }: SectionContext) {
   return (
     <LazyManagement
@@ -113,6 +123,7 @@ export function collectionSections(collection?: Collection): Section[] {
       Component: typeSection(value.Component),
     })),
     { id: 'email', label: 'Email receipts', requires: 'curate', Component: EmailReceipts },
+    { id: 'maintenance', label: 'Maintenance', requires: 'curate', Component: Maintenance },
     { id: 'storage', label: 'Storage', requires: 'curate', Component: Storage },
     { id: 'activity', label: 'Activity', requires: 'curate', Component: ActivityLink },
   ];

@@ -92,6 +92,11 @@ pub trait LibraryCarePort: Send + Sync {
         language: &str,
     ) -> Result<Page<MetadataCareRow>>;
     fn metadata_care_items(&self, user: UserId, query: &MetadataCareQuery) -> Result<Page<Item>>;
+    fn metadata_coverage_summary(
+        &self,
+        user: UserId,
+        collection_id: CollectionId,
+    ) -> Result<MetadataCoverageSummary>;
     /// Whether a saved format covers fewer tracks than the album plays.
     fn partial_saved_format(&self, item: ItemId) -> Result<bool>;
     /// Reasons of one entry worked out when read (a failed lookup or import,
@@ -193,6 +198,23 @@ impl CollectionService {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MetadataFreshnessFilter {
+    All,
+    MatchedMusicBrainz,
+    MissingDetails,
+    Unmatched,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct MetadataCoverageSummary {
+    pub total: u32,
+    pub matched_musicbrainz: u32,
+    pub missing_details: u32,
+    pub unmatched: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MetadataCareQuery {
@@ -205,6 +227,9 @@ pub struct MetadataCareQuery {
     pub level: Option<crate::ReviewLevel>,
     #[serde(default = "needs_attention_default")]
     pub needs_attention: bool,
+    /// Optional metadata coverage/freshness filter (used by Maintenance).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_status: Option<MetadataFreshnessFilter>,
     /// Only entries waiting for this game catalog (a `SetupSystemCount` key).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_system: Option<String>,
@@ -265,6 +290,16 @@ impl CollectionService {
             items,
             next_cursor: page.next_cursor,
         })
+    }
+
+    pub fn metadata_coverage_summary(
+        &self,
+        actor: &Principal,
+        collection_id: CollectionId,
+    ) -> Result<MetadataCoverageSummary> {
+        self.authorize(actor, collection_id, Action::Curate)?;
+        self.care
+            .metadata_coverage_summary(actor.user_id, collection_id)
     }
 }
 
@@ -626,6 +661,12 @@ pub struct MetadataCareEntry {
     /// Open review reasons with their words and ways out, most urgent first,
     /// so a row can say what is wrong and act without a detail read.
     pub reasons: Vec<crate::ReviewReasonView>,
+    #[serde(default)]
+    pub musicbrainz_matched: bool,
+    #[serde(default)]
+    pub musicbrainz_details_fetched: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub musicbrainz_updated_at: Option<DateTime<Utc>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct MetadataMatchingStatus {

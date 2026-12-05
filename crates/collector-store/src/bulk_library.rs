@@ -781,6 +781,7 @@ mod tests {
             profile: ConversionProfile::Flac,
             id,
             kind: BulkLibraryKind::Metadata,
+            metadata_mode: collector_app::MetadataBatchMode::Lookup,
             state: BulkLibraryState::Accepted,
             selected: collections.len() as u32,
             tracks: 0,

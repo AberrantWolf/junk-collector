@@ -2,6 +2,7 @@ import { profileLabel } from '../shared/audio-profiles';
 import { presentationLabel } from '../shared/presentation-labels';
 import React, {
   useEffect,
+  useRef,
   useState,
   api,
   requestErrorMessage,
@@ -16,6 +17,7 @@ export default function BulkReview({
   id,
   onOpen,
   onChanged,
+  onCompleted,
   onSessionExpired,
 }: {
   id: string;
@@ -26,6 +28,7 @@ export default function BulkReview({
     profile?: S['ConversionProfile'],
   ) => void;
   onChanged?: () => void;
+  onCompleted?: () => void;
   onSessionExpired: () => void;
 }) {
   const [summary, setSummary] = useState<Summary>(),
@@ -37,6 +40,9 @@ export default function BulkReview({
     [tick, setTick] = useState(0);
   const [pages, setPages] = useState(1),
     [pageTrail, setPageTrail] = useState<string[]>([]);
+  const lastState = useRef<Summary['state'] | undefined>(undefined);
+  const completedCallback = useRef(onCompleted);
+  completedCallback.current = onCompleted;
   function fail(e: unknown, report = setError) {
     if (isApiRequestError(e) && e.code === 'unauthenticated') onSessionExpired();
     else report(requestErrorMessage(e));
@@ -61,6 +67,13 @@ export default function BulkReview({
         }
         if (controller.signal.aborted) return;
         setSummary((current) => retainUnchanged(current, summary));
+        const previous = lastState.current;
+        lastState.current = summary.state;
+        const terminal = summary.state === 'completed' || summary.state === 'cancelled';
+        const wasTerminal = previous === 'completed' || previous === 'cancelled';
+        if (previous !== undefined && terminal && !wasTerminal) {
+          completedCallback.current?.();
+        }
         setMembers((current) => retainUnchanged(current, rows));
         setCursor(next);
         setLoadError('');
@@ -109,7 +122,9 @@ export default function BulkReview({
         <>
           <h2>
             {summary.kind === 'metadata'
-              ? 'Name and cover lookup'
+              ? summary.metadata_mode === 'refresh_adopted'
+                ? 'MusicBrainz metadata refresh'
+                : 'Name and cover lookup'
               : summary.kind === 'accurate_rip'
                 ? 'AccurateRip checks'
                 : profileLabel(summary.profile) + ' extra formats'}{' '}

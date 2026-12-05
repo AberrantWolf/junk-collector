@@ -19,12 +19,24 @@ pub enum LibrarySelection {
         exclusions: Vec<ItemId>,
     },
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MetadataBatchMode {
+    #[default]
+    Lookup,
+    RefreshAdopted,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewBulkLibrary {
     #[serde(default, skip_serializing_if = "crate::album_preparation::is_flac")]
     pub profile: ConversionProfile,
     pub kind: BulkLibraryKind,
+    #[serde(default)]
+    pub metadata_mode: MetadataBatchMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acquire_artwork: Option<bool>,
     pub selection: LibrarySelection,
     #[serde(default)]
     pub sources: BTreeMap<ItemId, Vec<RepresentationId>>,
@@ -72,6 +84,8 @@ pub struct BulkLibrarySummary {
     pub profile: ConversionProfile,
     pub id: JobId,
     pub kind: BulkLibraryKind,
+    #[serde(default)]
+    pub metadata_mode: MetadataBatchMode,
     pub state: BulkLibraryState,
     pub selected: u32,
     pub tracks: u32,
@@ -271,6 +285,7 @@ impl CollectionService {
                 let summary = BulkLibrarySummary {
                     id: deterministic_job_id(actor.user_id, "library.preparation.start", context.key()),
                     kind: BulkLibraryKind::MusicPreparation,
+                    metadata_mode: MetadataBatchMode::default(),
                     profile: command.profile.clone(),
                     state: BulkLibraryState::Accepted,
                     selected: entries.len() as u32,
@@ -360,7 +375,7 @@ impl CollectionService {
             }
             if items.is_empty(){return Err(Error::Invalid("No entries match this selection.".into()));}
             let now=self.authentication.now();
-            let mut summary=BulkLibrarySummary{id,kind:command.kind,profile:command.profile.clone(),state:BulkLibraryState::Preview,selected:items.len() as u32,tracks:0,already_ready:0,excluded:0,succeeded:0,failed:0,pending:0,source_bytes:ByteLength(0),collection_ids:Vec::new(),plans_during_admission:false,can_start:false,can_cancel:false,can_retry:false,admission_error:None,created_at:now,updated_at:now};
+            let mut summary=BulkLibrarySummary{id,kind:command.kind,metadata_mode:command.metadata_mode,profile:command.profile.clone(),state:BulkLibraryState::Preview,selected:items.len() as u32,tracks:0,already_ready:0,excluded:0,succeeded:0,failed:0,pending:0,source_bytes:ByteLength(0),collection_ids:Vec::new(),plans_during_admission:false,can_start:false,can_cancel:false,can_retry:false,admission_error:None,created_at:now,updated_at:now};
             let mut members=Vec::new();let mut manifest_bytes=0usize;
             for (position,(selected_id,selected_revision)) in items.into_iter().enumerate() {
                 let item=self.reader.item(selected_id)?;
@@ -422,62 +437,95 @@ impl CollectionService {
                     return self.freeze_existing_dat_metadata(actor.user_id, item, child);
                 }
                 let review = self.metadata_review(actor, item.id)?;
-                // When the album has a confirmed MusicBrainz release without a disc-fit
-                // problem, refresh that release directly so credits, dates and labels are
-                // fetched. Tentative or misfit entries still run a full lookup to find a
-                // better edition.
-                let has_fit_problem = review.review_reasons.iter().any(|reason| {
-                    matches!(
-                        reason.level,
-                        crate::ReviewLevel::Blocked | crate::ReviewLevel::Decision
-                    )
-                });
-                let lookup = if review.display.resolution != MetadataResolutionKind::Tentative
-                    && !has_fit_problem
-                    && let Some(adopted) = review.display.candidate.as_ref().filter(|id| {
-                        id.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID
-                    }) {
-                    AcquireMetadataCommand::MusicBrainzRelease {
-                        release_id: adopted.provider_record_id.clone(),
-                        refresh: true,
-                    }
-                } else {
-                    let choice = review
-                        .lookup_choices
-                        .iter()
-                        .find(|v| {
-                            v.kind == MetadataLookupKind::DiscId && v.id.starts_with("layout:")
-                        })
-                        .or_else(|| {
-                            review
-                                .lookup_choices
-                                .iter()
-                                .find(|v| v.kind == MetadataLookupKind::ReleaseId)
-                        })
-                        .or_else(|| {
-                            review
-                                .lookup_choices
-                                .iter()
-                                .find(|v| v.kind == MetadataLookupKind::Search)
-                        })
-                        .ok_or_else(|| {
-                            Error::Unavailable("No name lookup is available for this entry.".into())
-                        })?;
-                    match choice.kind {
-                        MetadataLookupKind::DiscId => AcquireMetadataCommand::MusicBrainzDisc {
-                            disc_id: choice.value.clone(),
-                            refresh: true,
-                        },
-                        MetadataLookupKind::ReleaseId => {
+                let (lookup, acquire_artwork) = match command.metadata_mode {
+                    MetadataBatchMode::RefreshAdopted => {
+                        let adopted = review
+                            .display
+                            .candidate
+                            .as_ref()
+                            .filter(|_| {
+                                review.display.resolution != MetadataResolutionKind::Tentative
+                            })
+                            .filter(|id| {
+                                id.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID
+                            })
+                            .ok_or_else(|| {
+                                Error::Unavailable(
+                                    "This album is not matched on MusicBrainz yet.".into(),
+                                )
+                            })?;
+                        (
                             AcquireMetadataCommand::MusicBrainzRelease {
-                                release_id: choice.value.clone(),
+                                release_id: adopted.provider_record_id.clone(),
+                                refresh: true,
+                            },
+                            command.acquire_artwork.unwrap_or(false),
+                        )
+                    }
+                    MetadataBatchMode::Lookup => {
+                        let has_fit_problem = review.review_reasons.iter().any(|reason| {
+                            matches!(
+                                reason.level,
+                                crate::ReviewLevel::Blocked | crate::ReviewLevel::Decision
+                            )
+                        });
+                        let lookup = if review.display.resolution
+                            != MetadataResolutionKind::Tentative
+                            && !has_fit_problem
+                            && let Some(adopted) = review.display.candidate.as_ref().filter(|id| {
+                                id.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID
+                            }) {
+                            AcquireMetadataCommand::MusicBrainzRelease {
+                                release_id: adopted.provider_record_id.clone(),
                                 refresh: true,
                             }
-                        }
-                        MetadataLookupKind::Search => AcquireMetadataCommand::MusicBrainzSearch {
-                            query: choice.value.clone(),
-                            refresh: true,
-                        },
+                        } else {
+                            let choice = review
+                                .lookup_choices
+                                .iter()
+                                .find(|v| {
+                                    v.kind == MetadataLookupKind::DiscId
+                                        && v.id.starts_with("layout:")
+                                })
+                                .or_else(|| {
+                                    review
+                                        .lookup_choices
+                                        .iter()
+                                        .find(|v| v.kind == MetadataLookupKind::ReleaseId)
+                                })
+                                .or_else(|| {
+                                    review
+                                        .lookup_choices
+                                        .iter()
+                                        .find(|v| v.kind == MetadataLookupKind::Search)
+                                })
+                                .ok_or_else(|| {
+                                    Error::Unavailable(
+                                        "No name lookup is available for this entry.".into(),
+                                    )
+                                })?;
+                            match choice.kind {
+                                MetadataLookupKind::DiscId => {
+                                    AcquireMetadataCommand::MusicBrainzDisc {
+                                        disc_id: choice.value.clone(),
+                                        refresh: true,
+                                    }
+                                }
+                                MetadataLookupKind::ReleaseId => {
+                                    AcquireMetadataCommand::MusicBrainzRelease {
+                                        release_id: choice.value.clone(),
+                                        refresh: true,
+                                    }
+                                }
+                                MetadataLookupKind::Search => {
+                                    AcquireMetadataCommand::MusicBrainzSearch {
+                                        query: choice.value.clone(),
+                                        refresh: true,
+                                    }
+                                }
+                            }
+                        };
+                        (lookup, command.acquire_artwork.unwrap_or(true))
                     }
                 };
                 Ok(FrozenJobInput::MetadataResolution(
@@ -486,7 +534,7 @@ impl CollectionService {
                         item,
                         ResolveMetadataCommand {
                             lookup,
-                            acquire_artwork: true,
+                            acquire_artwork,
                         },
                         SnapshotId(child.0),
                     )?,

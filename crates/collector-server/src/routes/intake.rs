@@ -40,6 +40,7 @@ pub(crate) async fn preparation_care(
         setup_system: None,
         intake_id: None,
         include_polish: false,
+        metadata_status: None,
         module: None,
         item_id: None,
         cursor: query.cursor,

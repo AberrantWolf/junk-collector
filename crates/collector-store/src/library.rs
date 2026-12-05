@@ -687,6 +687,7 @@ mod tests {
             setup_system: None,
             intake_id: None,
             include_polish: false,
+            metadata_status: None,
             module: None,
             item_id: None,
             cursor: None,
@@ -773,6 +774,7 @@ mod tests {
                     setup_system: None,
                     intake_id: None,
                     include_polish: false,
+                    metadata_status: None,
                     module: None,
                     item_id: None,
                     cursor: None,
@@ -1278,6 +1280,7 @@ mod tests {
                 setup_system: None,
                 intake_id: None,
                 include_polish: false,
+                metadata_status: None,
                 module: None,
                 item_id: None,
                 cursor: None,
@@ -1296,6 +1299,148 @@ mod tests {
                 .value,
             changed.title
         );
+    }
+
+    #[test]
+    fn metadata_coverage_summary_and_status_filters_agree() {
+        use collector_app::{
+            MetadataAuthorityRecord, MetadataCareQuery, MetadataFreshnessFilter, ProcessingPort,
+        };
+        use collector_core::{
+            LanguageTag, MatchStrength, MetadataAuthority, MetadataCandidateIdentity,
+            MetadataCandidateObservation, MetadataRefreshObservation, MetadataRefreshOutcome,
+            MetadataText, ModuleId, ObservationId, RawJson, TransactionId,
+        };
+
+        let (_root, store, actor, service, unmatched) = fixture();
+        let make_album = |title: &str| {
+            let mut album = unmatched.clone();
+            album.id = ItemId::new();
+            album.title = title.into();
+            Catalog::save(&*store, album, Revision(0)).unwrap()
+        };
+        let matched_old = make_album("Matched Without Details");
+        let matched_v5 = make_album("Matched With Details");
+
+        let seed_mb = |item: &Item, release_id: &str, details_fetched: bool| {
+            let identity = MetadataCandidateIdentity {
+                provider: ModuleId("org.junk.providers.musicbrainz".into()),
+                provider_record_id: release_id.into(),
+                provider_record_version: Some(if details_fetched { "v5" } else { "v4" }.into()),
+            };
+            let candidate = MetadataCandidateObservation {
+                identity: identity.clone(),
+                title: MetadataText {
+                    value: item.title.clone(),
+                    language: Some(LanguageTag::new("en").unwrap()),
+                },
+                subtitle: None,
+                artwork: None,
+                complete_identity: true,
+                strength: MatchStrength::Identifier,
+                provider_priority: 1,
+                observation: RawJson::from_value(serde_json::json!({
+                    "release_id": release_id,
+                    "title": item.title,
+                    "artist_ids": [],
+                    "disc_ids": [],
+                    "details_fetched": details_fetched,
+                    "media": []
+                })),
+            };
+            let candidates = vec![candidate];
+            let authority = MetadataAuthority {
+                automatic_candidate: Some(identity.clone()),
+                automatic_language: Some(LanguageTag::new("en").unwrap()),
+                ..Default::default()
+            };
+            let display =
+                collector_app::resolve_metadata_display(item, &authority, &candidates, "en")
+                    .unwrap();
+            store
+                .publish_metadata_authority(
+                    TransactionId::new(),
+                    MetadataAuthorityRecord {
+                        resolution_policy: collector_app::METADATA_RESOLUTION_POLICY,
+                        current_candidates: Some(vec![identity]),
+                        inventory: Some(item.into()),
+                        collection_id: item.collection_id,
+                        item_id: item.id,
+                        revision: Revision(1),
+                        authority,
+                        observations: vec![MetadataRefreshObservation {
+                            id: ObservationId::new(),
+                            outcome: MetadataRefreshOutcome::Candidates,
+                            candidates,
+                            raw_observation: RawJson::from_value(serde_json::json!({})),
+                            observed_at: Utc::now(),
+                        }],
+                        display: Some(display),
+                        updated_at: Utc::now(),
+                    },
+                    None,
+                )
+                .unwrap();
+        };
+        seed_mb(&matched_old, "mb-old", false);
+        seed_mb(&matched_v5, "mb-v5", true);
+        drain(&service);
+
+        let summary = service
+            .metadata_coverage_summary(&actor, unmatched.collection_id)
+            .unwrap();
+        assert_eq!(summary.total, 3);
+        assert_eq!(summary.matched_musicbrainz, 2);
+        assert_eq!(summary.missing_details, 1);
+        assert_eq!(summary.unmatched, 1);
+
+        let query_status = |status: MetadataFreshnessFilter| {
+            service
+                .metadata_care(
+                    &actor,
+                    MetadataCareQuery {
+                        collection_id: Some(unmatched.collection_id),
+                        search: String::new(),
+                        reason: None,
+                        level: None,
+                        needs_attention: false,
+                        setup_system: None,
+                        intake_id: None,
+                        include_polish: false,
+                        metadata_status: Some(status),
+                        module: None,
+                        item_id: None,
+                        cursor: None,
+                        limit: Some(50),
+                    },
+                )
+                .unwrap()
+                .items
+        };
+
+        let all = query_status(MetadataFreshnessFilter::All);
+        assert_eq!(all.len(), 3);
+
+        let matched_rows = query_status(MetadataFreshnessFilter::MatchedMusicBrainz);
+        assert_eq!(matched_rows.len(), 2);
+        for row in &matched_rows {
+            assert!(row.musicbrainz_matched);
+            assert!(row.musicbrainz_updated_at.is_some());
+        }
+
+        let missing_rows = query_status(MetadataFreshnessFilter::MissingDetails);
+        assert_eq!(missing_rows.len(), 1);
+        assert_eq!(missing_rows[0].id, matched_old.id);
+        assert!(missing_rows[0].musicbrainz_matched);
+        assert!(!missing_rows[0].musicbrainz_details_fetched);
+        assert!(missing_rows[0].musicbrainz_updated_at.is_some());
+
+        let unmatched_rows = query_status(MetadataFreshnessFilter::Unmatched);
+        assert_eq!(unmatched_rows.len(), 1);
+        assert_eq!(unmatched_rows[0].id, unmatched.id);
+        assert!(!unmatched_rows[0].musicbrainz_matched);
+        assert!(!unmatched_rows[0].musicbrainz_details_fetched);
+        assert!(unmatched_rows[0].musicbrainz_updated_at.is_none());
     }
     #[test]
     fn interactive_reader_contention_is_typed_and_recovers_when_a_reader_returns() {

@@ -934,6 +934,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/collections/{collection}/maintenance/metadata-summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["collection_metadata_summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/collections/{collection}/music-credits": {
         parameters: {
             query?: never;
@@ -3772,6 +3788,7 @@ export interface components {
             failed: number;
             id: components["schemas"]["JobId"];
             kind: components["schemas"]["BulkLibraryKind"];
+            metadata_mode?: components["schemas"]["MetadataBatchMode"];
             /** Format: int32 */
             pending: number;
             /** @description Track totals are filled in as the worker plans individual albums. */
@@ -5641,6 +5658,8 @@ export interface components {
             change: "number_discs";
             discs?: components["schemas"]["DiscNumber"][];
         };
+        /** @enum {string} */
+        MetadataBatchMode: "lookup" | "refresh_adopted";
         MetadataCandidate: {
             id: string;
             language: components["schemas"]["LanguageTag"];
@@ -5702,6 +5721,10 @@ export interface components {
             metadata_provisional: boolean;
             metadata_tentative: boolean;
             module: components["schemas"]["ModuleId"];
+            musicbrainz_details_fetched?: boolean;
+            musicbrainz_matched?: boolean;
+            /** Format: date-time */
+            musicbrainz_updated_at?: string | null;
             /**
              * @description Open review reasons with their words and ways out, most urgent first,
              *     so a row can say what is wrong and act without a detail read.
@@ -5724,6 +5747,7 @@ export interface components {
             level?: components["schemas"]["ReviewLevel"] | null;
             /** Format: int32 */
             limit?: number | null;
+            metadata_status?: components["schemas"]["MetadataFreshnessFilter"] | null;
             module?: components["schemas"]["ModuleId"] | null;
             needs_attention?: boolean;
             reason?: components["schemas"]["ReviewReason"] | null;
@@ -5737,6 +5761,16 @@ export interface components {
             observation_id: components["schemas"]["ObservationId"];
             snapshot_id: components["schemas"]["SnapshotId"];
         };
+        MetadataCoverageSummary: {
+            /** Format: int32 */
+            matched_musicbrainz: number;
+            /** Format: int32 */
+            missing_details: number;
+            /** Format: int32 */
+            total: number;
+            /** Format: int32 */
+            unmatched: number;
+        };
         /** @enum {string} */
         MetadataField: "title" | "subtitle";
         /**
@@ -5748,6 +5782,8 @@ export interface components {
             language?: components["schemas"]["LanguageTag"] | null;
             value: string;
         };
+        /** @enum {string} */
+        MetadataFreshnessFilter: "all" | "matched_music_brainz" | "missing_details" | "unmatched";
         MetadataLookupChoice: {
             id: string;
             kind: components["schemas"]["MetadataLookupKind"];
@@ -6355,6 +6391,7 @@ export interface components {
                 failed: number;
                 id: components["schemas"]["JobId"];
                 kind: components["schemas"]["BulkLibraryKind"];
+                metadata_mode?: components["schemas"]["MetadataBatchMode"];
                 /** Format: int32 */
                 pending: number;
                 /** @description Track totals are filled in as the worker plans individual albums. */
@@ -6565,6 +6602,10 @@ export interface components {
                 metadata_provisional: boolean;
                 metadata_tentative: boolean;
                 module: components["schemas"]["ModuleId"];
+                musicbrainz_details_fetched?: boolean;
+                musicbrainz_matched?: boolean;
+                /** Format: date-time */
+                musicbrainz_updated_at?: string | null;
                 /**
                  * @description Open review reasons with their words and ways out, most urgent first,
                  *     so a row can say what is wrong and act without a detail read.
@@ -7099,7 +7140,9 @@ export interface components {
             entries: components["schemas"]["GroupEntry"][];
         };
         PreviewBulkLibrary: {
+            acquire_artwork?: boolean | null;
             kind: components["schemas"]["BulkLibraryKind"];
+            metadata_mode?: components["schemas"]["MetadataBatchMode"];
             profile?: components["schemas"]["ConversionProfile"];
             selection: components["schemas"]["LibrarySelection"];
             sources?: {
@@ -10670,6 +10713,42 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    collection_metadata_summary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                collection: components["schemas"]["CollectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataCoverageSummary"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15849,6 +15928,7 @@ export interface operations {
                 /** @description polish or setup */
                 level?: string;
                 needs_attention?: boolean;
+                metadata_status?: components["schemas"]["MetadataFreshnessFilter"];
                 /** @description a review counts setup_systems key */
                 setup_system?: string;
                 /** @description only entries one batch import went into */

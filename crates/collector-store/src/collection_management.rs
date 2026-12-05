@@ -2949,6 +2949,7 @@ mod tests {
                 profile: ConversionProfile::Flac,
                 id: batch,
                 kind: collector_app::BulkLibraryKind::Metadata,
+                metadata_mode: collector_app::MetadataBatchMode::Lookup,
                 state: collector_app::BulkLibraryState::Accepted,
                 selected: 1,
                 tracks: 0,

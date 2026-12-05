@@ -147,14 +147,105 @@
 .storage-totals strong {
   flex: 1 1 160px;
 }
-.collection-storage > section + section {
+.collection-storage > section + section,
+.collection-maintenance > section + section {
   border-top: 1px solid var(--line);
   margin-top: 24px;
+  padding-top: 16px;
 }
 .collection-storage p,
+.collection-maintenance p,
 .collection-people p,
 .role-help {
   max-width: 70ch;
+}
+.maintenance-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+}
+.maintenance-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 130px;
+  padding: 10px 14px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface, transparent);
+}
+.maintenance-stat.active {
+  border-color: var(--accent);
+}
+.maintenance-stat-value {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.maintenance-stat-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.maintenance-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+  margin: 12px 0;
+}
+.maintenance-filters label {
+  display: grid;
+  gap: 4px;
+}
+.maintenance-actions {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 16px;
+}
+.maintenance-selection-controls,
+.maintenance-batch-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.maintenance-artwork-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+}
+.maintenance-batch {
+  margin: 16px 0;
+}
+.maintenance-list {
+  margin: 12px 0;
+}
+.maintenance-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 12px;
+}
+.maintenance-row-check {
+  padding-top: 2px;
+}
+.maintenance-row-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.maintenance-row-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: baseline;
+}
+.maintenance-row-status {
+  font-size: 12px;
+  margin-top: 2px;
 }
 .collection-people form {
   max-width: 640px;

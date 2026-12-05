@@ -204,6 +204,15 @@ fn needs_you_among(
 /// Entries of one batch import (`intake_id`): those its imports went into.
 const INTAKE_MEMBER: &str = "EXISTS(SELECT 1 FROM private.guided_ingest_intents gm WHERE gm.target_item_id=i.id AND json_extract(gm.bulk_context,'$.intake_id')=?{intake})";
 
+/// Shared SQL predicates for MusicBrainz adoption and v5 details coverage.
+/// Kept in one place so `metadata_coverage_summary`, `review_filter`, and
+/// `metadata_care_entries` can never disagree.
+const MUSICBRAINZ_ADOPTED_SQL: &str = "EXISTS(SELECT 1 FROM metadata_authorities ma WHERE ma.id=i.id AND json_extract(ma.record,'$.display.resolution')!='tentative' AND json_extract(ma.record,'$.display.candidate.provider')='org.junk.providers.musicbrainz')";
+
+const MUSICBRAINZ_DETAILS_FETCHED_SQL: &str = "EXISTS(SELECT 1 FROM metadata_authorities ma JOIN metadata_candidates mc ON mc.item_id=ma.id AND mc.collection_id=ma.collection_id AND json_extract(mc.record,'$.identity.provider')=json_extract(ma.record,'$.display.candidate.provider') AND json_extract(mc.record,'$.identity.provider_record_id')=json_extract(ma.record,'$.display.candidate.provider_record_id') AND COALESCE(json_extract(mc.record,'$.identity.provider_record_version'),'')=COALESCE(json_extract(ma.record,'$.display.candidate.provider_record_version'),'') WHERE ma.id=i.id AND json_extract(ma.record,'$.display.resolution')!='tentative' AND json_extract(ma.record,'$.display.candidate.provider')='org.junk.providers.musicbrainz' AND COALESCE(json_extract(mc.record,'$.observation.details_fetched'),0)=1)";
+
+const MUSICBRAINZ_UPDATED_AT_SQL: &str = "(SELECT MAX(json_extract(mr.record,'$.observed_at')) FROM metadata_refreshes mr WHERE mr.collection_id=i.collection_id AND mr.item_id=i.id AND EXISTS(SELECT 1 FROM json_each(mr.record,'$.candidates') c WHERE json_extract(c.value,'$.identity.provider')='org.junk.providers.musicbrainz'))";
+
 impl LibraryCarePort for Store {
     fn metadata_item_scope(&self, item: ItemId) -> Result<CollectionId> {
         let raw: Option<String> = self
@@ -468,6 +477,7 @@ impl LibraryCarePort for Store {
                 query.include_polish,
                 &query.module,
                 query.item_id,
+                query.metadata_status,
             ))
             .map_err(storage)?,
         )
@@ -566,6 +576,7 @@ impl LibraryCarePort for Store {
             setup_system: filter.setup_system.clone(),
             intake_id: intake,
             include_polish: false,
+            metadata_status: None,
             module: filter.module.clone(),
             item_id: None,
             cursor: None,
@@ -1117,6 +1128,38 @@ impl LibraryCarePort for Store {
         })
     }
 
+    fn metadata_coverage_summary(
+        &self,
+        user: UserId,
+        collection_id: CollectionId,
+    ) -> Result<collector_app::MetadataCoverageSummary> {
+        let db = self.read_db()?;
+        let sql = format!(
+            "SELECT
+                COUNT(*),
+                COALESCE(SUM(CASE WHEN {MUSICBRAINZ_ADOPTED_SQL} THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN {MUSICBRAINZ_ADOPTED_SQL} AND NOT {MUSICBRAINZ_DETAILS_FETCHED_SQL} THEN 1 ELSE 0 END), 0)
+            FROM metadata_health h
+            JOIN items i ON i.id=h.item_id
+            JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1
+            JOIN private.users u ON u.id=g.user_id AND u.enabled=1
+            WHERE i.collection_id=?2 AND i.deleted=0"
+        );
+        let (total, matched, missing_details): (u32, u32, u32) = db
+            .query_row(
+                &sql,
+                params![user.to_string(), collection_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(storage)?;
+        Ok(collector_app::MetadataCoverageSummary {
+            total,
+            matched_musicbrainz: matched,
+            missing_details,
+            unmatched: total.saturating_sub(matched),
+        })
+    }
+
     fn metadata_care_entries(
         &self,
         user: UserId,
@@ -1153,6 +1196,7 @@ impl LibraryCarePort for Store {
                 query.include_polish,
                 &query.module,
                 query.item_id,
+                query.metadata_status,
             ))
             .map_err(storage)?,
         )
@@ -1177,7 +1221,7 @@ impl LibraryCarePort for Store {
         let db = self.read_db()?;
         let tx = db.unchecked_transaction().map_err(storage)?;
         let sql = format!(
-            "SELECT COALESCE(c.record,json_set(b.record,'$.title',COALESCE(d.title,i.title),'$.subtitle',COALESCE(d.subtitle,i.subtitle))),{order},g.role,(SELECT json_object('id',j.id,'state',j.state,'phase',j.phase) FROM private.jobs j WHERE j.user_id=?1 AND j.item_id=i.id AND j.kind='digital_album_matching' ORDER BY j.created_at DESC,j.id DESC LIMIT 1),h.reasons,h.details FROM metadata_health h JOIN items i ON i.id=h.item_id LEFT JOIN metadata_language_display d ON d.item_id=i.id AND d.language=?9 JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 JOIN library_entry_basics b ON b.item_id=i.id LEFT JOIN library_entry_versions v ON v.item_id=i.id LEFT JOIN library_entries c ON c.item_id=i.id AND c.token=v.token AND c.namespace=?10 AND c.language=?11 AND c.role=g.role WHERE i.deleted=0 AND {filter} AND (?4='' OR instr(lower(COALESCE(d.title,i.title)||' '||COALESCE(d.subtitle,i.subtitle)),lower(?4))>0) AND (?5=0 OR ({order},i.id)>(?6,?7)) ORDER BY {order},i.id LIMIT ?8"
+            "SELECT COALESCE(c.record,json_set(b.record,'$.title',COALESCE(d.title,i.title),'$.subtitle',COALESCE(d.subtitle,i.subtitle))),{order},g.role,(SELECT json_object('id',j.id,'state',j.state,'phase',j.phase) FROM private.jobs j WHERE j.user_id=?1 AND j.item_id=i.id AND j.kind='digital_album_matching' ORDER BY j.created_at DESC,j.id DESC LIMIT 1),h.reasons,h.details,{MUSICBRAINZ_ADOPTED_SQL},{MUSICBRAINZ_DETAILS_FETCHED_SQL},{MUSICBRAINZ_UPDATED_AT_SQL} FROM metadata_health h JOIN items i ON i.id=h.item_id LEFT JOIN metadata_language_display d ON d.item_id=i.id AND d.language=?9 JOIN private.grants g ON g.collection_id=h.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1 JOIN library_entry_basics b ON b.item_id=i.id LEFT JOIN library_entry_versions v ON v.item_id=i.id LEFT JOIN library_entries c ON c.item_id=i.id AND c.token=v.token AND c.namespace=?10 AND c.language=?11 AND c.role=g.role WHERE i.deleted=0 AND {filter} AND (?4='' OR instr(lower(COALESCE(d.title,i.title)||' '||COALESCE(d.subtitle,i.subtitle)),lower(?4))>0) AND (?5=0 OR ({order},i.id)>(?6,?7)) ORDER BY {order},i.id LIMIT ?8"
         );
         let mut stmt = tx.prepare(&sql).map_err(storage)?;
         let mut rows = stmt
@@ -1219,6 +1263,9 @@ impl LibraryCarePort for Store {
                 &row.get::<_, String>(4).map_err(storage)?,
                 row.get::<_, Option<String>>(5).map_err(storage)?.as_deref(),
             )?;
+            let mb_matched: bool = row.get(6).map_err(storage)?;
+            let mb_details: bool = row.get(7).map_err(storage)?;
+            let mb_updated_raw: Option<String> = row.get(8).map_err(storage)?;
             let entry = collector_app::MetadataCareEntry {
                 reasons,
                 id: item.id,
@@ -1233,6 +1280,12 @@ impl LibraryCarePort for Store {
                 matching: matching
                     .map(|v| serde_json::from_str(&v).map_err(storage))
                     .transpose()?,
+                musicbrainz_matched: mb_matched,
+                musicbrainz_details_fetched: mb_details,
+                musicbrainz_updated_at: mb_updated_raw
+                    .as_deref()
+                    .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+                    .map(|dt| dt.with_timezone(&chrono::Utc)),
             };
             let size = serde_json::to_vec(&entry).map_err(storage)?.len();
             if encoded + size > 96 * 1024 {
@@ -1651,8 +1704,20 @@ fn review_filter(query: &MetadataCareQuery, system: usize, intake: usize, module
         .item_id
         .map(|id| format!(" AND i.id='{id}'"))
         .unwrap_or_default();
+    let status = match query.metadata_status {
+        None | Some(collector_app::MetadataFreshnessFilter::All) => String::new(),
+        Some(collector_app::MetadataFreshnessFilter::MatchedMusicBrainz) => {
+            format!(" AND {MUSICBRAINZ_ADOPTED_SQL}")
+        }
+        Some(collector_app::MetadataFreshnessFilter::MissingDetails) => {
+            format!(" AND {MUSICBRAINZ_ADOPTED_SQL} AND NOT {MUSICBRAINZ_DETAILS_FETCHED_SQL}")
+        }
+        Some(collector_app::MetadataFreshnessFilter::Unmatched) => {
+            format!(" AND NOT {MUSICBRAINZ_ADOPTED_SQL}")
+        }
+    };
     format!(
-        "{} AND (?3=0 OR {}){item}",
+        "{} AND (?3=0 OR {}){item}{status}",
         review_scope(query, system, intake, module),
         review_attention(query)
     )
