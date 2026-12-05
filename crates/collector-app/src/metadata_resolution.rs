@@ -647,9 +647,18 @@ impl CollectionService {
                                 "details",
                             ) {
                                 Ok((updated, _)) => {
+                                    let still_same_release = updated
+                                        .display
+                                        .as_ref()
+                                        .and_then(|value| value.candidate.as_ref())
+                                        .is_some_and(|id| {
+                                            id.provider_record_id == adopted.provider_record_id
+                                        });
                                     record = updated;
-                                    active_snapshot_id = details_snapshot_id;
-                                    result.snapshot_id = details_snapshot_id;
+                                    if still_same_release {
+                                        active_snapshot_id = details_snapshot_id;
+                                        result.snapshot_id = details_snapshot_id;
+                                    }
                                 }
                                 Err(error @ (Error::JobCancelled | Error::CommandInProgress)) => {
                                     return Err(error);

@@ -147,30 +147,36 @@ await new Promise((resolve, reject) => {
 let bulkFixture = false;
 const bulkDiscIds = [];
 const metadataRequests = [];
+const servedDiscReleases = new Map();
 const metadataProviderServer = createServer((request, response) => {
   metadataRequests.push(request.url);
   const url = new URL(request.url, 'http://fixture.invalid');
   if (url.pathname.startsWith('/ws/2/discid/')) {
     const discId = url.pathname.split('/').at(-1);
     if (bulkFixture && !bulkDiscIds.includes(discId)) bulkDiscIds.push(discId);
+    const resolvedReleases = releases.map((value) => {
+      const entry = {
+        ...value,
+        ...(bulkFixture ? { title: 'Bulk resolved album' } : {}),
+        media: bulkFixture
+          ? bulkDiscIds.map((id, index) =>
+              fixtureMedium(
+                bulkDiscIds[
+                  value.id === releaseIds.japanese ? bulkDiscIds.length - 1 - index : index
+                ],
+                index,
+                ['Opening'],
+              ),
+            )
+          : [fixtureMedium(discId, 0)],
+      };
+      servedDiscReleases.set(entry.id, entry);
+      return entry;
+    });
     const body = Buffer.from(
       JSON.stringify({
         id: discId,
-        releases: releases.map((value) => ({
-          ...value,
-          ...(bulkFixture ? { title: 'Bulk resolved album' } : {}),
-          media: bulkFixture
-            ? bulkDiscIds.map((id, index) =>
-                fixtureMedium(
-                  bulkDiscIds[
-                    value.id === releaseIds.japanese ? bulkDiscIds.length - 1 - index : index
-                  ],
-                  index,
-                  ['Opening'],
-                ),
-              )
-            : [fixtureMedium(discId, 0)],
-        })),
+        releases: resolvedReleases,
       }),
     );
     response.writeHead(200, { 'content-type': 'application/json', 'content-length': body.length });
@@ -187,7 +193,9 @@ const metadataProviderServer = createServer((request, response) => {
   if (url.pathname.startsWith('/ws/2/release/')) {
     const id = url.pathname.split('/').filter(Boolean).at(-1);
     const body = Buffer.from(
-      JSON.stringify(releases.find((value) => value.id === id) || releases[0]),
+      JSON.stringify(
+        servedDiscReleases.get(id) || releases.find((value) => value.id === id) || releases[0],
+      ),
     );
     response.writeHead(200, { 'content-type': 'application/json', 'content-length': body.length });
     response.end(body);
