@@ -513,6 +513,7 @@ impl CollectionService {
             .iter()
             .map(|value| (value.provider_record_id.clone(), value.asset_id))
             .collect::<BTreeMap<_, _>>();
+        let explicit_artwork = artwork.clone();
         if owner.0 == "org.junk.music"
             && snapshot.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID
         {
@@ -745,7 +746,7 @@ impl CollectionService {
             .iter()
             .map(|candidate| candidate.identity.provider_record_id.as_str())
             .collect::<BTreeSet<_>>();
-        if artwork
+        if explicit_artwork
             .keys()
             .any(|id| !candidate_ids.contains(id.as_str()))
         {

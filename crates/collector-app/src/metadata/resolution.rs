@@ -90,10 +90,14 @@ pub(super) fn metadata_candidate_adds_track_lengths(
     ) else {
         return false;
     };
+    let incoming_details_fetched = new
+        .get("details_fetched")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let (old_lengths, old_formats, old_v5) = strip_fields(&mut old);
     let (new_lengths, new_formats, new_v5) = strip_fields(&mut new);
     // Only advance forward: never drop a field group the accepted version already had,
-    // and require at least one newly added field group.
+    // and require either a newly added field group or a full v5 details refresh.
     let added_lengths = !old_lengths && new_lengths;
     let added_formats = !old_formats && new_formats;
     let added_v5 = !old_v5 && new_v5;
@@ -103,7 +107,7 @@ pub(super) fn metadata_candidate_adds_track_lengths(
     if dropped_lengths
         || dropped_formats
         || dropped_v5
-        || (!added_lengths && !added_formats && !added_v5)
+        || (!added_lengths && !added_formats && !added_v5 && !incoming_details_fetched)
         || old != new
     {
         return false;

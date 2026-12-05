@@ -140,19 +140,24 @@ impl DiscogsProvider {
         {
             return Err(Error::Invalid("invalid Discogs token".into()));
         }
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            ACCEPT,
-            HeaderValue::from_static("application/vnd.discogs.v2.discogs+json"),
-        );
-        let client = Client::builder()
-            .user_agent(ua)
-            .default_headers(headers)
-            .timeout(timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .build()
-            .map_err(|error| Error::Storage(format!("discogs client setup failed: {error}")))?;
+        let ua_owned = ua.to_owned();
+        let client = thread::spawn(move || {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                ACCEPT,
+                HeaderValue::from_static("application/vnd.discogs.v2.discogs+json"),
+            );
+            Client::builder()
+                .user_agent(ua_owned)
+                .default_headers(headers)
+                .timeout(timeout)
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .build()
+        })
+        .join()
+        .map_err(|_| Error::Unavailable("Discogs client initialization panicked".into()))?
+        .map_err(|error| Error::Storage(format!("discogs client setup failed: {error}")))?;
         Ok(Self {
             client: Some(client),
             origin,
