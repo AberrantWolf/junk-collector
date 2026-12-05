@@ -16,10 +16,12 @@ pub const COVER_ART_ARCHIVE_PROVIDER_ID: &str = "org.junk.providers.cover-art-ar
 pub const COVER_ART_ARCHIVE_ACQUIRE_OPERATION: &str =
     "org.junk.providers.cover-art-archive.acquire";
 /// 3 adds track lengths to the normalized releases; 4 adds each medium's
-/// format (such as "CD" or "Digital Media"). Snapshots saved under an older
-/// version keep reading the way they were saved, so the releases they describe
-/// (and the candidate versions worked out from them) never change.
-pub const MUSICBRAINZ_SNAPSHOT_SCHEMA_VERSION: u32 = 4;
+/// format (such as "CD" or "Digital Media"); 5 adds release dates, labels,
+/// external URLs, album/track credits and an explicit `details_fetched` marker.
+/// Snapshots saved under an older version keep reading the way they were saved,
+/// so the releases they describe (and the candidate versions worked out from
+/// them) never change.
+pub const MUSICBRAINZ_SNAPSHOT_SCHEMA_VERSION: u32 = 5;
 pub const COVER_ART_ARCHIVE_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 pub const MUSICBRAINZ_PROVIDER_PRIORITY: u16 = 20;
 
@@ -137,7 +139,7 @@ impl MusicBrainzSnapshotObservation {
         self.query.validate()?;
         if !matches!(self.http_status, 200 | 404)
             || (self.http_status == 404 && self.outcome != MetadataProviderOutcome::NoMatch)
-            || !matches!(self.schema_version, 1..=4)
+            || !matches!(self.schema_version, 1..=5)
             || (matches!(self.outcome, MetadataProviderOutcome::Candidates)
                 != (self.release_count > 0))
             || self.release_count > 128
@@ -150,7 +152,206 @@ impl MusicBrainzSnapshotObservation {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    utoipa::ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CreditRole {
+    Producer,
+    Composer,
+    Lyricist,
+    Writer,
+    Arranger,
+    Mixer,
+    Mastering,
+    Engineer,
+    Remixer,
+    Performer,
+    Other,
+}
+
+impl CreditRole {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Producer => "Producer",
+            Self::Composer => "Composer",
+            Self::Lyricist => "Lyricist",
+            Self::Writer => "Writer",
+            Self::Arranger => "Arranger",
+            Self::Mixer => "Mixer",
+            Self::Mastering => "Mastering",
+            Self::Engineer => "Engineer",
+            Self::Remixer => "Remixer",
+            Self::Performer => "Performer",
+            Self::Other => "Other",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MusicCredit {
+    pub role: CreditRole,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MusicReleaseLabel {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MusicExternalLink {
+    pub kind: String,
+    pub url: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MusicBrainzRelationScope {
+    Release,
+    Recording,
+    Work,
+}
+
+/// Map a MusicBrainz artist relationship into a provider-neutral `MusicCredit`.
+/// Matches by relationship `type_id` UUID (per scope) and checks `direction == "backward"`,
+/// falling back to canonical MusicBrainz relationship names for sub-types.
+pub fn map_musicbrainz_artist_relation(
+    scope: MusicBrainzRelationScope,
+    rel: &junk_libs_music::ArtistRelation,
+) -> Option<MusicCredit> {
+    if rel.direction != "backward" {
+        return None;
+    }
+    let role = match (scope, rel.type_id.as_str()) {
+        // Release-artist UUIDs
+        (MusicBrainzRelationScope::Release, "8bf377ba-8d71-4ecc-97f2-7bb2d8a2a75f")
+        // Recording-artist UUIDs
+        | (MusicBrainzRelationScope::Recording, "5c0ceac3-feb4-41f0-868d-dc06f6e27fc0") => {
+            CreditRole::Producer
+        }
+        // Work-artist UUIDs
+        (MusicBrainzRelationScope::Work, "d59d99ea-23d4-4a80-b066-edca32ee158f") => {
+            CreditRole::Composer
+        }
+        (MusicBrainzRelationScope::Work, "3e48faba-ec01-47fd-8e89-30e81161661c") => {
+            CreditRole::Lyricist
+        }
+        (MusicBrainzRelationScope::Work, "a255bca1-b157-4518-9108-7b147dc3fc68") => {
+            CreditRole::Writer
+        }
+        (MusicBrainzRelationScope::Work, "4820daa1-98d6-4f8b-aa4b-6895c5b79b27")
+        | (MusicBrainzRelationScope::Release, "34d5334e-a4c8-4b65-a5f8-bbcc9c81d13d")
+        | (MusicBrainzRelationScope::Recording, "22661fb8-cdb7-4f67-8385-b2a8be6c9f0d") => {
+            CreditRole::Arranger
+        }
+        (MusicBrainzRelationScope::Release, "3e3102e1-1896-4f50-b5b2-dd9824e46efe")
+        | (MusicBrainzRelationScope::Recording, "3e3102e1-1896-4f50-b5b2-dd9824e46efe")
+        | (MusicBrainzRelationScope::Recording, "28338ee6-d578-485a-bb53-616d7c920d82") => {
+            CreditRole::Mixer
+        }
+        (MusicBrainzRelationScope::Release, "6f9c8c32-3aae-4dad-b023-56389361cf6b")
+        | (MusicBrainzRelationScope::Recording, "89202803-5440-445b-a6a8-83768c083148") => {
+            CreditRole::Mastering
+        }
+        (MusicBrainzRelationScope::Release, "87e922ba-872e-418a-9f41-0a63aa3c30cc")
+        | (MusicBrainzRelationScope::Recording, "5dcc52af-7c64-4051-a431-76484b1a367e")
+        | (MusicBrainzRelationScope::Recording, "a01ee869-80a8-45ef-9447-c59e91aa7926") => {
+            CreditRole::Engineer
+        }
+        (MusicBrainzRelationScope::Release, "9354f439-8498-4c03-9902-9a3f71225f84")
+        | (MusicBrainzRelationScope::Recording, "7950be4d-13a3-48e7-906b-5af562e39544") => {
+            CreditRole::Remixer
+        }
+        (MusicBrainzRelationScope::Release, "67555849-61e5-455b-96e3-29733f0115f5")
+        | (MusicBrainzRelationScope::Release, "eb10f8a0-0f4c-4dce-aa47-87bcb2bc42f3")
+        | (MusicBrainzRelationScope::Release, "888a2320-52e4-4fe8-a8a0-7a4c8dfde167")
+        | (MusicBrainzRelationScope::Recording, "59054b12-01ac-43ee-a618-285fd397e461")
+        | (MusicBrainzRelationScope::Recording, "0fdbe3c6-7700-4a31-ae54-b53f06ae1cfa")
+        | (MusicBrainzRelationScope::Recording, "628a9658-f54c-4142-b0c0-95f031b544da") => {
+            CreditRole::Performer
+        }
+        _ => match rel.relation_type.to_ascii_lowercase().as_str() {
+            "producer" => CreditRole::Producer,
+            "composer" => CreditRole::Composer,
+            "lyricist" => CreditRole::Lyricist,
+            "writer" => CreditRole::Writer,
+            "arranger" | "instrument arranger" | "vocal arranger" | "orchestrator" => {
+                CreditRole::Arranger
+            }
+            "mix" | "mix-dj" => CreditRole::Mixer,
+            "mastering" => CreditRole::Mastering,
+            "engineer" | "recording" | "sound" | "audio" | "balance" => CreditRole::Engineer,
+            "remixer" => CreditRole::Remixer,
+            "instrument" | "vocal" | "performer" => CreditRole::Performer,
+            _ => return None,
+        },
+    };
+    let name = rel
+        .credited_as
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&rel.artist_name)
+        .trim()
+        .to_owned();
+    if name.is_empty() {
+        return None;
+    }
+    let detail_parts: Vec<&str> = rel
+        .attributes
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let detail = if detail_parts.is_empty() {
+        None
+    } else {
+        Some(detail_parts.join(", "))
+    };
+    Some(MusicCredit {
+        role,
+        name,
+        sort_name: rel
+            .artist_sort_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        entity_id: (!rel.artist_id.trim().is_empty())
+            .then(|| format!("musicbrainz:{}", rel.artist_id)),
+        detail,
+    })
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MusicBrainzReleaseObservation {
     pub release_id: String,
@@ -162,6 +363,31 @@ pub struct MusicBrainzReleaseObservation {
     pub artist_ids: Vec<String>,
     pub release_group_id: Option<String>,
     pub disc_ids: Vec<String>,
+    /// True only when fetched with the full release-ID `inc=` list (labels,
+    /// relationships, URLs). Never set for disc-ID or search snapshots so we
+    /// never claim "no credits" when relationships were not requested.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub details_fetched: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_release_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub barcode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_group_primary_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub release_group_secondary_types: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<MusicReleaseLabel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credits: Vec<MusicCredit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_urls: Vec<MusicExternalLink>,
     #[serde(default)]
     pub media: Vec<MusicBrainzMediumObservation>,
 }
@@ -230,7 +456,7 @@ fn is_musicbrainz_cd_format(format: &str) -> bool {
     upper.contains("CD") && !upper.contains("VCD")
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MusicBrainzTrackObservation {
     pub position: u16,
@@ -238,6 +464,28 @@ pub struct MusicBrainzTrackObservation {
     /// The track's length as MusicBrainz lists it, from snapshot schema 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length_ms: Option<u32>,
+    /// Per-track artist credit when present, from snapshot schema 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist_credit: Option<String>,
+    /// Recording MBID when present, from snapshot schema 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_id: Option<String>,
+    /// Track-level credits (recording and linked work relationships), from snapshot schema 5.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credits: Vec<MusicCredit>,
+}
+
+fn validate_credit(credit: &MusicCredit) -> Result<()> {
+    validate_text(&credit.name, false)?;
+    for value in credit
+        .sort_name
+        .iter()
+        .chain(credit.entity_id.iter())
+        .chain(credit.detail.iter())
+    {
+        validate_text(value, false)?;
+    }
+    Ok(())
 }
 
 impl MusicBrainzReleaseObservation {
@@ -257,8 +505,36 @@ impl MusicBrainzReleaseObservation {
             .chain(self.release_group_id.iter())
             .chain(self.artist_ids.iter())
             .chain(self.disc_ids.iter())
+            .chain(self.date.iter())
+            .chain(self.first_release_date.iter())
+            .chain(self.country.iter())
+            .chain(self.barcode.iter())
+            .chain(self.status.iter())
+            .chain(self.release_group_primary_type.iter())
+            .chain(self.release_group_secondary_types.iter())
         {
             validate_text(value, false)?;
+        }
+        for label in &self.labels {
+            if !label.name.is_empty() {
+                validate_text(&label.name, false)?;
+            }
+            if let Some(cat) = &label.catalog_number {
+                validate_text(cat, false)?;
+            }
+            if let Some(id) = &label.label_id {
+                validate_mbid(id)?;
+            }
+            if label.name.trim().is_empty() && label.catalog_number.is_none() {
+                return Err(Error::Invalid("empty release label".into()));
+            }
+        }
+        for credit in &self.credits {
+            validate_credit(credit)?;
+        }
+        for link in &self.external_urls {
+            validate_text(&link.kind, false)?;
+            validate_text(&link.url, false)?;
         }
         let mut positions = std::collections::BTreeSet::new();
         for medium in &self.media {
@@ -274,6 +550,15 @@ impl MusicBrainzReleaseObservation {
                     return Err(Error::Invalid("invalid MusicBrainz track position".into()));
                 }
                 validate_text(&track.title, false)?;
+                if let Some(artist) = &track.artist_credit {
+                    validate_text(artist, false)?;
+                }
+                if let Some(rec_id) = &track.recording_id {
+                    validate_mbid(rec_id)?;
+                }
+                for credit in &track.credits {
+                    validate_credit(credit)?;
+                }
             }
         }
         Ok(())
@@ -566,5 +851,61 @@ mod tests {
         );
         assert_eq!(classify_musicbrainz_formats([None]), None);
         assert_eq!(classify_musicbrainz_formats(std::iter::empty()), None);
+    }
+
+    #[test]
+    fn maps_musicbrainz_artist_relations_by_scope_type_id_and_direction() {
+        let producer = map_musicbrainz_artist_relation(
+            MusicBrainzRelationScope::Recording,
+            &junk_libs_music::ArtistRelation {
+                type_id: "5c0ceac3-feb4-41f0-868d-dc06f6e27fc0".into(),
+                relation_type: "producer".into(),
+                direction: "backward".into(),
+                artist_id: "00000000-0000-4000-8000-000000000040".into(),
+                artist_name: "Tony Visconti".into(),
+                artist_sort_name: Some("Visconti, Tony".into()),
+                credited_as: Some("T. Visconti".into()),
+                attributes: vec!["co".into()],
+            },
+        )
+        .unwrap();
+        assert_eq!(producer.role, CreditRole::Producer);
+        assert_eq!(producer.name, "T. Visconti");
+        assert_eq!(producer.detail.as_deref(), Some("co"));
+        assert_eq!(
+            producer.entity_id.as_deref(),
+            Some("musicbrainz:00000000-0000-4000-8000-000000000040")
+        );
+
+        let composer = map_musicbrainz_artist_relation(
+            MusicBrainzRelationScope::Work,
+            &junk_libs_music::ArtistRelation {
+                type_id: "d59d99ea-23d4-4a80-b066-edca32ee158f".into(),
+                relation_type: "composer".into(),
+                direction: "backward".into(),
+                artist_id: "00000000-0000-4000-8000-000000000080".into(),
+                artist_name: "Brian Eno".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(composer.role, CreditRole::Composer);
+        assert_eq!(composer.name, "Brian Eno");
+
+        // Forward direction is ignored.
+        assert!(
+            map_musicbrainz_artist_relation(
+                MusicBrainzRelationScope::Release,
+                &junk_libs_music::ArtistRelation {
+                    type_id: "8bf377ba-8d71-4ecc-97f2-7bb2d8a2a75f".into(),
+                    relation_type: "producer".into(),
+                    direction: "forward".into(),
+                    artist_id: "00000000-0000-4000-8000-000000000040".into(),
+                    artist_name: "Tony Visconti".into(),
+                    ..Default::default()
+                },
+            )
+            .is_none()
+        );
     }
 }

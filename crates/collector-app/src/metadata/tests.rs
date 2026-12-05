@@ -506,4 +506,51 @@ mod review_health_tests {
             collector_modules::music::NO_AUDIO
         ));
     }
+
+    #[test]
+    fn v5_release_details_advance_older_v4_candidate_without_regressing() {
+        let make = |strength, obs: serde_json::Value| MetadataCandidateObservation {
+            identity: MetadataCandidateIdentity {
+                provider: ModuleId(collector_modules::music::MUSICBRAINZ_PROVIDER_ID.into()),
+                provider_record_id: "00000000-0000-4000-8000-000000000001".into(),
+                provider_record_version: Some("v".into()),
+            },
+            title: MetadataText {
+                value: "Low".into(),
+                language: None,
+            },
+            subtitle: None,
+            artwork: None,
+            complete_identity: true,
+            strength,
+            provider_priority: 20,
+            observation: RawJson::from_value(obs),
+        };
+        let v4 = make(
+            MatchStrength::DiscLayout,
+            serde_json::json!({
+                "release_id": "00000000-0000-4000-8000-000000000001",
+                "title": "Low",
+                "artist_ids": [],
+                "disc_ids": ["d1"],
+                "media": [{"position": 1, "format": "CD", "disc_ids": ["d1"], "tracks": [{"position": 1, "title": "Warszawa", "length_ms": 383000}]}]
+            }),
+        );
+        let v5 = make(
+            MatchStrength::Identifier,
+            serde_json::json!({
+                "release_id": "00000000-0000-4000-8000-000000000001",
+                "title": "Low",
+                "artist_ids": [],
+                "disc_ids": ["d1"],
+                "details_fetched": true,
+                "date": "2017-09-29",
+                "labels": [{"name": "Parlophone", "catalog_number": "DBXL 2"}],
+                "media": [{"position": 1, "format": "CD", "disc_ids": ["d1"], "tracks": [{"position": 1, "title": "Warszawa", "length_ms": 383000, "credits": [{"role": "composer", "name": "Brian Eno"}]}]}]
+            }),
+        );
+        assert!(super::super::resolution::metadata_candidate_adds_track_lengths(&v4, &v5));
+        // Never regress from v5 back to v4.
+        assert!(!super::super::resolution::metadata_candidate_adds_track_lengths(&v5, &v4));
+    }
 }

@@ -33,16 +33,35 @@ pub(super) fn metadata_candidate_adds_artwork(
 
 // A release read again from a newer MusicBrainz snapshot can differ from the
 // accepted version only by fields the older snapshot didn't keep (track
-// lengths from schema 3, medium formats from schema 4). That is the same
-// release, so the choice moves to the richer version (artwork may be filled in
-// at the same time). Both versions stay stored.
+// lengths from schema 3, medium formats from schema 4, release details and
+// credits from schema 5). That is the same release, so the choice moves to the
+// richer version (artwork may be filled in at the same time). Both versions
+// stay stored.
 pub(super) fn metadata_candidate_adds_track_lengths(
     previous: &MetadataCandidateObservation,
     incoming: &MetadataCandidateObservation,
 ) -> bool {
-    fn strip_fields(value: &mut serde_json::Value) -> (bool, bool) {
+    fn strip_fields(value: &mut serde_json::Value) -> (bool, bool, bool) {
         let mut removed_lengths = false;
         let mut removed_formats = false;
+        let mut removed_v5 = false;
+        if let Some(obj) = value.as_object_mut() {
+            for key in [
+                "details_fetched",
+                "date",
+                "first_release_date",
+                "country",
+                "barcode",
+                "status",
+                "release_group_primary_type",
+                "release_group_secondary_types",
+                "labels",
+                "credits",
+                "external_urls",
+            ] {
+                removed_v5 |= obj.remove(key).is_some();
+            }
+        }
         if let Some(media) = value.get_mut("media").and_then(|m| m.as_array_mut()) {
             for medium in media {
                 if let Some(obj) = medium.as_object_mut() {
@@ -52,12 +71,15 @@ pub(super) fn metadata_candidate_adds_track_lengths(
                     for track in tracks {
                         if let Some(track) = track.as_object_mut() {
                             removed_lengths |= track.remove("length_ms").is_some();
+                            for key in ["artist_credit", "recording_id", "credits"] {
+                                removed_v5 |= track.remove(key).is_some();
+                            }
                         }
                     }
                 }
             }
         }
-        (removed_lengths, removed_formats)
+        (removed_lengths, removed_formats, removed_v5)
     }
     if previous.identity.provider.0 != collector_modules::music::MUSICBRAINZ_PROVIDER_ID {
         return false;
@@ -68,19 +90,29 @@ pub(super) fn metadata_candidate_adds_track_lengths(
     ) else {
         return false;
     };
-    let (old_lengths, old_formats) = strip_fields(&mut old);
-    let (new_lengths, new_formats) = strip_fields(&mut new);
-    // Only advance forward: never drop a field the accepted version already had,
-    // and require at least one newly added field.
+    let (old_lengths, old_formats, old_v5) = strip_fields(&mut old);
+    let (new_lengths, new_formats, new_v5) = strip_fields(&mut new);
+    // Only advance forward: never drop a field group the accepted version already had,
+    // and require at least one newly added field group.
     let added_lengths = !old_lengths && new_lengths;
     let added_formats = !old_formats && new_formats;
+    let added_v5 = !old_v5 && new_v5;
     let dropped_lengths = old_lengths && !new_lengths;
     let dropped_formats = old_formats && !new_formats;
-    if dropped_lengths || dropped_formats || (!added_lengths && !added_formats) || old != new {
+    let dropped_v5 = old_v5 && !new_v5;
+    if dropped_lengths
+        || dropped_formats
+        || dropped_v5
+        || (!added_lengths && !added_formats && !added_v5)
+        || old != new
+    {
         return false;
     }
     let mut enriched = previous.clone();
     enriched.observation = incoming.observation.clone();
+    // Refreshing a DiscId-matched release by ReleaseId changes strength from
+    // DiscLayout to Identifier; preserve identity equivalence for the upgrade check.
+    enriched.strength = incoming.strength;
     metadata_candidates_equivalent(&enriched, incoming)
         || metadata_candidate_adds_artwork(&enriched, incoming)
 }

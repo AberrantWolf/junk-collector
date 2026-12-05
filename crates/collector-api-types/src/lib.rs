@@ -217,6 +217,17 @@ pub enum MusicTrackAvailabilityState {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct MusicTrackCredit {
+    pub role: String,
+    pub role_label: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct MusicTrackAvailability {
     #[serde(default)]
@@ -235,6 +246,10 @@ pub struct MusicTrackAvailability {
     /// Decoded track-local frames; MP3 gapless knowledge is separate in audio_format.
     pub frame_count: PcmFrame,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credits: Vec<MusicTrackCredit>,
     pub profile: Option<ConversionProfile>,
     pub state: MusicTrackAvailabilityState,
     /// Current actor, module, source and encoder permit explicit preparation.

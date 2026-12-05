@@ -52,6 +52,13 @@
 .music-track small {
   color: var(--muted);
 }
+.track-artist {
+  font-size: 0.85em;
+}
+.track-credits {
+  font-size: 0.82em;
+  line-height: 1.4;
+}
 .profile-actions {
   display: flex;
   flex-wrap: wrap;

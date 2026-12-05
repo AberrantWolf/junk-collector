@@ -3091,12 +3091,12 @@ pub(crate) fn automatic_group_sources(
                 collector_modules::music::MusicBrainzTrackObservation {
                     position: 1,
                     title: "Opening".into(),
-                    length_ms: None,
+                    ..Default::default()
                 },
                 collector_modules::music::MusicBrainzTrackObservation {
                     position: 2,
                     title: "Finale".into(),
-                    length_ms: None,
+                    ..Default::default()
                 },
             ],
         });
@@ -3108,16 +3108,14 @@ pub(crate) fn automatic_group_sources(
             release_id: "11111111-1111-4111-8111-111111111111".into(),
             release_group_id: Some("55555555-5555-4555-8555-555555555555".into()),
             title: "Multidisc soundtrack".into(),
-            disambiguation: None,
             language: Some("en".into()),
-            script: None,
             artist_credit: Some("Ensemble".into()),
-            artist_ids: vec![],
             disc_ids: media
                 .iter()
                 .flat_map(|medium| medium.disc_ids.clone())
                 .collect(),
             media,
+            ..Default::default()
         },
     )
 }
@@ -5428,7 +5426,7 @@ pub(crate) fn boxed_release(
                         |position| collector_modules::music::MusicBrainzTrackObservation {
                             position,
                             title: format!("Track {position}"),
-                            length_ms: None,
+                            ..Default::default()
                         },
                     )
                     .into(),
@@ -5439,16 +5437,14 @@ pub(crate) fn boxed_release(
         release_id: BOXED_RELEASE.into(),
         release_group_id: Some("44444444-4444-4444-8444-444444444444".into()),
         title: format!("Boxed set {version}"),
-        disambiguation: None,
         language: Some("en".into()),
-        script: None,
         artist_credit: Some("Ensemble".into()),
-        artist_ids: vec![],
         disc_ids: media
             .iter()
             .flat_map(|medium| medium.disc_ids.clone())
             .collect(),
         media,
+        ..Default::default()
     }
 }
 

@@ -353,7 +353,14 @@ impl CollectionService {
             },
         )?;
         let effective_metadata = self.effective_metadata_for_user(&item, actor.user_id)?;
-        self.presented(item, role, actor, effective_metadata)
+        let music_details = if item.domain.module.0 == "org.junk.music" {
+            self.presented_music_details(&item, &effective_metadata)?
+        } else {
+            None
+        };
+        let mut presented = self.presented(item, role, actor, effective_metadata)?;
+        presented.music_details = music_details;
+        Ok(presented)
     }
     /// Whether the entry's album plays as a whole. An entry with no
     /// imported files (a wishlist or hand-entered album) has no album to
@@ -623,6 +630,7 @@ impl CollectionService {
                 .map(|state| PresentedAsset::from_state(state, role))
                 .collect(),
             primary_artwork,
+            music_details: None,
             effective_metadata,
             deleted: item.deleted,
             updated_at: item.updated_at,
@@ -632,6 +640,113 @@ impl CollectionService {
         })
     }
 
+    pub(crate) fn adopted_musicbrainz_release(
+        &self,
+        item: &Item,
+        effective_metadata: &ResolvedMetadataDisplay,
+    ) -> Result<Option<collector_modules::music::MusicBrainzReleaseObservation>> {
+        let Some(candidate_id) = effective_metadata
+            .candidate
+            .as_ref()
+            .filter(|id| id.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID)
+        else {
+            return Ok(None);
+        };
+        if effective_metadata.resolution == MetadataResolutionKind::Tentative {
+            return Ok(None);
+        }
+        let candidates = self
+            .processing
+            .metadata_candidates(item.collection_id, item.id)?;
+        let Some(candidate) = candidates.iter().find(|c| &c.identity == candidate_id) else {
+            return Ok(None);
+        };
+        Ok(candidate
+            .observation
+            .parse::<collector_modules::music::MusicBrainzReleaseObservation>()
+            .ok())
+    }
+
+    fn presented_music_details(
+        &self,
+        item: &Item,
+        effective_metadata: &ResolvedMetadataDisplay,
+    ) -> Result<Option<PresentedMusicDetails>> {
+        let manual = (item.domain.schema_version == 1)
+            .then(|| {
+                item.domain
+                    .payload
+                    .parse::<collector_modules::music::MusicItemData>()
+                    .ok()
+            })
+            .flatten();
+        let mb = self.adopted_musicbrainz_release(item, effective_metadata)?;
+        let mut details = PresentedMusicDetails::default();
+        if let Some(release) = mb {
+            details.musicbrainz_release_id = Some(release.release_id);
+            details.musicbrainz_release_group_id = release.release_group_id;
+            details.details_fetched = release.details_fetched;
+            details.release_date = release.date;
+            details.original_release_date = release.first_release_date;
+            details.country = release.country;
+            details.barcode = release.barcode;
+            details.status = release.status;
+            details.labels = release.labels;
+            details.credits = music_credits_to_api(&release.credits);
+            details.external_urls = release.external_urls;
+        }
+        // Manual choices always override provider values.
+        if let Some(data) = manual {
+            if let Some(year) = data.release_year {
+                let year_str = year.to_string();
+                let mb_same_year = details
+                    .release_date
+                    .as_deref()
+                    .is_some_and(|d| d.starts_with(&year_str));
+                if !mb_same_year {
+                    details.release_date = Some(year_str);
+                }
+            }
+            if let Some(label) = data.label.filter(|s| !s.trim().is_empty()) {
+                details.labels = vec![collector_modules::music::MusicReleaseLabel {
+                    name: label,
+                    catalog_number: None,
+                    label_id: None,
+                }];
+            }
+        }
+        let has_any = details.musicbrainz_release_id.is_some()
+            || details.release_date.is_some()
+            || details.original_release_date.is_some()
+            || details.country.is_some()
+            || details.barcode.is_some()
+            || details.status.is_some()
+            || !details.labels.is_empty()
+            || !details.credits.is_empty()
+            || !details.external_urls.is_empty();
+        Ok(has_any.then_some(details))
+    }
+}
+
+pub(crate) fn music_credits_to_api(
+    credits: &[collector_modules::music::MusicCredit],
+) -> Vec<collector_api_types::MusicTrackCredit> {
+    credits
+        .iter()
+        .map(|credit| collector_api_types::MusicTrackCredit {
+            role: serde_json::to_value(credit.role)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_else(|| "other".into()),
+            role_label: credit.role.label().into(),
+            name: credit.name.clone(),
+            entity_id: credit.entity_id.clone(),
+            detail: credit.detail.clone(),
+        })
+        .collect()
+}
+
+impl CollectionService {
     pub fn save_item_edit(
         &self,
         actor: &Principal,

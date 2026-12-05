@@ -825,6 +825,13 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
             {!candidate.current ? ' · Earlier result' : ''}
             {candidate.title.language ? ` · ${candidate.title.language}` : ''}
           </small>
+          {musicBrainz &&
+            inUse &&
+            !(candidate.details as { details_fetched?: boolean } | null)?.details_fetched && (
+              <small className="muted">
+                Saved before credits and labels were fetched — refresh to check.
+              </small>
+            )}
           {facts.length > 0 && (
             <details className="candidate-facts">
               <summary>About this match</summary>
@@ -894,6 +901,16 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
                 Use this {terms.choice}
               </button>
             )
+          )}
+          {musicBrainz && (
+            <a
+              className="button-link"
+              href={`https://musicbrainz.org/release/${candidate.identity.provider_record_id}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open on MusicBrainz ↗
+            </a>
           )}
           {musicBrainz && (
             <button

@@ -519,6 +519,78 @@ impl CollectionService {
             if let Some(reviewed) = &frozen.reviewed_digital_match {
                 record = self.apply_reviewed_digital_metadata(claim, frozen, reviewed)?;
             }
+            let mut active_snapshot_id = snapshot_id;
+            // Disc-ID and search lookups use the short MusicBrainz `inc=` list without
+            // labels or credit relationships. When one adopts a release, follow up with
+            // one ReleaseId fetch so newly adopted albums get credits, dates and labels.
+            let was_release_id_query = matches!(
+                frozen.acquisition.request.query.parse::<MusicBrainzQuery>(),
+                Ok(MusicBrainzQuery::ReleaseId { .. })
+            );
+            if !was_release_id_query
+                && result.outcome == Some(MetadataRefreshOutcome::Candidates)
+                && let Some(adopted) = record
+                    .display
+                    .as_ref()
+                    .and_then(|value| value.candidate.as_ref())
+                    .filter(|id| id.provider.0 == MUSICBRAINZ_PROVIDER_ID)
+            {
+                let needs_details = self
+                    .processing
+                    .metadata_candidates(item.collection_id, item.id)?
+                    .into_iter()
+                    .find(|c| &c.identity == adopted)
+                    .and_then(|c| {
+                        c.observation
+                            .parse::<collector_modules::music::MusicBrainzReleaseObservation>()
+                            .ok()
+                    })
+                    .is_some_and(|obs| !obs.details_fetched);
+                if needs_details {
+                    let mut details_acq = frozen.acquisition.clone();
+                    details_acq.request.query = RawJson::from_value(
+                        serde_json::to_value(MusicBrainzQuery::ReleaseId {
+                            release_id: adopted.provider_record_id.clone(),
+                            refresh: false,
+                        })
+                        .map_err(|error| Error::Invalid(error.to_string()))?,
+                    );
+                    details_acq.snapshot_id = SnapshotId(deterministic_inventory_uuid(
+                        claim.user_id,
+                        "details",
+                        &claim.id.to_string(),
+                    ));
+                    match self.acquire_snapshot_for_job(claim, &details_acq) {
+                        Ok(details_snapshot_id) => {
+                            match self.refresh_resolution_metadata(
+                                claim,
+                                frozen,
+                                details_snapshot_id,
+                                vec![],
+                                "details",
+                            ) {
+                                Ok((updated, _)) => {
+                                    record = updated;
+                                    active_snapshot_id = details_snapshot_id;
+                                    result.snapshot_id = details_snapshot_id;
+                                }
+                                Err(error @ (Error::JobCancelled | Error::CommandInProgress)) => {
+                                    return Err(error);
+                                }
+                                Err(_) => {
+                                    // Keep the adopted match if the optional details follow-up fails.
+                                }
+                            }
+                        }
+                        Err(error @ (Error::JobCancelled | Error::CommandInProgress)) => {
+                            return Err(error);
+                        }
+                        Err(_) => {
+                            // Keep the adopted match even if the optional details follow-up fails.
+                        }
+                    }
+                }
+            }
             if frozen.acquire_artwork
                 && result.outcome == Some(MetadataRefreshOutcome::Candidates)
                 && record.authority.artwork_choice.is_none()
@@ -526,7 +598,7 @@ impl CollectionService {
             {
                 // Text is committed before optional artwork. An artwork failure
                 // is a partial outcome, never a failed text resolution.
-                match self.resolve_automatic_artwork(claim, frozen, snapshot_id, candidate) {
+                match self.resolve_automatic_artwork(claim, frozen, active_snapshot_id, candidate) {
                     Ok(()) => {}
                     Err(error @ (Error::JobCancelled | Error::CommandInProgress)) => {
                         return Err(error);

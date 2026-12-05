@@ -300,6 +300,12 @@ impl CollectionService {
         let authority = self
             .processing
             .metadata_authority(item.collection_id, item.id)?;
+        let mb_release = authority
+            .as_ref()
+            .and_then(|record| record.display.as_ref())
+            .map(|display| self.adopted_musicbrainz_release(item, display))
+            .transpose()?
+            .flatten();
         let edits = file_track_overrides(item, authority.as_ref())?
             .into_iter()
             .filter(|edit| edit.source_representation_id == source.id)
@@ -329,6 +335,27 @@ impl CollectionService {
         let mut rows = Vec::new();
         let mut disc_counts = std::collections::BTreeMap::<u16, u16>::new();
         let selections = file_album_selections(&manifest, &source.files, role);
+        // Count included files per disc so we only pair MusicBrainz track credits
+        // when the disc track counts agree (or the track title matches).
+        let mut files_per_disc = std::collections::BTreeMap::<u16, usize>::new();
+        for (track, default_selection) in manifest.tracks.iter().zip(&selections) {
+            let edit = edits.get(&track.position);
+            let sel = match edit.and_then(|e| e.album_selected) {
+                Some(true) => collector_api_types::MusicAlbumSelection::Included,
+                Some(false) => collector_api_types::MusicAlbumSelection::Excluded,
+                None => *default_selection,
+            };
+            if sel == collector_api_types::MusicAlbumSelection::Excluded {
+                continue;
+            }
+            if let Some(file) = source.files.get(track.file_index) {
+                let disc = edit
+                    .and_then(|e| e.disc_position)
+                    .or_else(|| recorded_file_disc(&file.name, track.audio.tag("disc_number")))
+                    .unwrap_or(1);
+                *files_per_disc.entry(disc).or_default() += 1;
+            }
+        }
         for (track, default_selection) in manifest.tracks.iter().zip(selections) {
             use collector_api_types::MusicAlbumSelection;
             let edit = edits.get(&track.position);
@@ -429,17 +456,34 @@ impl CollectionService {
                     digest: file.digest.clone(),
                 }
             };
+            let display_position = edit
+                .and_then(|e| e.display_position)
+                .or_else(|| {
+                    audio
+                        .tag("track_number")
+                        .and_then(|value| value.split('/').next()?.parse().ok())
+                })
+                .or(playback_number);
+            let mb_track = mb_release.as_ref().and_then(|release| {
+                let disc_no = disc_position.unwrap_or(1);
+                let track_no = display_position.unwrap_or(track.position);
+                let medium = release.media.iter().find(|m| m.position == disc_no)?;
+                let candidate = medium.tracks.iter().find(|t| t.position == track_no)?;
+                let counts_match =
+                    files_per_disc.get(&disc_no).copied() == Some(medium.tracks.len());
+                let title_matches = candidate.title.trim().eq_ignore_ascii_case(title.trim());
+                (counts_match || title_matches).then_some(candidate)
+            });
+            let artist = mb_track
+                .and_then(|t| t.artist_credit.clone())
+                .or_else(|| audio.tag("artist").map(str::to_owned));
+            let credits = mb_track
+                .map(|t| crate::service_items::music_credits_to_api(&t.credits))
+                .unwrap_or_default();
             rows.push(MusicTrackAvailability {
                 can_stream_original: true,
                 album_selection,
-                display_position: edit
-                    .and_then(|e| e.display_position)
-                    .or_else(|| {
-                        audio
-                            .tag("track_number")
-                            .and_then(|value| value.split('/').next()?.parse().ok())
-                    })
-                    .or(playback_number),
+                display_position,
                 audio_format: Some(collector_api_types::MusicAudioFormat {
                     codec: if wav && !float_wav {
                         "flac".into()
@@ -460,6 +504,8 @@ impl CollectionService {
                 start_frame: PcmFrame(0),
                 frame_count: PcmFrame(audio.decoded_frames.ok_or(Error::Conflict)?),
                 title,
+                artist,
+                credits,
                 profile: (wav && !float_wav).then_some(ConversionProfile::Flac),
                 can_prepare,
                 state,

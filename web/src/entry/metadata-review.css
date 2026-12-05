@@ -131,9 +131,24 @@
   flex-wrap: wrap;
   gap: 7px;
 }
-.candidate-actions button {
+.candidate-actions button,
+.candidate-actions a.button-link {
   padding: 7px 9px;
   font-size: 11px;
+}
+.candidate-actions a.button-link {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  background: var(--paper);
+  color: var(--ink);
+  text-decoration: none;
+  line-height: 1.2;
+}
+.candidate-actions a.button-link:hover {
+  border-color: var(--forest);
+  color: var(--forest);
 }
 .artwork-options {
   display: grid;

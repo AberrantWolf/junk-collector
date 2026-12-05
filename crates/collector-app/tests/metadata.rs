@@ -290,12 +290,7 @@ fn album_candidate(
         release_group_id: group.map(str::to_string),
         title: title.into(),
         language: Some(language.into()),
-        script: None,
-        artist_credit: None,
-        artist_ids: vec![],
-        disambiguation: None,
-        disc_ids: vec![],
-        media: vec![],
+        ..Default::default()
     };
     value.observation = RawJson::from_value(serde_json::to_value(observation).unwrap());
     value

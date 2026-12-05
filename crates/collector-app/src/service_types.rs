@@ -503,6 +503,34 @@ pub struct PresentedAudioCheck {
     pub status: Option<collector_modules::music::AudioVerificationStatus>,
 }
 
+/// Structured release details and album-level credits for music entries,
+/// resolved from the adopted provider release with fallback to manual fields.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct PresentedMusicDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub musicbrainz_release_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub musicbrainz_release_group_id: Option<String>,
+    #[serde(default)]
+    pub details_fetched: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_release_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub barcode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<collector_modules::music::MusicReleaseLabel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credits: Vec<collector_api_types::MusicTrackCredit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_urls: Vec<collector_modules::music::MusicExternalLink>,
+}
+
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
 pub struct PresentedItem {
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
@@ -563,6 +591,8 @@ pub struct PresentedItem {
     pub assets: Vec<PresentedAsset>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub primary_artwork: Option<AssetId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music_details: Option<PresentedMusicDetails>,
     pub effective_metadata: ResolvedMetadataDisplay,
     pub deleted: bool,
     pub updated_at: DateTime<Utc>,

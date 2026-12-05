@@ -878,14 +878,7 @@ mod tests {
                 id: id(10000 + n),
                 title: format!("Edition {n}"),
                 artist: "Artist".into(),
-                artist_ids: vec![],
                 release_group_id: Some(id(80)),
-                disambiguation: None,
-                language: None,
-                script: None,
-                date: None,
-                country: None,
-                barcode: None,
                 media: vec![Medium {
                     position: Some(1),
                     format: Some("Digital Media".into()),
@@ -902,9 +895,11 @@ mod tests {
                                 i + 1
                             })),
                             duration_ms: Some(12000),
+                            ..Default::default()
                         })
                         .collect(),
                 }],
+                ..Default::default()
             })
             .collect();
         assert!(

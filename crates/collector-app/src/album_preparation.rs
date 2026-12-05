@@ -1318,6 +1318,8 @@ mod tests {
             start_frame: PcmFrame(0),
             frame_count: PcmFrame(588),
             title: "Track 01".into(),
+            artist: None,
+            credits: vec![],
             profile: Some(ConversionProfile::Flac),
             state: MusicTrackAvailabilityState::Unavailable {
                 reason: "not prepared".into(),
@@ -1352,6 +1354,8 @@ mod tests {
                 start_frame: PcmFrame(u64::from(track_position - 1) * 588),
                 frame_count: PcmFrame(588),
                 title: format!("Track {track_position:02}"),
+                artist: None,
+                credits: vec![],
                 profile: Some(ConversionProfile::Flac),
                 state: MusicTrackAvailabilityState::Unavailable {
                     reason: "not prepared".into(),
@@ -1382,6 +1386,8 @@ mod tests {
             start_frame: PcmFrame(0),
             frame_count: PcmFrame(588),
             title: format!("Track {track_position:02}"),
+            artist: None,
+            credits: vec![],
             profile: Some(ConversionProfile::Flac),
             state,
             can_prepare,

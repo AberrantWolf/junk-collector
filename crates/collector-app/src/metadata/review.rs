@@ -348,10 +348,35 @@ impl CollectionService {
         )?;
         let parsed =
             parser.parse_snapshot(&snapshot, &mut std::io::Cursor::new(&bytes), cancelled)?;
-        let artwork = artwork_links
+        let mut artwork = artwork_links
             .iter()
             .map(|value| (value.provider_record_id.clone(), value.asset_id))
             .collect::<BTreeMap<_, _>>();
+        if owner.0 == "org.junk.music"
+            && snapshot.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID
+        {
+            // Preserve existing active cover links when refreshing metadata without re-fetching artwork.
+            let active_assets: BTreeSet<_> = self
+                .content
+                .asset_states_for_item(item.id)?
+                .into_iter()
+                .filter(|state| !state.deleted)
+                .map(|state| state.asset.id)
+                .collect();
+            for existing in self
+                .processing
+                .metadata_candidates(item.collection_id, item.id)?
+            {
+                if existing.identity.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID
+                    && let Some(asset_id) = existing.artwork
+                    && active_assets.contains(&asset_id)
+                {
+                    artwork
+                        .entry(existing.identity.provider_record_id)
+                        .or_insert(asset_id);
+                }
+            }
+        }
         let (candidates, raw_observation) = if owner.0 == "org.junk.music"
             && snapshot.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID
         {
@@ -383,6 +408,38 @@ impl CollectionService {
                         )
                         .hex
                     ));
+                }
+            } else if matches!(
+                observation.query,
+                collector_modules::music::MusicBrainzQuery::ReleaseId { .. }
+            ) {
+                // Preserve DiscLayout strength when a ReleaseId fetch lists a disc ID
+                // computed from this item's own CD captures (so refreshing a CD release
+                // never weakens its disc-layout claim).
+                for candidate in &mut candidates {
+                    if let Ok(release) = candidate
+                        .observation
+                        .parse::<collector_modules::music::MusicBrainzReleaseObservation>(
+                    ) {
+                        let mut matches_disc = false;
+                        for disc_id in &release.disc_ids {
+                            if self.has_computed_disc_id(item, disc_id)? {
+                                matches_disc = true;
+                                break;
+                            }
+                        }
+                        if matches_disc {
+                            candidate.strength = MatchStrength::DiscLayout;
+                            candidate.identity.provider_record_version = Some(format!(
+                                "sha256:{}",
+                                Digest::sha256(
+                                    &serde_json::to_vec(candidate)
+                                        .map_err(|e| Error::Storage(e.to_string()))?
+                                )
+                                .hex
+                            ));
+                        }
+                    }
                 }
             }
             let raw = json_or_snapshot_reference(&snapshot, bytes);

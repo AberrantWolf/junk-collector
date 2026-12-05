@@ -190,8 +190,27 @@ function Tracks({
   );
 }
 
+function releaseYear(date?: string | null): string | undefined {
+  const match = date?.trim().match(/^(\d{4})/);
+  return match?.[1];
+}
+
+function musicHeaderFacts(item: Item): string[] {
+  const details = item.music_details;
+  const facts: string[] = [];
+  if (item.subtitle) facts.push(item.subtitle);
+  const year = releaseYear(details?.release_date);
+  const orig = releaseYear(details?.original_release_date);
+  if (orig && year && orig !== year) facts.push(`${orig} (${year} reissue)`);
+  else if (year) facts.push(year);
+  else if (orig) facts.push(orig);
+  const primaryLabel = details?.labels?.find((label) => label.name)?.name;
+  if (primaryLabel) facts.push(primaryLabel);
+  return facts;
+}
+
 registerTypeComponents('org.junk.music', {
-  facts: (item) => [item.subtitle].filter(Boolean),
+  facts: musicHeaderFacts,
   HeaderActions: AlbumPlayback,
   Overview: Tracks,
 });

@@ -1596,6 +1596,15 @@ impl CollectionService {
                             };
                             MusicTrackAvailabilityState::Unavailable { reason }
                         };
+                        let named_track = medium.and_then(|medium| {
+                            medium
+                                .tracks
+                                .iter()
+                                .find(|named| named.position == track.position)
+                        });
+                        let credits = named_track
+                            .map(|named| crate::service_items::music_credits_to_api(&named.credits))
+                            .unwrap_or_default();
                         rows.push(MusicTrackAvailability {
                             can_stream_original: source_readable
                                 && (role != collector_core::Role::Viewer
@@ -1623,16 +1632,10 @@ impl CollectionService {
                             title: unscoped_manual_titles
                                 .then(|| manual_title_for(track.position))
                                 .flatten()
-                                .or_else(|| {
-                                    medium.and_then(|medium| {
-                                        medium
-                                            .tracks
-                                            .iter()
-                                            .find(|named| named.position == track.position)
-                                            .map(|named| named.title.clone())
-                                    })
-                                })
+                                .or_else(|| named_track.map(|named| named.title.clone()))
                                 .unwrap_or_else(|| format!("Track {:02}", track.position)),
+                            artist: named_track.and_then(|named| named.artist_credit.clone()),
+                            credits,
                             profile: Some(profile),
                             can_prepare: writable_music
                                 && source_readable

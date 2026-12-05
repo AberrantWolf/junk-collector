@@ -6013,6 +6013,10 @@ export interface components {
             source_representation_id: components["schemas"]["RepresentationId"];
             track_count?: number | null;
         };
+        MusicExternalLink: {
+            kind: string;
+            url: string;
+        };
         MusicImportLayout: {
             needs_attention: boolean;
             notices: string[];
@@ -6073,6 +6077,11 @@ export interface components {
             /** Format: int32 */
             track_position: number;
         };
+        MusicReleaseLabel: {
+            catalog_number?: string | null;
+            label_id?: string | null;
+            name: string;
+        };
         MusicSearchHit: {
             artwork?: components["schemas"]["AssetId"] | null;
             song: components["schemas"]["MusicSearchRecord"];
@@ -6094,12 +6103,14 @@ export interface components {
         };
         MusicTrackAvailability: {
             album_selection?: components["schemas"]["MusicAlbumSelection"];
+            artist?: string | null;
             audio_format?: components["schemas"]["MusicAudioFormat"] | null;
             /** @description Current actor, module, source and encoder permit explicit preparation. */
             can_prepare: boolean;
             /** @description An authorized original can supply PCM for live conversion. */
             can_stream_original?: boolean;
             capture_id: components["schemas"]["CaptureId"];
+            credits?: components["schemas"]["MusicTrackCredit"][];
             /** Format: int32 */
             disc_position?: number | null;
             /** Format: int32 */
@@ -6132,6 +6143,13 @@ export interface components {
             representation_id: components["schemas"]["RepresentationId"];
             /** @enum {string} */
             status: "available";
+        };
+        MusicTrackCredit: {
+            detail?: string | null;
+            entity_id?: string | null;
+            name: string;
+            role: string;
+            role_label: string;
         };
         /** Format: uuid */
         NativeCredentialId: string;
@@ -6597,6 +6615,7 @@ export interface components {
                 inventory_title?: string | null;
                 merge_group?: components["schemas"]["TransactionId"] | null;
                 merged_into?: components["schemas"]["ItemId"] | null;
+                music_details?: components["schemas"]["PresentedMusicDetails"] | null;
                 presentation: components["schemas"]["ModulePresentation"];
                 primary_artwork?: components["schemas"]["AssetId"] | null;
                 purchase_orders?: components["schemas"]["PurchaseOrder"][];
@@ -6925,6 +6944,7 @@ export interface components {
             inventory_title?: string | null;
             merge_group?: components["schemas"]["TransactionId"] | null;
             merged_into?: components["schemas"]["ItemId"] | null;
+            music_details?: components["schemas"]["PresentedMusicDetails"] | null;
             presentation: components["schemas"]["ModulePresentation"];
             primary_artwork?: components["schemas"]["AssetId"] | null;
             purchase_orders?: components["schemas"]["PurchaseOrder"][];
@@ -6946,6 +6966,23 @@ export interface components {
             payload?: unknown;
             /** Format: int32 */
             schema_version: number;
+        };
+        /**
+         * @description Structured release details and album-level credits for music entries,
+         *     resolved from the adopted provider release with fallback to manual fields.
+         */
+        PresentedMusicDetails: {
+            barcode?: string | null;
+            country?: string | null;
+            credits?: components["schemas"]["MusicTrackCredit"][];
+            details_fetched?: boolean;
+            external_urls?: components["schemas"]["MusicExternalLink"][];
+            labels?: components["schemas"]["MusicReleaseLabel"][];
+            musicbrainz_release_group_id?: string | null;
+            musicbrainz_release_id?: string | null;
+            original_release_date?: string | null;
+            release_date?: string | null;
+            status?: string | null;
         };
         PresentedRepresentation: {
             files: components["schemas"]["PresentedFile"][];

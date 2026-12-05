@@ -167,31 +167,123 @@ export function entryMenuItems(
   return items;
 }
 
-// What the module says about the entry, plus accepted purchases.
+function groupCredits(credits: NonNullable<Item['music_details']>['credits']) {
+  const groups = new Map<string, string[]>();
+  for (const credit of credits ?? []) {
+    const label = credit.role_label;
+    const text = credit.detail ? `${credit.name} (${credit.detail})` : credit.name;
+    const list = groups.get(label) ?? [];
+    if (!list.includes(text)) list.push(text);
+    groups.set(label, list);
+  }
+  return [...groups.entries()];
+}
+
+function externalLinkLabel(kind: string): string {
+  if (kind === 'discogs') return 'View on Discogs';
+  if (kind === 'bandcamp') return 'View on Bandcamp';
+  if (kind === 'allmusic') return 'View on AllMusic';
+  if (kind === 'wikidata') return 'View on Wikidata';
+  if (kind === 'official homepage') return 'Official homepage';
+  return kind;
+}
+
+// What the module says about the entry, plus music release details and accepted purchases.
 export function EntryFacts({ item, heading }: { item: Item; heading: string }) {
   const presentation = item.presentation;
+  const music = item.music_details;
+  const releaseYear = music?.release_date?.trim().match(/^(\d{4})/)?.[1];
+  const origYear = music?.original_release_date?.trim().match(/^(\d{4})/)?.[1];
+  const showOriginal = !!music?.original_release_date && origYear !== releaseYear;
+  const labels = (music?.labels ?? [])
+    .map((label) => [label.name, label.catalog_number].filter(Boolean).join(' · '))
+    .filter(Boolean);
+  const albumCredits = groupCredits(music?.credits);
+  const showStatus = !!music?.status && music.status.toLowerCase() !== 'official';
+  const hiddenPresentationLabels = new Set<string>();
+  if (music?.release_date) hiddenPresentationLabels.add('Release year');
+  if (labels.length > 0) hiddenPresentationLabels.add('Label');
+  const presentationFields = (presentation?.available ? presentation.fields : []).filter(
+    (field) => !hiddenPresentationLabels.has(field.label),
+  );
+  const showSection = !!presentation || !!music;
   return (
     <>
-      {presentation && (
+      {showSection && (
         <section aria-label="Additional details">
           <h3>{heading}</h3>
-          {presentation.available &&
-            presentation.fields.map((field) => (
-              <p key={field.label}>
-                <strong>{field.label}:</strong> {field.value}
-              </p>
-            ))}
-          {presentation.badges.map((badge) => (
+          {music?.release_date && (
+            <p>
+              <strong>Release date:</strong> {music.release_date}
+            </p>
+          )}
+          {showOriginal && (
+            <p>
+              <strong>Original release:</strong> {music!.original_release_date}
+            </p>
+          )}
+          {labels.length > 0 && (
+            <p>
+              <strong>{labels.length === 1 ? 'Label' : 'Labels'}:</strong> {labels.join('; ')}
+            </p>
+          )}
+          {music?.country && (
+            <p>
+              <strong>Country:</strong> {music.country}
+            </p>
+          )}
+          {music?.barcode && (
+            <p>
+              <strong>Barcode:</strong> {music.barcode}
+            </p>
+          )}
+          {showStatus && (
+            <p>
+              <strong>Release status:</strong> {music!.status}
+            </p>
+          )}
+          {albumCredits.map(([role, names]) => (
+            <p key={role}>
+              <strong>{role}:</strong> {names.join(', ')}
+            </p>
+          ))}
+          {presentationFields.map((field) => (
+            <p key={field.label}>
+              <strong>{field.label}:</strong> {field.value}
+            </p>
+          ))}
+          {(music?.musicbrainz_release_id || (music?.external_urls?.length ?? 0) > 0) && (
+            <p className="entry-external-links">
+              {music?.musicbrainz_release_id && (
+                <a
+                  href={`https://musicbrainz.org/release/${music.musicbrainz_release_id}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  View on MusicBrainz ↗
+                </a>
+              )}
+              {(music?.external_urls ?? []).map((link, index) => (
+                <React.Fragment key={link.url}>
+                  {(music?.musicbrainz_release_id || index > 0) && ' · '}
+                  <a href={link.url} target="_blank" rel="noopener noreferrer">
+                    {externalLinkLabel(link.kind)} ↗
+                  </a>
+                </React.Fragment>
+              ))}
+            </p>
+          )}
+          {presentation?.badges.map((badge) => (
             <span className={`identity ${badge.tone}`} key={badge.label}>
               {badge.label}
             </span>
           ))}
-          {presentation.limitations.map((value) => (
+          {presentation?.limitations.map((value) => (
             <p className="muted" key={value}>
               {value}
             </p>
           ))}
-          {!presentation.available && (
+          {presentation && !presentation.available && (
             <details>
               <summary>Technical details</summary>
               {presentation.fields.map((field) => (
@@ -201,7 +293,8 @@ export function EntryFacts({ item, heading }: { item: Item; heading: string }) {
               ))}
             </details>
           )}
-          {!presentation.available &&
+          {presentation &&
+            !presentation.available &&
             presentation.values.map((value) => (
               <details key={value.label}>
                 <summary>Technical details: {value.label}</summary>

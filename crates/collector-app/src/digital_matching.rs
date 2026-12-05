@@ -934,19 +934,12 @@ mod tests {
             artist: "y".repeat(750),
             recording_id: None,
             duration_ms: Some(12000),
+            ..Default::default()
         };
         let release = junk_libs_music::Release {
             id: release_id.into(),
             title: "Release".into(),
             artist: "Artist".into(),
-            artist_ids: vec![],
-            release_group_id: None,
-            disambiguation: None,
-            language: None,
-            script: None,
-            date: None,
-            country: None,
-            barcode: None,
             media: vec![junk_libs_music::Medium {
                 position: Some(1),
                 format: None,
@@ -959,6 +952,7 @@ mod tests {
                     })
                     .collect(),
             }],
+            ..Default::default()
         };
         let candidate = AlbumMatch {
             release,

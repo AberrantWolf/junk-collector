@@ -47,7 +47,7 @@ export default function EntryOverview({
           onSessionExpired={onSessionExpired}
         />
       )}
-      {(details || !!entry.purchase_orders?.length) && (
+      {(details || !!entry.music_details || !!entry.purchase_orders?.length) && (
         <EntryFacts item={shown} heading={`${noun[0].toUpperCase()}${noun.slice(1)} details`} />
       )}
     </>

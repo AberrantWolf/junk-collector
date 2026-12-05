@@ -190,7 +190,7 @@ impl MusicBrainzProvider {
                     ("release-group", release_group_id.clone()),
                     ("limit", "100".into()),
                     ("offset", offset.to_string()),
-                    ("inc", "artist-credits+release-groups+media".into()),
+                    ("inc", "artist-credits+release-groups+media+labels".into()),
                 ],
             ),
             MusicBrainzQuery::RecordingReleases {
@@ -211,7 +211,10 @@ impl MusicBrainzProvider {
                 format!("/ws/2/release/{release_id}"),
                 vec![
                     ("fmt", "json".to_owned()),
-                    ("inc", "artist-credits+recordings+release-groups".to_owned()),
+                    (
+                        "inc",
+                        junk_libs_music::provider::MUSICBRAINZ_RELEASE_INC.to_owned(),
+                    ),
                 ],
             ),
             MusicBrainzQuery::DiscId { disc_id, .. } => (
@@ -1201,9 +1204,22 @@ fn normalize_musicbrainz_body_version(
         matches!(query, MusicBrainzQuery::ReleaseId { .. }),
     )
     .map_err(|e| Error::Unavailable(e.to_string()))?;
+    let details_fetched = version >= 5 && matches!(query, MusicBrainzQuery::ReleaseId { .. });
     page.releases
         .into_iter()
         .map(|r| {
+            let map_relations = |rels: &[junk_libs_music::ArtistRelation],
+                                 scope: collector_modules::music::MusicBrainzRelationScope,
+                                 out: &mut Vec<collector_modules::music::MusicCredit>| {
+                for rel in rels {
+                    if let Some(credit) =
+                        collector_modules::music::map_musicbrainz_artist_relation(scope, rel)
+                        && !out.contains(&credit)
+                    {
+                        out.push(credit);
+                    }
+                }
+            };
             let media: Vec<_> = r
                 .media
                 .into_iter()
@@ -1220,13 +1236,32 @@ fn normalize_musicbrainz_body_version(
                             .tracks
                             .into_iter()
                             .filter(|t| !t.title.trim().is_empty())
-                            .map(|t| collector_modules::music::MusicBrainzTrackObservation {
-                                position: t.position,
-                                title: t.title,
-                                // Schema 2 snapshots were saved without lengths.
-                                length_ms: (version >= 3)
-                                    .then(|| t.duration_ms.and_then(|ms| u32::try_from(ms).ok()))
-                                    .flatten(),
+                            .map(|t| {
+                                let mut credits = Vec::new();
+                                if version >= 5 {
+                                    map_relations(
+                                        &t.recording_relations,
+                                        collector_modules::music::MusicBrainzRelationScope::Recording,
+                                        &mut credits,
+                                    );
+                                    map_relations(
+                                        &t.work_relations,
+                                        collector_modules::music::MusicBrainzRelationScope::Work,
+                                        &mut credits,
+                                    );
+                                }
+                                collector_modules::music::MusicBrainzTrackObservation {
+                                    position: t.position,
+                                    title: t.title,
+                                    // Schema 2 snapshots were saved without lengths.
+                                    length_ms: (version >= 3)
+                                        .then(|| t.duration_ms.and_then(|ms| u32::try_from(ms).ok()))
+                                        .flatten(),
+                                    artist_credit: (version >= 5 && !t.artist.trim().is_empty())
+                                        .then_some(t.artist),
+                                    recording_id: (version >= 5).then_some(t.recording_id).flatten(),
+                                    credits,
+                                }
                             })
                             .collect(),
                     },
@@ -1238,6 +1273,39 @@ fn normalize_musicbrainz_body_version(
             let mut artist_ids = r.artist_ids;
             artist_ids.sort();
             artist_ids.dedup();
+            let mut credits = Vec::new();
+            let mut labels = Vec::new();
+            let mut external_urls = Vec::new();
+            if version >= 5 {
+                map_relations(
+                    &r.relations,
+                    collector_modules::music::MusicBrainzRelationScope::Release,
+                    &mut credits,
+                );
+                for label in r.labels {
+                    labels.push(collector_modules::music::MusicReleaseLabel {
+                        name: label.name,
+                        catalog_number: label.catalog_number,
+                        label_id: label.label_id,
+                    });
+                }
+                for link in r.urls {
+                    let kind = link.relation_type.to_ascii_lowercase();
+                    if matches!(
+                        kind.as_str(),
+                        "discogs" | "bandcamp" | "allmusic" | "wikidata" | "official homepage"
+                    ) && (link.url.starts_with("https://") || link.url.starts_with("http://"))
+                    {
+                        let entry = collector_modules::music::MusicExternalLink {
+                            kind,
+                            url: link.url,
+                        };
+                        if !external_urls.contains(&entry) {
+                            external_urls.push(entry);
+                        }
+                    }
+                }
+            }
             let value = MusicBrainzReleaseObservation {
                 release_id: r.id,
                 title: r.title,
@@ -1248,6 +1316,23 @@ fn normalize_musicbrainz_body_version(
                 artist_ids,
                 release_group_id: r.release_group_id,
                 disc_ids,
+                details_fetched,
+                date: (version >= 5).then_some(r.date).flatten(),
+                first_release_date: (version >= 5).then_some(r.first_release_date).flatten(),
+                country: (version >= 5).then_some(r.country).flatten(),
+                barcode: (version >= 5).then_some(r.barcode).flatten(),
+                status: (version >= 5).then_some(r.status).flatten(),
+                release_group_primary_type: (version >= 5)
+                    .then_some(r.release_group_primary_type)
+                    .flatten(),
+                release_group_secondary_types: if version >= 5 {
+                    r.release_group_secondary_types
+                } else {
+                    Vec::new()
+                },
+                labels,
+                credits,
+                external_urls,
                 media,
             };
             value.validate()?;
@@ -1323,6 +1408,7 @@ fn normalize_musicbrainz_release(release: MusicBrainzRelease) -> Result<RawJson>
                                     position: track.position,
                                     title,
                                     length_ms: None,
+                                    ..Default::default()
                                 },
                             )
                     })
@@ -1350,6 +1436,7 @@ fn normalize_musicbrainz_release(release: MusicBrainzRelease) -> Result<RawJson>
         release_group_id: release.release_group.map(|value| value.id),
         disc_ids,
         media,
+        ..Default::default()
     };
     observation.validate()?;
     Ok(RawJson::from_value(
@@ -1976,6 +2063,68 @@ mod tests {
         assert_eq!(medium(3).format, None);
         let saved = normalize_musicbrainz_body_version(&query, body, 3).unwrap();
         assert!(!saved[0].get().contains("\"format\""));
+    }
+
+    #[test]
+    fn v5_details_credits_and_safe_urls_are_read_only_when_requested() {
+        let release_query = MusicBrainzQuery::ReleaseId {
+            release_id: "00000000-0000-4000-8000-000000000001".into(),
+            refresh: false,
+        };
+        let disc_query = MusicBrainzQuery::DiscId {
+            disc_id: "disc1".into(),
+            refresh: false,
+        };
+        let single_body = br#"{
+            "id": "00000000-0000-4000-8000-000000000001",
+            "title": "Low",
+            "date": "2017-09-29",
+            "label-info": [{"catalog-number": "DBXL 2", "label": {"id": "00000000-0000-4000-8000-000000000030", "name": "Parlophone"}}],
+            "relations": [
+                {"type": "producer", "type-id": "8bf377ba-8d71-4ecc-97f2-7bb2d8a2a75f", "direction": "backward", "artist": {"id": "00000000-0000-4000-8000-000000000040", "name": "Tony Visconti", "sort-name": "Visconti, Tony"}},
+                {"type": "producer", "type-id": "8bf377ba-8d71-4ecc-97f2-7bb2d8a2a75f", "direction": "backward", "artist": {"id": "00000000-0000-4000-8000-000000000040", "name": "Tony Visconti", "sort-name": "Visconti, Tony"}},
+                {"type": "discogs", "type-id": "4a78823c-1c53-4176-a5f3-58026c76f2bc", "direction": "forward", "url": {"id": "00000000-0000-4000-8000-000000000050", "resource": "https://www.discogs.com/release/10927966"}},
+                {"type": "official homepage", "type-id": "4a78823c-1c53-4176-a5f3-58026c76f2bc", "direction": "forward", "url": {"id": "00000000-0000-4000-8000-000000000051", "resource": "javascript:alert(1)"}}
+            ],
+            "media": [{"id": "00000000-0000-4000-8000-000000000060", "position": 1, "format": "CD", "track-count": 1, "tracks": [{
+                "id": "00000000-0000-4000-8000-000000000061", "position": 1, "number": "1", "title": "Warszawa",
+                "recording": {
+                    "id": "00000000-0000-4000-8000-000000000062", "title": "Warszawa", "length": 383000,
+                    "relations": [{
+                        "type": "performance", "type-id": "a3005666-a872-32c3-ad06-98af558e99b0", "direction": "forward",
+                        "work": {"id": "00000000-0000-4000-8000-000000000070", "title": "Warszawa", "relations": [{
+                            "type": "composer", "type-id": "d59d99ea-23d4-4a80-b066-edca32ee158f", "direction": "backward",
+                            "artist": {"id": "00000000-0000-4000-8000-000000000080", "name": "Brian Eno", "sort-name": "Eno, Brian"}
+                        }]}
+                    }]
+                }
+            }]}]
+        }"#;
+        let v5: MusicBrainzReleaseObservation =
+            normalize_musicbrainz_body_version(&release_query, single_body, 5).unwrap()[0]
+                .parse()
+                .unwrap();
+        assert!(v5.details_fetched);
+        assert_eq!(v5.labels.len(), 1);
+        assert_eq!(v5.credits.len(), 1); // deduplicated
+        assert_eq!(v5.external_urls.len(), 1); // javascript: URL rejected
+        assert_eq!(v5.media[0].tracks[0].credits.len(), 1);
+
+        // Schema 4 snapshots omit all v5 fields.
+        let v4_raw = normalize_musicbrainz_body_version(&release_query, single_body, 4).unwrap();
+        assert!(!v4_raw[0].get().contains("details_fetched"));
+        assert!(!v4_raw[0].get().contains("Parlophone"));
+
+        // DiscId snapshots never claim details_fetched even under schema 5.
+        let disc_body = format!(
+            r#"{{"releases":[{}]}}"#,
+            std::str::from_utf8(single_body).unwrap()
+        );
+        let disc_v5: MusicBrainzReleaseObservation =
+            normalize_musicbrainz_body_version(&disc_query, disc_body.as_bytes(), 5).unwrap()[0]
+                .parse()
+                .unwrap();
+        assert!(!disc_v5.details_fetched);
     }
 
     #[test]

@@ -21133,6 +21133,22 @@
           }
         }
       },
+      "MusicExternalLink": {
+        "type": "object",
+        "required": [
+          "kind",
+          "url"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "MusicImportLayout": {
         "type": "object",
         "required": [
@@ -21374,6 +21390,30 @@
           }
         }
       },
+      "MusicReleaseLabel": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "catalog_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "MusicSearchHit": {
         "type": "object",
         "required": [
@@ -21475,6 +21515,12 @@
           "album_selection": {
             "$ref": "#/components/schemas/MusicAlbumSelection"
           },
+          "artist": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "audio_format": {
             "oneOf": [
               {
@@ -21495,6 +21541,12 @@
           },
           "capture_id": {
             "$ref": "#/components/schemas/CaptureId"
+          },
+          "credits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MusicTrackCredit"
+            }
           },
           "disc_position": {
             "type": [
@@ -21623,6 +21675,37 @@
             }
           }
         ]
+      },
+      "MusicTrackCredit": {
+        "type": "object",
+        "required": [
+          "role",
+          "role_label",
+          "name"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "entity_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "role_label": {
+            "type": "string"
+          }
+        }
       },
       "NativeCredentialId": {
         "type": "string",
@@ -23440,6 +23523,16 @@
                     }
                   ]
                 },
+                "music_details": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/PresentedMusicDetails"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "presentation": {
                   "$ref": "#/components/schemas/ModulePresentation"
                 },
@@ -24810,6 +24903,16 @@
               }
             ]
           },
+          "music_details": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PresentedMusicDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "presentation": {
             "$ref": "#/components/schemas/ModulePresentation"
           },
@@ -24893,6 +24996,75 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "PresentedMusicDetails": {
+        "type": "object",
+        "description": "Structured release details and album-level credits for music entries,\nresolved from the adopted provider release with fallback to manual fields.",
+        "properties": {
+          "barcode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "credits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MusicTrackCredit"
+            }
+          },
+          "details_fetched": {
+            "type": "boolean"
+          },
+          "external_urls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MusicExternalLink"
+            }
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MusicReleaseLabel"
+            }
+          },
+          "musicbrainz_release_group_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "musicbrainz_release_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "original_release_date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "release_date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

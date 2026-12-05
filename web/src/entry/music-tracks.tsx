@@ -232,7 +232,9 @@ export default function MusicTracks({
   const [coverage, setCoverage] = useState<Coverage>();
   // "Edit tracks": the switch, and whether its form holds unsaved changes.
   const [editing, setEditing] = useState(false);
+  const [showCredits, setShowCredits] = useState(false);
   const editingDirty = useRef(false);
+  const hasCredits = rows.some((row) => (row.credits?.length ?? 0) > 0);
   const toolbar = useRef<HTMLDivElement>(null);
   const editSwitch = useRef<HTMLButtonElement>(null);
   // Closing the form keeps the keyboard where it was: on the switch.
@@ -570,6 +572,10 @@ export default function MusicTracks({
                 <strong title={first.title}>
                   {first.display_position ?? first.track_position}. {first.title}
                 </strong>
+                {first.artist &&
+                  first.artist.trim().toLowerCase() !== item.subtitle.trim().toLowerCase() && (
+                    <small className="track-artist">{first.artist}</small>
+                  )}
                 {!first.profile && first.disc_position && sharedDisc(tracks) === undefined && (
                   <small>Disc {first.disc_position}</small>
                 )}
@@ -588,6 +594,24 @@ export default function MusicTracks({
                   </button>
                 </ActionMenu>
               </div>
+              {showCredits && (first.credits?.length ?? 0) > 0 && (
+                <small className="track-credits">
+                  {(() => {
+                    const grouped = new Map<string, string[]>();
+                    for (const credit of first.credits ?? []) {
+                      const entry = credit.detail
+                        ? `${credit.name} (${credit.detail})`
+                        : credit.name;
+                      const list = grouped.get(credit.role_label) ?? [];
+                      if (!list.includes(entry)) list.push(entry);
+                      grouped.set(credit.role_label, list);
+                    }
+                    return [...grouped.entries()]
+                      .map(([role, names]) => `${role}: ${names.join(', ')}`)
+                      .join(' · ');
+                  })()}
+                </small>
+              )}
               <div className="track-formats" role="group" aria-label="Track formats">
                 {group.map((row) => {
                   const label = row.profile
@@ -695,6 +719,18 @@ export default function MusicTracks({
       {queueNotice && <p role="status">{queueNotice}</p>}
       <div className="album-track-toolbar" ref={toolbar}>
         <h3>{collectionType(item.domain.module).trackList}</h3>
+        {!editing && hasCredits && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={showCredits}
+            className="edit-switch"
+            onClick={() => setShowCredits((value) => !value)}
+          >
+            <span aria-hidden="true" className="edit-switch-track" />
+            Show credits
+          </button>
+        )}
         {editingAllowed && (editing || rows.length > 0) && (
           <button
             ref={editSwitch}

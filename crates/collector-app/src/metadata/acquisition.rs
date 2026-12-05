@@ -778,13 +778,25 @@ impl CollectionService {
         current.dedup();
         merge_metadata_candidates(&mut candidates, &command.observation.candidates)?;
         if let Some(previous) = previous_choice.filter(|_| available) {
+            let explicit_same_release_refresh = command.observation.candidates.len() == 1
+                && command.observation.candidates[0].identity.provider
+                    == previous.identity.provider
+                && command.observation.candidates[0]
+                    .identity
+                    .provider_record_id
+                    == previous.identity.provider_record_id
+                && matches!(
+                    command.observation.candidates[0].strength,
+                    MatchStrength::Identifier | MatchStrength::DiscLayout
+                );
             authority.selected_candidate = Some(
                 command
                     .observation
                     .candidates
                     .iter()
                     .find(|incoming| {
-                        metadata_candidates_equivalent(&previous, incoming)
+                        explicit_same_release_refresh
+                            || metadata_candidates_equivalent(&previous, incoming)
                             || metadata_candidate_adds_artwork(&previous, incoming)
                             || metadata_candidate_adds_track_lengths(&previous, incoming)
                     })

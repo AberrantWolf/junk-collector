@@ -1798,7 +1798,7 @@ dependencies = [
 [[package]]
 name = "junk-libs-accuraterip"
 version = "0.1.0"
-source = "git+https://github.com/AberrantWolf/junk-libs#1f9b607b14729227a5133357d840799d68c0c6e3"
+source = "git+https://github.com/AberrantWolf/junk-libs#82f74936b96fcdffed0c96d2686f2de8086ce460"
 dependencies = [
  "junk-libs-core",
  "junk-libs-disc",
@@ -1808,7 +1808,7 @@ dependencies = [
 [[package]]
 name = "junk-libs-audio"
 version = "0.1.0"
-source = "git+https://github.com/AberrantWolf/junk-libs#1f9b607b14729227a5133357d840799d68c0c6e3"
+source = "git+https://github.com/AberrantWolf/junk-libs#82f74936b96fcdffed0c96d2686f2de8086ce460"
 dependencies = [
  "claxon",
  "junk-libs-disc",
@@ -1823,7 +1823,7 @@ dependencies = [
 [[package]]
 name = "junk-libs-core"
 version = "0.1.0"
-source = "git+https://github.com/AberrantWolf/junk-libs#1f9b607b14729227a5133357d840799d68c0c6e3"
+source = "git+https://github.com/AberrantWolf/junk-libs#82f74936b96fcdffed0c96d2686f2de8086ce460"
 dependencies = [
  "crc32fast",
  "md5",
@@ -1835,7 +1835,7 @@ dependencies = [
 [[package]]
 name = "junk-libs-dat"
 version = "0.1.0"
-source = "git+https://github.com/AberrantWolf/junk-libs#1f9b607b14729227a5133357d840799d68c0c6e3"
+source = "git+https://github.com/AberrantWolf/junk-libs#82f74936b96fcdffed0c96d2686f2de8086ce460"
 dependencies = [
  "log",
  "quick-xml",
@@ -1845,7 +1845,7 @@ dependencies = [
 [[package]]
 name = "junk-libs-disc"
 version = "0.1.0"
-source = "git+https://github.com/AberrantWolf/junk-libs#1f9b607b14729227a5133357d840799d68c0c6e3"
+source = "git+https://github.com/AberrantWolf/junk-libs#82f74936b96fcdffed0c96d2686f2de8086ce460"
 dependencies = [
  "chd",
  "crc32fast",
@@ -1860,7 +1860,7 @@ dependencies = [
 [[package]]
 name = "junk-libs-disc-id"
 version = "0.1.0"
-source = "git+https://github.com/AberrantWolf/junk-libs#1f9b607b14729227a5133357d840799d68c0c6e3"
+source = "git+https://github.com/AberrantWolf/junk-libs#82f74936b96fcdffed0c96d2686f2de8086ce460"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -1871,7 +1871,7 @@ dependencies = [
 [[package]]
 name = "junk-libs-game-formats"
 version = "0.1.0"
-source = "git+https://github.com/AberrantWolf/junk-libs#1f9b607b14729227a5133357d840799d68c0c6e3"
+source = "git+https://github.com/AberrantWolf/junk-libs#82f74936b96fcdffed0c96d2686f2de8086ce460"
 dependencies = [
  "crc32fast",
  "junk-libs-core",
@@ -1884,7 +1884,7 @@ dependencies = [
 [[package]]
 name = "junk-libs-music"
 version = "0.1.0"
-source = "git+https://github.com/AberrantWolf/junk-libs#1f9b607b14729227a5133357d840799d68c0c6e3"
+source = "git+https://github.com/AberrantWolf/junk-libs#82f74936b96fcdffed0c96d2686f2de8086ce460"
 dependencies = [
  "chromaprint-next",
  "junk-libs-audio",
@@ -3243,7 +3243,7 @@ dependencies = [
 [[package]]
 name = "symphonia-bundle-mp3"
 version = "0.5.5"
-source = "git+https://github.com/AberrantWolf/junk-libs#1f9b607b14729227a5133357d840799d68c0c6e3"
+source = "git+https://github.com/AberrantWolf/junk-libs#82f74936b96fcdffed0c96d2686f2de8086ce460"
 dependencies = [
  "lazy_static",
  "log",

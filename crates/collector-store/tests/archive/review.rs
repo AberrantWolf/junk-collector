@@ -3107,7 +3107,7 @@ fn a_disc_that_does_not_fit_the_release_is_a_reason() {
         .push(collector_modules::music::MusicBrainzTrackObservation {
             position: 3,
             title: "A track this disc doesn't have".into(),
-            length_ms: None,
+            ..Default::default()
         });
     choose_release(&service, &actor, item, &release);
     assert_eq!(

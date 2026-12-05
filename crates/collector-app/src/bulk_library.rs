@@ -422,38 +422,63 @@ impl CollectionService {
                     return self.freeze_existing_dat_metadata(actor.user_id, item, child);
                 }
                 let review = self.metadata_review(actor, item.id)?;
-                let choice = review
-                    .lookup_choices
-                    .iter()
-                    .find(|v| v.kind == MetadataLookupKind::DiscId && v.id.starts_with("layout:"))
-                    .or_else(|| {
-                        review
-                            .lookup_choices
-                            .iter()
-                            .find(|v| v.kind == MetadataLookupKind::ReleaseId)
-                    })
-                    .or_else(|| {
-                        review
-                            .lookup_choices
-                            .iter()
-                            .find(|v| v.kind == MetadataLookupKind::Search)
-                    })
-                    .ok_or_else(|| {
-                        Error::Unavailable("No name lookup is available for this entry.".into())
-                    })?;
-                let lookup = match choice.kind {
-                    MetadataLookupKind::DiscId => AcquireMetadataCommand::MusicBrainzDisc {
-                        disc_id: choice.value.clone(),
+                // When the album has a confirmed MusicBrainz release without a disc-fit
+                // problem, refresh that release directly so credits, dates and labels are
+                // fetched. Tentative or misfit entries still run a full lookup to find a
+                // better edition.
+                let has_fit_problem = review.review_reasons.iter().any(|reason| {
+                    matches!(
+                        reason.level,
+                        crate::ReviewLevel::Blocked | crate::ReviewLevel::Decision
+                    )
+                });
+                let lookup = if review.display.resolution != MetadataResolutionKind::Tentative
+                    && !has_fit_problem
+                    && let Some(adopted) = review.display.candidate.as_ref().filter(|id| {
+                        id.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID
+                    }) {
+                    AcquireMetadataCommand::MusicBrainzRelease {
+                        release_id: adopted.provider_record_id.clone(),
                         refresh: true,
-                    },
-                    MetadataLookupKind::ReleaseId => AcquireMetadataCommand::MusicBrainzRelease {
-                        release_id: choice.value.clone(),
-                        refresh: true,
-                    },
-                    MetadataLookupKind::Search => AcquireMetadataCommand::MusicBrainzSearch {
-                        query: choice.value.clone(),
-                        refresh: true,
-                    },
+                    }
+                } else {
+                    let choice = review
+                        .lookup_choices
+                        .iter()
+                        .find(|v| {
+                            v.kind == MetadataLookupKind::DiscId && v.id.starts_with("layout:")
+                        })
+                        .or_else(|| {
+                            review
+                                .lookup_choices
+                                .iter()
+                                .find(|v| v.kind == MetadataLookupKind::ReleaseId)
+                        })
+                        .or_else(|| {
+                            review
+                                .lookup_choices
+                                .iter()
+                                .find(|v| v.kind == MetadataLookupKind::Search)
+                        })
+                        .ok_or_else(|| {
+                            Error::Unavailable("No name lookup is available for this entry.".into())
+                        })?;
+                    match choice.kind {
+                        MetadataLookupKind::DiscId => AcquireMetadataCommand::MusicBrainzDisc {
+                            disc_id: choice.value.clone(),
+                            refresh: true,
+                        },
+                        MetadataLookupKind::ReleaseId => {
+                            AcquireMetadataCommand::MusicBrainzRelease {
+                                release_id: choice.value.clone(),
+                                refresh: true,
+                            }
+                        }
+                        MetadataLookupKind::Search => AcquireMetadataCommand::MusicBrainzSearch {
+                            query: choice.value.clone(),
+                            refresh: true,
+                        },
+                    }
                 };
                 Ok(FrozenJobInput::MetadataResolution(
                     self.freeze_metadata_resolution(
