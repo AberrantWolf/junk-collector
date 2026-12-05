@@ -709,8 +709,22 @@ pub(super) fn apply_authority_change(
                     "selected metadata candidate has not been observed".into(),
                 ));
             }
+            let switching_musicbrainz = candidate.provider.0
+                == collector_modules::music::MUSICBRAINZ_PROVIDER_ID
+                && (authority.detached
+                    || authority
+                        .selected_candidate
+                        .as_ref()
+                        .map(|c| &c.provider_record_id)
+                        != Some(&candidate.provider_record_id));
             authority.selected_candidate = Some(candidate.clone());
             authority.detached = false;
+            if switching_musicbrainz {
+                authority.domain_overrides = collector_modules::music::clear_discogs_detached(
+                    authority.domain_overrides.as_ref(),
+                )
+                .map_err(Error::from)?;
+            }
         }
         MetadataAuthorityChange::ClearSelectedCandidate => {
             authority.selected_candidate = None;

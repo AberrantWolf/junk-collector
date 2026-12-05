@@ -406,13 +406,11 @@ export default function LibraryCredits({
             <div className="credit-person-row expanded">{renderExpanded()}</div>
           )}
           {people.map((row, idx) => {
-            const key = `${row.person_key}:${row.role}`;
+            const key = `${row.person_key}:${row.role}:${row.display_name}`;
             const firstMatchIndex = people.findIndex((p) => p.person_key === person);
             const expanded =
               person === row.person_key &&
-              (activeRole !== 'all' ||
-                expandedRowKey === key ||
-                (!expandedRowKey && idx === firstMatchIndex));
+              (expandedRowKey === key || (!expandedRowKey && idx === firstMatchIndex));
             return (
               <div className={`credit-person-row${expanded ? ' expanded' : ''}`} key={key}>
                 <button

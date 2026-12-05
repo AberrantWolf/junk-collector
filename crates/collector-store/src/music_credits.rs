@@ -100,26 +100,58 @@ pub(super) fn people(
     let search = collector_app::normalized_music_search(query.search.as_deref().unwrap_or(""));
     let mut stmt = db
         .prepare(
-            "SELECT
-                MIN(CASE
-                    WHEN c.person_key LIKE 'musicbrainz%' THEN '0:' || c.person_key
-                    WHEN c.person_key LIKE 'discogs%' THEN '1:' || c.person_key
-                    ELSE '2:' || c.person_key
-                END) AS ranked_key,
-                MIN(c.display_name) AS display_name,
-                c.role,
-                MIN(c.role_label) AS role_label,
-                COUNT(DISTINCT c.item_id) AS album_count,
-                COUNT(CASE WHEN c.track > 0 THEN 1 END) AS track_count
-            FROM music_credits c
-            JOIN items i ON i.id = c.item_id
-            JOIN private.grants g ON g.collection_id = c.collection_id AND g.user_id = ?1
-            WHERE c.collection_id = ?2
-              AND i.deleted = 0
-              AND (?3 IS NULL OR c.role = ?3)
-              AND (?4 = '' OR instr(c.display_name_key, ?4) > 0)
-            GROUP BY c.display_name_key, c.role
-            ORDER BY c.display_name_key, c.role
+            "WITH visible AS (
+                SELECT
+                    c.item_id,
+                    c.track,
+                    c.role,
+                    c.role_label,
+                    c.person_key,
+                    c.display_name,
+                    c.display_name_key,
+                    (c.person_key LIKE 'discogs%' OR c.person_key LIKE 'name:%' OR c.person_key LIKE 'label:%' OR c.person_key LIKE 'artist:%') AS is_non_mb
+                FROM music_credits c
+                JOIN items i ON i.id = c.item_id
+                JOIN private.grants g ON g.collection_id = c.collection_id AND g.user_id = ?1
+                WHERE c.collection_id = ?2
+                  AND i.deleted = 0
+                  AND (?3 IS NULL OR c.role = ?3)
+                  AND (?4 = '' OR instr(c.display_name_key, ?4) > 0)
+            ),
+            unique_mb AS (
+                SELECT display_name_key, role, MIN(person_key) AS mb_key
+                FROM visible
+                WHERE is_non_mb = 0
+                GROUP BY display_name_key, role
+                HAVING COUNT(DISTINCT person_key) = 1
+            ),
+            grouped AS (
+                SELECT
+                    v.item_id,
+                    v.track,
+                    v.role,
+                    v.role_label,
+                    CASE
+                        WHEN v.is_non_mb = 0 THEN v.person_key
+                        WHEN u.mb_key IS NOT NULL THEN u.mb_key
+                        ELSE v.person_key
+                    END AS effective_key,
+                    v.display_name,
+                    v.display_name_key
+                FROM visible v
+                LEFT JOIN unique_mb u
+                  ON u.display_name_key = v.display_name_key AND u.role = v.role
+            )
+            SELECT
+                effective_key,
+                MIN(display_name) AS display_name,
+                role,
+                MIN(role_label) AS role_label,
+                COUNT(DISTINCT item_id) AS album_count,
+                COUNT(CASE WHEN track > 0 THEN 1 END) AS track_count
+            FROM grouped
+            GROUP BY effective_key, role
+            ORDER BY MIN(display_name_key), effective_key, role
             LIMIT ?5 OFFSET ?6",
         )
         .map_err(storage)?;
@@ -134,13 +166,8 @@ pub(super) fn people(
                 offset,
             ],
             |row| {
-                let ranked: String = row.get(0)?;
-                let person_key = ranked
-                    .split_once(':')
-                    .map(|(_, key)| key.to_owned())
-                    .unwrap_or(ranked);
                 Ok(MusicCreditPerson {
-                    person_key,
+                    person_key: row.get(0)?,
                     display_name: row.get(1)?,
                     role: row.get(2)?,
                     role_label: row.get(3)?,
@@ -187,6 +214,10 @@ pub(super) fn entries(
         .filter(|s| !s.is_empty() && *s != "all")
         .map(str::to_ascii_lowercase);
     let trimmed_key = query.person_key.trim();
+    let key_is_non_mb = trimmed_key.starts_with("discogs")
+        || trimmed_key.starts_with("name:")
+        || trimmed_key.starts_with("label:")
+        || trimmed_key.starts_with("artist:");
     let soft_name_key: Option<String> = if query.include_same_name {
         db.query_row(
             "SELECT display_name_key FROM music_credits WHERE collection_id = ?1 AND person_key = ?2 LIMIT 1",
@@ -198,10 +229,21 @@ pub(super) fn entries(
     } else {
         None
     };
+    // Soft-link across sources only (never merge two distinct MusicBrainz MBIDs).
+    let soft_match_sql = if key_is_non_mb {
+        "(c.person_key = ?3 OR (?7 IS NOT NULL AND c.display_name_key = ?7))"
+    } else {
+        "(c.person_key = ?3 OR (?7 IS NOT NULL AND c.display_name_key = ?7 AND (c.person_key LIKE 'discogs%' OR c.person_key LIKE 'name:%' OR c.person_key LIKE 'label:%' OR c.person_key LIKE 'artist:%')))"
+    };
+    let row_soft_match_sql = if key_is_non_mb {
+        "(c.person_key = ?3 OR (?5 IS NOT NULL AND c.display_name_key = ?5))"
+    } else {
+        "(c.person_key = ?3 OR (?5 IS NOT NULL AND c.display_name_key = ?5 AND (c.person_key LIKE 'discogs%' OR c.person_key LIKE 'name:%' OR c.person_key LIKE 'label:%' OR c.person_key LIKE 'artist:%')))"
+    };
     // Page by distinct album (item_id) ordered by title_key so large credit lists
     // are never truncated silently and every returned album has all its rows.
     let mut id_stmt = db
-        .prepare(
+        .prepare(&format!(
             "SELECT c.item_id
             FROM music_credits c
             JOIN items i ON i.id = c.item_id
@@ -209,12 +251,12 @@ pub(super) fn entries(
             JOIN private.grants g ON g.collection_id = c.collection_id AND g.user_id = ?1
             WHERE c.collection_id = ?2
               AND i.deleted = 0
-              AND (c.person_key = ?3 OR (?7 IS NOT NULL AND c.display_name_key = ?7))
+              AND {soft_match_sql}
               AND (?4 IS NULL OR c.role = ?4)
             GROUP BY c.item_id
             ORDER BY COALESCE(b.title_key, lower(i.title)), c.item_id
-            LIMIT ?5 OFFSET ?6",
-        )
+            LIMIT ?5 OFFSET ?6"
+        ))
         .map_err(storage)?;
     let mut item_ids: Vec<String> = id_stmt
         .query_map(
@@ -240,15 +282,15 @@ pub(super) fn entries(
     };
     let mut out = Vec::new();
     let mut row_stmt = db
-        .prepare(
+        .prepare(&format!(
             "SELECT c.item_id, c.disc, c.track, c.role, c.detail, (c.person_key = ?3) AS exact_match
             FROM music_credits c
             WHERE c.collection_id = ?1
               AND c.item_id = ?2
-              AND (c.person_key = ?3 OR (?5 IS NOT NULL AND c.display_name_key = ?5))
+              AND {row_soft_match_sql}
               AND (?4 IS NULL OR c.role = ?4)
-            ORDER BY c.disc, c.track, c.role",
-        )
+            ORDER BY c.disc, c.track, c.role"
+        ))
         .map_err(storage)?;
     for item_id_str in &item_ids {
         let rows = row_stmt
