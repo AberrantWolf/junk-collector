@@ -647,12 +647,24 @@ pub(crate) fn resolve_metadata_fields_with_policy(
         || !authority.field_overrides.is_empty()
         || authority.artwork_choice.is_some()
         || authority.domain_overrides.as_ref().is_some_and(|data| {
-            !(data.module.0 == "org.junk.games"
+            let automatic_game = data.module.0 == "org.junk.games"
                 && data.schema_version == 1
                 && data
                     .payload
                     .parse::<collector_modules::games::GameMetadataOverrides>()
-                    .is_ok_and(|value| value.automatic_platform && value.platform.is_none()))
+                    .is_ok_and(|value| value.automatic_platform && value.platform.is_none());
+            let discogs_only_music = data.module.0 == "org.junk.music"
+                && data.schema_version == 1
+                && data
+                    .payload
+                    .parse::<collector_modules::music::MusicMetadataOverrides>()
+                    .is_ok_and(|value| {
+                        value.artist.is_none()
+                            && value.digital_source.is_none()
+                            && value.track_overrides.is_empty()
+                            && value.disc_assignments.is_empty()
+                    });
+            !(automatic_game || discogs_only_music)
         });
     Ok(ResolvedMetadataDisplay {
         domain_fields: BTreeMap::new(),

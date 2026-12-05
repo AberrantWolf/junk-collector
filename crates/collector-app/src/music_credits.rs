@@ -73,6 +73,58 @@ fn adopted_musicbrainz(
         .ok()
 }
 
+pub fn discogs_release_id_from_domain_overrides(raw: Option<&ModuleData>) -> Option<String> {
+    raw.and_then(|v| v.payload.parse::<serde_json::Value>().ok())
+        .and_then(|v| {
+            v.get("discogs_release_id")
+                .and_then(|id| id.as_str())
+                .and_then(collector_modules::music::parse_discogs_release_id)
+        })
+}
+
+pub fn discogs_release_id_from_musicbrainz(
+    release: &collector_modules::music::MusicBrainzReleaseObservation,
+) -> Option<String> {
+    release.external_urls.iter().find_map(|link| {
+        if link.kind.eq_ignore_ascii_case("discogs") || link.url.contains("discogs.com") {
+            collector_modules::music::parse_discogs_release_id(&link.url)
+        } else {
+            None
+        }
+    })
+}
+
+/// Resolve the active supplemental Discogs release ID (explicit `domain_overrides` link
+/// takes precedence over an auto-discovered MusicBrainz Discogs URL) and its fetched
+/// `DiscogsReleaseObservation` candidate if present.
+pub fn active_discogs_release(
+    explicit_discogs_id: Option<&str>,
+    mb: Option<&collector_modules::music::MusicBrainzReleaseObservation>,
+    candidates: &[MetadataCandidateObservation],
+) -> (
+    Option<String>,
+    Option<collector_modules::music::DiscogsReleaseObservation>,
+) {
+    let linked_id = explicit_discogs_id
+        .and_then(collector_modules::music::parse_discogs_release_id)
+        .or_else(|| mb.and_then(discogs_release_id_from_musicbrainz));
+    let fetched = linked_id.as_deref().and_then(|id| {
+        candidates
+            .iter()
+            .rev()
+            .find(|c| {
+                c.identity.provider.0 == collector_modules::music::DISCOGS_PROVIDER_ID
+                    && c.identity.provider_record_id == id
+            })
+            .and_then(|c| {
+                c.observation
+                    .parse::<collector_modules::music::DiscogsReleaseObservation>()
+                    .ok()
+            })
+    });
+    (linked_id, fetched)
+}
+
 /// Derive the rebuildable credit rows for one music item.
 /// Returns rows for album-level credits (`disc=0, track=0`), track-level credits,
 /// labels (`role="label"`), and album artist (`role="artist"`).
@@ -81,6 +133,16 @@ pub fn music_credits_projection(
     display: Option<&ResolvedMetadataDisplay>,
     candidates: &[MetadataCandidateObservation],
     artist_override: Option<&str>,
+) -> Vec<MusicCreditRow> {
+    music_credits_projection_with_discogs(item, display, candidates, artist_override, None)
+}
+
+pub fn music_credits_projection_with_discogs(
+    item: &Item,
+    display: Option<&ResolvedMetadataDisplay>,
+    candidates: &[MetadataCandidateObservation],
+    artist_override: Option<&str>,
+    explicit_discogs_id: Option<&str>,
 ) -> Vec<MusicCreditRow> {
     if item.deleted || item.domain.module.0 != "org.junk.music" || item.domain.schema_version != 1 {
         return Vec::new();
@@ -214,6 +276,112 @@ pub fn music_credits_projection(
             }
         }
     }
+
+    // Supplemental Discogs credits and labels (strict track-count equality for per-track credits).
+    // Deduplicate against already-projected MusicBrainz rows by normalized name so MusicBrainz's
+    // canonical entity/label keys win and Library Credits never lists the same person/label twice.
+    drop(push);
+    let (_, discogs) = active_discogs_release(explicit_discogs_id, release.as_ref(), candidates);
+    if let Some(discogs) = discogs {
+        let mut seen_label_names: BTreeSet<String> = rows
+            .iter()
+            .filter(|r| r.role == "label")
+            .map(|r| r.display_name_key.clone())
+            .collect();
+        let mut seen_credit_names: BTreeSet<(u16, u16, String, String)> = rows
+            .iter()
+            .filter(|r| r.role != "label" && r.role != "artist")
+            .map(|r| (r.disc, r.track, r.role.clone(), r.display_name_key.clone()))
+            .collect();
+        let mut push_discogs = |disc: u16,
+                                track: u16,
+                                role: String,
+                                role_label: String,
+                                person_key: String,
+                                display_name: String,
+                                detail: String| {
+            let trimmed = display_name.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let display_name_key = normalized_music_search(trimmed);
+            rows.push(MusicCreditRow {
+                collection_id: item.collection_id,
+                item_id: item.id,
+                disc,
+                track,
+                role,
+                role_label,
+                person_key,
+                display_name: trimmed.to_owned(),
+                display_name_key,
+                detail: detail.trim().to_owned(),
+            });
+        };
+        if manual_label.is_none() {
+            for label in &discogs.labels {
+                let norm = normalized_music_search(&label.name);
+                if !label.name.trim().is_empty() && seen_label_names.insert(norm) {
+                    push_discogs(
+                        0,
+                        0,
+                        "label".into(),
+                        "Label".into(),
+                        label_person_key(label.label_id.as_deref(), &label.name),
+                        label.name.clone(),
+                        label.catalog_number.clone().unwrap_or_default(),
+                    );
+                }
+            }
+        }
+        for credit in &discogs.credits {
+            let role = serde_json::to_value(credit.role)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_else(|| "other".into());
+            let norm = normalized_music_search(&credit.name);
+            if seen_credit_names.insert((0, 0, role.clone(), norm)) {
+                push_discogs(
+                    0,
+                    0,
+                    role,
+                    credit.role.label().into(),
+                    credit_person_key(credit.entity_id.as_deref(), &credit.name),
+                    credit.name.clone(),
+                    credit.detail.clone().unwrap_or_default(),
+                );
+            }
+        }
+        if let Some(mb_release) = &release {
+            let mb_slots: Vec<(u16, u16)> = mb_release
+                .media
+                .iter()
+                .flat_map(|m| m.tracks.iter().map(move |t| (m.position, t.position)))
+                .collect();
+            if !mb_slots.is_empty() && mb_slots.len() == discogs.tracks.len() {
+                for ((disc, track_pos), dtrack) in mb_slots.into_iter().zip(&discogs.tracks) {
+                    for credit in &dtrack.credits {
+                        let role = serde_json::to_value(credit.role)
+                            .ok()
+                            .and_then(|v| v.as_str().map(str::to_owned))
+                            .unwrap_or_else(|| "other".into());
+                        let norm = normalized_music_search(&credit.name);
+                        if seen_credit_names.insert((disc, track_pos, role.clone(), norm)) {
+                            push_discogs(
+                                disc,
+                                track_pos,
+                                role,
+                                credit.role.label().into(),
+                                credit_person_key(credit.entity_id.as_deref(), &credit.name),
+                                credit.name.clone(),
+                                credit.detail.clone().unwrap_or_default(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
     rows
 }
 
@@ -223,6 +391,15 @@ pub fn music_search_extra_text(
     item: &Item,
     display: Option<&ResolvedMetadataDisplay>,
     candidates: &[MetadataCandidateObservation],
+) -> String {
+    music_search_extra_text_with_discogs(item, display, candidates, None)
+}
+
+pub fn music_search_extra_text_with_discogs(
+    item: &Item,
+    display: Option<&ResolvedMetadataDisplay>,
+    candidates: &[MetadataCandidateObservation],
+    explicit_discogs_id: Option<&str>,
 ) -> String {
     if item.deleted || item.domain.module.0 != "org.junk.music" || item.domain.schema_version != 1 {
         return String::new();
@@ -236,7 +413,8 @@ pub fn music_search_extra_text(
     {
         terms.insert(label);
     }
-    if let Some(release) = adopted_musicbrainz(display, candidates) {
+    let mb = adopted_musicbrainz(display, candidates);
+    if let Some(release) = &mb {
         for label in &release.labels {
             if !label.name.trim().is_empty() {
                 terms.insert(label.name.clone());
@@ -260,6 +438,27 @@ pub fn music_search_extra_text(
                 for credit in &track.credits {
                     terms.insert(credit.name.clone());
                 }
+            }
+        }
+    }
+    let (_, discogs) = active_discogs_release(explicit_discogs_id, mb.as_ref(), candidates);
+    if let Some(discogs) = discogs {
+        for label in &discogs.labels {
+            if !label.name.trim().is_empty() {
+                terms.insert(label.name.clone());
+            }
+            if let Some(cat) = &label.catalog_number
+                && !cat.trim().is_empty()
+            {
+                terms.insert(cat.clone());
+            }
+        }
+        for credit in &discogs.credits {
+            terms.insert(credit.name.clone());
+        }
+        for track in &discogs.tracks {
+            for credit in &track.credits {
+                terms.insert(credit.name.clone());
             }
         }
     }

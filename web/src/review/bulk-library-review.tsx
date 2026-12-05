@@ -124,7 +124,9 @@ export default function BulkReview({
             {summary.kind === 'metadata'
               ? summary.metadata_mode === 'refresh_adopted'
                 ? 'MusicBrainz metadata refresh'
-                : 'Name and cover lookup'
+                : summary.metadata_mode === 'discogs_credits'
+                  ? 'Discogs credits'
+                  : 'Name and cover lookup'
               : summary.kind === 'accurate_rip'
                 ? 'AccurateRip checks'
                 : profileLabel(summary.profile) + ' extra formats'}{' '}

@@ -382,6 +382,7 @@ export function ServerFile({ onSessionExpired }: ServerSectionProps) {
         rows={[
           ['MusicBrainz contact', set(file.musicbrainz_contact_set)],
           ['AcoustID key', set(file.acoustid_key_set)],
+          ['Discogs token', set(file.discogs_token_set)],
           ['Game catalog files', String(file.catalog_files)],
         ]}
       />

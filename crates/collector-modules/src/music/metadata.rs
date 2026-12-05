@@ -475,7 +475,7 @@ pub struct MusicBrainzTrackObservation {
     pub credits: Vec<MusicCredit>,
 }
 
-fn validate_credit(credit: &MusicCredit) -> Result<()> {
+pub(super) fn validate_credit(credit: &MusicCredit) -> Result<()> {
     validate_text(&credit.name, false)?;
     for value in credit
         .sort_name

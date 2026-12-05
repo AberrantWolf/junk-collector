@@ -317,6 +317,25 @@ impl CollectionService {
                 8 * 1024 * 1024,
                 None,
             ),
+            AcquireMetadataCommand::DiscogsRelease {
+                release_id,
+                refresh,
+            } => {
+                let release_id = collector_modules::music::parse_discogs_release_id(&release_id)
+                    .ok_or_else(|| {
+                        Error::Invalid("Enter a valid Discogs release ID or URL.".into())
+                    })?;
+                (
+                    collector_modules::music::DISCOGS_PROVIDER_ID,
+                    collector_modules::music::DISCOGS_ACQUIRE_OPERATION,
+                    serde_json::to_value(collector_modules::music::DiscogsQuery::ReleaseId {
+                        release_id,
+                        refresh,
+                    }),
+                    4 * 1024 * 1024,
+                    None,
+                )
+            }
             AcquireMetadataCommand::CoverArtRelease {
                 release_id,
                 image_id,
@@ -408,7 +427,8 @@ impl CollectionService {
             generation: item.lifecycle.generation,
             language: LanguageTag::new(self.metadata_language(user)?)?,
             sources,
-            acquire_artwork: command.acquire_artwork,
+            acquire_artwork: command.acquire_artwork
+                && provider != collector_modules::music::DISCOGS_PROVIDER_ID,
             artwork_candidate,
             archived_cover_restores,
             authority_revision: self
@@ -422,6 +442,13 @@ impl CollectionService {
                 .request
                 .query
                 .parse::<MusicBrainzQuery>()?
+                .validate()?;
+        } else if provider == collector_modules::music::DISCOGS_PROVIDER_ID {
+            frozen
+                .acquisition
+                .request
+                .query
+                .parse::<collector_modules::music::DiscogsQuery>()?
                 .validate()?;
         } else {
             frozen
@@ -606,6 +633,10 @@ impl CollectionService {
                     Err(error) => result.artwork_error = Some(error.to_string()),
                 }
             }
+        } else if frozen.acquisition.request.provider.0 == DISCOGS_PROVIDER_ID {
+            let (_, outcome) =
+                self.refresh_resolution_metadata(claim, frozen, snapshot_id, vec![], "discogs")?;
+            result.outcome = Some(outcome);
         } else {
             let query: CoverArtArchiveQuery = frozen.acquisition.request.query.parse()?;
             match query {

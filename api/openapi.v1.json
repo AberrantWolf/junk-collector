@@ -11624,6 +11624,28 @@
           },
           {
             "type": "object",
+            "description": "Fetch supplemental credits, labels, and dates from a Discogs release (ID or URL).",
+            "required": [
+              "release_id",
+              "source"
+            ],
+            "properties": {
+              "refresh": {
+                "type": "boolean"
+              },
+              "release_id": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "discogs_release"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "required": [
               "release_id",
               "source"
@@ -19798,7 +19820,8 @@
         "type": "string",
         "enum": [
           "lookup",
-          "refresh_adopted"
+          "refresh_adopted",
+          "discogs_credits"
         ]
       },
       "MetadataCandidate": {
@@ -20024,6 +20047,12 @@
           "collection_id": {
             "$ref": "#/components/schemas/CollectionId"
           },
+          "has_discogs_credits": {
+            "type": "boolean"
+          },
+          "has_discogs_link": {
+            "type": "boolean"
+          },
           "id": {
             "$ref": "#/components/schemas/ItemId"
           },
@@ -20221,6 +20250,16 @@
           "unmatched"
         ],
         "properties": {
+          "discogs_fetched": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "discogs_link_pending": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
           "matched_musicbrainz": {
             "type": "integer",
             "format": "int32",
@@ -20283,7 +20322,9 @@
           "all",
           "matched_music_brainz",
           "missing_details",
-          "unmatched"
+          "unmatched",
+          "has_discogs_link_not_fetched",
+          "has_discogs_credits"
         ]
       },
       "MetadataLookupChoice": {
@@ -23469,6 +23510,12 @@
                 "collection_id": {
                   "$ref": "#/components/schemas/CollectionId"
                 },
+                "has_discogs_credits": {
+                  "type": "boolean"
+                },
+                "has_discogs_link": {
+                  "type": "boolean"
+                },
                 "id": {
                   "$ref": "#/components/schemas/ItemId"
                 },
@@ -25506,6 +25553,15 @@
           "details_fetched": {
             "type": "boolean"
           },
+          "discogs_fetched": {
+            "type": "boolean"
+          },
+          "discogs_release_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "external_urls": {
             "type": "array",
             "items": {
@@ -27459,6 +27515,7 @@
           "inboxes",
           "musicbrainz_contact_set",
           "acoustid_key_set",
+          "discogs_token_set",
           "catalog_files"
         ],
         "properties": {
@@ -27494,6 +27551,9 @@
             "type": "integer",
             "description": "Game catalog files named in `[dat_sources]`.",
             "minimum": 0
+          },
+          "discogs_token_set": {
+            "type": "boolean"
           },
           "encoders": {
             "type": "array",

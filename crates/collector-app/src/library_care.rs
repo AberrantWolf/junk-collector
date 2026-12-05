@@ -205,6 +205,8 @@ pub enum MetadataFreshnessFilter {
     MatchedMusicBrainz,
     MissingDetails,
     Unmatched,
+    HasDiscogsLinkNotFetched,
+    HasDiscogsCredits,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema)]
@@ -213,6 +215,10 @@ pub struct MetadataCoverageSummary {
     pub matched_musicbrainz: u32,
     pub missing_details: u32,
     pub unmatched: u32,
+    #[serde(default)]
+    pub discogs_link_pending: u32,
+    #[serde(default)]
+    pub discogs_fetched: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -667,6 +673,10 @@ pub struct MetadataCareEntry {
     pub musicbrainz_details_fetched: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub musicbrainz_updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub has_discogs_link: bool,
+    #[serde(default)]
+    pub has_discogs_credits: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct MetadataMatchingStatus {

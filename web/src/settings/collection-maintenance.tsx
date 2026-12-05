@@ -30,11 +30,16 @@ function formatUpdatedDate(iso?: string | null): string {
 
 function rowStatusText(row: Row): string {
   const updated = formatUpdatedDate(row.musicbrainz_updated_at);
+  const parts: string[] = [];
   if (row.musicbrainz_matched) {
     const base = row.musicbrainz_details_fetched ? 'Matched' : 'Missing credits/dates';
-    return updated ? `${base} · updated ${updated}` : base;
+    parts.push(updated ? `${base} · updated ${updated}` : base);
+  } else {
+    parts.push('Unmatched');
   }
-  return 'Unmatched';
+  if (row.has_discogs_credits) parts.push('Discogs credits');
+  else if (row.has_discogs_link) parts.push('Discogs link ready');
+  return parts.join(' · ');
 }
 
 export default function CollectionMaintenance({
@@ -268,7 +273,9 @@ export default function CollectionMaintenance({
         operation:
           mode === 'refresh_adopted'
             ? 'Preview MusicBrainz metadata refresh'
-            : 'Preview metadata lookup',
+            : mode === 'discogs_credits'
+              ? 'Preview Discogs credits fetch'
+              : 'Preview metadata lookup',
       });
       setBatchId(result.id);
     } catch (e) {
@@ -326,6 +333,24 @@ export default function CollectionMaintenance({
                 <span className="maintenance-stat-value">{summary.unmatched}</span>
                 <span className="maintenance-stat-label">Unmatched</span>
               </button>
+              <button
+                type="button"
+                className={`maintenance-stat${status === 'has_discogs_link_not_fetched' ? ' active' : ''}`}
+                aria-pressed={status === 'has_discogs_link_not_fetched'}
+                onClick={() => setStatus('has_discogs_link_not_fetched')}
+              >
+                <span className="maintenance-stat-value">{summary.discogs_link_pending}</span>
+                <span className="maintenance-stat-label">Discogs link ready</span>
+              </button>
+              <button
+                type="button"
+                className={`maintenance-stat${status === 'has_discogs_credits' ? ' active' : ''}`}
+                aria-pressed={status === 'has_discogs_credits'}
+                onClick={() => setStatus('has_discogs_credits')}
+              >
+                <span className="maintenance-stat-value">{summary.discogs_fetched}</span>
+                <span className="maintenance-stat-label">Discogs credits</span>
+              </button>
             </div>
           ) : (
             !summaryError && <p role="status">Loading coverage…</p>
@@ -358,6 +383,8 @@ export default function CollectionMaintenance({
                 <option value="missing_details">Missing credits/dates</option>
                 <option value="matched_music_brainz">Matched on MusicBrainz</option>
                 <option value="unmatched">Unmatched</option>
+                <option value="has_discogs_link_not_fetched">Has Discogs link (not fetched)</option>
+                <option value="has_discogs_credits">Has Discogs credits</option>
                 <option value="all">All entries</option>
               </select>
             </label>
@@ -419,6 +446,13 @@ export default function CollectionMaintenance({
                   onClick={() => void startBatch('lookup')}
                 >
                   Search for MusicBrainz matches
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasSelection || actionBusy}
+                  onClick={() => void startBatch('discogs_credits')}
+                >
+                  Fetch Discogs credits
                 </button>
               </>
             ) : (

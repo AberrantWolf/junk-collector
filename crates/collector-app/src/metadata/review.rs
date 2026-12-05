@@ -82,6 +82,72 @@ impl CollectionService {
         )
     }
 
+    pub fn enqueue_discogs_metadata_acquisition(
+        &self,
+        actor: &Principal,
+        item_id: ItemId,
+        raw_release_id: &str,
+        refresh: bool,
+        context: &CommandContext,
+    ) -> Result<JobId> {
+        let release_id = collector_modules::music::parse_discogs_release_id(raw_release_id)
+            .ok_or_else(|| Error::Invalid("Enter a valid Discogs release ID or URL.".into()))?;
+        let query = collector_modules::music::DiscogsQuery::ReleaseId {
+            release_id,
+            refresh,
+        };
+        query.validate()?;
+        let item = self.reader.item(item_id)?;
+        let eligibility = self.content_write_eligibility(actor, item.collection_id)?;
+        if item.deleted || eligibility.owner.0 != "org.junk.music" {
+            return Err(Error::NotFound);
+        }
+        self.validate_owned_domain(&eligibility, &item.domain)?;
+        let job =
+            crate::deterministic_job_id(actor.user_id, "metadata.discogs.acquire", context.key());
+        self.execute_command(
+            actor,
+            context,
+            "metadata.discogs.acquire",
+            &(item_id, &query),
+            |effects| {
+                if !self
+                    .streaming_providers
+                    .contains_key(collector_modules::music::DISCOGS_PROVIDER_ID)
+                    || !self
+                        .catalog_parsers
+                        .contains_key(collector_modules::music::DISCOGS_PROVIDER_ID)
+                {
+                    return Err(Error::Unavailable(
+                        "Discogs is not configured. Add providers.musicbrainz_user_agent or providers.discogs_token to the server configuration and restart the server."
+                            .into(),
+                    ));
+                }
+                let frozen = FrozenAcquisitionJob {
+                    request: ProviderRequest {
+                        collection_id: item.collection_id,
+                        provider: ModuleId(collector_modules::music::DISCOGS_PROVIDER_ID.into()),
+                        operation: OperationId::new(
+                            collector_modules::music::DISCOGS_ACQUIRE_OPERATION,
+                        )?,
+                        source_fingerprint: None,
+                        query: RawJson::from_value(
+                            serde_json::to_value(&query)
+                                .map_err(|error| Error::Invalid(error.to_string()))?,
+                        ),
+                        maximum_response_bytes: 4 * 1024 * 1024,
+                    },
+                    collection_binding: eligibility.binding,
+                    item_id: Some(item_id),
+                    snapshot_id: SnapshotId(job.0),
+                    created_at: self.authentication.now(),
+                };
+                let spec = self.catalog_acquisition_spec(actor, &frozen, job)?;
+                effects.enqueue_job(spec)
+            },
+        )
+    }
+
     pub fn enqueue_cover_art_acquisition(
         &self,
         actor: &Principal,
@@ -443,6 +509,33 @@ impl CollectionService {
                 }
             }
             let raw = json_or_snapshot_reference(&snapshot, bytes);
+            (candidates, raw)
+        } else if owner.0 == "org.junk.music"
+            && snapshot.provider.0 == collector_modules::music::DISCOGS_PROVIDER_ID
+        {
+            if source_observation_id.is_some() {
+                return Err(Error::Invalid(
+                    "Discogs metadata does not accept a DAT source observation".into(),
+                ));
+            }
+            if !artwork.is_empty() {
+                return Err(Error::Invalid(
+                    "Discogs does not supply cover artwork".into(),
+                ));
+            }
+            let mut candidates = Vec::new();
+            for entry in &parsed.entries {
+                let release: collector_modules::music::DiscogsReleaseObservation = entry.parse()?;
+                candidates.push(collector_modules::music::discogs_metadata_candidate(
+                    &snapshot.digest,
+                    snapshot.created_at.timestamp_millis(),
+                    &release,
+                )?);
+            }
+            let raw = RawJson::from_value(serde_json::json!({
+                "provider": collector_modules::music::DISCOGS_PROVIDER_ID,
+                "snapshot_id": snapshot.id,
+            }));
             (candidates, raw)
         } else if owner.0 == "org.junk.games"
             && snapshot.provider.0 == "org.junk.providers.local-dat"

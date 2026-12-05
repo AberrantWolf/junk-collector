@@ -32,6 +32,7 @@ pub struct ServerFileSettings {
     pub inboxes: Vec<InboxSetting>,
     pub musicbrainz_contact_set: bool,
     pub acoustid_key_set: bool,
+    pub discogs_token_set: bool,
     /// Game catalog files named in `[dat_sources]`.
     pub catalog_files: usize,
 }

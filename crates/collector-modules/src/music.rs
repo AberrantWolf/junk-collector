@@ -47,6 +47,8 @@ pub fn redumper_rip_error_limitation(limitations: &[String]) -> Option<&str> {
 const ACCURATERIP_PROVIDER_ID: &str = "org.junk.providers.accuraterip";
 const MAX_CUE_BYTES: u64 = 1024 * 1024;
 
+pub mod discogs;
+pub use discogs::*;
 pub mod metadata;
 pub use metadata::*;
 
@@ -85,6 +87,9 @@ pub struct MusicMetadataOverrides {
     pub artist: Option<String>,
     #[serde(default)]
     pub disc_assignments: Vec<MusicDiscAssignment>,
+    /// Linked supplemental Discogs release ID (independent of MusicBrainz primary identity).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discogs_release_id: Option<String>,
 }
 
 /// Change only the storefront field while retaining the other saved overrides.
@@ -97,6 +102,26 @@ pub fn set_digital_source(previous: Option<&ModuleData>, source: &str) -> Module
     let current = previous.unwrap_or(&empty);
     let mut object = raw_domain_object(current)?;
     apply_patch_value(&mut object, "digital_source", PatchValue::Set(source))?;
+    module_data_from_raw_object(current, object)
+}
+
+/// Change only the linked Discogs release ID while retaining all other saved overrides.
+pub fn set_discogs_release_id(
+    previous: Option<&ModuleData>,
+    release_id: &str,
+) -> ModuleResult<ModuleData> {
+    let empty = ModuleData {
+        module: ModuleId("org.junk.music".into()),
+        schema_version: 1,
+        payload: RawJson::from_value(serde_json::json!({})),
+    };
+    let current = previous.unwrap_or(&empty);
+    let mut object = raw_domain_object(current)?;
+    apply_patch_value(
+        &mut object,
+        "discogs_release_id",
+        PatchValue::Set(release_id),
+    )?;
     module_data_from_raw_object(current, object)
 }
 

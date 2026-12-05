@@ -12,6 +12,8 @@ pub use conversion::*;
 pub use live_audio::*;
 mod metadata;
 pub use metadata::*;
+mod discogs;
+pub use discogs::*;
 
 pub mod mail;
 

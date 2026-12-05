@@ -3498,6 +3498,11 @@ export interface components {
             /** @enum {string} */
             source: "music_brainz_search";
         } | {
+            refresh?: boolean;
+            release_id: string;
+            /** @enum {string} */
+            source: "discogs_release";
+        } | {
             image_id?: string | null;
             release_id: string;
             /** @enum {string} */
@@ -5659,7 +5664,7 @@ export interface components {
             discs?: components["schemas"]["DiscNumber"][];
         };
         /** @enum {string} */
-        MetadataBatchMode: "lookup" | "refresh_adopted";
+        MetadataBatchMode: "lookup" | "refresh_adopted" | "discogs_credits";
         MetadataCandidate: {
             id: string;
             language: components["schemas"]["LanguageTag"];
@@ -5716,6 +5721,8 @@ export interface components {
         MetadataCareEntry: {
             artwork?: components["schemas"]["LibraryArtwork"] | null;
             collection_id: components["schemas"]["CollectionId"];
+            has_discogs_credits?: boolean;
+            has_discogs_link?: boolean;
             id: components["schemas"]["ItemId"];
             matching?: components["schemas"]["MetadataMatchingStatus"] | null;
             metadata_provisional: boolean;
@@ -5763,6 +5770,10 @@ export interface components {
         };
         MetadataCoverageSummary: {
             /** Format: int32 */
+            discogs_fetched?: number;
+            /** Format: int32 */
+            discogs_link_pending?: number;
+            /** Format: int32 */
             matched_musicbrainz: number;
             /** Format: int32 */
             missing_details: number;
@@ -5783,7 +5794,7 @@ export interface components {
             value: string;
         };
         /** @enum {string} */
-        MetadataFreshnessFilter: "all" | "matched_music_brainz" | "missing_details" | "unmatched";
+        MetadataFreshnessFilter: "all" | "matched_music_brainz" | "missing_details" | "unmatched" | "has_discogs_link_not_fetched" | "has_discogs_credits";
         MetadataLookupChoice: {
             id: string;
             kind: components["schemas"]["MetadataLookupKind"];
@@ -6597,6 +6608,8 @@ export interface components {
             items: {
                 artwork?: components["schemas"]["LibraryArtwork"] | null;
                 collection_id: components["schemas"]["CollectionId"];
+                has_discogs_credits?: boolean;
+                has_discogs_link?: boolean;
                 id: components["schemas"]["ItemId"];
                 matching?: components["schemas"]["MetadataMatchingStatus"] | null;
                 metadata_provisional: boolean;
@@ -7100,6 +7113,8 @@ export interface components {
             country?: string | null;
             credits?: components["schemas"]["MusicTrackCredit"][];
             details_fetched?: boolean;
+            discogs_fetched?: boolean;
+            discogs_release_id?: string | null;
             external_urls?: components["schemas"]["MusicExternalLink"][];
             labels?: components["schemas"]["PresentedMusicLabel"][];
             musicbrainz_release_group_id?: string | null;
@@ -7653,6 +7668,7 @@ export interface components {
             backup_reminder?: components["schemas"]["BackupReminderFileSetting"] | null;
             /** @description Game catalog files named in `[dat_sources]`. */
             catalog_files: number;
+            discogs_token_set: boolean;
             encoders: components["schemas"]["EncoderSetting"][];
             /** @description Addresses given to apps when they connect. */
             endpoints: string[];

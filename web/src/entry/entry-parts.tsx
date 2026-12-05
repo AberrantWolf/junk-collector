@@ -322,6 +322,9 @@ export function EntryFacts({
               ))}
             </p>
           )}
+          {music?.discogs_fetched && (
+            <p className="muted">Credits include supplemental data from Discogs.</p>
+          )}
           {presentation?.badges.map((badge) => (
             <span className={`identity ${badge.tone}`} key={badge.label}>
               {badge.label}

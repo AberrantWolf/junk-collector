@@ -114,6 +114,16 @@ impl CollectionService {
                     collector_modules::music::MusicBrainzQuery::Search { query, refresh },
                     context,
                 ),
+            AcquireMetadataCommand::DiscogsRelease {
+                release_id,
+                refresh,
+            } => self.enqueue_discogs_metadata_acquisition(
+                actor,
+                item_id,
+                &release_id,
+                refresh,
+                context,
+            ),
             AcquireMetadataCommand::CoverArtRelease {
                 release_id,
                 image_id,
@@ -736,21 +746,33 @@ impl CollectionService {
             .as_ref()
             .and_then(|identity| candidates.iter().find(|value| &value.identity == identity))
             .cloned();
+        let is_supplemental_discogs = command
+            .observation
+            .raw_observation
+            .parse::<serde_json::Value>()
+            .ok()
+            .and_then(|v| v.get("provider").and_then(|p| p.as_str()).map(String::from))
+            .as_deref()
+            == Some(collector_modules::music::DISCOGS_PROVIDER_ID)
+            || (!command.observation.candidates.is_empty()
+                && command.observation.candidates.iter().all(|c| {
+                    c.identity.provider.0 == collector_modules::music::DISCOGS_PROVIDER_ID
+                }));
         let available = command.observation.outcome != MetadataRefreshOutcome::Unavailable;
-        let mut current = if available {
+        let mut current = if is_supplemental_discogs || !available {
+            previous_current.clone()
+        } else {
             command
                 .observation
                 .candidates
                 .iter()
                 .map(|candidate| candidate.identity.clone())
                 .collect::<Vec<_>>()
-        } else {
-            previous_current.clone()
         };
         // Disc-by-disc lookups contribute to one evolving edition decision.
         // Replace returned release versions, but keep other current strong matches;
         // a response for disc 2 must not erase viable editions learned from disc 1.
-        if available && item.domain.module.0 == "org.junk.music" {
+        if available && !is_supplemental_discogs && item.domain.module.0 == "org.junk.music" {
             let incoming = command
                 .observation
                 .candidates
@@ -777,7 +799,41 @@ impl CollectionService {
         current.sort();
         current.dedup();
         merge_metadata_candidates(&mut candidates, &command.observation.candidates)?;
-        if let Some(previous) = previous_choice.filter(|_| available) {
+        if is_supplemental_discogs {
+            if let Some(discogs) = command.observation.candidates.first() {
+                let adopted_mb_discogs_id = authority
+                    .selected_candidate
+                    .as_ref()
+                    .or(authority.automatic_candidate.as_ref())
+                    .filter(|id| id.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID)
+                    .and_then(|id| candidates.iter().find(|c| &c.identity == id))
+                    .and_then(|c| {
+                        c.observation
+                            .parse::<collector_modules::music::MusicBrainzReleaseObservation>()
+                            .ok()
+                    })
+                    .and_then(|mb| crate::discogs_release_id_from_musicbrainz(&mb));
+                let explicit_override = crate::discogs_release_id_from_domain_overrides(
+                    authority.domain_overrides.as_ref(),
+                );
+                // Only persist an explicit Discogs override when the curator fetched a release
+                // different from the adopted MusicBrainz release's auto-discovered Discogs URL,
+                // or when updating an already-explicit override. That way switching MusicBrainz
+                // editions naturally switches to the new edition's Discogs link.
+                if explicit_override.is_some()
+                    || adopted_mb_discogs_id.as_deref()
+                        != Some(discogs.identity.provider_record_id.as_str())
+                {
+                    authority.domain_overrides = Some(
+                        collector_modules::music::set_discogs_release_id(
+                            authority.domain_overrides.as_ref(),
+                            &discogs.identity.provider_record_id,
+                        )
+                        .map_err(Error::from)?,
+                    );
+                }
+            }
+        } else if let Some(previous) = previous_choice.filter(|_| available) {
             let explicit_same_release_refresh = command.observation.candidates.len() == 1
                 && command.observation.candidates[0].identity.provider
                     == previous.identity.provider
@@ -805,7 +861,7 @@ impl CollectionService {
             );
         }
         authority.automatic_language = Some(LanguageTag::new(preferred_language)?);
-        if available && authority.selected_candidate.is_none() {
+        if !is_supplemental_discogs && available && authority.selected_candidate.is_none() {
             let (automatic, _) = automatic_metadata_candidate_for_source(
                 &command.observation.candidates,
                 preferred_language,
@@ -816,7 +872,9 @@ impl CollectionService {
             }
         }
         let active = current_metadata_candidates(&authority, &candidates, Some(&current))?;
-        self.reassess_music_edition(item, &mut authority, &active, preferred_language)?;
+        if !is_supplemental_discogs {
+            self.reassess_music_edition(item, &mut authority, &active, preferred_language)?;
+        }
         let preferred = authority
             .selected_candidate
             .iter()

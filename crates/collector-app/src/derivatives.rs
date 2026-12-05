@@ -1675,7 +1675,105 @@ impl CollectionService {
                 row.profile.as_ref().map_or(0, profile_order),
             )
         });
+        if music_owner {
+            self.merge_discogs_track_credits(item, &mut rows)?;
+        }
         Ok((rows, incomplete_coverage))
+    }
+
+    fn merge_discogs_track_credits(
+        &self,
+        item: &collector_core::Item,
+        rows: &mut [MusicTrackAvailability],
+    ) -> Result<()> {
+        let candidates = self
+            .processing
+            .metadata_candidates(item.collection_id, item.id)?;
+        let authority = self
+            .processing
+            .metadata_authority(item.collection_id, item.id)?;
+        let explicit_discogs_id = authority.as_ref().and_then(|record| {
+            crate::discogs_release_id_from_domain_overrides(
+                record.authority.domain_overrides.as_ref(),
+            )
+        });
+        let mb = authority
+            .as_ref()
+            .and_then(|record| record.display.as_ref())
+            .filter(|display| {
+                display.resolution != collector_core::MetadataResolutionKind::Tentative
+            })
+            .and_then(|display| display.candidate.as_ref())
+            .filter(|id| id.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID)
+            .and_then(|id| candidates.iter().find(|c| &c.identity == id))
+            .and_then(|c| {
+                c.observation
+                    .parse::<collector_modules::music::MusicBrainzReleaseObservation>()
+                    .ok()
+            });
+        let (_, Some(discogs)) =
+            crate::active_discogs_release(explicit_discogs_id.as_deref(), mb.as_ref(), &candidates)
+        else {
+            return Ok(());
+        };
+        if discogs.tracks.is_empty() {
+            return Ok(());
+        }
+        // Strict track-count equality: collect unique included (disc, track) slots in order.
+        let mut slots = std::collections::BTreeSet::<(u16, u16)>::new();
+        for row in rows.iter() {
+            if row.album_selection == collector_api_types::MusicAlbumSelection::Included {
+                slots.insert((
+                    row.disc_position.unwrap_or(1),
+                    row.display_position.unwrap_or(row.track_position),
+                ));
+            }
+        }
+        if slots.len() != discogs.tracks.len() {
+            return Ok(());
+        }
+        let slot_index: std::collections::BTreeMap<(u16, u16), usize> = slots
+            .into_iter()
+            .enumerate()
+            .map(|(idx, slot)| (slot, idx))
+            .collect();
+        for row in rows.iter_mut() {
+            if row.album_selection != collector_api_types::MusicAlbumSelection::Included {
+                continue;
+            }
+            let slot = (
+                row.disc_position.unwrap_or(1),
+                row.display_position.unwrap_or(row.track_position),
+            );
+            let Some(&idx) = slot_index.get(&slot) else {
+                continue;
+            };
+            let dtrack = &discogs.tracks[idx];
+            if dtrack.credits.is_empty() {
+                continue;
+            }
+            let mut seen: std::collections::BTreeSet<(String, String, String)> = row
+                .credits
+                .iter()
+                .map(|c| {
+                    (
+                        c.role.clone(),
+                        crate::normalized_music_search(&c.name),
+                        c.detail.as_deref().unwrap_or("").to_ascii_lowercase(),
+                    )
+                })
+                .collect();
+            for credit in crate::service_items::music_credits_to_api(&dtrack.credits) {
+                if seen.insert((
+                    credit.role.clone(),
+                    crate::normalized_music_search(&credit.name),
+                    credit.detail.as_deref().unwrap_or("").to_ascii_lowercase(),
+                )) {
+                    row.credits.push(credit);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn detect_music_selection(

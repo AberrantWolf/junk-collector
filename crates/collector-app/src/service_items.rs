@@ -680,8 +680,34 @@ impl CollectionService {
                     .ok()
             })
             .flatten();
-        let mb = self.adopted_musicbrainz_release(item, effective_metadata)?;
-        let mut details = PresentedMusicDetails::default();
+        let candidates = self
+            .processing
+            .metadata_candidates(item.collection_id, item.id)?;
+        let authority = self
+            .processing
+            .metadata_authority(item.collection_id, item.id)?;
+        let explicit_discogs_id = authority.as_ref().and_then(|record| {
+            crate::discogs_release_id_from_domain_overrides(
+                record.authority.domain_overrides.as_ref(),
+            )
+        });
+        let mb = (effective_metadata.resolution != MetadataResolutionKind::Tentative)
+            .then_some(effective_metadata.candidate.as_ref())
+            .flatten()
+            .filter(|id| id.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID)
+            .and_then(|id| candidates.iter().find(|c| &c.identity == id))
+            .and_then(|c| {
+                c.observation
+                    .parse::<collector_modules::music::MusicBrainzReleaseObservation>()
+                    .ok()
+            });
+        let (discogs_id, discogs) =
+            crate::active_discogs_release(explicit_discogs_id.as_deref(), mb.as_ref(), &candidates);
+        let mut details = PresentedMusicDetails {
+            discogs_release_id: discogs_id.clone(),
+            discogs_fetched: discogs.is_some(),
+            ..Default::default()
+        };
         if let Some(release) = mb {
             details.musicbrainz_release_id = Some(release.release_id);
             details.musicbrainz_release_group_id = release.release_group_id;
@@ -703,6 +729,81 @@ impl CollectionService {
                 .collect();
             details.credits = music_credits_to_api(&release.credits);
             details.external_urls = release.external_urls;
+        }
+        if let Some(discogs) = discogs {
+            if details.release_date.is_none() {
+                details.release_date = discogs.released;
+            }
+            if details.country.is_none() {
+                details.country = discogs.country;
+            }
+            let mut seen_labels: BTreeSet<(String, String)> = details
+                .labels
+                .iter()
+                .map(|l| {
+                    (
+                        crate::normalized_music_search(&l.name),
+                        l.catalog_number
+                            .as_deref()
+                            .unwrap_or("")
+                            .to_ascii_lowercase(),
+                    )
+                })
+                .collect();
+            for label in discogs.labels {
+                let key = (
+                    crate::normalized_music_search(&label.name),
+                    label
+                        .catalog_number
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase(),
+                );
+                if seen_labels.insert(key) {
+                    details.labels.push(PresentedMusicLabel {
+                        person_key: crate::label_person_key(label.label_id.as_deref(), &label.name),
+                        name: label.name,
+                        catalog_number: label.catalog_number,
+                        label_id: label.label_id,
+                    });
+                }
+            }
+            let mut seen_credits: BTreeSet<(String, String, String)> = details
+                .credits
+                .iter()
+                .map(|c| {
+                    (
+                        c.role.clone(),
+                        crate::normalized_music_search(&c.name),
+                        c.detail.as_deref().unwrap_or("").to_ascii_lowercase(),
+                    )
+                })
+                .collect();
+            for credit in music_credits_to_api(&discogs.credits) {
+                if seen_credits.insert((
+                    credit.role.clone(),
+                    crate::normalized_music_search(&credit.name),
+                    credit.detail.as_deref().unwrap_or("").to_ascii_lowercase(),
+                )) {
+                    details.credits.push(credit);
+                }
+            }
+            if let Some(uri) = discogs.uri.or_else(|| {
+                discogs_id
+                    .as_deref()
+                    .map(|id| format!("https://www.discogs.com/release/{id}"))
+            }) && !details
+                .external_urls
+                .iter()
+                .any(|u| u.kind.eq_ignore_ascii_case("discogs") || u.url.contains("discogs.com"))
+            {
+                details
+                    .external_urls
+                    .push(collector_modules::music::MusicExternalLink {
+                        kind: "discogs".into(),
+                        url: uri,
+                    });
+            }
         }
         // Manual choices always override provider values.
         if let Some(data) = manual {
@@ -727,6 +828,7 @@ impl CollectionService {
             }
         }
         let has_any = details.musicbrainz_release_id.is_some()
+            || details.discogs_release_id.is_some()
             || details.release_date.is_some()
             || details.original_release_date.is_some()
             || details.country.is_some()

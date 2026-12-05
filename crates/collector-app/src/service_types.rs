@@ -541,6 +541,10 @@ pub struct PresentedMusicDetails {
     pub credits: Vec<collector_api_types::MusicTrackCredit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_urls: Vec<collector_modules::music::MusicExternalLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discogs_release_id: Option<String>,
+    #[serde(default)]
+    pub discogs_fetched: bool,
 }
 
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]

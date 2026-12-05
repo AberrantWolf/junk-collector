@@ -67,6 +67,7 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
   const [lookupId, setLookupId] = useState('');
   const [lookupKind, setLookupKind] = useState<LookupKind>('search');
   const [lookupValue, setLookupValue] = useState('');
+  const [discogsDraft, setDiscogsDraft] = useState(item.music_details?.discogs_release_id ?? '');
   const [forceRefresh, setForceRefresh] = useState(true);
   const [systemDraft, setSystemDraft] = useState('');
   const systemTouched = useRef(false);
@@ -88,6 +89,9 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
     choice: 'match',
     subtitle: 'subtitle',
   };
+  useEffect(() => {
+    setDiscogsDraft(item.music_details?.discogs_release_id ?? '');
+  }, [item.id, item.music_details?.discogs_release_id]);
   const [titleDraft, setTitleDraft] = useState('');
   const [subtitleDraft, setSubtitleDraft] = useState('');
   const draftsTouched = useRef(false);
@@ -1238,6 +1242,73 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
               </button>
             )}
           </div>
+        )}
+        {item.supports_listening && (
+          <section className="metadata-source" aria-labelledby="identity-discogs-heading">
+            <h5 id="identity-discogs-heading">Supplemental Discogs credits</h5>
+            <p className="muted">
+              Add release-level and track-level credits, labels, and dates from Discogs alongside
+              MusicBrainz. Cover art and disc layout remain controlled by MusicBrainz.
+            </p>
+            {item.music_details?.discogs_release_id && (
+              <div className="button-row">
+                <a
+                  className="button-link"
+                  href={`https://www.discogs.com/release/${item.music_details.discogs_release_id}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Open on Discogs ↗
+                </a>
+                <button
+                  type="button"
+                  disabled={busy || !!pending || !can}
+                  onClick={() =>
+                    void acquire(
+                      {
+                        source: 'discogs_release',
+                        release_id: item.music_details!.discogs_release_id!,
+                        refresh: true,
+                      },
+                      { stage: 'metadata' },
+                    )
+                  }
+                >
+                  {item.music_details.discogs_fetched
+                    ? 'Refresh Discogs credits'
+                    : 'Fetch Discogs credits'}
+                </button>
+              </div>
+            )}
+            <div className="button-row">
+              <label>
+                Discogs release URL or ID
+                <input
+                  type="text"
+                  value={discogsDraft}
+                  placeholder="https://www.discogs.com/release/…"
+                  disabled={busy || !!pending || !can}
+                  onChange={(event) => setDiscogsDraft(event.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                disabled={busy || !!pending || !can || !discogsDraft.trim()}
+                onClick={() =>
+                  void acquire(
+                    {
+                      source: 'discogs_release',
+                      release_id: discogsDraft.trim(),
+                      refresh: true,
+                    },
+                    { stage: 'metadata' },
+                  )
+                }
+              >
+                Link &amp; fetch
+              </button>
+            </div>
+          </section>
         )}
         {!!review.catalog_sources.length && (
           <div className="metadata-source">

@@ -216,6 +216,8 @@ struct ProviderConfig {
     /// MusicBrainz requires an application name, version and contact address.
     musicbrainz_user_agent: Option<String>,
     acoustid_api_key: Option<String>,
+    /// Optional personal access token for supplemental Discogs lookups.
+    discogs_token: Option<String>,
 }
 
 fn default_domain_version() -> u32 {
@@ -435,6 +437,7 @@ fn file_settings(
             .collect(),
         musicbrainz_contact_set: config.providers.musicbrainz_user_agent.is_some(),
         acoustid_key_set: config.providers.acoustid_api_key.is_some(),
+        discogs_token_set: config.providers.discogs_token.is_some(),
         catalog_files: config.dat_sources.len(),
     }
 }
@@ -1189,6 +1192,46 @@ async fn main() -> Result<()> {
                     .with_streaming_provider(cover_art_id.clone(), cover_art.clone())?
                     .with_catalog_parser(cover_art_id, cover_art.clone())?
                     .with_artwork_source(cover_art);
+            }
+            if config.providers.musicbrainz_user_agent.is_some()
+                || config.providers.discogs_token.is_some()
+            {
+                let discogs_ua = config
+                    .providers
+                    .musicbrainz_user_agent
+                    .as_deref()
+                    .unwrap_or(concat!("junk-collector/", env!("CARGO_PKG_VERSION")));
+                let discogs_token = config.providers.discogs_token.as_deref();
+                #[cfg(debug_assertions)]
+                let discogs =
+                    if let Ok(origin) = std::env::var("JUNK_COLLECTOR_TEST_DISCOGS_ORIGIN") {
+                        Arc::new(collector_providers::DiscogsProvider::with_test_origin(
+                            discogs_ua,
+                            discogs_token,
+                            &origin,
+                            std::time::Duration::from_secs(5),
+                            std::time::Duration::from_millis(1),
+                        )?)
+                    } else {
+                        Arc::new(collector_providers::DiscogsProvider::new(
+                            discogs_ua,
+                            discogs_token,
+                        )?)
+                    };
+                #[cfg(not(debug_assertions))]
+                let discogs = Arc::new(collector_providers::DiscogsProvider::new(
+                    discogs_ua,
+                    discogs_token,
+                )?);
+                let discogs_id = ModuleId(collector_modules::music::DISCOGS_PROVIDER_ID.into());
+                state.service = state
+                    .service
+                    .clone()
+                    .with_streaming_provider(
+                        discogs_id.clone(),
+                        Arc::new(collector_app::BoundedProviderAdapter(discogs.clone())),
+                    )?
+                    .with_catalog_parser(discogs_id, discogs)?;
             }
             state.catalog_sources = Arc::new(
                 dat_provider

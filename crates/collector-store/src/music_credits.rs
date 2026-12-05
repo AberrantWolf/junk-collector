@@ -34,13 +34,20 @@ pub(super) fn project(
     display: Option<&ResolvedMetadataDisplay>,
     candidates: &[MetadataCandidateObservation],
     artist: Option<&str>,
+    explicit_discogs_id: Option<&str>,
 ) -> Result<()> {
     db.execute(
         "DELETE FROM music_credits WHERE item_id=?",
         [item.id.to_string()],
     )
     .map_err(storage)?;
-    let rows = collector_app::music_credits_projection(item, display, candidates, artist);
+    let rows = collector_app::music_credits_projection_with_discogs(
+        item,
+        display,
+        candidates,
+        artist,
+        explicit_discogs_id,
+    );
     if rows.is_empty() {
         return Ok(());
     }

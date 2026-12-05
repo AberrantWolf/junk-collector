@@ -25,6 +25,7 @@ pub enum MetadataBatchMode {
     #[default]
     Lookup,
     RefreshAdopted,
+    DiscogsCredits,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -460,6 +461,49 @@ impl CollectionService {
                                 refresh: true,
                             },
                             command.acquire_artwork.unwrap_or(false),
+                        )
+                    }
+                    MetadataBatchMode::DiscogsCredits => {
+                        let candidates = self
+                            .processing
+                            .metadata_candidates(item.collection_id, item.id)?;
+                        let authority = self
+                            .processing
+                            .metadata_authority(item.collection_id, item.id)?;
+                        let explicit_discogs_id = authority.as_ref().and_then(|record| {
+                            crate::discogs_release_id_from_domain_overrides(
+                                record.authority.domain_overrides.as_ref(),
+                            )
+                        });
+                        let mb = (review.display.resolution != MetadataResolutionKind::Tentative)
+                            .then_some(review.display.candidate.as_ref())
+                            .flatten()
+                            .filter(|id| {
+                                id.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID
+                            })
+                            .and_then(|id| candidates.iter().find(|c| &c.identity == id))
+                            .and_then(|c| {
+                                c.observation
+                                    .parse::<collector_modules::music::MusicBrainzReleaseObservation>(
+                                    )
+                                    .ok()
+                            });
+                        let (discogs_id, _) = crate::active_discogs_release(
+                            explicit_discogs_id.as_deref(),
+                            mb.as_ref(),
+                            &candidates,
+                        );
+                        let release_id = discogs_id.ok_or_else(|| {
+                            Error::Unavailable(
+                                "No Discogs release is linked for this album yet.".into(),
+                            )
+                        })?;
+                        (
+                            AcquireMetadataCommand::DiscogsRelease {
+                                release_id,
+                                refresh: true,
+                            },
+                            false,
                         )
                     }
                     MetadataBatchMode::Lookup => {

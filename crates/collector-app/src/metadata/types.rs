@@ -428,6 +428,12 @@ pub enum AcquireMetadataCommand {
         #[serde(default)]
         refresh: bool,
     },
+    /// Fetch supplemental credits, labels, and dates from a Discogs release (ID or URL).
+    DiscogsRelease {
+        release_id: String,
+        #[serde(default)]
+        refresh: bool,
+    },
     CoverArtRelease {
         release_id: String,
         #[serde(default)]
