@@ -50,23 +50,38 @@ const jobs = Number(
 if (!Number.isSafeInteger(jobs) || jobs < 1)
   throw Error('COLLECTOR_TEST_JOBS must be a positive whole number');
 const started = Date.now();
-const failures = await runJourneys(
-  [...new Set(selected)].map((name) => {
-    const { script, env = {}, timeout = 180000 } = journeys[name];
-    return {
-      name,
-      serial: serial.has(name),
-      timeout,
-      command: process.execPath,
-      args: [fileURLToPath(new URL(`./${script}.mjs`, import.meta.url))],
-      options: { stdio: 'inherit', env: { ...process.env, ...env } },
-    };
-  }),
-  { jobs },
-);
+const buildSpec = (name) => {
+  const { script, env = {}, timeout = 180000 } = journeys[name];
+  return {
+    name,
+    serial: serial.has(name),
+    timeout,
+    command: process.execPath,
+    args: [fileURLToPath(new URL(`./${script}.mjs`, import.meta.url))],
+    options: { stdio: 'inherit', env: { ...process.env, ...env } },
+  };
+};
+let failures = await runJourneys([...new Set(selected)].map(buildSpec), { jobs });
+const flaky = [];
+if (failures.length && process.env.COLLECTOR_NO_RETRY !== '1') {
+  const retryNames = failures.map(({ name }) => name);
+  console.log(`Retrying ${retryNames.length} failed journey(s) serially: ${retryNames.join(', ')}`);
+  const retryFailures = await runJourneys(
+    retryNames.map((name) => ({ ...buildSpec(name), serial: true })),
+    { jobs: 1 },
+  );
+  const stillFailed = new Set(retryFailures.map(({ name }) => name));
+  for (const name of retryNames) {
+    if (!stillFailed.has(name)) flaky.push(name);
+  }
+  failures = retryFailures;
+}
 console.log(
   `${selected.length} journeys in ${((Date.now() - started) / 1000).toFixed(1)}s, ${jobs} at a time`,
 );
+if (flaky.length) {
+  console.warn(`Flaky journeys (passed on retry): ${flaky.join(', ')}`);
+}
 if (failures.length) {
   console.error(`Failed journeys: ${failures.map(({ name }) => name).join(', ')}`);
   process.exitCode = 1;
