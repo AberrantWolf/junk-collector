@@ -305,6 +305,7 @@ test('file lengths, sources, names, covers, match facts, and identity tools', ()
         ],
       },
       details: {
+        status: 'Official',
         disambiguation: 'Japanese edition',
         language: 'jpn',
         media: [{}, {}],
@@ -315,11 +316,32 @@ test('file lengths, sources, names, covers, match facts, and identity tools', ()
       mb.map((f) => [f.label, f.value]),
       [
         ['MusicBrainz release', '11111111-2222-4333-8444-555555555555'],
+        ['Status', 'Official'],
         ['Edition', 'Japanese edition'],
         ['Release format', 'Physical CD'],
         ['Language', 'jpn'],
         ['Discs', '2'],
       ],
+    );
+    assert.equal(
+      model.isPseudoRelease({
+        identity: {
+          provider: 'org.junk.providers.musicbrainz',
+          provider_record_id: '11111111-2222-4333-8444-555555555555',
+        },
+        details: { status: 'Pseudo-Release' },
+      }),
+      true,
+    );
+    assert.equal(
+      model.isPseudoRelease({
+        identity: {
+          provider: 'org.junk.providers.musicbrainz',
+          provider_record_id: '11111111-2222-4333-8444-555555555555',
+        },
+        details: { status: 'Official' },
+      }),
+      false,
     );
     assert.equal(
       model.musicReleaseFormatLabel({

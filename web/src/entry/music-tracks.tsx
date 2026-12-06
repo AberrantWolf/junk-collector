@@ -187,18 +187,29 @@ export function discTitle(
   [key, tracks]: DiscGroup,
   index: number,
 ): string {
-  const medium = coverage?.sources.find(
-    (source) => `${source.capture_id}/${source.source_representation_id}` === key,
-  )?.medium_position;
+  const source = coverage?.sources.find(
+    (value) => `${value.capture_id}/${value.source_representation_id}` === key,
+  );
+  const medium = source?.medium_position;
   const files = tracks[0].some((row) => !row.profile);
   const disc = files ? sharedDisc(tracks) : undefined;
-  return medium
-    ? `Album disc ${medium}`
-    : disc
-      ? `Disc ${disc}`
-      : files
-        ? 'Digital files'
-        : `Disc ${index + 1}`;
+  if (medium) return `Album disc ${medium}`;
+  if (disc) return `Disc ${disc}`;
+  if (files) return 'Digital files';
+  if (
+    source &&
+    coverage?.release_id &&
+    coverage.media.length > 1 &&
+    source.match_state !== 'no_release' &&
+    source.match_state !== 'single_medium'
+  ) {
+    if (source.assigned_medium_position != null) {
+      return `Disc ${source.assigned_medium_position} (doesn’t match)`;
+    }
+    const count = source.track_count ?? tracks.length;
+    return `Unassigned CD (${count} ${count === 1 ? 'track' : 'tracks'})`;
+  }
+  return `Disc ${index + 1}`;
 }
 // Where a disc's files came from, in words: when and from where they were
 // imported, and how many files, never a piece of an internal id.

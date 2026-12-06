@@ -140,9 +140,13 @@ export function ReviewTocSummary({ item }: { item: Item }) {
             const trackCount = source.track_count ?? tracks.length;
             const discLabel = source.medium_position
               ? `Disc ${source.medium_position}`
-              : loaded.coverage!.sources.length > 1
-                ? `Import ${index + 1}`
-                : 'Disc';
+              : source.assigned_medium_position != null
+                ? `Disc ${source.assigned_medium_position} (doesn’t match)`
+                : loaded.coverage!.media.length > 1 && source.recorded_disc_id
+                  ? 'Unassigned CD'
+                  : loaded.coverage!.sources.length > 1
+                    ? `Import ${index + 1}`
+                    : 'Disc';
             return (
               <div className="review-toc-source" key={source.source_representation_id}>
                 <div className="review-toc-header">

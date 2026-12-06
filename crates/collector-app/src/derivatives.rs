@@ -413,6 +413,9 @@ mod tests {
         release.disc_ids.push(id);
         assert!(musicbrainz_submission_toc(Some(&layout), Some(&release)).is_none());
         release.disc_ids.clear();
+        release.status = Some("Pseudo-Release".into());
+        assert!(musicbrainz_submission_toc(Some(&layout), Some(&release)).is_none());
+        release.status = None;
         if let CdProcessingResult::Layout { tracks, .. } = &mut layout {
             tracks[1].index_01 = CdSector(226);
         }
@@ -2116,6 +2119,9 @@ fn musicbrainz_submission_toc(
     release: Option<&collector_modules::music::MusicBrainzReleaseObservation>,
 ) -> Option<String> {
     let release = release?;
+    if release.status.as_deref() == Some("Pseudo-Release") {
+        return None;
+    }
     let collector_modules::music::CdProcessingResult::Layout {
         tracks,
         disc_ids: Some(ids),

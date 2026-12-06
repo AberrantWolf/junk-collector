@@ -68,13 +68,14 @@ export function useFileFacts(
 }
 
 function discIdLine(disc: DiscComparison): string {
+  const id = disc.file?.discId ? ` (${disc.file.discId})` : '';
   switch (disc.discId) {
     case 'same':
-      return 'Disc ID: the same';
+      return `Disc ID: the same${id}`;
     case 'not_listed':
-      return 'Disc ID: yours isn’t listed for this release';
+      return `Disc ID: yours isn’t listed for this release${id}`;
     case 'none_listed':
-      return 'Disc ID: the release lists none';
+      return `Disc ID: the release lists none${id}`;
     case 'none_recorded':
       return 'Disc ID: none recorded for your files';
     default:

@@ -143,6 +143,10 @@ pub(crate) fn install(connection: &Connection) -> Result<()> {
     // than which copy plays. A rebuilt row no longer holds the code, so this
     // does nothing on later starts.
     db.execute("UPDATE library_entry_versions SET token=hex(randomblob(16)) WHERE item_id IN (SELECT item_id FROM library_entries WHERE instr(record,'\"duplicate_disc_numbers\"')>0 UNION SELECT item_id FROM library_track_entries WHERE instr(record,'\"duplicate_disc_numbers\"')>0)", []).map_err(storage)?;
+    // Rows built when an entry with unplaced CDs also recorded "missing_discs"
+    // are worked out again: once rebuilt, the row no longer carries both codes,
+    // so this does nothing on later starts.
+    db.execute("UPDATE library_entry_versions SET token=hex(randomblob(16)) WHERE item_id IN (SELECT item_id FROM review_derived WHERE instr(reasons,'\"missing_discs\"')>0 AND instr(reasons,'\"cds_need_placing\"')>0)", []).map_err(storage)?;
     tx.commit().map_err(storage)
 }
 

@@ -3478,6 +3478,60 @@ fn a_disc_id_listed_on_two_discs_is_a_reason() {
 }
 
 #[test]
+fn unplaced_disc_does_not_report_missing_discs() {
+    let (_root, store, actor, service, collection) = setup();
+    let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0, 1]);
+    let (_, disc1_id) = &discs[0];
+    let (disc2_source, _) = &discs[1];
+    // Disc 1 matches by Disc ID; Disc 2's ID is not listed on the release.
+    choose_release(
+        &service,
+        &actor,
+        item,
+        &boxed_release(&[&[disc1_id], &[]], "1"),
+    );
+    assert!(
+        reason_on(
+            &service,
+            &actor,
+            item,
+            collector_modules::music::MISSING_DISCS
+        )
+        .is_none(),
+        "an unplaced CD should not trigger Missing Disc 2"
+    );
+    assert!(
+        reason_on(
+            &service,
+            &actor,
+            item,
+            collector_modules::review::reasons::CDS_NEED_PLACING
+        )
+        .is_some(),
+        "unplaced CD should still require placing"
+    );
+    place_discs(&service, &actor, item, &[(*disc2_source, 2)]);
+    assert!(
+        reason_on(
+            &service,
+            &actor,
+            item,
+            collector_modules::music::MISSING_DISCS
+        )
+        .is_none()
+    );
+    assert!(
+        reason_on(
+            &service,
+            &actor,
+            item,
+            collector_modules::review::reasons::CDS_NEED_PLACING
+        )
+        .is_none()
+    );
+}
+
+#[test]
 fn a_disc_placed_against_its_disc_id_is_a_reason() {
     let (_root, store, actor, service, collection) = setup();
     let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0]);

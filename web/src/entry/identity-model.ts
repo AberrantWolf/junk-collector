@@ -347,6 +347,14 @@ export function digitalMatchFormatLabel(
 // catalog row its system, region, serial, version and category. Read only from
 // the typed details the server passes; anything else is left out.
 export type MatchFact = { label: string; value: string; href?: string };
+export function isPseudoRelease(
+  candidate: Pick<S['MetadataCandidateView'], 'identity' | 'details'> | undefined,
+): boolean {
+  if (!candidate || candidate.identity.provider !== onlineSearchProvider) return false;
+  const details = (candidate.details ?? {}) as Record<string, unknown>;
+  return details.status === 'Pseudo-Release';
+}
+
 const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export function matchFacts(
   candidate: Pick<S['MetadataCandidateView'], 'identity' | 'details'> &
@@ -368,6 +376,7 @@ export function matchFacts(
       id,
       MBID.test(id) ? `https://musicbrainz.org/release/${id}` : undefined,
     );
+    add('Status', text('status'));
     add('Edition', text('disambiguation'));
     add('Release format', musicReleaseFormatLabel(candidate.music_layout));
     add('Language', text('language'));

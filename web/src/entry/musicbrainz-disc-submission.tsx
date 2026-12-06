@@ -77,26 +77,57 @@ export default function MusicBrainzDiscSubmission({
       </div>
     );
   const seen = new Set<string>();
+  const coverage = result.coverage;
   const sources =
-    result.coverage?.release_id === releaseId
-      ? result.coverage.sources.filter((source) => {
+    coverage?.release_id === releaseId
+      ? coverage.sources.filter((source) => {
           const toc = source.musicbrainz_submission_toc;
           if (!toc || seen.has(toc)) return false;
           seen.add(toc);
           return true;
         })
       : [];
-  if (!sources.length) return null;
+  if (!sources.length || !coverage) return null;
+  const coveredPositions = new Set(
+    coverage.sources
+      .map((source) => source.medium_position)
+      .filter((position): position is number => position != null),
+  );
+  const labelFor = (source: Coverage['sources'][number], index: number): string => {
+    const position = source.medium_position ?? source.assigned_medium_position;
+    const tracks =
+      source.track_count != null
+        ? `${source.track_count} ${source.track_count === 1 ? 'track' : 'tracks'}`
+        : undefined;
+    let lead: string;
+    if (position != null) {
+      lead = tracks ? `Disc ${position} · ${tracks}` : `Disc ${position}`;
+    } else if (coverage.media.length === 1) {
+      lead = tracks ? `Disc 1 · ${tracks}` : 'Disc 1';
+    } else {
+      const matchingUncovered =
+        source.track_count != null
+          ? coverage.media.filter(
+              (medium) =>
+                medium.track_count === source.track_count && !coveredPositions.has(medium.position),
+            )
+          : [];
+      if (matchingUncovered.length === 1) {
+        lead = `Unassigned CD · ${tracks} (same count as Disc ${matchingUncovered[0].position})`;
+      } else {
+        lead = tracks ? `Unassigned CD · ${tracks}` : `Import ${index + 1}`;
+      }
+    }
+    const parts = [lead];
+    if (source.file_label) parts.push(source.file_label);
+    if (source.recorded_disc_id) parts.push(`Disc ID: ${source.recorded_disc_id}`);
+    return parts.join(' · ');
+  };
   return (
     <div className="metadata-disc-submissions">
       {sources.map((source, index) => (
         <div key={source.source_representation_id}>
-          {sources.length > 1 && (
-            <small>
-              {source.medium_position ? `Disc ${source.medium_position}` : `Import ${index + 1}`} ·{' '}
-              {source.track_count} tracks · {source.file_label}
-            </small>
-          )}
+          <small>{labelFor(source, index)}</small>
           <a
             className="musicbrainz-submit"
             href={`https://musicbrainz.org/cdtoc/attach?${new URLSearchParams({ toc: source.musicbrainz_submission_toc!, 'filter-release.query': releaseId })}`}
@@ -107,7 +138,11 @@ export default function MusicBrainzDiscSubmission({
           </a>
         </div>
       ))}
-      <small>Confirm on MusicBrainz, then refresh this release.</small>
+      <small>
+        {coverage.media.length > 1
+          ? 'On MusicBrainz, pick the matching disc of this release, then refresh this release.'
+          : 'Confirm on MusicBrainz, then refresh this release.'}
+      </small>
     </div>
   );
 }

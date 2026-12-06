@@ -417,6 +417,9 @@ impl CollectionService {
             if used.contains(&collector_modules::music::MISSING_DISCS)
                 && coverage.media.len() > 1
                 && !coverage.sources.is_empty()
+                && !coverage.sources.iter().any(|source| {
+                    source.medium_position.is_none() && source.recorded_disc_id.is_some()
+                })
             {
                 let covered: std::collections::BTreeSet<u16> = coverage
                     .sources

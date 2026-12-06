@@ -4,6 +4,7 @@ import { resumableLookup } from './metadata-candidates';
 import IdentityCover from './identity-cover';
 import { MatchFit, useFileFacts } from './identity-compare';
 import {
+  isPseudoRelease,
   matchFacts,
   musicReleaseFormatLabel,
   nameSource,
@@ -829,6 +830,7 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
     const inUse = !!activeCandidate && key === identityKey(activeCandidate.identity);
     const facts = matchFacts(candidate);
     const releaseFormat = musicReleaseFormatLabel(candidate.music_layout);
+    const pseudoRelease = isPseudoRelease(candidate);
     return (
       <article
         className={`candidate ${candidate.current ? 'current' : 'historical'}${first ? ' in-use' : ''}`}
@@ -853,9 +855,17 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
           <small>
             {candidate.provider_label} · {sourceLabel(candidate)}
             {releaseFormat ? ` · ${releaseFormat}` : ''}
+            {pseudoRelease ? ' · Pseudo-Release' : ''}
             {!candidate.current ? ' · Earlier result' : ''}
             {candidate.title.language ? ` · ${candidate.title.language}` : ''}
           </small>
+          {pseudoRelease && inUse && (
+            <small className="muted">
+              Pseudo-Release: a MusicBrainz translation or transliteration of an official release.
+              It normally doesn’t list Disc IDs — assign discs in Edit tracks on the Overview tab
+              instead, or submit Disc IDs to the official release it translates.
+            </small>
+          )}
           {musicBrainz &&
             inUse &&
             !(candidate.details as { details_fetched?: boolean } | null)?.details_fetched && (
@@ -894,7 +904,7 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
           )}
         </div>
         <div className="candidate-actions">
-          {musicBrainz && inUse && (
+          {musicBrainz && inUse && !pseudoRelease && (
             <MusicBrainzDiscSubmission
               key={`${item.id}/${key}`}
               itemId={item.id}

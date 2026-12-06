@@ -105,6 +105,27 @@ export function TrackEditor({
     () => savedTrackChanges(review?.authority.domain_overrides?.payload),
     [review],
   );
+  const releaseLayout = React.useMemo(() => {
+    if (!coverage?.release_id || !review) return undefined;
+    const active = review.display.candidate ?? review.authority.selected_candidate;
+    if (active) {
+      const matched = review.candidates.find(
+        (candidate) =>
+          candidate.identity.provider === active.provider &&
+          candidate.identity.provider_record_id === active.provider_record_id &&
+          candidate.identity.provider_record_version === active.provider_record_version &&
+          candidate.identity.provider_record_id === coverage.release_id &&
+          candidate.music_layout,
+      );
+      if (matched?.music_layout) return matched.music_layout;
+    }
+    return review.candidates.find(
+      (candidate) =>
+        candidate.current &&
+        candidate.identity.provider_record_id === coverage.release_id &&
+        candidate.music_layout,
+    )?.music_layout;
+  }, [coverage?.release_id, review]);
   const groups = React.useMemo(
     () =>
       groupDiscs(
@@ -295,6 +316,14 @@ export function TrackEditor({
     ) : (
       <p role="status">Loading track choices…</p>
     );
+  const hasManualTitle = (row: Availability) =>
+    saved.some(
+      (entry) =>
+        entry.source_representation_id === row.source_representation_id &&
+        Number(entry.track_position) === row.track_position &&
+        typeof entry.title === 'string' &&
+        entry.title.trim() !== '',
+    );
   const discGroup = (disc: DiscGroup, index: number, other: boolean) => {
     const [key, tracks] = disc;
     const first = tracks[0][0];
@@ -307,29 +336,109 @@ export function TrackEditor({
     const fileDiscs = tracks.map((group) => value(group[0]).disc.trim());
     const sameDisc = fileDiscs.every((disc) => disc === fileDiscs[0]) ? fileDiscs[0] : '';
     const source = first.source_representation_id;
+    const sourceCoverage = coverage?.sources.find(
+      (item) => item.source_representation_id === source,
+    );
+    const selectedDiscValue = discs[source] ?? openedDisc(source);
+    const selectedDiscNum = selectedDiscValue ? Number(selectedDiscValue) : null;
+    const targetMedium =
+      selectedDiscNum != null
+        ? releaseDiscs.find((medium) => medium.position === selectedDiscNum)
+        : undefined;
+    const cdTrackCount = sourceCoverage?.track_count ?? tracks.length;
+    const recordedId = sourceCoverage?.recorded_disc_id;
+    const discIdConflict =
+      targetMedium != null &&
+      !!recordedId &&
+      !targetMedium.registered_disc_ids.includes(recordedId) &&
+      releaseDiscs.some((medium) => medium.registered_disc_ids.includes(recordedId));
+    const layoutDisc =
+      selectedDiscNum != null
+        ? releaseLayout?.discs.find((medium) => medium.position === selectedDiscNum)
+        : undefined;
+    const countMismatch = targetMedium != null && targetMedium.track_count !== cdTrackCount;
+    const positionMismatch =
+      layoutDisc != null &&
+      tracks.some(
+        (group) => !layoutDisc.tracks.some((track) => track.position === group[0].track_position),
+      );
+    const previewDisc =
+      selectedDiscNum != null &&
+      !discIdConflict &&
+      !countMismatch &&
+      !positionMismatch &&
+      selectedDiscNum !== sourceCoverage?.medium_position
+        ? layoutDisc
+        : undefined;
+    const previewByPosition = previewDisc
+      ? new Map(previewDisc.tracks.map((track) => [track.position, track.title]))
+      : undefined;
+    const previewTracks = previewByPosition
+      ? tracks
+          .map((group) => group[0])
+          .filter((row) => !hasManualTitle(row) && previewByPosition.has(row.track_position))
+      : [];
     const trackDiscs = !cdImport && (new Set(fileDiscs).size > 1 || perTrack.has(key));
     return (
       <fieldset className="track-edit-disc" key={key} disabled={busy}>
         <legend>{title}</legend>
         <p className="playback-source">{importNote(item, first)}</p>
         {!other && cdImport && releaseDiscs.length > 0 && (
-          <label className="track-edit-wide">
-            Album disc
-            <select
-              aria-label={`Album disc for ${title}`}
-              value={discs[source] ?? openedDisc(source)}
-              onChange={(event) =>
-                setDiscs((current) => ({ ...current, [source]: event.target.value }))
-              }
-            >
-              <option value="">Worked out from the disc ID</option>
-              {releaseDiscs.map((medium) => (
-                <option key={medium.position} value={medium.position}>
-                  Disc {medium.position} · {medium.track_count} tracks
-                </option>
-              ))}
-            </select>
-          </label>
+          <>
+            <label className="track-edit-wide">
+              Album disc
+              <select
+                aria-label={`Album disc for ${title}`}
+                value={selectedDiscValue}
+                onChange={(event) =>
+                  setDiscs((current) => ({ ...current, [source]: event.target.value }))
+                }
+              >
+                <option value="">Worked out from the disc ID</option>
+                {releaseDiscs.map((medium) => (
+                  <option key={medium.position} value={medium.position}>
+                    Disc {medium.position} · {medium.track_count} tracks
+                  </option>
+                ))}
+              </select>
+            </label>
+            {selectedDiscValue === '' &&
+              sourceCoverage &&
+              sourceCoverage.medium_position == null && (
+                <p className="track-edit-disc-note muted">
+                  {sourceCoverage.match_state === 'no_layout'
+                    ? 'The CD’s track layout isn’t recorded yet, so it can’t be matched to a release disc.'
+                    : sourceCoverage.match_state === 'disc_id_not_listed'
+                      ? 'This CD’s disc ID isn’t listed on the chosen release, so track names aren’t applied yet. Choose its disc above and save.'
+                      : sourceCoverage.match_state === 'ambiguous_disc_id'
+                        ? 'This CD’s disc ID matches more than one disc on the chosen release. Choose its disc above and save.'
+                        : sourceCoverage.match_state === 'track_layout_mismatch'
+                          ? 'This CD’s tracks don’t match that disc on the chosen release, so track names aren’t applied.'
+                          : 'This CD isn’t matched to a disc of the chosen release yet, so track names aren’t applied. Choose its disc above and save.'}
+                </p>
+              )}
+            {discIdConflict && (
+              <p className="track-edit-disc-note error" role="status">
+                This CD’s disc ID belongs to a different disc on this release — track names won’t be
+                applied.
+              </p>
+            )}
+            {!discIdConflict && (countMismatch || positionMismatch) && targetMedium && (
+              <p className="track-edit-disc-note error" role="status">
+                {countMismatch
+                  ? `This CD has ${cdTrackCount} ${cdTrackCount === 1 ? 'track' : 'tracks'}, but Disc ${targetMedium.position} of this release has ${targetMedium.track_count} — track names won’t be applied.`
+                  : `This CD’s track numbers don’t match Disc ${targetMedium.position} of this release — track names won’t be applied.`}
+              </p>
+            )}
+            {previewDisc && previewTracks.length > 0 && (
+              <p className="track-edit-disc-note muted" role="status">
+                Saving will apply {previewTracks.length} track{' '}
+                {previewTracks.length === 1 ? 'name' : 'names'} from Disc {previewDisc.position}{' '}
+                (e.g. {previewTracks[0].track_position}.{' '}
+                {previewByPosition!.get(previewTracks[0].track_position)}).
+              </p>
+            )}
+          </>
         )}
         {!other &&
           cdImport &&
@@ -407,6 +516,14 @@ export function TrackEditor({
                     placeholder="Automatic"
                     onChange={(event) => set(row, { title: event.target.value })}
                   />
+                  {!hasManualTitle(row) &&
+                    previewByPosition?.get(row.track_position) &&
+                    previewByPosition.get(row.track_position) !== now.title.trim() &&
+                    now.title.trim() === start(row).title.trim() && (
+                      <small className="track-edit-preview">
+                        Will become: {previewByPosition.get(row.track_position)}
+                      </small>
+                    )}
                 </label>
                 {trackDiscs && (
                   <label>

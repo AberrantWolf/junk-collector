@@ -61,7 +61,7 @@ function discStatus(source: DiscSource): string {
     case 'needs_assignment':
       return 'Not matched to an album disc yet. Choose one with Edit tracks on the Overview tab.';
     case 'disc_id_not_listed':
-      return 'This disc ID isn’t listed for the chosen release. Check the release on the Identity tab.';
+      return 'This disc ID isn’t listed for the chosen release. Check the release on the Identity tab, or choose its disc with Edit tracks on the Overview tab.';
     case 'ambiguous_disc_id':
       return 'This disc ID matches more than one album disc. Choose one with Edit tracks on the Overview tab.';
     case 'assignment_conflicts_with_disc_id':
@@ -109,7 +109,8 @@ function MissingDiscs({ item }: { item: Item }) {
     !coverage ||
     !coverage.media.length ||
     item.digital_audio ||
-    !coverage.sources.some((source) => source.recorded_disc_id)
+    !coverage.sources.some((source) => source.recorded_disc_id) ||
+    coverage.sources.some((source) => source.medium_position == null && !!source.recorded_disc_id)
   )
     return null;
   const missing = coverage.media
