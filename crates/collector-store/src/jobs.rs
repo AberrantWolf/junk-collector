@@ -1701,6 +1701,48 @@ impl Store {
             Ok(())
         }
     }
+    pub(crate) fn dismiss_metadata_lookup_record(&self, id: JobId, user: UserId) -> Result<()> {
+        let mut db = lock(&self.db)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        let (kind, state, prior_result, has_import): (String, String, Option<String>, bool) = tx
+            .query_row(
+                "SELECT kind,state,result,json_extract(request,'$.import_id') IS NOT NULL
+                 FROM private.jobs WHERE id=? AND user_id=?",
+                params![id.to_string(), user.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(storage)?
+            .ok_or(Error::NotFound)?;
+        let parsed_result: Option<serde_json::Value> = prior_result
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(storage)?;
+        let artwork_error = collector_app::metadata_artwork_error(&kind, parsed_result.as_ref());
+        if kind != "metadata_resolution"
+            || has_import
+            || (state != "failed" && !(state == "completed" && artwork_error.is_some()))
+        {
+            return Err(Error::Conflict);
+        }
+        tx.execute(
+            "UPDATE private.jobs
+             SET request=json_set(request,'$.dismissed',json('true')),updated_at=?
+             WHERE id=? AND user_id=?",
+            params![
+                self.clock.now().timestamp(),
+                id.to_string(),
+                user.to_string()
+            ],
+        )
+        .map_err(storage)?;
+        self.record_command(&tx, &())?;
+        tx.commit().map_err(storage)?;
+        Ok(())
+    }
     pub(crate) fn retry_failed_job_record(&self, id: JobId, user: UserId) -> Result<JobId> {
         let _publication_gate = lock(&self.job_publication_gate)?;
         let mut db = lock(&self.db)?;
@@ -1781,8 +1823,25 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(storage)?;
-        let request: serde_json::Value = serde_json::from_str(&request).map_err(storage)?;
-        ensure_bulk_allows_work(tx, &request)?;
+        let mut request: serde_json::Value = serde_json::from_str(&request).map_err(storage)?;
+        if kind == "metadata_resolution" {
+            // Retrying a single entry's failed lookup detaches it from a cancelled
+            // bulk parent and clears any prior dismissal so it runs standalone.
+            match ensure_bulk_allows_work(tx, &request) {
+                Ok(()) => {}
+                Err(Error::JobCancelled) => {
+                    if let Some(obj) = request.as_object_mut() {
+                        obj.remove("bulk_parent");
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+            if let Some(obj) = request.as_object_mut() {
+                obj.remove("dismissed");
+            }
+        } else {
+            ensure_bulk_allows_work(tx, &request)?;
+        }
         if kind == "bulk_intake" {
             let accepted:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM private.intake_sessions WHERE id=? AND state='accepted')",[id.to_string()],|r|r.get(0)).map_err(storage)?;
             if !accepted {
@@ -1869,11 +1928,12 @@ impl Store {
         tx.execute("DELETE FROM private.acquisition_links WHERE owner_job=? AND snapshot_id IS NULL AND acquisition_job IN (SELECT id FROM private.jobs WHERE state IN ('failed','cancelled'))",[id.to_string()]).map_err(storage)?;
         tx.execute(
             "UPDATE private.jobs SET state='queued',phase='queued',completed_units=0,
-               attempt=attempt+1,error=NULL,result=?,cancellation_requested=0,
+               attempt=attempt+1,error=NULL,result=?,request=?,cancellation_requested=0,
                worker_instance=NULL,lease_expires=NULL,claim_token=NULL,updated_at=?
              WHERE id=?",
             params![
                 serde_json::to_string(&result).map_err(storage)?,
+                serde_json::to_string(&request).map_err(storage)?,
                 self.clock.now().timestamp(),
                 id.to_string()
             ],

@@ -1554,3 +1554,20 @@ pub(crate) async fn retry_job(
     let view = blocking(move || state.service.job(&actor, id)).await?;
     Ok((StatusCode::ACCEPTED, Json(view)).into_response())
 }
+
+#[utoipa::path(post, path = "/api/v1/jobs/{id}/dismiss", params(("id" = JobId, Path), ("Idempotency-Key" = String, Header)), responses((status = 200, body = JobView), (status = 401), (status = 404), (status = 409)))]
+pub(crate) async fn dismiss_job(
+    State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
+    headers: HeaderMap,
+    Path(id): Path<JobId>,
+) -> ApiResult<Json<JobView>> {
+    let context = command_context(&headers)?;
+    blocking({
+        let state = state.clone();
+        let actor = actor.clone();
+        move || state.service.dismiss_job(&actor, id, &context)
+    })
+    .await?;
+    Ok(Json(blocking(move || state.service.job(&actor, id)).await?))
+}

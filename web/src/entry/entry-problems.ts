@@ -16,6 +16,7 @@ export type ProblemFix =
   // check the saved files again, or discard one stopped import.
   | { kind: 'accept' }
   | { kind: 'retry'; job?: string; import?: string }
+  | { kind: 'dismiss'; job: string }
   | { kind: 'verify' }
   | { kind: 'discard'; import: string }
   // The page menu's "Remove or delete" dialog, with its own confirmation.
@@ -76,6 +77,8 @@ export function problemFix(
         : job
           ? { kind: 'retry', job }
           : undefined;
+    case 'dismiss_lookup':
+      return job ? { kind: 'dismiss', job } : undefined;
     case 'discard_import':
       return stopped ? { kind: 'discard', import: stopped } : undefined;
     case 'delete':
@@ -121,10 +124,17 @@ export function problemFix(
 
 // Fixes the strip (or a Review row) performs itself, rather than opening a
 // place.
-export type ActingFix = Extract<ProblemFix, { kind: 'accept' | 'retry' | 'verify' | 'discard' }>;
+export type ActingFix = Extract<
+  ProblemFix,
+  { kind: 'accept' | 'retry' | 'dismiss' | 'verify' | 'discard' }
+>;
 export function actsHere(fix: ProblemFix): fix is ActingFix {
   return (
-    fix.kind === 'accept' || fix.kind === 'retry' || fix.kind === 'verify' || fix.kind === 'discard'
+    fix.kind === 'accept' ||
+    fix.kind === 'retry' ||
+    fix.kind === 'dismiss' ||
+    fix.kind === 'verify' ||
+    fix.kind === 'discard'
   );
 }
 

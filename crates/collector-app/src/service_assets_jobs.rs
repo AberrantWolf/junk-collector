@@ -2149,6 +2149,27 @@ impl CollectionService {
             }
         })
     }
+    pub fn dismiss_job(
+        &self,
+        actor: &Principal,
+        id: JobId,
+        context: &CommandContext,
+    ) -> Result<()> {
+        let job = self.jobs.job_record(id, actor.user_id)?;
+        if job.kind != "metadata_resolution" {
+            return Err(Error::Conflict);
+        }
+        self.content_write_eligibility_for_job(actor.user_id, job.collection_id, job.item_id)?;
+        self.execute_command(actor, context, "job.dismiss", &id, |effects| {
+            if job.state != JobState::Failed
+                && !(job.state == JobState::Completed
+                    && metadata_artwork_error(&job.kind, job.result.as_ref()).is_some())
+            {
+                return Err(Error::Conflict);
+            }
+            effects.dismiss_metadata_lookup(id, actor.user_id)
+        })
+    }
     pub fn require_administrator(&self, actor: &Principal) -> Result<()> {
         if actor.administrator {
             Ok(())

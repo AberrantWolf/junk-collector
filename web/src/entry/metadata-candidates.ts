@@ -6,13 +6,10 @@ type Resolution = components['schemas']['MetadataResolutionView'];
 
 // After a reload, the panel follows a lookup still running, or else offers a
 // retry for the newest lookup if it can be retried and wasn't dismissed.
-export function resumableLookup(
-  values: readonly Resolution[],
-  dismissed: ReadonlySet<string>,
-): Resolution | undefined {
+export function resumableLookup(values: readonly Resolution[]): Resolution | undefined {
   const running = new Set(['queued', 'running', 'cancel_requested']);
   return (
     values.find((value) => running.has(value.job.state)) ??
-    values.slice(0, 1).find((value) => value.job.retryable && !dismissed.has(value.job.id))
+    values.slice(0, 1).find((value) => value.job.retryable && !value.dismissed)
   );
 }

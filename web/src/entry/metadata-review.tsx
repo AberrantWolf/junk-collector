@@ -129,6 +129,8 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
   const artworkOptions = artworkListing?.options ?? [];
   const artworkGeneration = useRef(0);
   const [pending, setPending] = useState<Pending>();
+  const pendingRef = useRef<Pending | undefined>(undefined);
+  pendingRef.current = pending;
   const [job, setJob] = useState<Job>();
   const [completionRetry, setCompletionRetry] = useState(0);
   const [candidateLimit, setCandidateLimit] = useState(25);
@@ -155,22 +157,29 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
     if (titleDraft === title && subtitleDraft === subtitle) draftsTouched.current = false;
   }, [titleDraft, subtitleDraft, review]);
   const storageKey = `collector.metadata.${item.id}.pending`;
-  const dismissedKey = `collector.metadata.${userId}.${item.id}.dismissed`;
-  const dismissedLookups = useRef(new Set<string>());
-  function dismissLookup() {
-    if (pending) {
-      dismissedLookups.current.add(pending.jobId);
-      const retained = [...dismissedLookups.current].slice(-64);
-      dismissedLookups.current = new Set(retained);
+  async function dismissLookup() {
+    const current = pending;
+    if (!current) return;
+    if (job?.retryable) {
+      setBusy(true);
       try {
-        localStorage.setItem(dismissedKey, JSON.stringify(retained));
-      } catch {
-        /* Dismissal remains effective for this mounted panel. */
+        await request(`/jobs/${current.jobId}/dismiss`, { method: 'POST' });
+        window.dispatchEvent(new Event('collector-jobs-updated'));
+      } catch (error) {
+        report(error);
+        return;
+      } finally {
+        if (!lifecycle.current.signal.aborted) setBusy(false);
       }
     }
     rememberPending(undefined);
+    setJob(undefined);
+    setFeedback(undefined);
+    void load(true);
+    void refreshItem().catch(() => {});
   }
   function rememberPending(value?: Pending) {
+    pendingRef.current = value;
     if (value) localStorage.setItem(storageKey, JSON.stringify(value));
     else localStorage.removeItem(storageKey);
     setPending(value);
@@ -241,39 +250,40 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
 
   useEffect(() => {
     lifecycle.current = new AbortController();
-    dismissedLookups.current = new Set();
-    try {
-      const raw = localStorage.getItem(dismissedKey);
-      if (raw && raw.length <= 8192) {
-        const ids = JSON.parse(raw);
-        if (Array.isArray(ids))
-          dismissedLookups.current = new Set(
-            ids
-              .slice(-64)
-              .filter((id: unknown): id is string => typeof id === 'string' && id.length <= 64),
+    function syncResolutions() {
+      const generation = artworkGeneration.current;
+      void request<Resolution[]>(`/items/${item.id}/metadata/resolutions`)
+        .then((values) => {
+          if (generation !== artworkGeneration.current) return;
+          const active = resumableLookup(values);
+          if (active) {
+            rememberPending({
+              jobId: active.job.id,
+              stage: active.stage,
+              commandKey: `${active.job.id}:${active.job.attempt}`,
+            });
+          } else {
+            const hadPending = !!pendingRef.current;
+            rememberPending(undefined);
+            if (hadPending) {
+              setJob(undefined);
+              setFeedback(undefined);
+            }
+          }
+          // The newest listing owns these choices, even while pending or when empty.
+          const listing = values.find(
+            (value) => value.stage === 'artwork_listing' || value.result?.artwork_options.length,
           );
-      }
-    } catch {
-      /* Missing/malformed optional UI state does not block server history. */
+          setArtworkListing(
+            listing
+              ? { jobId: listing.job.id, options: listing.result?.artwork_options ?? [] }
+              : undefined,
+          );
+        })
+        .catch(report);
     }
-    const generation = artworkGeneration.current;
-    void request<Resolution[]>(`/items/${item.id}/metadata/resolutions`)
-      .then((values) => {
-        if (generation !== artworkGeneration.current) return;
-        const active = resumableLookup(values, dismissedLookups.current);
-        if (active)
-          rememberPending({ jobId: active.job.id, stage: active.stage, commandKey: active.job.id });
-        // The newest listing owns these choices, even while pending or when empty.
-        const listing = values.find(
-          (value) => value.stage === 'artwork_listing' || value.result?.artwork_options.length,
-        );
-        setArtworkListing(
-          listing
-            ? { jobId: listing.job.id, options: listing.result?.artwork_options ?? [] }
-            : undefined,
-        );
-      })
-      .catch(report);
+    syncResolutions();
+    window.addEventListener('collector-jobs-updated', syncResolutions);
     // Typing in the name is not kept across visits: leaving the page says
     // it will be lost. Drop drafts an older version kept.
     try {
@@ -283,6 +293,7 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
     }
     void load(true);
     return () => {
+      window.removeEventListener('collector-jobs-updated', syncResolutions);
       lifecycle.current.abort();
       loads.cancel();
     };
@@ -365,6 +376,7 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
             kind: 'error',
             text: value.error || `Lookup ${presentationLabel(value.state)}.`,
           });
+          window.dispatchEvent(new Event('collector-jobs-updated'));
           return;
         }
         const results = await request<Resolution[]>(`/items/${item.id}/metadata/resolutions`, {
@@ -406,6 +418,7 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
           );
         });
         if (!result?.artwork_error) rememberPending(undefined);
+        window.dispatchEvent(new Event('collector-jobs-updated'));
       } catch (error) {
         if (!controller.signal.aborted) {
           report(error);
@@ -699,15 +712,16 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
     if (!pending) return;
     setBusy(true);
     try {
-      const accepted = await request<{ job_id: string }>(`/jobs/${pending.jobId}/retry`, {
+      const accepted = await request<Job>(`/jobs/${pending.jobId}/retry`, {
         method: 'POST',
       });
       rememberPending({
         ...pending,
-        jobId: accepted.job_id,
-        commandKey: crypto.randomUUID(),
+        jobId: accepted.id,
+        commandKey: `${accepted.id}:${accepted.attempt}`,
         expectedRevision: undefined,
       });
+      window.dispatchEvent(new Event('collector-jobs-updated'));
       setFeedback({ kind: 'success', text: 'Retry queued.' });
     } catch (error) {
       report(error);
@@ -1087,7 +1101,9 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
               </button>
             )}
             {job && !activeStates.has(job.state) && (
-              <button onClick={dismissLookup}>Dismiss lookup</button>
+              <button disabled={busy} onClick={() => void dismissLookup()}>
+                Dismiss lookup
+              </button>
             )}
           </div>
         </article>

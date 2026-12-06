@@ -81,6 +81,12 @@ export default function ProblemStrip({
       });
     return () => controller.abort();
   }, [item.id, item.revision, item.album_playback?.status, item.updated_at, curation, retry]);
+  useEffect(() => {
+    if (!curation) return;
+    const refresh = () => setRetry((v) => v + 1);
+    window.addEventListener('collector-jobs-updated', refresh);
+    return () => window.removeEventListener('collector-jobs-updated', refresh);
+  }, [curation]);
   // A check the strip started runs in the background; the strip follows it
   // until it ends, and stops following when the entry changes or the page
   // closes.
@@ -173,7 +179,10 @@ export default function ProblemStrip({
           <ul className="entry-problem-list">
             {reasons.map((reason) => (
               <li key={reason.code}>
-                <span>{reason.sentence}</span>
+                <span>
+                  {reason.sentence}
+                  {reason.detail && <small className="muted"> {reason.detail}</small>}
+                </span>
                 {reason.ways_out.map((way) => {
                   const fix = problemFix(reason, way.action, context);
                   if (!fix) return null;

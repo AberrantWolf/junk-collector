@@ -566,6 +566,10 @@ impl JobPort for Store {
         self.retry_failed_job_record(id, user)
     }
 
+    fn dismiss_metadata_lookup(&self, id: JobId, user: UserId) -> Result<()> {
+        self.dismiss_metadata_lookup_record(id, user)
+    }
+
     fn active_derivative_jobs(&self, capture: CaptureId) -> Result<Vec<ActiveDerivativeJob>> {
         self.active_derivative_job_records(capture)
     }

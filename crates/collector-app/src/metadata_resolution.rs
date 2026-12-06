@@ -102,6 +102,7 @@ pub struct MetadataResolutionRecord {
     pub job: JobRecord,
     pub provider: ModuleId,
     pub query: RawJson,
+    pub dismissed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
@@ -109,6 +110,7 @@ pub struct MetadataResolutionView {
     pub stage: MetadataResolutionStage,
     pub job: JobView,
     pub result: Option<MetadataResolutionResult>,
+    pub dismissed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -178,6 +180,7 @@ impl CollectionService {
                     stage,
                     job: job.into(),
                     result,
+                    dismissed: record.dismissed,
                 })
             })
             .collect()

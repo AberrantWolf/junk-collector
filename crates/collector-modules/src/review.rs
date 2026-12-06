@@ -199,6 +199,8 @@ pub mod actions {
     pub const KEEP_FILES_ONLY: A = A::new("keep_files_only");
     /// Retry the failed work named by `job_id` or `import_id`.
     pub const RETRY: A = A::new("retry");
+    /// Dismiss the failed metadata lookup named by `job_id`.
+    pub const DISMISS_LOOKUP: A = A::new("dismiss_lookup");
     /// Delete the entry and its files for good.
     pub const DELETE: A = A::new("delete");
     /// Discard one stopped import of the entry, keeping the rest.
@@ -233,6 +235,7 @@ pub const SHARED_ACTIONS: &[ReviewAction] = &[
     actions::ACCEPT_AS_IS,
     actions::KEEP_FILES_ONLY,
     actions::RETRY,
+    actions::DISMISS_LOOKUP,
     actions::DELETE,
     actions::DISCARD_IMPORT,
     actions::RESUME_UPLOAD,
@@ -457,9 +460,12 @@ pub fn shared(reason: ReviewReason, singular: &str, facts: &ReasonFacts<'_>) -> 
                 None => "Looking up metadata failed.".into(),
             },
             if facts.retryable {
-                vec![way(RETRY, "Look up again"), way(NAME_IT, "Type a name")]
+                vec![
+                    way(RETRY, "Look up again"),
+                    way(DISMISS_LOOKUP, "Dismiss lookup"),
+                ]
             } else {
-                vec![way(NAME_IT, "Type a name")]
+                vec![way(DISMISS_LOOKUP, "Dismiss lookup")]
             },
         ),
         reasons::IMPORT_FAILED => {

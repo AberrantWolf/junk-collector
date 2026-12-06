@@ -8859,6 +8859,50 @@
         }
       }
     },
+    "/api/v1/jobs/{id}/dismiss": {
+      "post": {
+        "operationId": "dismiss_job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/JobId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
     "/api/v1/jobs/{id}/retry": {
       "post": {
         "operationId": "retry_job",
@@ -20703,9 +20747,13 @@
         "type": "object",
         "required": [
           "stage",
-          "job"
+          "job",
+          "dismissed"
         ],
         "properties": {
+          "dismissed": {
+            "type": "boolean"
+          },
           "job": {
             "$ref": "#/components/schemas/JobView"
           },
@@ -26852,6 +26900,7 @@
           "choose_match",
           "delete",
           "discard_import",
+          "dismiss_lookup",
           "edit_tracks",
           "extra_formats",
           "game_catalogs",

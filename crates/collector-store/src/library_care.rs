@@ -52,7 +52,7 @@ const PREPARATION_ROWS: &str = "FROM items i
             AND (:search='' OR instr(lower(COALESCE(d.title,i.title)||' '||COALESCE(d.subtitle,i.subtitle)),lower(:search))>0)";
 
 /// The newest metadata lookup for the entry failed.
-const FAILED_LOOKUP: &str = "EXISTS(SELECT 1 FROM private.jobs j WHERE j.item_id=i.id AND j.user_id=?1 AND j.kind='metadata_resolution' AND j.state='failed' AND NOT EXISTS(SELECT 1 FROM private.jobs later WHERE later.item_id=j.item_id AND later.user_id=j.user_id AND later.kind=j.kind AND (later.created_at,later.id)>(j.created_at,j.id)))";
+const FAILED_LOOKUP: &str = "EXISTS(SELECT 1 FROM private.jobs j WHERE j.item_id=i.id AND j.user_id=?1 AND j.kind='metadata_resolution' AND j.state='failed' AND json_extract(j.request,'$.import_id') IS NULL AND COALESCE(json_extract(j.request,'$.dismissed'),0)=0 AND (json_extract(j.request,'$.bulk_parent') IS NULL OR EXISTS(SELECT 1 FROM private.bulk_library b WHERE b.id=json_extract(j.request,'$.bulk_parent') AND b.state IN ('accepted','completed'))) AND NOT EXISTS(SELECT 1 FROM private.jobs later WHERE later.item_id=j.item_id AND later.user_id=j.user_id AND later.kind=j.kind AND (later.created_at,later.id)>(j.created_at,j.id)))";
 /// Review lists put entries that are blocked first, then sort by title. With
 /// nice-to-haves shown, entries that need you come before those that only
 /// could be better, and an entry waiting for setup (a game catalog) comes
@@ -431,13 +431,14 @@ impl LibraryCarePort for Store {
             let db = self.read_db()?;
             // Keep active work in the bounded window; present that window in admission order.
             // Project only the lookup, never deserialize a full frozen source inventory on polling.
-            let mut stmt=db.prepare("SELECT j.id,j.rowid,json_extract(p.frozen_input,'$.input.acquisition.request.provider'),json_extract(p.frozen_input,'$.input.acquisition.request.query') FROM private.jobs j JOIN private.processing_jobs p ON p.job_id=j.id WHERE j.user_id=? AND j.item_id=? AND j.kind='metadata_resolution' ORDER BY CASE WHEN j.state IN ('queued','running','cancel_requested') THEN 0 ELSE 1 END,j.rowid DESC LIMIT 25").map_err(storage)?;
+            let mut stmt=db.prepare("SELECT j.id,j.rowid,json_extract(p.frozen_input,'$.input.acquisition.request.provider'),json_extract(p.frozen_input,'$.input.acquisition.request.query'),(COALESCE(json_extract(j.request,'$.dismissed'),0)<>0 OR json_extract(j.request,'$.import_id') IS NOT NULL OR (json_extract(j.request,'$.bulk_parent') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM private.bulk_library b WHERE b.id=json_extract(j.request,'$.bulk_parent') AND b.state IN ('accepted','completed')))) FROM private.jobs j JOIN private.processing_jobs p ON p.job_id=j.id WHERE j.user_id=? AND j.item_id=? AND j.kind='metadata_resolution' ORDER BY CASE WHEN j.state IN ('queued','running','cancel_requested') THEN 0 ELSE 1 END,j.rowid DESC LIMIT 25").map_err(storage)?;
             stmt.query_map(params![user.to_string(), item.to_string()], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, i64>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
+                    row.get::<_, bool>(4)?,
                 ))
             })
             .map_err(storage)?
@@ -446,11 +447,12 @@ impl LibraryCarePort for Store {
         };
         rows.sort_by_key(|row| std::cmp::Reverse(row.1));
         rows.into_iter()
-            .map(|(id, _, provider, query)| {
+            .map(|(id, _, provider, query, dismissed)| {
                 Ok(collector_app::MetadataResolutionRecord {
                     job: self.job_record(id.parse().map_err(storage)?, user)?,
                     provider: ModuleId(provider),
                     query: RawJson::from_json(query)?,
+                    dismissed,
                 })
             })
             .collect()
@@ -1847,16 +1849,17 @@ pub(crate) fn live_reasons(
     use collector_app::{ReviewReasonFacts, review_reasons as R};
     let ids = params![user.to_string(), item.to_string()];
     let mut found = Vec::new();
-    let lookup: Option<(String, String, Option<String>)> = db
+    let lookup: Option<(String, String, Option<String>, bool)> = db
         .query_row(
-            "SELECT j.id,j.state,j.error FROM private.jobs j WHERE j.item_id=?2 AND j.user_id=?1 AND j.kind='metadata_resolution' ORDER BY j.created_at DESC,j.id DESC LIMIT 1",
+            "SELECT j.id,j.state,j.error,(json_extract(j.request,'$.import_id') IS NULL AND COALESCE(json_extract(j.request,'$.dismissed'),0)=0 AND (json_extract(j.request,'$.bulk_parent') IS NULL OR EXISTS(SELECT 1 FROM private.bulk_library b WHERE b.id=json_extract(j.request,'$.bulk_parent') AND b.state IN ('accepted','completed')))) FROM private.jobs j WHERE j.item_id=?2 AND j.user_id=?1 AND j.kind='metadata_resolution' ORDER BY j.created_at DESC,j.id DESC LIMIT 1",
             ids,
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
         .map_err(storage)?;
-    if let Some((id, state, error)) = lookup
+    if let Some((id, state, error, active)) = lookup
         && state == "failed"
+        && active
     {
         found.push((
             R::LOOKUP_FAILED,

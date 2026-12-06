@@ -1567,6 +1567,7 @@ pub trait JobPort: Send + Sync {
         limit: u16,
     ) -> Result<Page<JobRecord>>;
     fn retry_failed_job(&self, id: JobId, user: UserId) -> Result<JobId>;
+    fn dismiss_metadata_lookup(&self, id: JobId, user: UserId) -> Result<()>;
     /// Private derivative inputs; callers reduce these to a viewer-safe state.
     fn active_derivative_jobs(&self, capture: CaptureId) -> Result<Vec<ActiveDerivativeJob>>;
     fn frozen_job_input(&self, id: JobId, user: UserId) -> Result<Option<FrozenJobInput>>;

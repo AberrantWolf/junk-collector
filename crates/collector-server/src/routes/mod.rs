@@ -235,6 +235,7 @@ pub(crate) fn curation_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(job))
         .routes(routes!(cancel_job))
         .routes(routes!(retry_job))
+        .routes(routes!(dismiss_job))
         .routes(routes!(prepare_music_track))
         .routes(routes!(update_digital_purchase).layer(DefaultBodyLimit::max(16 * 1024)))
         .routes(routes!(music_album_preparation_plan))

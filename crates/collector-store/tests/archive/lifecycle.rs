@@ -5815,9 +5815,133 @@ fn warning_states_follow_the_classification_table() {
             reason.ways_out[0].action,
             collector_modules::review::actions::RETRY
         );
+        if expected == collector_app::review_reasons::LOOKUP_FAILED {
+            assert_eq!(
+                reason.ways_out.iter().map(|w| w.action).collect::<Vec<_>>(),
+                vec![
+                    collector_modules::review::actions::RETRY,
+                    collector_modules::review::actions::DISMISS_LOOKUP,
+                ]
+            );
+        }
         assert!(reason.job_id.is_some());
         assert_views_agree(&service, &actor, collection.id, item);
     }
+    // Dismissing a failed lookup clears LOOKUP_FAILED on the server so it stays
+    // gone across reloads and review queries.
+    let dismissed_lookup = entry("Dismissed failed lookup");
+    run(dismissed_lookup, "metadata_resolution", true);
+    let lookup_job = service
+        .metadata_review(&actor, dismissed_lookup)
+        .unwrap()
+        .review_reasons
+        .into_iter()
+        .find(|reason| reason.code == collector_app::review_reasons::LOOKUP_FAILED)
+        .and_then(|reason| reason.job_id)
+        .unwrap();
+    service.dismiss_job(&actor, lookup_job, &command()).unwrap();
+    assert!(
+        !service
+            .metadata_review(&actor, dismissed_lookup)
+            .unwrap()
+            .review_reasons
+            .iter()
+            .any(|reason| reason.code == collector_app::review_reasons::LOOKUP_FAILED),
+        "dismissed lookup failure must leave the entry's review reasons"
+    );
+    assert_views_agree(&service, &actor, collection.id, dismissed_lookup);
+    // A failed lookup spawned by a cancelled bulk batch must not nag as
+    // LOOKUP_FAILED, yet explicitly retrying it detaches from the cancelled
+    // parent instead of failing with JobCancelled.
+    let bulk_cancelled = entry("Failed under cancelled bulk");
+    let preview = service
+        .preview_bulk_library(
+            &actor,
+            collector_app::PreviewBulkLibrary {
+                profile: collector_core::ConversionProfile::Flac,
+                kind: collector_app::BulkLibraryKind::Metadata,
+                metadata_mode: collector_app::MetadataBatchMode::Lookup,
+                acquire_artwork: None,
+                selection: collector_app::LibrarySelection::Explicit {
+                    items: vec![bulk_cancelled],
+                },
+                sources: Default::default(),
+            },
+            &command(),
+        )
+        .unwrap();
+    let mut summary = preview;
+    summary.id = JobId::new();
+    summary.state = collector_app::BulkLibraryState::Accepted;
+    summary.can_cancel = true;
+    let batch = collector_app::BulkLibraryPort::freeze_bulk_library(
+        &*store,
+        collector_app::PrivateBulkLibrary {
+            user_id: actor.user_id,
+            summary,
+        },
+        vec![],
+    )
+    .unwrap();
+    let bulk_child = JobId::new();
+    store
+        .enqueue_job(JobSpec {
+            id: bulk_child,
+            user_id: actor.user_id,
+            collection_id: Some(collection.id),
+            item_id: Some(bulk_cancelled),
+            kind: "metadata_resolution".into(),
+            phase: "queued".into(),
+            total_units: 1,
+            request: serde_json::json!({
+                "item_id": bulk_cancelled,
+                "bulk_parent": batch.id
+            }),
+            frozen_input: None,
+        })
+        .unwrap();
+    // Claim specifically the child metadata_resolution job (skipping the bulk coordinator if needed).
+    let mut child_claim = None;
+    while let Some(claim) = store.claim_job("warning-states", 30).unwrap() {
+        if claim.id == bulk_child {
+            child_claim = Some(claim);
+            break;
+        }
+    }
+    let claim = child_claim.expect("claimed bulk child metadata_resolution job");
+    store
+        .fail_job(claim.id, &claim.claim_token, "Discogs rejected the request")
+        .unwrap();
+    service
+        .change_bulk_library(&actor, batch.id, true, &command())
+        .unwrap();
+    assert!(
+        !service
+            .metadata_review(&actor, bulk_cancelled)
+            .unwrap()
+            .review_reasons
+            .iter()
+            .any(|reason| reason.code == collector_app::review_reasons::LOOKUP_FAILED),
+        "failed lookup from a cancelled bulk batch must not surface as LOOKUP_FAILED"
+    );
+    assert_views_agree(&service, &actor, collection.id, bulk_cancelled);
+    assert_eq!(
+        service.retry_job(&actor, bulk_child, &command()).unwrap(),
+        bulk_child
+    );
+    assert_eq!(
+        service.job(&actor, bulk_child).unwrap().state,
+        JobState::Queued
+    );
+    let retried_claim = store.claim_job("warning-states", 30).unwrap().unwrap();
+    assert_eq!(retried_claim.id, bulk_child);
+    store
+        .complete_job(
+            retried_claim.id,
+            &retried_claim.claim_token,
+            serde_json::json!({}),
+        )
+        .unwrap();
     assert!(
         !service
             .metadata_review(&actor, replaced)

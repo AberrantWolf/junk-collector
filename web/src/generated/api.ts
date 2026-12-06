@@ -2597,6 +2597,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["dismiss_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/{id}/retry": {
         parameters: {
             query?: never;
@@ -5889,6 +5905,7 @@ export interface components {
         /** @enum {string} */
         MetadataResolutionStage: "metadata" | "artwork_listing" | "artwork_image";
         MetadataResolutionView: {
+            dismissed: boolean;
             job: components["schemas"]["JobView"];
             result?: components["schemas"]["MetadataResolutionResult"] | null;
             stage: components["schemas"]["MetadataResolutionStage"];
@@ -7438,7 +7455,7 @@ export interface components {
         /** @enum {string} */
         ReturnedPossession: "present" | "elsewhere" | "unknown";
         /** @enum {string} */
-        ReviewAction: "accept_as_is" | "add_cover" | "check_again" | "choose_main_file" | "choose_match" | "delete" | "discard_import" | "edit_tracks" | "extra_formats" | "game_catalogs" | "group_album" | "keep_files_only" | "keep_separate" | "name_it" | "number_discs" | "open_import" | "resume_upload" | "retry" | "search" | "use_match_name" | "verify_files";
+        ReviewAction: "accept_as_is" | "add_cover" | "check_again" | "choose_main_file" | "choose_match" | "delete" | "discard_import" | "dismiss_lookup" | "edit_tracks" | "extra_formats" | "game_catalogs" | "group_album" | "keep_files_only" | "keep_separate" | "name_it" | "number_discs" | "open_import" | "resume_upload" | "retry" | "search" | "use_match_name" | "verify_files";
         /**
          * @description Counts for the Review tabs and the sidebar badge. Read from catalog and
          *     private rows; no payload is opened.
@@ -15897,6 +15914,51 @@ export interface operations {
         };
     };
     cancel_job: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["JobId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobView"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    dismiss_job: {
         parameters: {
             query?: never;
             header: {

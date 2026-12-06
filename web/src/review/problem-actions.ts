@@ -59,6 +59,12 @@ export async function performFix(
   }
   if (fix.kind === 'retry') {
     await api(`/jobs/${fix.job}/retry`, { method: 'POST', signal });
+    window.dispatchEvent(new Event('collector-jobs-updated'));
+    return;
+  }
+  if (fix.kind === 'dismiss') {
+    await api(`/jobs/${fix.job}/dismiss`, { method: 'POST', signal });
+    window.dispatchEvent(new Event('collector-jobs-updated'));
     return;
   }
   if (fix.kind === 'discard') {
