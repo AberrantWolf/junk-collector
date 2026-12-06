@@ -719,7 +719,7 @@ function StartBar({ state }: { state: ImportsState }) {
           disabled={preserveOnly || reviewLocked}
           onChange={(e) => setAutomatic(e.target.checked)}
         />{' '}
-        Look up names and covers
+        Look up metadata
       </label>
       {musicCollection && !preserveOnly && (
         <ExtraFormat
@@ -744,7 +744,7 @@ function StartBar({ state }: { state: ImportsState }) {
   const chosen = preserveOnly
     ? 'originals only'
     : [
-        automatic ? 'look up names and covers' : 'no lookups',
+        automatic ? 'look up metadata' : 'no lookups',
         musicCollection
           ? audioChoice === 'default'
             ? 'collection default'

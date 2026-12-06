@@ -1722,7 +1722,7 @@ impl CollectionService {
                 return match job.state {
                     JobState::Completed => Ok(true),
                     JobState::Failed => Err(Error::Unavailable(job.error.unwrap_or_else(|| {
-                        "Looking up names failed; the original files are saved".into()
+                        "Looking up metadata failed; the original files are saved".into()
                     }))),
                     JobState::Cancelled => Err(Error::JobCancelled),
                     _ => Ok(false),

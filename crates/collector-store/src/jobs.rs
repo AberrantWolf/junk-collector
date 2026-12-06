@@ -703,7 +703,7 @@ impl Store {
         if spec.kind == "metadata_resolution" {
             let count: u32 = tx.query_row("SELECT count(*) FROM private.jobs WHERE user_id=? AND item_id=? AND kind='metadata_resolution' AND state IN ('queued','running','cancel_requested') AND id<>?",params![spec.user_id.to_string(),spec.item_id.map(|id| id.to_string()),spec.id.to_string()], |row| row.get(0)).map_err(storage)?;
             if count >= 16 {
-                return Err(Error::Unavailable("This entry already has 16 unfinished name and cover lookups; let one finish or cancel it before starting another.".into()));
+                return Err(Error::Unavailable("This entry already has 16 unfinished metadata lookups; let one finish or cancel it before starting another.".into()));
             }
         }
         if let Some(FrozenJobInput::AccurateRip(proposed)) = &spec.frozen_input {

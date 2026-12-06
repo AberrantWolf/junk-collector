@@ -126,7 +126,7 @@ export default function BulkReview({
                 ? 'MusicBrainz metadata refresh'
                 : summary.metadata_mode === 'discogs_credits'
                   ? 'Discogs credits'
-                  : 'Name and cover lookup'
+                  : 'Metadata lookup'
               : summary.kind === 'accurate_rip'
                 ? 'AccurateRip checks'
                 : profileLabel(summary.profile) + ' extra formats'}{' '}
@@ -176,7 +176,7 @@ export default function BulkReview({
                 <button className="primary" disabled={busy} onClick={() => void act('start')}>
                   Start{' '}
                   {summary.kind === 'metadata'
-                    ? 'name and cover lookup'
+                    ? 'metadata lookup'
                     : summary.kind === 'accurate_rip'
                       ? 'AccurateRip checks'
                       : profileLabel(summary.profile) + ' extra formats'}
@@ -222,7 +222,7 @@ export default function BulkReview({
                 >
                   Open{' '}
                   {summary.kind === 'metadata'
-                    ? 'name and cover'
+                    ? 'metadata'
                     : summary.kind === 'accurate_rip'
                       ? 'disc results'
                       : 'extra formats'}

@@ -109,7 +109,7 @@ a missing or damaged one from the archive.
 | Copy label | For a folder that is grouped or added to an existing entry and is not a download. The same label within an album means one copy; different labels mean separate copies. Downloads are "Digital purchase". |
 | Skip | Leaves a folder out of this import: nothing of it is uploaded or imported, and its files stay where they are. **Bring back** returns it until the import starts. A skipped folder leaves its group. |
 | Add purchase details to all | One store, date, URL, order reference and price for every download in the check. Change one album's details later on its Copies tab. |
-| Look up names and covers | Find each entry's name and cover online after the import. |
+| Look up metadata | Find each entry's metadata and cover online after the import. |
 | Also save as | An extra format made after the import: the collection default, nothing extra, FLAC (supported CDs and WAV) or Opus. FLAC/MP3 purchases play directly. |
 | Save originals only | Keep the files without analysis, lookups or extra formats. |
 | Interrupted upload | Reopen the unfinished import and choose or drop the same folder or files to resume. |

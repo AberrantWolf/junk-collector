@@ -1085,7 +1085,8 @@ impl CollectionService {
             }
         }
         Err(Error::Unavailable(
-            "Check the original files against a game catalog before looking up names again.".into(),
+            "Check the original files against a game catalog before looking up metadata again."
+                .into(),
         ))
     }
     pub(crate) fn run_existing_metadata(&self, claim: &JobClaim) -> Result<serde_json::Value> {

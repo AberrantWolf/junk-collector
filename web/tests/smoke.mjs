@@ -2982,7 +2982,7 @@ try {
     { name: 'guided-original.bin', mimeType: 'application/octet-stream', buffer: guidedBytes },
   ]);
   await guided.locator('.check-folder').first().waitFor();
-  assert.equal(await guided.getByLabel('Look up names and covers').isChecked(), true);
+  assert.equal(await guided.getByLabel('Look up metadata').isChecked(), true);
   if (hasFlac) {
     assert.equal(
       await guided.getByLabel('Also save as').locator('option[value=flac]').isDisabled(),
@@ -3182,7 +3182,7 @@ try {
   await folderImport.getByRole('button', { name: 'Start import', exact: true }).waitFor();
   await expect(folderImport.locator('.check-folder')).toHaveCount(2);
   await expect(folderImport.locator('details').filter({ hasText: 'notes.txt' })).toHaveCount(1);
-  await folderImport.getByLabel('Look up names and covers').uncheck();
+  await folderImport.getByLabel('Look up metadata').uncheck();
   await page.screenshot({
     path: path.join(root, 'web/test-results/folder-import.png'),
     fullPage: true,
