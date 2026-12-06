@@ -1,3 +1,4 @@
+import { SearchInput } from '../shared/search-input';
 import React, {
   useEffect,
   useRef,
@@ -369,11 +370,11 @@ export default function CollectionMaintenance({
         <div className="maintenance-filters">
           <label>
             Search
-            <input
-              type="search"
+            <SearchInput
               value={search}
               placeholder={isMusic ? 'Title or artist' : 'Title'}
               onChange={(e) => setSearch(e.target.value)}
+              onClear={() => setSearch('')}
             />
           </label>
           {isMusic && (

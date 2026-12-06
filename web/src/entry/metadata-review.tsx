@@ -1,4 +1,5 @@
 import DigitalAlbumMatching from './digital-album-matching';
+import { SearchInput } from '../shared/search-input';
 import { resumableLookup } from './metadata-candidates';
 import IdentityCover from './identity-cover';
 import { MatchFit, useFileFacts } from './identity-compare';
@@ -1395,11 +1396,14 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
             {others.length > 5 && (
               <label>
                 Filter these matches
-                <input
-                  type="search"
+                <SearchInput
                   value={candidateSearch}
                   onChange={(event) => {
                     setCandidateSearch(event.target.value);
+                    setCandidateLimit(25);
+                  }}
+                  onClear={() => {
+                    setCandidateSearch('');
                     setCandidateLimit(25);
                   }}
                   placeholder="Title, artist or record ID"

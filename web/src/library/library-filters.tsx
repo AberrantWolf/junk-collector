@@ -1,4 +1,5 @@
 import React, { useState, searchPlaceholder } from '../shared/runtime';
+import { SearchInput } from '../shared/search-input';
 import type { Choice, CollectionTypeParts } from '../shared/runtime';
 import type { BrowseLocation } from '../shell/browse-navigation';
 
@@ -58,11 +59,11 @@ export default function LibraryFilters({
       <div className="library-toolbar-row">
         <label className="search">
           <span aria-hidden="true">⌕</span>
-          <input
-            type="search"
+          <SearchInput
             value={search}
             maxLength={256}
             onChange={(e) => onNavigate({ search: e.target.value, item: '' }, true)}
+            onClear={() => onNavigate({ search: '', item: '' }, true)}
             placeholder={searchPlaceholder(types)}
             aria-label="Search collection"
           />

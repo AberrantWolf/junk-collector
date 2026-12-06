@@ -1,4 +1,5 @@
 import { initializeAppearance } from '../settings/appearance';
+import { SearchInput } from '../shared/search-input';
 import {
   pendingDigitalSubmissions,
   recoverDigitalSubmissions,
@@ -1173,11 +1174,11 @@ function App() {
           <div className="toolbar">
             <label className="search">
               <span aria-hidden="true">⌕</span>
-              <input
-                type="search"
+              <SearchInput
                 value={search}
                 maxLength={256}
                 onChange={(e) => navigate({ search: e.target.value, item: '' }, true)}
+                onClear={() => navigate({ search: '', item: '' }, true)}
                 placeholder={
                   route.page === 'lists'
                     ? 'Find a list'

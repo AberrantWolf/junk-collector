@@ -1,4 +1,5 @@
 import MoreButton from '../shared/more-button';
+import { SearchInput } from '../shared/search-input';
 // The folders inside one server folder, searchable, to tick for a check.
 // Each folder inside is one thing to import. Owned by chunk A3.
 import React, { useEffect, useRef, useState, api, requestErrorMessage } from '@collector/runtime';
@@ -96,12 +97,16 @@ export default function InboxPackageChooser({
     <section className="inbox-package-chooser" aria-label="Folders in the server folder">
       <label>
         Search folders
-        <input
-          type="search"
+        <SearchInput
           value={query}
           disabled={disabled || !label}
           onChange={(e) => {
             setQuery(e.target.value);
+            setRows([]);
+            setCursor(null);
+          }}
+          onClear={() => {
+            setQuery('');
             setRows([]);
             setCursor(null);
           }}

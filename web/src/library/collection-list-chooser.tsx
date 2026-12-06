@@ -1,3 +1,4 @@
+import { SearchInput } from '../shared/search-input';
 import React, {
   useEffect,
   useState,
@@ -269,10 +270,10 @@ export default function CollectionListChooser({
         <h2 id="list-chooser-title">Add to list</h2>
         <label>
           Find a list
-          <input
-            type="search"
+          <SearchInput
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            onClear={() => setSearch('')}
             maxLength={256}
           />
         </label>

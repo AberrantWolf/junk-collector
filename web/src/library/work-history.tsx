@@ -1,4 +1,5 @@
 import { presentationLabel } from '../shared/presentation-labels';
+import { SearchInput } from '../shared/search-input';
 import { activityImportStep, importPhaseStep, manualImportStep } from '../shared/import-step';
 import React, {
   useEffect,
@@ -387,10 +388,10 @@ export default function WorkHistory({
               <div className="work-filter-fields">
                 <label>
                   Search work
-                  <input
-                    type="search"
+                  <SearchInput
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
+                    onClear={() => setSearch('')}
                     placeholder="Folder, file or entry name"
                   />
                 </label>

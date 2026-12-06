@@ -1,3 +1,4 @@
+import { SearchInput } from '../shared/search-input';
 import React, {
   useEffect,
   useState,
@@ -230,11 +231,11 @@ export default function CollectionAccess({
           {(search || cursor) && (
             <label>
               Find a person
-              <input
+              <SearchInput
                 disabled={busy}
-                type="search"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
+                onClear={() => setSearch('')}
               />
             </label>
           )}
