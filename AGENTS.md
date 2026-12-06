@@ -58,9 +58,11 @@ npm --prefix web run format:check
 npm --prefix web run lint
 npm --prefix web run check
 npm --prefix web run test:models
+cargo build -p collector-server -p collector-media && npm --prefix web test -- smoke <affected-journeys>
 ```
 
 Rebuild the server after changing web assets; they are embedded in the binary.
+Before pushing any UI, label, or route change, rebuild `web/dist` and the server and run the affected Playwright browser journeys locally (`npm --prefix web test -- <journey...>`; list names with `-- --list`) so DOM/ARIA/focus regressions are caught before CI.
 After changing an API route or DTO run `python3 scripts/api_contract.py --write`.
 For UI changes, check the real screen, not only text assertions. Test behavior,
 not incidental wording or layout. See [testing](docs/testing.md).
