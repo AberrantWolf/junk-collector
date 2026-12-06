@@ -1,3 +1,4 @@
+import { SearchInput } from './search-input';
 import React, {
   useEffect,
   useRef,
@@ -174,11 +175,11 @@ export function CollectionChooser({
     <div className="collection-chooser">
       <label>
         {label}
-        <input
-          type="search"
+        <SearchInput
           maxLength={256}
           value={choices.search}
           onChange={(event) => choices.setSearch(event.target.value)}
+          onClear={() => choices.setSearch('')}
           placeholder="Find a collection"
           disabled={disabled}
         />

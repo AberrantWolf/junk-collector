@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from '../shared/runtime';
+import { SearchInput } from '../shared/search-input';
 import type { components } from '../generated/api';
 import type { Place } from './browse-navigation';
 import { runningLabel, type RunningWork } from './running-work';
@@ -175,11 +176,11 @@ export default function Sidebar({
           <nav aria-label="Collections">
             <label className="collection-search">
               Find a collection
-              <input
-                type="search"
+              <SearchInput
                 maxLength={256}
                 value={choices.search}
                 onChange={(event) => choices.onSearch(event.target.value)}
+                onClear={() => choices.onSearch('')}
               />
             </label>
             <button aria-pressed={!selectedId} onClick={() => choose('')}>

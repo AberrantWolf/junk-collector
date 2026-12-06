@@ -1,3 +1,4 @@
+import { SearchInput } from '../shared/search-input';
 import React, {
   useEffect,
   useState,
@@ -115,11 +116,15 @@ export default function DestinationChooser({
         <>
           <label>
             Search existing entries
-            <input
-              type="search"
+            <SearchInput
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
+                setRows([]);
+                setCursor(null);
+              }}
+              onClear={() => {
+                setQuery('');
                 setRows([]);
                 setCursor(null);
               }}

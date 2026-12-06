@@ -1,3 +1,4 @@
+import { SearchInput } from '../shared/search-input';
 import React, {
   useEffect,
   useRef,
@@ -179,10 +180,10 @@ export default function Accounts({ collections, onSessionExpired, onSection }: S
       <h3>Accounts</h3>
       <label>
         Find an account
-        <input
-          type="search"
+        <SearchInput
           value={search}
           onChange={(event) => setSearch(event.target.value)}
+          onClear={() => setSearch('')}
           placeholder="Username or display name"
         />
       </label>
