@@ -1,4 +1,6 @@
 //! Portable collection contracts. No filesystem, database, transport or UI dependencies.
+mod limits;
+pub use limits::*;
 mod lists;
 pub use lists::*;
 mod metadata;

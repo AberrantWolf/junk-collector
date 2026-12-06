@@ -28,8 +28,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-const MAX_JSON_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_JSON_BYTES: u64 = collector_core::MAX_PROVIDER_JSON_BYTES;
+const MAX_IMAGE_BYTES: u64 = collector_core::MAX_PROVIDER_IMAGE_BYTES;
 const MAX_ATTEMPTS: usize = 3;
 const MAX_REDIRECTS: usize = 3;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);

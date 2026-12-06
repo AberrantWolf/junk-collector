@@ -223,7 +223,9 @@ impl ModulePresentation {
                 .any(|value| !safe_text(&value.label))
             || self.values.iter().any(|value| {
                 !safe_text(&value.label)
-                    || serde_json::to_vec(&value.value).is_ok_and(|bytes| bytes.len() > 64 * 1024)
+                    || serde_json::to_vec(&value.value).is_ok_and(|bytes| {
+                        bytes.len() > collector_core::MAX_PRESENTATION_VALUE_BYTES
+                    })
             })
         {
             return Err(ModuleError::Invalid(

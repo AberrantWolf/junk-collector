@@ -142,7 +142,8 @@ fn validate(record: &ImportRecord) -> Result<()> {
         if candidate.key.is_empty()
             || candidate.key.len() > 200
             || candidate.label.len() > 4096
-            || candidate.observation.get().len() > 64 * 1024
+            || candidate.observation.get().len()
+                > collector_core::MAX_METADATA_CANDIDATE_OBSERVATION_BYTES
             || !candidate_keys.insert(candidate.key.as_str())
         {
             return Err(Error::Invalid(

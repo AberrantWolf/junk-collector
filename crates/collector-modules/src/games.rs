@@ -1163,7 +1163,8 @@ impl CollectionModule for Games {
                         || candidate.key.len() > 1024
                         || candidate.label.trim().is_empty()
                         || candidate.label.len() > 4096
-                        || candidate.observation.get().len() > 64 * 1024
+                        || candidate.observation.get().len()
+                            > collector_core::MAX_METADATA_CANDIDATE_OBSERVATION_BYTES
                 })
                 || output.limitations.iter().any(|value| {
                     value.trim().is_empty()

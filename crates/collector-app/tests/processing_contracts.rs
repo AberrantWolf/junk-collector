@@ -233,3 +233,64 @@ fn shared_acquisition_and_response_identity_preserve_meaningful_boundaries() {
         assert_ne!(no_data, snapshot_response_key(&record).unwrap());
     }
 }
+
+#[test]
+fn catalog_entry_and_candidate_observation_share_the_same_size_bound() {
+    use collector_app::ParsedCatalogSnapshot;
+    use collector_core::{
+        MAX_CATALOG_ENTRY_BYTES, MAX_METADATA_CANDIDATE_OBSERVATION_BYTES, MatchStrength,
+        MetadataCandidateIdentity, MetadataCandidateObservation, MetadataText,
+    };
+
+    assert_eq!(
+        MAX_CATALOG_ENTRY_BYTES,
+        MAX_METADATA_CANDIDATE_OBSERVATION_BYTES
+    );
+
+    // Payload larger than the old 64 KiB cap but within the shared 512 KiB bound.
+    let large_payload = format!(r#"{{"pad":"{}"}}"#, "x".repeat(128 * 1024));
+    assert!(large_payload.len() > 64 * 1024);
+    assert!(large_payload.len() <= MAX_CATALOG_ENTRY_BYTES);
+    let large_json = RawJson::from_json(&large_payload).unwrap();
+
+    let parsed = ParsedCatalogSnapshot {
+        observation: RawJson::from_json(r#"{"ok":true}"#).unwrap(),
+        entries: vec![large_json.clone()],
+    };
+    parsed.validate().unwrap();
+
+    let candidate = MetadataCandidateObservation {
+        identity: MetadataCandidateIdentity {
+            provider: ModuleId("org.junk.providers.musicbrainz".into()),
+            provider_record_id: "release-1".into(),
+            provider_record_version: Some("1".into()),
+        },
+        provider_priority: 20,
+        strength: MatchStrength::Identifier,
+        complete_identity: true,
+        title: MetadataText {
+            value: "10".into(),
+            language: None,
+        },
+        subtitle: Some(MetadataText {
+            value: "Mrs. GREEN APPLE".into(),
+            language: None,
+        }),
+        artwork: None,
+        observation: large_json,
+    };
+    candidate.validate().unwrap();
+
+    // Payload exceeding the shared bound is rejected at both stages.
+    let oversized_payload = format!(r#"{{"pad":"{}"}}"#, "x".repeat(MAX_CATALOG_ENTRY_BYTES));
+    let oversized_json = RawJson::from_json(&oversized_payload).unwrap();
+    let oversized_parsed = ParsedCatalogSnapshot {
+        observation: RawJson::from_json(r#"{"ok":true}"#).unwrap(),
+        entries: vec![oversized_json.clone()],
+    };
+    assert!(oversized_parsed.validate().is_err());
+
+    let mut oversized_candidate = candidate;
+    oversized_candidate.observation = oversized_json;
+    assert!(oversized_candidate.validate().is_err());
+}

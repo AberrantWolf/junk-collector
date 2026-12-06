@@ -1,14 +1,15 @@
 use chrono::{DateTime, Utc};
 use collector_core::{
-    ByteLength, CollectionBinding, CollectionId, Digest, ImportId, ImportSourceRebinding, ModuleId,
-    ObservationId, OperationId, PackageFileId, PackageInventory, PackageScope,
-    ProcessingObservation, RawJson, RecipeId, SnapshotId, SourceFingerprint,
+    ByteLength, CollectionBinding, CollectionId, Digest, ImportId, ImportSourceRebinding,
+    MAX_CATALOG_ENTRY_BYTES, MAX_CATALOG_INDEX_BYTES, MAX_PARSED_OBSERVATION_BYTES,
+    MAX_PROVIDER_IMAGE_BYTES, ModuleId, ObservationId, OperationId, PackageFileId,
+    PackageInventory, PackageScope, ProcessingObservation, RawJson, RecipeId, SnapshotId,
+    SourceFingerprint,
 };
 use serde::{Deserialize, Serialize};
 
 use collector_core::Result;
 
-const MAX_PARSED_OBSERVATION_BYTES: usize = 1024 * 1024;
 const MAX_PROVIDER_LIMITATIONS: usize = 128;
 const MAX_PROVIDER_LIMITATION_BYTES: usize = 4096;
 
@@ -175,7 +176,7 @@ pub struct ProviderResponse {
 impl ProviderResponse {
     pub fn validate(&self, maximum_response_bytes: u64) -> Result<()> {
         if maximum_response_bytes == 0
-            || maximum_response_bytes > 20 * 1024 * 1024
+            || maximum_response_bytes > MAX_PROVIDER_IMAGE_BYTES
             || self.media_type.is_empty()
             || self.media_type.len() > 255
             || self.media_type.chars().any(char::is_control)
@@ -470,7 +471,7 @@ impl ParsedCatalogSnapshot {
         let mut bytes = 0_usize;
         for entry in &self.entries {
             bytes = bytes.saturating_add(entry.get().len());
-            if entry.get().len() > 64 * 1024 || bytes > 64 * 1024 * 1024 {
+            if entry.get().len() > MAX_CATALOG_ENTRY_BYTES || bytes > MAX_CATALOG_INDEX_BYTES {
                 return Err(collector_core::Error::Invalid(
                     "parsed catalog index exceeds its resource bound".into(),
                 ));
