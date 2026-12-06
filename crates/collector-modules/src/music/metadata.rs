@@ -17,11 +17,13 @@ pub const COVER_ART_ARCHIVE_ACQUIRE_OPERATION: &str =
     "org.junk.providers.cover-art-archive.acquire";
 /// 3 adds track lengths to the normalized releases; 4 adds each medium's
 /// format (such as "CD" or "Digital Media"); 5 adds release dates, labels,
-/// external URLs, album/track credits and an explicit `details_fetched` marker.
+/// external URLs, album/track credits and an explicit `details_fetched` marker;
+/// 6 merges redundant credits sharing `(role, person)` on the same scope and
+/// omits unused `sort_name` values.
 /// Snapshots saved under an older version keep reading the way they were saved,
 /// so the releases they describe (and the candidate versions worked out from
 /// them) never change.
-pub const MUSICBRAINZ_SNAPSHOT_SCHEMA_VERSION: u32 = 5;
+pub const MUSICBRAINZ_SNAPSHOT_SCHEMA_VERSION: u32 = 6;
 pub const COVER_ART_ARCHIVE_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 pub const MUSICBRAINZ_PROVIDER_PRIORITY: u16 = 20;
 
@@ -139,7 +141,7 @@ impl MusicBrainzSnapshotObservation {
         self.query.validate()?;
         if !matches!(self.http_status, 200 | 404)
             || (self.http_status == 404 && self.outcome != MetadataProviderOutcome::NoMatch)
-            || !matches!(self.schema_version, 1..=5)
+            || !matches!(self.schema_version, 1..=6)
             || (matches!(self.outcome, MetadataProviderOutcome::Candidates)
                 != (self.release_count > 0))
             || self.release_count > 128
@@ -345,6 +347,81 @@ pub fn map_musicbrainz_artist_relation(
             .then(|| format!("musicbrainz:{}", rel.artist_id)),
         detail,
     })
+}
+
+fn split_detail_parts(input: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth_bracket = 0u32;
+    let mut depth_paren = 0u32;
+    let mut start = 0usize;
+    for (idx, ch) in input.char_indices() {
+        match ch {
+            '[' => depth_bracket = depth_bracket.saturating_add(1),
+            ']' => depth_bracket = depth_bracket.saturating_sub(1),
+            '(' => depth_paren = depth_paren.saturating_add(1),
+            ')' => depth_paren = depth_paren.saturating_sub(1),
+            ',' if depth_bracket == 0 && depth_paren == 0 => {
+                let piece = input[start..idx].trim();
+                if !piece.is_empty() {
+                    parts.push(piece);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = input[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+/// Merge redundant credits sharing `(role, person)` on the same scope
+/// (release or track) into a single `MusicCredit` with combined, deduplicated
+/// `detail` entries. Preserves first-seen order.
+pub fn merge_music_credits(credits: &mut Vec<MusicCredit>) {
+    let mut merged: Vec<MusicCredit> = Vec::with_capacity(credits.len());
+    let mut index_by_key: BTreeMap<(CreditRole, String), usize> = BTreeMap::new();
+    for credit in credits.drain(..) {
+        let person_key = credit
+            .entity_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_else(|| credit.name.trim().to_ascii_lowercase());
+        let key = (credit.role, person_key);
+        if let Some(&idx) = index_by_key.get(&key) {
+            let existing = &mut merged[idx];
+            if existing.entity_id.is_none() && credit.entity_id.is_some() {
+                existing.entity_id = credit.entity_id;
+            }
+            if let Some(new_detail) = credit.detail {
+                let mut parts: Vec<String> = existing
+                    .detail
+                    .as_deref()
+                    .map(|d| {
+                        split_detail_parts(d)
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for part in split_detail_parts(&new_detail) {
+                    if !parts.iter().any(|p| p.eq_ignore_ascii_case(part)) {
+                        parts.push(part.to_owned());
+                    }
+                }
+                existing.detail = (!parts.is_empty()).then(|| parts.join(", "));
+            }
+        } else {
+            let idx = merged.len();
+            index_by_key.insert(key, idx);
+            merged.push(credit);
+        }
+    }
+    *credits = merged;
 }
 
 fn is_false(value: &bool) -> bool {
@@ -942,5 +1019,48 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn merges_duplicate_role_person_credits_and_combines_details() {
+        let mut credits = vec![
+            MusicCredit {
+                role: CreditRole::Performer,
+                name: "Motoki Ohmori".into(),
+                sort_name: None,
+                entity_id: Some("musicbrainz:artist-1".into()),
+                detail: Some("vocals".into()),
+            },
+            MusicCredit {
+                role: CreditRole::Performer,
+                name: "Motoki Ohmori".into(),
+                sort_name: None,
+                entity_id: Some("musicbrainz:artist-1".into()),
+                detail: Some("acoustic guitar, vocals".into()),
+            },
+            MusicCredit {
+                role: CreditRole::Composer,
+                name: "Motoki Ohmori".into(),
+                sort_name: None,
+                entity_id: Some("musicbrainz:artist-1".into()),
+                detail: None,
+            },
+            MusicCredit {
+                role: CreditRole::Performer,
+                name: "Motoki Ohmori".into(),
+                sort_name: None,
+                entity_id: Some("musicbrainz:artist-1".into()),
+                detail: Some("electric guitar".into()),
+            },
+        ];
+        merge_music_credits(&mut credits);
+        assert_eq!(credits.len(), 2);
+        assert_eq!(credits[0].role, CreditRole::Performer);
+        assert_eq!(
+            credits[0].detail.as_deref(),
+            Some("vocals, acoustic guitar, electric guitar")
+        );
+        assert_eq!(credits[1].role, CreditRole::Composer);
+        assert_eq!(credits[1].detail, None);
     }
 }

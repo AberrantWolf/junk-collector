@@ -660,9 +660,9 @@ pub fn parse_discogs_release_json(bytes: &[u8]) -> Result<DiscogsReleaseObservat
         }
     }
 
-    dedup_credits(&mut release_credits);
+    collector_modules::music::merge_music_credits(&mut release_credits);
     for track in &mut tracks {
-        dedup_credits(&mut track.credits);
+        collector_modules::music::merge_music_credits(&mut track.credits);
     }
 
     let observation = DiscogsReleaseObservation {
@@ -775,17 +775,6 @@ fn split_top_level_commas(input: &str) -> Vec<&str> {
     parts
 }
 
-fn dedup_credits(credits: &mut Vec<MusicCredit>) {
-    let mut seen = BTreeSet::new();
-    credits.retain(|credit| {
-        seen.insert((
-            credit.role,
-            credit.name.to_ascii_lowercase(),
-            credit.detail.as_deref().unwrap_or("").to_ascii_lowercase(),
-        ))
-    });
-}
-
 fn format_discogs_artists(artists: &[RawDiscogsArtist]) -> Option<String> {
     let mut out = String::new();
     for (idx, artist) in artists.iter().enumerate() {
@@ -891,16 +880,14 @@ mod tests {
         assert_eq!(release.tracks[1].title, "Paranoid Android");
         assert_eq!(release.tracks[2].title, "Subterranean Homesick Alien");
 
-        // A1 has Jonny Greenwood (Guitar [Acoustic, 12-String] + Keyboards) + Chris Blair (range "A1 to A2")
-        assert_eq!(release.tracks[0].credits.len(), 3);
+        // A1 has Jonny Greenwood (merged Performer: Guitar [Acoustic, 12-String], Keyboards) + Chris Blair (range "A1 to A2")
+        assert_eq!(release.tracks[0].credits.len(), 2);
+        assert_eq!(release.tracks[0].credits[0].name, "Jonny Greenwood");
         assert_eq!(
             release.tracks[0].credits[0].detail.as_deref(),
-            Some("Guitar [Acoustic, 12-String]")
+            Some("Guitar [Acoustic, 12-String], Keyboards")
         );
-        assert_eq!(
-            release.tracks[0].credits[1].detail.as_deref(),
-            Some("Keyboards")
-        );
+        assert_eq!(release.tracks[0].credits[1].name, "Chris Blair");
         assert_eq!(release.tracks[1].credits.len(), 1);
         assert_eq!(release.tracks[1].credits[0].name, "Chris Blair");
         assert_eq!(release.tracks[1].credits[0].role, CreditRole::Mastering);

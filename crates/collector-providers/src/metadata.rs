@@ -1384,12 +1384,19 @@ fn normalize_musicbrainz_body_version(
                                  scope: collector_modules::music::MusicBrainzRelationScope,
                                  out: &mut Vec<collector_modules::music::MusicCredit>| {
                 for rel in rels {
-                    if let Some(credit) =
+                    if let Some(mut credit) =
                         collector_modules::music::map_musicbrainz_artist_relation(scope, rel)
-                        && !out.contains(&credit)
                     {
-                        out.push(credit);
+                        if version >= 6 {
+                            credit.sort_name = None;
+                        }
+                        if !out.contains(&credit) {
+                            out.push(credit);
+                        }
                     }
+                }
+                if version >= 6 {
+                    collector_modules::music::merge_music_credits(out);
                 }
             };
             let media: Vec<_> = r
