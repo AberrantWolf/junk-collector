@@ -651,32 +651,57 @@ impl CollectionService {
                     ));
                     match self.acquire_snapshot_for_job(claim, &details_acq) {
                         Ok(details_snapshot_id) => {
-                            match self.refresh_resolution_metadata(
-                                claim,
-                                frozen,
-                                details_snapshot_id,
-                                vec![],
-                                "details",
-                            ) {
-                                Ok((updated, _)) => {
-                                    let still_same_release = updated
-                                        .display
-                                        .as_ref()
-                                        .and_then(|value| value.candidate.as_ref())
-                                        .is_some_and(|id| {
-                                            id.provider_record_id == adopted.provider_record_id
-                                        });
-                                    record = updated;
-                                    if still_same_release {
-                                        active_snapshot_id = details_snapshot_id;
-                                        result.snapshot_id = details_snapshot_id;
+                            let details_has_candidates = self
+                                .processing
+                                .snapshot(SnapshotQuery {
+                                    collection_id: item.collection_id,
+                                    snapshot_id: details_snapshot_id,
+                                })
+                                .ok()
+                                .and_then(|snapshot| {
+                                    snapshot
+                                        .parsed_observation
+                                        .parse::<collector_modules::music::MusicBrainzSnapshotObservation>()
+                                        .ok()
+                                })
+                                .is_some_and(|obs| {
+                                    obs.outcome
+                                        == collector_modules::music::MetadataProviderOutcome::Candidates
+                                        && obs.release_count > 0
+                                });
+                            if details_has_candidates {
+                                match self.refresh_resolution_metadata(
+                                    claim,
+                                    frozen,
+                                    details_snapshot_id,
+                                    vec![],
+                                    "details",
+                                ) {
+                                    Ok((updated, details_outcome)) => {
+                                        let still_same_release = details_outcome
+                                            == MetadataRefreshOutcome::Candidates
+                                            && updated
+                                                .display
+                                                .as_ref()
+                                                .and_then(|value| value.candidate.as_ref())
+                                                .is_some_and(|id| {
+                                                    id.provider_record_id
+                                                        == adopted.provider_record_id
+                                                });
+                                        record = updated;
+                                        if still_same_release {
+                                            active_snapshot_id = details_snapshot_id;
+                                            result.snapshot_id = details_snapshot_id;
+                                        }
                                     }
-                                }
-                                Err(error @ (Error::JobCancelled | Error::CommandInProgress)) => {
-                                    return Err(error);
-                                }
-                                Err(_) => {
-                                    // Keep the adopted match if the optional details follow-up fails.
+                                    Err(
+                                        error @ (Error::JobCancelled | Error::CommandInProgress),
+                                    ) => {
+                                        return Err(error);
+                                    }
+                                    Err(_) => {
+                                        // Keep the adopted match if the optional details follow-up fails.
+                                    }
                                 }
                             }
                         }
