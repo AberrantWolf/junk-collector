@@ -114,23 +114,21 @@ export default function DestinationChooser({
       </button>
       {open && (
         <>
-          <label>
-            Search existing entries
-            <SearchInput
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setRows([]);
-                setCursor(null);
-              }}
-              onClear={() => {
-                setQuery('');
-                setRows([]);
-                setCursor(null);
-              }}
-              placeholder="Title, artist or edition"
-            />
-          </label>
+          <SearchInput
+            label="Search existing entries"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setRows([]);
+              setCursor(null);
+            }}
+            onClear={() => {
+              setQuery('');
+              setRows([]);
+              setCursor(null);
+            }}
+            placeholder="Title, artist or edition"
+          />
           {loading && !visibleRows.length && <p role="status">Searching entries…</p>}
           {error && (
             <p role="alert" className="notice error">

@@ -95,23 +95,21 @@ export default function InboxPackageChooser({
   }, [shownSelected, allShown]);
   return (
     <section className="inbox-package-chooser" aria-label="Folders in the server folder">
-      <label>
-        Search folders
-        <SearchInput
-          value={query}
-          disabled={disabled || !label}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setRows([]);
-            setCursor(null);
-          }}
-          onClear={() => {
-            setQuery('');
-            setRows([]);
-            setCursor(null);
-          }}
-        />
-      </label>
+      <SearchInput
+        label="Search folders"
+        value={query}
+        disabled={disabled || !label}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          setRows([]);
+          setCursor(null);
+        }}
+        onClear={() => {
+          setQuery('');
+          setRows([]);
+          setCursor(null);
+        }}
+      />
       <div className="inbox-package-toolbar">
         {multiple && rows.length > 0 && (
           <label className="inbox-package-option">

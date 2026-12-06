@@ -1172,7 +1172,7 @@ function App() {
         {(route.page === 'activity' || route.page === 'preparation') && settingsReturn}
         {searchable && !refused && (
           <div className="toolbar">
-            <label className="search">
+            <div className="search">
               <span aria-hidden="true">⌕</span>
               <SearchInput
                 value={search}
@@ -1186,7 +1186,7 @@ function App() {
                 }
                 aria-label={route.page === 'lists' ? 'Search lists' : 'Search collection'}
               />
-            </label>
+            </div>
           </div>
         )}
         {digitalAdmissions.map((receipt) => (

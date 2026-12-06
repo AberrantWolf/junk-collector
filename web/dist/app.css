@@ -275,6 +275,15 @@ main {
   border: 0;
   background: transparent;
 }
+.search-control {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.search-control > label {
+  display: block;
+  margin: 0;
+}
 .search-field {
   position: relative;
   display: inline-flex;

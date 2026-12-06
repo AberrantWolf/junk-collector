@@ -173,17 +173,15 @@ export function CollectionChooser({
       : choices.items;
   return (
     <div className="collection-chooser">
-      <label>
-        {label}
-        <SearchInput
-          maxLength={256}
-          value={choices.search}
-          onChange={(event) => choices.setSearch(event.target.value)}
-          onClear={() => choices.setSearch('')}
-          placeholder="Find a collection"
-          disabled={disabled}
-        />
-      </label>
+      <SearchInput
+        label={label}
+        maxLength={256}
+        value={choices.search}
+        onChange={(event) => choices.setSearch(event.target.value)}
+        onClear={() => choices.setSearch('')}
+        placeholder="Find a collection"
+        disabled={disabled}
+      />
       <div className="destination-results">
         {all && (
           <button

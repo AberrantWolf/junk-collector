@@ -1394,21 +1394,19 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
               </label>
             )}
             {others.length > 5 && (
-              <label>
-                Filter these matches
-                <SearchInput
-                  value={candidateSearch}
-                  onChange={(event) => {
-                    setCandidateSearch(event.target.value);
-                    setCandidateLimit(25);
-                  }}
-                  onClear={() => {
-                    setCandidateSearch('');
-                    setCandidateLimit(25);
-                  }}
-                  placeholder="Title, artist or record ID"
-                />
-              </label>
+              <SearchInput
+                label="Filter these matches"
+                value={candidateSearch}
+                onChange={(event) => {
+                  setCandidateSearch(event.target.value);
+                  setCandidateLimit(25);
+                }}
+                onClear={() => {
+                  setCandidateSearch('');
+                  setCandidateLimit(25);
+                }}
+                placeholder="Title, artist or record ID"
+              />
             )}
             {candidateQuery && !matchingOthers.length && (
               <p>No match has that title or record ID.</p>

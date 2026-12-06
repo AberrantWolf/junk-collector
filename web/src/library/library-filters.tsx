@@ -57,7 +57,7 @@ export default function LibraryFilters({
   return (
     <div className={open ? 'library-toolbar options-open' : 'library-toolbar'}>
       <div className="library-toolbar-row">
-        <label className="search">
+        <div className="search">
           <span aria-hidden="true">⌕</span>
           <SearchInput
             value={search}
@@ -67,7 +67,7 @@ export default function LibraryFilters({
             placeholder={searchPlaceholder(types)}
             aria-label="Search collection"
           />
-        </label>
+        </div>
         {!hideSortAndFilter && (
           <button
             type="button"

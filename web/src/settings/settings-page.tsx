@@ -258,24 +258,22 @@ function ChooseCollection({
     .sort((a, b) => a.name.localeCompare(b.name));
   return (
     <>
-      <label>
-        Which collection?
-        <SearchInput
-          value={search}
-          maxLength={256}
-          placeholder="Find a collection"
-          onChange={(event) => {
-            setSearch(event.target.value);
-            setMore(0);
-            setPage(undefined);
-          }}
-          onClear={() => {
-            setSearch('');
-            setMore(0);
-            setPage(undefined);
-          }}
-        />
-      </label>
+      <SearchInput
+        label="Which collection?"
+        value={search}
+        maxLength={256}
+        placeholder="Find a collection"
+        onChange={(event) => {
+          setSearch(event.target.value);
+          setMore(0);
+          setPage(undefined);
+        }}
+        onClear={() => {
+          setSearch('');
+          setMore(0);
+          setPage(undefined);
+        }}
+      />
       {usable.length > 0 && (
         <ul className="settings-choose-collection">
           {usable.map((value) => (

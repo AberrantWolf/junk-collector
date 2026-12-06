@@ -174,15 +174,14 @@ export default function Sidebar({
         </summary>
         <div className="collection-options">
           <nav aria-label="Collections">
-            <label className="collection-search">
-              Find a collection
-              <SearchInput
-                maxLength={256}
-                value={choices.search}
-                onChange={(event) => choices.onSearch(event.target.value)}
-                onClear={() => choices.onSearch('')}
-              />
-            </label>
+            <SearchInput
+              className="collection-search"
+              label="Find a collection"
+              maxLength={256}
+              value={choices.search}
+              onChange={(event) => choices.onSearch(event.target.value)}
+              onClear={() => choices.onSearch('')}
+            />
             <button aria-pressed={!selectedId} onClick={() => choose('')}>
               All collections
             </button>
