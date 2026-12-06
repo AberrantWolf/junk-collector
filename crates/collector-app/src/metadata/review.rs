@@ -121,7 +121,7 @@ impl CollectionService {
                         .contains_key(collector_modules::music::DISCOGS_PROVIDER_ID)
                 {
                     return Err(Error::Unavailable(
-                        "Discogs is not configured. Add providers.musicbrainz_user_agent or providers.discogs_token to the server configuration and restart the server."
+                        "Discogs requires an API token. Set providers.discogs_token in the server configuration and restart the server."
                             .into(),
                     ));
                 }

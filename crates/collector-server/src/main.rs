@@ -934,7 +934,13 @@ async fn main() -> Result<()> {
         probe_optional_encoder(EncoderKind::Opus, config.encoders.opus.as_ref());
         if let Some(user_agent) = &config.providers.musicbrainz_user_agent {
             MusicBrainzProvider::new(user_agent)?;
-            if let Some(key) = config.providers.acoustid_api_key.as_deref() {
+            if let Some(key) = config
+                .providers
+                .acoustid_api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 collector_providers::AcoustIdProvider::new(user_agent, key)?;
             }
             CoverArtArchiveProvider::new(user_agent)?;
@@ -1137,7 +1143,13 @@ async fn main() -> Result<()> {
                     };
                 #[cfg(not(debug_assertions))]
                 let musicbrainz = Arc::new(MusicBrainzProvider::new(user_agent)?);
-                if let Some(key) = config.providers.acoustid_api_key.as_deref() {
+                if let Some(key) = config
+                    .providers
+                    .acoustid_api_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     #[cfg(debug_assertions)]
                     let acoustid =
                         if let Ok(origin) = std::env::var("JUNK_COLLECTOR_TEST_ACOUSTID_ORIGIN") {
@@ -1194,15 +1206,19 @@ async fn main() -> Result<()> {
                     .with_catalog_parser(cover_art_id, cover_art.clone())?
                     .with_artwork_source(cover_art);
             }
-            if config.providers.musicbrainz_user_agent.is_some()
-                || config.providers.discogs_token.is_some()
+            if let Some(discogs_token) = config
+                .providers
+                .discogs_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
             {
                 let discogs_ua = config
                     .providers
                     .musicbrainz_user_agent
                     .as_deref()
                     .unwrap_or(concat!("junk-collector/", env!("CARGO_PKG_VERSION")));
-                let discogs_token = config.providers.discogs_token.as_deref();
+                let discogs_token = Some(discogs_token);
                 #[cfg(debug_assertions)]
                 let discogs =
                     if let Ok(origin) = std::env::var("JUNK_COLLECTOR_TEST_DISCOGS_ORIGIN") {

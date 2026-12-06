@@ -23,6 +23,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     io::Read,
     sync::Mutex,
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -63,6 +64,7 @@ pub struct DiscogsProvider {
     origin: Url,
     allow_private_for_tests: bool,
     token: Option<String>,
+    auth_rejected: AtomicBool,
     minimum_interval: Duration,
     next_request: Mutex<Option<Instant>>,
     success_cache_ttl: Duration,
@@ -163,6 +165,7 @@ impl DiscogsProvider {
             origin,
             allow_private_for_tests,
             token,
+            auth_rejected: AtomicBool::new(false),
             minimum_interval,
             next_request: Mutex::new(None),
             success_cache_ttl,
@@ -227,6 +230,17 @@ impl DiscogsProvider {
         url: &Url,
         ctx: &mut dyn ProcessingExecutionContext,
     ) -> Result<(StatusCode, Vec<u8>, String)> {
+        let Some(ref token) = self.token else {
+            return Err(Error::Unavailable(
+                "Discogs requires an API token. Set providers.discogs_token in the server configuration and restart the server."
+                    .into(),
+            ));
+        };
+        if self.auth_rejected.load(Ordering::Relaxed) {
+            return Err(collector_core::provider_auth_rejected(
+                "Discogs rejected providers.discogs_token. Update the token and restart the server to resume.",
+            ));
+        }
         let client = self
             .client
             .as_ref()
@@ -235,12 +249,10 @@ impl DiscogsProvider {
         for attempt in 0..MAX_ATTEMPTS {
             self.wait_turn(ctx)?;
             let mut request = client.get(url.clone());
-            if let Some(ref token) = self.token {
-                let header = format!("Discogs token={token}");
-                let value = HeaderValue::from_str(&header)
-                    .map_err(|_| Error::Invalid("invalid Discogs token header".into()))?;
-                request = request.header(AUTHORIZATION, value);
-            }
+            let header = format!("Discogs token={token}");
+            let value = HeaderValue::from_str(&header)
+                .map_err(|_| Error::Invalid("invalid Discogs token header".into()))?;
+            request = request.header(AUTHORIZATION, value);
             let response = match request.send() {
                 Ok(resp) => resp,
                 Err(error) => {
@@ -271,9 +283,9 @@ impl DiscogsProvider {
                 break;
             }
             if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-                return Err(Error::Unavailable(
-                    "Discogs rejected the request. Check providers.discogs_token in the server configuration."
-                        .into(),
+                self.auth_rejected.store(true, Ordering::Relaxed);
+                return Err(collector_core::provider_auth_rejected(
+                    "Discogs rejected providers.discogs_token. Update the token and restart the server to resume.",
                 ));
             }
             let media_type = response
@@ -892,5 +904,81 @@ mod tests {
         assert_eq!(release.tracks[1].credits[0].name, "Chris Blair");
         assert_eq!(release.tracks[1].credits[0].role, CreditRole::Mastering);
         assert!(release.tracks[2].credits.is_empty());
+    }
+
+    struct DummyExecution;
+    impl ProcessingExecutionContext for DummyExecution {
+        fn frozen_job(&self) -> &collector_app::FrozenJobInput {
+            unreachable!("not used in Discogs auth tests")
+        }
+        fn cancellation_requested(&self) -> Result<bool> {
+            Ok(false)
+        }
+        fn report_progress(&mut self, _phase: &str, _completed: u64, _total: u64) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn discogs_rejects_requests_without_token_and_pauses_after_401() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        // 1. Missing token fails immediately without touching the network.
+        let unauthed = DiscogsProvider::with_test_origin(
+            "junk-collector-test/0.1",
+            None,
+            "http://127.0.0.1:9",
+            Duration::from_secs(2),
+            Duration::from_millis(1),
+        )
+        .unwrap();
+        let url = unauthed.release_url("249504").unwrap();
+        let err = unauthed
+            .send_with_retries(&url, &mut DummyExecution)
+            .unwrap_err();
+        assert!(err.to_string().contains("requires an API token"));
+
+        // 2. Rejected token (HTTP 401) trips auth_rejected and stops subsequent calls.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let server_hits = hits.clone();
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                server_hits.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            }
+        });
+
+        let authed = DiscogsProvider::with_test_origin(
+            "junk-collector-test/0.1",
+            Some("bad-token"),
+            &format!("http://{addr}"),
+            Duration::from_secs(2),
+            Duration::from_millis(1),
+        )
+        .unwrap();
+        let url = authed.release_url("249504").unwrap();
+        let first = authed
+            .send_with_retries(&url, &mut DummyExecution)
+            .unwrap_err();
+        assert!(collector_core::is_provider_auth_rejected(
+            &first.to_string()
+        ));
+        let second = authed
+            .send_with_retries(&url, &mut DummyExecution)
+            .unwrap_err();
+        assert!(collector_core::is_provider_auth_rejected(
+            &second.to_string()
+        ));
+        handle.join().unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 }

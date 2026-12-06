@@ -23,7 +23,10 @@ use std::{
     collections::{BTreeMap, HashMap},
     io::{Read, Seek, Write},
     net::IpAddr,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -1979,6 +1982,7 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
 pub struct AcoustIdProvider {
     transport: MusicBrainzProvider,
     key: String,
+    auth_rejected: AtomicBool,
 }
 impl AcoustIdProvider {
     pub fn new(user_agent: &str, key: &str) -> Result<Self> {
@@ -2004,6 +2008,7 @@ impl AcoustIdProvider {
         Ok(Self {
             transport,
             key: key.into(),
+            auth_rejected: AtomicBool::new(false),
         })
     }
 
@@ -2061,6 +2066,11 @@ impl ProviderPort for AcoustIdProvider {
         }
         let query: AcoustIdQuery = request.query.parse()?;
         query.validate()?;
+        if self.auth_rejected.load(Ordering::Relaxed) {
+            return Err(collector_core::provider_auth_rejected(
+                "AcoustID rejected providers.acoustid_api_key. Update the key and restart the server to resume.",
+            ));
+        }
         let form = [
             ("client", self.key.as_str()),
             ("duration", &query.duration.to_string()),
@@ -2077,6 +2087,12 @@ impl ProviderPort for AcoustIdProvider {
             )?
             .map_err(|e| Error::Unavailable(format!("AcoustID request: {e}")))?;
         let status = response.status();
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            self.auth_rejected.store(true, Ordering::Relaxed);
+            return Err(collector_core::provider_auth_rejected(
+                "AcoustID rejected providers.acoustid_api_key. Update the key and restart the server to resume.",
+            ));
+        }
         if status != StatusCode::OK {
             return Err(Error::Unavailable(format!(
                 "AcoustID HTTP {status}; lookup stopped"
@@ -2088,6 +2104,12 @@ impl ProviderPort for AcoustIdProvider {
             execution,
             "AcoustID",
         )?;
+        if is_acoustid_invalid_key_body(&bytes) {
+            self.auth_rejected.store(true, Ordering::Relaxed);
+            return Err(collector_core::provider_auth_rejected(
+                "AcoustID rejected providers.acoustid_api_key. Update the key and restart the server to resume.",
+            ));
+        }
         let found = junk_libs_music::provider::parse_acoustid(&bytes)
             .map_err(|e| Error::Unavailable(e.to_string()))?;
         checkpoint(execution)?;
@@ -2164,6 +2186,25 @@ impl AcoustIdSubmissionPort for AcoustIdProvider {
                 .and_then(|bytes| acoustid_submission_ids(&bytes, tracks.len()));
         Ok(confirmed.map_or(Unknown, |submission_ids| Accepted { submission_ids }))
     }
+}
+
+fn is_acoustid_invalid_key_body(bytes: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return false;
+    };
+    if value.get("status").and_then(|v| v.as_str()) != Some("error") {
+        return false;
+    }
+    let Some(error) = value.get("error") else {
+        return false;
+    };
+    let code = error.get("code").and_then(|v| v.as_u64());
+    let message = error
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    code == Some(4) || message.contains("invalid api key")
 }
 
 fn acoustid_submission_ids(bytes: &[u8], count: usize) -> Option<Vec<u64>> {

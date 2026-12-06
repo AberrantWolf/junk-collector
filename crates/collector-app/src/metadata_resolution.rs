@@ -335,6 +335,18 @@ impl CollectionService {
                 refresh,
                 explicit_link,
             } => {
+                if !self
+                    .streaming_providers
+                    .contains_key(collector_modules::music::DISCOGS_PROVIDER_ID)
+                    || !self
+                        .catalog_parsers
+                        .contains_key(collector_modules::music::DISCOGS_PROVIDER_ID)
+                {
+                    return Err(Error::Unavailable(
+                        "Discogs requires an API token. Set providers.discogs_token in the server configuration and restart the server."
+                            .into(),
+                    ));
+                }
                 let release_id = collector_modules::music::parse_discogs_release_id(&release_id)
                     .ok_or_else(|| {
                         Error::Invalid("Enter a valid Discogs release ID or URL.".into())

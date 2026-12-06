@@ -36,3 +36,16 @@ pub const MAX_DISCOGS_JSON_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Maximum response body size for cover art images.
 pub const MAX_PROVIDER_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Prefix for provider errors caused by a rejected API key or token.
+/// Shared across providers and queue workers so rejected credentials
+/// immediately pause queued batch work.
+pub const PROVIDER_AUTH_REJECTED_PREFIX: &str = "API key rejected: ";
+
+pub fn provider_auth_rejected(detail: impl std::fmt::Display) -> crate::Error {
+    crate::Error::Unavailable(format!("{PROVIDER_AUTH_REJECTED_PREFIX}{detail}"))
+}
+
+pub fn is_provider_auth_rejected(message: &str) -> bool {
+    message.starts_with(PROVIDER_AUTH_REJECTED_PREFIX)
+}
