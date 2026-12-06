@@ -274,7 +274,9 @@ impl StreamingProviderPort for LocalDatProvider {
                 .map_err(|error| Error::Invalid(error.to_string()))?
                 .len();
             index_bytes = index_bytes.saturating_add(bytes);
-            if bytes > 64 * 1024 || index_bytes > 64 * 1024 * 1024 {
+            if bytes > collector_core::MAX_CATALOG_ENTRY_BYTES
+                || index_bytes > collector_core::MAX_CATALOG_INDEX_BYTES
+            {
                 return Err(Error::Invalid(
                     "parsed catalog index exceeds its resource bound".into(),
                 ));

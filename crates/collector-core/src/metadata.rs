@@ -106,7 +106,7 @@ impl MetadataCandidateObservation {
         if let Some(subtitle) = &self.subtitle {
             validate_text(&subtitle.value, false)?;
         }
-        if self.observation.get().len() > 64 * 1024 {
+        if self.observation.get().len() > crate::MAX_METADATA_CANDIDATE_OBSERVATION_BYTES {
             return Err(Error::Invalid(
                 "metadata candidate observation is oversized".into(),
             ));
@@ -117,7 +117,9 @@ impl MetadataCandidateObservation {
 
 impl MetadataRefreshObservation {
     pub fn validate(&self) -> Result<()> {
-        if self.candidates.len() > 128 || self.raw_observation.get().len() > 8 * 1024 * 1024 {
+        if self.candidates.len() > 128
+            || self.raw_observation.get().len() > crate::MAX_METADATA_REFRESH_BYTES
+        {
             return Err(Error::Invalid("metadata refresh is oversized".into()));
         }
         if matches!(self.outcome, MetadataRefreshOutcome::Candidates) == self.candidates.is_empty()

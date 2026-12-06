@@ -27,7 +27,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-const MAX_JSON_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_JSON_BYTES: u64 = collector_core::MAX_DISCOGS_JSON_BYTES;
 const MAX_ATTEMPTS: usize = 3;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 const AUTHENTICATED_MIN_INTERVAL: Duration = Duration::from_millis(1100);
