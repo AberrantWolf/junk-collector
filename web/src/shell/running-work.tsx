@@ -15,7 +15,7 @@ export type RunningWork = {
 };
 const batchNames: Record<S['BulkLibraryKind'], string> = {
   music_preparation: 'Making extra formats',
-  metadata: 'Looking up names',
+  metadata: 'Looking up metadata',
   accurate_rip: 'Checking CDs with AccurateRip',
 };
 

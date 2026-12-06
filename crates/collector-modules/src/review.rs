@@ -453,11 +453,8 @@ pub fn shared(reason: ReviewReason, singular: &str, facts: &ReasonFacts<'_>) -> 
             Decision,
             "Lookup failed",
             match facts.cause {
-                Some(cause) => format!(
-                    "Looking up the name and cover failed: {}",
-                    sentence_end(cause)
-                ),
-                None => "Looking up the name and cover failed.".into(),
+                Some(cause) => format!("Looking up metadata failed: {}", sentence_end(cause)),
+                None => "Looking up metadata failed.".into(),
             },
             if facts.retryable {
                 vec![way(RETRY, "Look up again"), way(NAME_IT, "Type a name")]

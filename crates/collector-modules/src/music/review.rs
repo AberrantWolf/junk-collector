@@ -180,7 +180,7 @@ impl ReviewCatalog for MusicReview {
                 "Making an extra format"
             }
             "digital_album_matching" => "Finding matching releases",
-            "metadata_resolution" => "Looking up the name and cover",
+            "metadata_resolution" => "Looking up metadata",
             _ => return None,
         })
     }

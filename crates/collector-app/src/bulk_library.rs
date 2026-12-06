@@ -982,7 +982,7 @@ impl CollectionService {
                                                 .and_then(|r| r.as_str())
                                                 .map(str::to_string);
                                             if partial.is_some() {
-                                                Some((BulkMemberState::Failed, partial.map(|error| format!("Names looked up; the cover failed: {error}"))))
+                                                Some((BulkMemberState::Failed, partial.map(|error| format!("Metadata looked up; the cover failed: {error}"))))
                                             } else {
                                                 let review = self
                                                     .metadata_review(&actor, member.view.item_id)?;
@@ -990,7 +990,7 @@ impl CollectionService {
                                                 if reasons.is_empty() {
                                                     Some((BulkMemberState::Succeeded, None))
                                                 } else {
-                                                    Some((BulkMemberState::Review,Some("Names looked up; check the possible albums, missing details or differences from names you typed.".into())))
+                                                    Some((BulkMemberState::Review,Some("Metadata looked up; check the possible albums, missing details or differences from names you typed.".into())))
                                                 }
                                             }
                                         }

@@ -127,7 +127,7 @@ export default function Activity({
                       ? 'MusicBrainz metadata refresh'
                       : b.metadata_mode === 'discogs_credits'
                         ? 'Discogs credits'
-                        : 'Name and cover lookup'
+                        : 'Metadata lookup'
                     : b.kind === 'accurate_rip'
                       ? 'AccurateRip checks'
                       : profileLabel(b.profile) + ' extra formats'}{' '}

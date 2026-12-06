@@ -68,7 +68,7 @@ async function setDefaultBitrate(page, collection, bitrate_kbps, scope = 'cd_and
 async function reviewImport(imports, files) {
   await imports.getByLabel('Choose files', { exact: true }).setInputFiles(files);
   await expect(imports.getByRole('button', { name: 'Start import', exact: true })).toBeVisible();
-  await imports.getByLabel('Look up names and covers').uncheck();
+  await imports.getByLabel('Look up metadata').uncheck();
   return imports.getByLabel('Also save as');
 }
 async function bulk(page, id) {

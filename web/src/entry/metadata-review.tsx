@@ -230,8 +230,7 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
             draftsTouched.current = false;
           }
         },
-        failure: (error) =>
-          report(error, 'Your role in this collection can’t change names and covers.'),
+        failure: (error) => report(error, 'Your role in this collection can’t change metadata.'),
         settled: () => setLoading(false),
       },
     );
@@ -388,11 +387,11 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
         setFeedback({
           kind: result?.artwork_error ? 'error' : 'success',
           text: result?.artwork_error
-            ? `Names looked up again. The cover could not be fetched: ${result.artwork_error}`
+            ? `Metadata refreshed. The cover could not be fetched: ${result.artwork_error}`
             : result?.outcome === 'no_match'
               ? `No ${terms.singular} match was found.`
               : result?.outcome === 'candidates'
-                ? 'Names looked up again.'
+                ? 'Metadata refreshed.'
                 : result?.artwork_options.length
                   ? 'Choose an image to save below.'
                   : pending!.stage === 'artwork_listing'

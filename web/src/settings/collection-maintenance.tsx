@@ -467,7 +467,7 @@ export default function CollectionMaintenance({
                 disabled={!hasSelection || actionBusy}
                 onClick={() => void startBatch('lookup')}
               >
-                Look up names and covers
+                Look up metadata
               </button>
             )}
           </div>

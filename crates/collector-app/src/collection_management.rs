@@ -501,7 +501,7 @@ fn task_description(kind: &str) -> &'static str {
         | "provider_acquisition"
         | "metadata_authority"
         | "digital_album_matching"
-        | "digital_batch" => "Looking up names and covers",
+        | "digital_batch" => "Looking up metadata",
         "music_derivative" | "music_derivative_batch" => "Making extra formats",
         "accuraterip_check" => "Checking discs with AccurateRip",
         "integrity_verification" | "processing_operation" => "Checking stored files",
@@ -783,7 +783,7 @@ impl CollectionService {
                 "An import of several folders from Add hasn't finished".to_owned()
             }
             CollectionWorkKind::Batch => match work.detail.as_str() {
-                "metadata" => "Looking up names and covers for several entries".to_owned(),
+                "metadata" => "Looking up metadata for several entries".to_owned(),
                 "music_preparation" => "Making extra formats for several albums".to_owned(),
                 "accuraterip" => "Checking several albums with AccurateRip".to_owned(),
                 _ => "A task covering several entries hasn't finished".to_owned(),

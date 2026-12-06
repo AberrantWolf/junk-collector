@@ -307,7 +307,7 @@ try {
   await expect(selected).toContainText('2 selected');
   for (const [open, screen] of [
     ['Group as one album', 'Combine entries into one album'],
-    ['Look up again', 'Name and cover lookup'],
+    ['Look up again', 'Metadata lookup'],
   ]) {
     const before = await page.evaluate(() => window.scrollY);
     await selected

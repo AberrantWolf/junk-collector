@@ -34,7 +34,7 @@ export async function bulkLibraryJourney(page, { scratch, hasFlac, startProvider
   const imports = page.getByRole('region', { name: 'Add', exact: true });
   await chooseFolder(page, imports.getByLabel('Choose folders', { exact: true }), folder);
   await imports.getByRole('button', { name: 'Start import', exact: true }).waitFor();
-  assert.equal(await imports.getByLabel('Look up names and covers').isChecked(), true);
+  assert.equal(await imports.getByLabel('Look up metadata').isChecked(), true);
   assert.equal(await imports.getByLabel('Also save as').inputValue(), 'default');
   assert.equal(
     await imports.locator('.check-folder').count(),

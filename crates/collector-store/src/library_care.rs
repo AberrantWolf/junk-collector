@@ -1766,7 +1766,7 @@ fn work_name(module: &str, kind: &str) -> Option<String> {
         "import_staging" => Some("Copying the files"),
         "import_analysis" => Some("Reading the files"),
         "import_publication" => Some("Saving the files"),
-        "metadata_resolution" => Some("Looking up the name and cover"),
+        "metadata_resolution" => Some("Looking up metadata"),
         _ => None,
     };
     shared
