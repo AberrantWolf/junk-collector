@@ -368,15 +368,13 @@ export default function CollectionMaintenance({
         </p>
 
         <div className="maintenance-filters">
-          <label>
-            Search
-            <SearchInput
-              value={search}
-              placeholder={isMusic ? 'Title or artist' : 'Title'}
-              onChange={(e) => setSearch(e.target.value)}
-              onClear={() => setSearch('')}
-            />
-          </label>
+          <SearchInput
+            label="Search"
+            value={search}
+            placeholder={isMusic ? 'Title or artist' : 'Title'}
+            onChange={(e) => setSearch(e.target.value)}
+            onClear={() => setSearch('')}
+          />
           {isMusic && (
             <label>
               Status

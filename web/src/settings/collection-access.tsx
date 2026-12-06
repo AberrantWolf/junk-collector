@@ -229,15 +229,13 @@ export default function CollectionAccess({
         <section aria-labelledby="people-who">
           <h3 id="people-who">Who has access</h3>
           {(search || cursor) && (
-            <label>
-              Find a person
-              <SearchInput
-                disabled={busy}
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                onClear={() => setSearch('')}
-              />
-            </label>
+            <SearchInput
+              label="Find a person"
+              disabled={busy}
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              onClear={() => setSearch('')}
+            />
           )}
           {loading && <p role="status">Loading…</p>}
           {rowsCurrent && !grants.length && !loading && (

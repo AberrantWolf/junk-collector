@@ -1,9 +1,11 @@
-import React, { useRef } from '@collector/runtime';
+import React, { useId, useRef } from '@collector/runtime';
 
 export type SearchInputProps = Omit<
   React.InputHTMLAttributes<HTMLInputElement>,
   'type' | 'value' | 'onChange'
 > & {
+  label?: React.ReactNode;
+  className?: string;
   value: string;
   onChange: React.ChangeEventHandler<HTMLInputElement>;
   onClear: () => void;
@@ -12,10 +14,13 @@ export type SearchInputProps = Omit<
 
 /**
  * Search field with a consistent clear (×) button whenever it has text.
- * Hides native browser cancel buttons via `.search-field` CSS so browsers
- * never render duplicate clear controls.
+ * Keeps `<label htmlFor>` outside the clear button so the button never
+ * pollutes the label's accessible name or nests interactive elements in `<label>`.
  */
 export function SearchInput({
+  id,
+  label,
+  className,
   value,
   onChange,
   onClear,
@@ -23,11 +28,14 @@ export function SearchInput({
   disabled,
   ...rest
 }: SearchInputProps) {
+  const generatedId = useId();
+  const inputId = id ?? generatedId;
   const inputRef = useRef<HTMLInputElement>(null);
-  return (
+  const field = (
     <span className="search-field">
       <input
         {...rest}
+        id={inputId}
         ref={inputRef}
         type="search"
         value={value}
@@ -45,9 +53,18 @@ export function SearchInput({
             inputRef.current?.focus();
           }}
         >
-          ×
+          <span aria-hidden="true">×</span>
         </button>
       )}
     </span>
+  );
+  if (!label) {
+    return field;
+  }
+  return (
+    <div className={className ? `search-control ${className}` : 'search-control'}>
+      <label htmlFor={inputId}>{label}</label>
+      {field}
+    </div>
   );
 }

@@ -268,15 +268,13 @@ export default function CollectionListChooser({
           ×
         </button>
         <h2 id="list-chooser-title">Add to list</h2>
-        <label>
-          Find a list
-          <SearchInput
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            onClear={() => setSearch('')}
-            maxLength={256}
-          />
-        </label>
+        <SearchInput
+          label="Find a list"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          onClear={() => setSearch('')}
+          maxLength={256}
+        />
         <label>
           Destination list
           <select

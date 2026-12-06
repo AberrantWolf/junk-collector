@@ -784,7 +784,11 @@ export function EntryGrouping({
       setBusy(false);
     }
   }
-  const heading = <h4 id="identity-group-heading">Album grouping</h4>;
+  const heading = (
+    <h4 id="identity-group-heading" tabIndex={-1}>
+      Album grouping
+    </h4>
+  );
   if (checking)
     return (
       <section

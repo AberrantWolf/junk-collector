@@ -386,15 +386,13 @@ export default function WorkHistory({
             <fieldset className="work-filters" disabled={changing}>
               <legend>Find work</legend>
               <div className="work-filter-fields">
-                <label>
-                  Search work
-                  <SearchInput
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    onClear={() => setSearch('')}
-                    placeholder="Folder, file or entry name"
-                  />
-                </label>
+                <SearchInput
+                  label="Search work"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  onClear={() => setSearch('')}
+                  placeholder="Folder, file or entry name"
+                />
                 <label>
                   Status
                   <select
