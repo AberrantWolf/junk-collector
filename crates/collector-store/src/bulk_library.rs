@@ -590,6 +590,136 @@ impl BulkLibraryPort for Store {
         tx.commit().map_err(storage)?;
         Ok(record.summary)
     }
+    fn pause_bulk_library(
+        &self,
+        user: UserId,
+        id: JobId,
+        reason: &str,
+    ) -> Result<BulkLibrarySummary> {
+        let _publication_gate = lock(&self.job_publication_gate)?;
+        let mut db = lock(&self.db)?;
+        let tx = db.transaction().map_err(storage)?;
+        let mut record = read(&tx, user, id)?;
+        if !matches!(
+            record.summary.state,
+            BulkLibraryState::Accepted | BulkLibraryState::Cancelling
+        ) {
+            return Ok(record.summary);
+        }
+        let now = self.clock.now().timestamp();
+        // Pause all unadmitted `ready` members and queued child jobs as `failed`
+        // with the auth-rejection reason so Retry can resume them once the key is fixed.
+        let mut stmt = tx
+            .prepare(
+                "SELECT position, record FROM private.bulk_library_members
+                 WHERE batch_id=? AND state IN ('ready','queued','running')
+                 ORDER BY position",
+            )
+            .map_err(storage)?;
+        let rows = stmt
+            .query_map([id.to_string()], |r| {
+                Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(storage)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(storage)?;
+        drop(stmt);
+        for (position, raw) in rows {
+            let mut member: FrozenBulkLibraryMember =
+                serde_json::from_str(&raw).map_err(storage)?;
+            match member.view.state {
+                BulkMemberState::Ready => {
+                    member.view.state = BulkMemberState::Failed;
+                    member.view.reason = Some(reason.to_owned());
+                    tx.execute(
+                        "UPDATE private.bulk_library_members SET state='failed', record=?
+                         WHERE batch_id=? AND position=?",
+                        params![
+                            serde_json::to_string(&member).map_err(storage)?,
+                            id.to_string(),
+                            position
+                        ],
+                    )
+                    .map_err(storage)?;
+                }
+                BulkMemberState::Queued => {
+                    if let Some(job) = member.view.job_id {
+                        tx.execute(
+                            "UPDATE private.jobs
+                             SET state=CASE WHEN state='queued' THEN 'failed' WHEN state='running' THEN 'cancel_requested' ELSE state END,
+                                 cancellation_requested=CASE WHEN state='running' THEN 1 ELSE cancellation_requested END,
+                                 error=CASE WHEN state='queued' THEN ? ELSE error END,
+                                 updated_at=?
+                             WHERE id=? AND user_id=?",
+                            params![reason, now, job.to_string(), user.to_string()],
+                        )
+                        .map_err(storage)?;
+                    }
+                    member.view.state = BulkMemberState::Failed;
+                    member.view.reason = Some(reason.to_owned());
+                    tx.execute(
+                        "UPDATE private.bulk_library_members SET state='failed', record=?
+                         WHERE batch_id=? AND position=?",
+                        params![
+                            serde_json::to_string(&member).map_err(storage)?,
+                            id.to_string(),
+                            position
+                        ],
+                    )
+                    .map_err(storage)?;
+                }
+                BulkMemberState::Running => {
+                    if let Some(job) = member.view.job_id {
+                        tx.execute(
+                            "UPDATE private.jobs
+                             SET cancellation_requested=1,
+                                 state=CASE WHEN state='running' THEN 'cancel_requested' WHEN state='queued' THEN 'failed' ELSE state END,
+                                 error=CASE WHEN state='queued' THEN ? ELSE error END,
+                                 updated_at=?
+                             WHERE id=? AND user_id=?",
+                            params![reason, now, job.to_string(), user.to_string()],
+                        )
+                        .map_err(storage)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Stop the parent admission job so no more members are admitted.
+        tx.execute(
+            "UPDATE private.jobs
+             SET state=CASE WHEN state='queued' THEN 'failed' WHEN state='running' THEN 'cancel_requested' ELSE state END,
+                 cancellation_requested=CASE WHEN state='running' THEN 1 ELSE cancellation_requested END,
+                 error=?,
+                 updated_at=?
+             WHERE id=? AND user_id=?",
+            params![reason, now, id.to_string(), user.to_string()],
+        )
+        .map_err(storage)?;
+        let (pending, success, failed): (u32, u32, u32) = tx
+            .query_row(
+                "SELECT COALESCE(SUM(state IN ('ready','queued','running')),0),
+                        COALESCE(SUM(state='succeeded'),0),
+                        COALESCE(SUM(state IN ('failed','review')),0)
+                 FROM private.bulk_library_members WHERE batch_id=?",
+                [id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(storage)?;
+        record.summary.pending = pending;
+        record.summary.succeeded = success;
+        record.summary.failed = failed;
+        record.summary.admission_error = Some(reason.to_owned());
+        record.summary.can_retry = true;
+        if pending == 0 {
+            record.summary.state = BulkLibraryState::Completed;
+            record.summary.can_cancel = false;
+        }
+        record.summary.updated_at = self.clock.now();
+        write(&tx, &record)?;
+        tx.commit().map_err(storage)?;
+        Ok(record.summary)
+    }
 }
 
 impl Store {

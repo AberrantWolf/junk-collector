@@ -233,6 +233,12 @@ pub trait BulkLibraryPort: Send + Sync {
         limit: u16,
     ) -> Result<Vec<PrivateBulkLibrary>>;
     fn reconcile_bulk_library(&self, user: UserId, id: JobId) -> Result<BulkLibrarySummary>;
+    fn pause_bulk_library(
+        &self,
+        user: UserId,
+        id: JobId,
+        reason: &str,
+    ) -> Result<BulkLibrarySummary>;
 }
 impl CollectionService {
     pub fn start_library_preparation(
@@ -375,6 +381,20 @@ impl CollectionService {
                 }
             }
             if items.is_empty(){return Err(Error::Invalid("No entries match this selection.".into()));}
+            if command.kind == BulkLibraryKind::Metadata
+                && command.metadata_mode == MetadataBatchMode::DiscogsCredits
+                && (!self
+                    .streaming_providers
+                    .contains_key(collector_modules::music::DISCOGS_PROVIDER_ID)
+                    || !self
+                        .catalog_parsers
+                        .contains_key(collector_modules::music::DISCOGS_PROVIDER_ID))
+            {
+                return Err(Error::Unavailable(
+                    "Discogs requires an API token. Set providers.discogs_token in the server configuration and restart the server."
+                        .into(),
+                ));
+            }
             let now=self.authentication.now();
             let mut summary=BulkLibrarySummary{id,kind:command.kind,metadata_mode:command.metadata_mode,profile:command.profile.clone(),state:BulkLibraryState::Preview,selected:items.len() as u32,tracks:0,already_ready:0,excluded:0,succeeded:0,failed:0,pending:0,source_bytes:ByteLength(0),collection_ids:Vec::new(),plans_during_admission:false,can_start:false,can_cancel:false,can_retry:false,admission_error:None,created_at:now,updated_at:now};
             let mut members=Vec::new();let mut manifest_bytes=0usize;
@@ -893,6 +913,7 @@ impl CollectionService {
                 after = Some(record.summary.id);
                 let outcome = (|| -> Result<()> {
                     let mut cursor = None;
+                    let mut auth_pause_reason: Option<String> = None;
                     loop {
                         let page = self.bulk_port.bulk_library_members(
                             record.user_id,
@@ -1004,6 +1025,13 @@ impl CollectionService {
                                     }
                                 };
                                 if let Some((state, reason)) = state {
+                                    if state == BulkMemberState::Failed
+                                        && auth_pause_reason.is_none()
+                                        && let Some(ref msg) = reason
+                                        && collector_core::is_provider_auth_rejected(msg)
+                                    {
+                                        auth_pause_reason = Some(msg.clone());
+                                    }
                                     self.bulk_port.settle_bulk_library_member(
                                         record.user_id,
                                         record.summary.id,
@@ -1012,8 +1040,14 @@ impl CollectionService {
                                         reason,
                                         None,
                                     )?;
+                                    if auth_pause_reason.is_some() {
+                                        break;
+                                    }
                                 }
                             }
+                        }
+                        if auth_pause_reason.is_some() {
+                            break;
                         }
                         let Some(next) = page.next_cursor else {
                             break;
@@ -1023,8 +1057,16 @@ impl CollectionService {
                                 .map_err(|_| Error::Storage("invalid bulk cursor".into()))?,
                         );
                     }
-                    self.bulk_port
-                        .reconcile_bulk_library(record.user_id, record.summary.id)?;
+                    if let Some(reason) = auth_pause_reason {
+                        self.bulk_port.pause_bulk_library(
+                            record.user_id,
+                            record.summary.id,
+                            &reason,
+                        )?;
+                    } else {
+                        self.bulk_port
+                            .reconcile_bulk_library(record.user_id, record.summary.id)?;
+                    }
                     Ok(())
                 })();
                 if let Err(error) = outcome
