@@ -147,6 +147,10 @@ pub(crate) fn install(connection: &Connection) -> Result<()> {
     // are worked out again: once rebuilt, the row no longer carries both codes,
     // so this does nothing on later starts.
     db.execute("UPDATE library_entry_versions SET token=hex(randomblob(16)) WHERE item_id IN (SELECT item_id FROM review_derived WHERE instr(reasons,'\"missing_discs\"')>0 AND instr(reasons,'\"cds_need_placing\"')>0)", []).map_err(storage)?;
+    // Rows built when a hybrid CD + digital-file album reported "missing_discs"
+    // for discs covered by digital files are worked out again: once rebuilt,
+    // covered discs no longer trigger "missing_discs".
+    db.execute("UPDATE library_entry_versions SET token=hex(randomblob(16)) WHERE item_id IN (SELECT rd.item_id FROM review_derived rd JOIN library_entries le ON le.item_id=rd.item_id WHERE instr(rd.reasons,'\"missing_discs\"')>0 AND instr(le.record,'\"digital_audio\":true')>0)", []).map_err(storage)?;
     tx.commit().map_err(storage)
 }
 

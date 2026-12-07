@@ -161,7 +161,6 @@ test('track edits preserve untouched and unknown fields and apply disc assignmen
       { source: 'y', position: null },
     ]);
     assert.deepEqual(next, [
-      { source_representation_id: 'x', release_id: other, medium_position: 3 },
       { source_representation_id: 'x', release_id: release, medium_position: 2 },
     ]);
     assert.deepEqual(

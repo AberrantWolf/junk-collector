@@ -3532,6 +3532,175 @@ fn unplaced_disc_does_not_report_missing_discs() {
 }
 
 #[test]
+fn switching_release_carries_over_compatible_disc_assignments() {
+    let (_root, store, actor, service, collection) = setup();
+    let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0, 1]);
+    let (disc1_source, disc1_id) = &discs[0];
+    let (disc2_source, disc2_id) = &discs[1];
+
+    // First choose Official release (only Disc 2's ID is listed) and assign both discs.
+    let official = boxed_release(&[&[], &[disc2_id]], "official");
+    choose_release(&service, &actor, item, &official);
+    place_discs(
+        &service,
+        &actor,
+        item,
+        &[(*disc1_source, 1), (*disc2_source, 2)],
+    );
+    assert!(
+        reason_on(
+            &service,
+            &actor,
+            item,
+            collector_modules::review::reasons::CDS_NEED_PLACING
+        )
+        .is_none()
+    );
+
+    // Switch to Pseudo-Release with the same 2 media and track counts, where only Disc 1's ID is listed.
+    let mut pseudo = boxed_release(&[&[disc1_id], &[]], "pseudo");
+    pseudo.release_id = "698393ac-5eb1-4fa8-beda-02633e1f7055".into();
+    pseudo.status = Some("Pseudo-Release".into());
+    choose_release(&service, &actor, item, &pseudo);
+
+    // Disc 2's compatible assignment carried over, so both discs are placed and playable.
+    let coverage = service.music_album_coverage(&actor, item).unwrap();
+    let disc2 = coverage
+        .sources
+        .iter()
+        .find(|source| source.source_representation_id == *disc2_source)
+        .unwrap();
+    assert_eq!(disc2.assigned_medium_position, Some(2));
+    assert_eq!(disc2.medium_position, Some(2));
+    assert!(
+        reason_on(
+            &service,
+            &actor,
+            item,
+            collector_modules::review::reasons::CDS_NEED_PLACING
+        )
+        .is_none()
+    );
+    assert!(
+        reason_on(
+            &service,
+            &actor,
+            item,
+            collector_modules::music::MISSING_DISCS
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn digital_disc_assignment_covers_missing_disc_on_hybrid_album() {
+    let (_root, store, actor, service, collection) = setup();
+    let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0]);
+    let (_, disc1_id) = &discs[0];
+    let mut cd_only_release = boxed_release(&[&[disc1_id], &[]], "cd-cd");
+    cd_only_release.media[0].format = Some("CD".into());
+    cd_only_release.media[1].format = Some("CD".into());
+    choose_release(&service, &actor, item, &cd_only_release);
+    // With only Disc 1 CD imported, Disc 2 is genuinely missing.
+    assert!(
+        reason_on(
+            &service,
+            &actor,
+            item,
+            collector_modules::music::MISSING_DISCS
+        )
+        .is_some()
+    );
+
+    // Import a digital audio capture (no CD TOC layout) and assign it to Disc 2.
+    let bytes = b"fLaC-placeholder";
+    let created = service
+        .create_provisional_import(
+            &actor,
+            CreateImportCommand {
+                collection_id: collection.id,
+                source: ImportSourceSummary {
+                    kind: ImportSourceKind::Browser,
+                    label: None,
+                    package_name: "disc-2-flac".into(),
+                },
+                files: vec![UploadFile {
+                    visibility: Default::default(),
+                    name: "2-01 Bonus.flac".into(),
+                    bytes: ByteLength(bytes.len() as u64),
+                    sha256: None,
+                }],
+                association: CaptureAssociation::default(),
+                expected_item_revision: None,
+            },
+            &command(),
+        )
+        .unwrap();
+    service
+        .stage_provisional_import_chunk(&actor, created.id, 0, 0, bytes)
+        .unwrap();
+    let staged = service.provisional_import(&actor, created.id).unwrap();
+    let item_revision = store.item(item).unwrap().revision;
+    let reviewed = service
+        .review_provisional_import(
+            &actor,
+            created.id,
+            ReviewImportCommand {
+                expected_revision: staged.revision,
+                identity: ImportIdentityDecision::Unidentified,
+                association: CaptureAssociation {
+                    item_id: Some(item),
+                    ..Default::default()
+                },
+                expected_item_revision: Some(item_revision),
+            },
+            &command(),
+        )
+        .unwrap();
+    service
+        .enqueue_import_publication(&actor, reviewed.id, &command())
+        .unwrap();
+    service.run_next_job("hybrid-digital-publication").unwrap();
+    let coverage = service.music_album_coverage(&actor, item).unwrap();
+    let digital_source = coverage
+        .sources
+        .iter()
+        .find(|source| source.recorded_disc_id.is_none())
+        .unwrap()
+        .source_representation_id;
+
+    // Assign the digital import to Disc 2.
+    place_discs(&service, &actor, item, &[(digital_source, 2)]);
+    // Because Disc 2 is a CD medium, digital files alone do not satisfy it.
+    assert!(
+        reason_on(
+            &service,
+            &actor,
+            item,
+            collector_modules::music::MISSING_DISCS
+        )
+        .is_some(),
+        "CD medium should still expect a disc TOC"
+    );
+
+    // When Disc 2 is a non-CD medium (e.g. DVD), digital files cover it.
+    let mut hybrid_release = boxed_release(&[&[disc1_id], &[]], "cd-dvd");
+    hybrid_release.media[0].format = Some("CD".into());
+    hybrid_release.media[1].format = Some("DVD".into());
+    choose_release(&service, &actor, item, &hybrid_release);
+    assert!(
+        reason_on(
+            &service,
+            &actor,
+            item,
+            collector_modules::music::MISSING_DISCS
+        )
+        .is_none(),
+        "digital import assigned to a DVD medium should cover Disc 2"
+    );
+}
+
+#[test]
 fn a_disc_placed_against_its_disc_id_is_a_reason() {
     let (_root, store, actor, service, collection) = setup();
     let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0]);

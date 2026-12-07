@@ -421,12 +421,89 @@ impl CollectionService {
                     source.medium_position.is_none() && source.recorded_disc_id.is_some()
                 })
             {
-                let covered: std::collections::BTreeSet<u16> = coverage
+                let mut covered: std::collections::BTreeSet<u16> = coverage
                     .sources
                     .iter()
                     .filter_map(|source| source.medium_position)
                     .collect();
                 if !covered.is_empty() {
+                    // CD media expect a disc TOC; non-CD media (e.g. DVD,
+                    // Blu-ray, digital bonus discs) accept digital files.
+                    let digital_acceptable: std::collections::BTreeSet<u16> =
+                        if let Some(release) = self.effective_music_release(&item)? {
+                            let detailed = self
+                                .music_release_submission_observation(&item, &release)
+                                .unwrap_or(release);
+                            detailed
+                                .media
+                                .iter()
+                                .filter(|medium| {
+                                    medium.format.as_deref().is_none_or(|format| {
+                                        !collector_modules::music::is_musicbrainz_cd_format(format)
+                                    })
+                                })
+                                .map(|medium| medium.position)
+                                .collect()
+                        } else {
+                            std::collections::BTreeSet::new()
+                        };
+                    let digital_sources: Vec<_> = coverage
+                        .sources
+                        .iter()
+                        .filter(|source| {
+                            source.medium_position.is_none() && source.recorded_disc_id.is_none()
+                        })
+                        .collect();
+                    if !digital_sources.is_empty() && !digital_acceptable.is_empty() {
+                        let track_overrides = self.listening_track_overrides(&item)?;
+                        for source in digital_sources {
+                            if let Some(pos) = source.assigned_medium_position
+                                && digital_acceptable.contains(&pos)
+                            {
+                                covered.insert(pos);
+                            }
+                            if let Some(manifest) = self.recorded_file_tracks(
+                                item.collection_id,
+                                source.source_representation_id,
+                            )? {
+                                let rep_files =
+                                    item.captures
+                                        .iter()
+                                        .find(|capture| capture.id == source.capture_id)
+                                        .and_then(|capture| {
+                                            capture.representations.iter().find(|rep| {
+                                                rep.id == source.source_representation_id
+                                            })
+                                        })
+                                        .map(|rep| rep.files.as_slice())
+                                        .unwrap_or(&[]);
+                                for track in &manifest.tracks {
+                                    let manual_disc = track_overrides
+                                        .iter()
+                                        .find(|edit| {
+                                            edit.source_representation_id
+                                                == source.source_representation_id
+                                                && edit.track_position == track.position
+                                        })
+                                        .and_then(|edit| edit.disc_position);
+                                    let disc = manual_disc.or_else(|| {
+                                        let name = rep_files
+                                            .get(track.file_index)
+                                            .map_or("", |file| file.name.as_str());
+                                        crate::file_music::recorded_file_disc(
+                                            name,
+                                            track.audio.tag("disc_number"),
+                                        )
+                                    });
+                                    if let Some(pos) = disc
+                                        && digital_acceptable.contains(&pos)
+                                    {
+                                        covered.insert(pos);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     let missing: Vec<u16> = coverage
                         .media
                         .iter()

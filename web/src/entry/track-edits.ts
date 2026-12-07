@@ -118,8 +118,8 @@ export function formChange(
 }
 
 // Which disc of the chosen release each CD import is (`disc_assignments`).
-// Assignments for other releases are kept: they come back if that release is
-// chosen again.
+// Stale assignments left over from other releases are dropped so each source
+// keeps at most one current assignment.
 export type DiscAssignment = { source: string; position: number | null };
 export function applyDiscAssignments(
   existing: unknown,
@@ -130,7 +130,7 @@ export function applyDiscAssignments(
   const touched = new Set(changes.map((change) => change.source));
   return [
     ...rows.filter(
-      (row) => row.release_id !== release || !touched.has(String(row.source_representation_id)),
+      (row) => row.release_id === release && !touched.has(String(row.source_representation_id)),
     ),
     ...changes
       .filter((change) => change.position)

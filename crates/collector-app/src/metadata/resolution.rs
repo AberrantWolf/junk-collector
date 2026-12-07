@@ -708,11 +708,21 @@ pub(super) fn apply_authority_change(
 ) -> Result<()> {
     match change {
         MetadataAuthorityChange::SelectCandidate { candidate } => {
-            if !candidates.iter().any(|value| &value.identity == candidate) {
+            let Some(target_candidate) =
+                candidates.iter().find(|value| &value.identity == candidate)
+            else {
                 return Err(Error::Invalid(
                     "selected metadata candidate has not been observed".into(),
                 ));
-            }
+            };
+            let previous_identity = if authority.detached {
+                None
+            } else {
+                authority
+                    .selected_candidate
+                    .clone()
+                    .or_else(|| authority.automatic_candidate.clone())
+            };
             let switching_musicbrainz = candidate.provider.0
                 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID
                 && (authority.detached
@@ -728,6 +738,28 @@ pub(super) fn apply_authority_change(
                     authority.domain_overrides.as_ref(),
                 )
                 .map_err(Error::from)?;
+                if let Some(prev_id) = previous_identity.as_ref().filter(|id| {
+                    id.provider.0 == collector_modules::music::MUSICBRAINZ_PROVIDER_ID
+                        && id.provider_record_id != candidate.provider_record_id
+                }) && let Some(prev_candidate) =
+                    candidates.iter().find(|value| &value.identity == prev_id)
+                    && let (Ok(prev_release), Ok(target_release)) = (
+                        prev_candidate
+                            .observation
+                            .parse::<collector_modules::music::MusicBrainzReleaseObservation>(),
+                        target_candidate
+                            .observation
+                            .parse::<collector_modules::music::MusicBrainzReleaseObservation>(),
+                    )
+                {
+                    authority.domain_overrides =
+                        collector_modules::music::carry_over_disc_assignments(
+                            authority.domain_overrides.as_ref(),
+                            &prev_release,
+                            &target_release,
+                        )
+                        .map_err(Error::from)?;
+                }
             }
         }
         MetadataAuthorityChange::ClearSelectedCandidate => {

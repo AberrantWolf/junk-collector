@@ -525,7 +525,7 @@ pub fn classify_musicbrainz_formats<'a>(
     Some(MusicBrainzReleaseKind::Other)
 }
 
-fn is_musicbrainz_cd_format(format: &str) -> bool {
+pub fn is_musicbrainz_cd_format(format: &str) -> bool {
     if format.eq_ignore_ascii_case("dualdisc") {
         return true;
     }

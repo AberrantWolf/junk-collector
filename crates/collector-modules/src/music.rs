@@ -161,6 +161,73 @@ pub fn clear_discogs_detached(previous: Option<&ModuleData>) -> ModuleResult<Opt
     Ok(Some(module_data_from_raw_object(current, object)?))
 }
 
+/// Rebind compatible manual disc assignments when switching between
+/// MusicBrainz releases (for example from an official release to a
+/// Pseudo-Release or alternate pressing in the same release group), and drop
+/// stale assignments for abandoned releases.
+pub fn carry_over_disc_assignments(
+    previous: Option<&ModuleData>,
+    previous_release: &MusicBrainzReleaseObservation,
+    target_release: &MusicBrainzReleaseObservation,
+) -> ModuleResult<Option<ModuleData>> {
+    let Some(current) = previous else {
+        return Ok(None);
+    };
+    if current.module.0 != "org.junk.music"
+        || current.schema_version != 1
+        || previous_release.release_id == target_release.release_id
+    {
+        return Ok(Some(current.clone()));
+    }
+    let mut object = raw_domain_object(current)?;
+    let Some(raw_assignments) = object.get("disc_assignments") else {
+        return Ok(Some(current.clone()));
+    };
+    let Ok(assignments) = serde_json::from_str::<Vec<MusicDiscAssignment>>(raw_assignments.get())
+    else {
+        return Ok(Some(current.clone()));
+    };
+    let mut next = Vec::with_capacity(assignments.len());
+    for assignment in assignments {
+        if assignment.release_id == target_release.release_id {
+            next.push(assignment);
+            continue;
+        }
+        if assignment.release_id != previous_release.release_id {
+            continue;
+        }
+        let prev_tracks = previous_release
+            .media
+            .iter()
+            .find(|medium| medium.position == assignment.medium_position)
+            .map(|medium| medium.tracks.len());
+        let target_tracks = target_release
+            .media
+            .iter()
+            .find(|medium| medium.position == assignment.medium_position)
+            .map(|medium| medium.tracks.len());
+        if let (Some(prev_count), Some(target_count)) = (prev_tracks, target_tracks)
+            && prev_count > 0
+            && prev_count == target_count
+        {
+            next.push(MusicDiscAssignment {
+                source_representation_id: assignment.source_representation_id,
+                release_id: target_release.release_id.clone(),
+                medium_position: assignment.medium_position,
+            });
+        }
+    }
+    if next.is_empty() {
+        object.remove("disc_assignments");
+        if object.is_empty() {
+            return Ok(None);
+        }
+    } else {
+        apply_patch_value(&mut object, "disc_assignments", PatchValue::Set(next))?;
+    }
+    Ok(Some(module_data_from_raw_object(current, object)?))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MusicDiscAssignment {
