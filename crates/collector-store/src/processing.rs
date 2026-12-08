@@ -547,6 +547,14 @@ impl Store {
             ),
             collector_core::MetadataCandidateObservation,
         >::new();
+        let mut candidate_last_seen = std::collections::BTreeMap::<
+            (
+                CollectionId,
+                collector_core::ItemId,
+                collector_core::MetadataCandidateIdentity,
+            ),
+            (chrono::DateTime<chrono::Utc>, Revision),
+        >::new();
         let purged = crate::collection_management::purged_ids(tx)?;
         for collection_dir in directories(&self.archive.join("collections"))? {
             if crate::collection_management::is_purged_folder(&collection_dir, &purged) {
@@ -623,6 +631,19 @@ impl Store {
                         {
                             return Err(Error::Conflict);
                         }
+                        let seen = (observation.observed_at, record.revision);
+                        candidate_last_seen
+                            .entry((
+                                record.collection_id,
+                                record.item_id,
+                                candidate.identity.clone(),
+                            ))
+                            .and_modify(|prev| {
+                                if seen > *prev {
+                                    *prev = seen;
+                                }
+                            })
+                            .or_insert(seen);
                         candidates.insert(candidate.identity.clone(), candidate.clone());
                         if candidates.len() > 4096 {
                             return Err(Error::Invalid(
@@ -704,7 +725,16 @@ impl Store {
             .map_err(storage)?;
         }
         for ((collection, item), candidates) in metadata_candidates {
-            for candidate in candidates.into_values() {
+            let mut ordered: Vec<_> = candidates.into_values().collect();
+            ordered.sort_by_key(|candidate| {
+                (
+                    candidate_last_seen
+                        .get(&(collection, item, candidate.identity.clone()))
+                        .copied(),
+                    candidate.identity.clone(),
+                )
+            });
+            for candidate in ordered {
                 project_metadata_candidate(tx, collection, item, &candidate)?;
             }
         }

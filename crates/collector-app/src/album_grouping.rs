@@ -1227,11 +1227,17 @@ impl CollectionService {
                             .components
                             .iter()
                             .any(|component| remaining_components.contains(&component.id));
-                    if has_moved
-                        && !has_remaining
-                        && specimen.loans.is_empty()
-                        && !asset_pinned_specimens.contains(&specimen.id)
-                    {
+                    if has_moved && !has_remaining {
+                        if !specimen.loans.is_empty() {
+                            return Err(Error::Invalid(
+                                "cannot split a capture whose physical specimen has an active or recorded loan; detach the capture or move it after settling the loan".into(),
+                            ));
+                        }
+                        if asset_pinned_specimens.contains(&specimen.id) {
+                            return Err(Error::Invalid(
+                                "cannot split a capture whose physical specimen has attached photos; detach the capture or remove the specimen photos first".into(),
+                            ));
+                        }
                         moved_specimens.push(specimen);
                     } else {
                         remaining_specimens.push(specimen);

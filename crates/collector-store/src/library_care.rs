@@ -2427,16 +2427,28 @@ pub(crate) fn last_refresh_no_match(
     collection: CollectionId,
     item: ItemId,
 ) -> Result<bool> {
-    let outcome: Option<String> = db
-        .query_row(
-            "SELECT json_extract(record,'$.outcome') FROM metadata_refreshes WHERE collection_id=? AND item_id=? ORDER BY julianday(json_extract(record,'$.observed_at')) DESC, rowid DESC LIMIT 1",
-            params![collection.to_string(), item.to_string()],
-            |row| row.get(0),
-        )
-        .optional()
+    let mut stmt = db
+        .prepare("SELECT rowid,record FROM metadata_refreshes WHERE collection_id=? AND item_id=?")
+        .map_err(storage)?;
+    let rows = stmt
+        .query_map(params![collection.to_string(), item.to_string()], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
         .map_err(storage)?
-        .flatten();
-    Ok(outcome.as_deref() == Some("no_match"))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(storage)?;
+    let latest = rows
+        .into_iter()
+        .filter_map(|(rowid, raw)| {
+            serde_json::from_str::<collector_core::MetadataRefreshObservation>(&raw)
+                .ok()
+                .map(|obs| (obs.observed_at, rowid, obs.outcome))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    Ok(matches!(
+        latest.map(|(_, _, outcome)| outcome),
+        Some(collector_core::MetadataRefreshOutcome::NoMatch)
+    ))
 }
 
 /// Work out every entry's saved review reasons again, once, after the reason

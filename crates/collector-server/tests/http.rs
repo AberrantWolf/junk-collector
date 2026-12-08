@@ -5136,7 +5136,7 @@ async fn asset_routes_filter_metadata_and_bytes_before_role_aware_artwork_select
         .unwrap();
     let presented: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(presented["primary_artwork"], asset_id.to_string());
-    assert_eq!(presented["assets"][0]["subject"]["kind"], "work");
+    assert_eq!(presented["assets"][0]["subject"]["kind"], "item");
 
     let response = app
         .clone()

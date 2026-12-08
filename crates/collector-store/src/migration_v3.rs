@@ -191,9 +191,27 @@ pub(crate) fn read_asset_revision(
     }
     for locator in &envelope.record.legacy_payloads {
         let path = archive_root(collection)?.join(&locator.relative_path);
-        if Digest::sha256(&fs::read(path).map_err(storage)?).hex != locator.sha256 {
+        let actual = Digest::sha256(&fs::read(path).map_err(storage)?).hex;
+        if actual != locator.sha256 {
             return Err(Error::Storage(
                 "legacy Asset locator digest mismatch".into(),
+            ));
+        }
+        let recorded = match locator.role.as_str() {
+            "original" => Some(envelope.record.asset.file.digest.hex.as_str()),
+            "thumbnail" => envelope
+                .record
+                .asset
+                .thumbnail
+                .as_ref()
+                .map(|file| file.digest.hex.as_str()),
+            _ => None,
+        };
+        if let Some(expected) = recorded
+            && actual != expected
+        {
+            return Err(Error::Storage(
+                "legacy Asset payload digest mismatch".into(),
             ));
         }
     }
