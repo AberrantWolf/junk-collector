@@ -114,6 +114,18 @@ enum Command {
         #[arg(long)]
         username: String,
     },
+    /// Split one or more captures out of an entry into a new entry. Stop the server first.
+    SplitCaptures {
+        #[arg(long)]
+        item_id: ItemId,
+        #[arg(long, required = true)]
+        capture_id: Vec<CaptureId>,
+        /// Keep the parent entry's chosen release and details on the split-off entry.
+        #[arg(long)]
+        preserve_release: bool,
+        #[arg(long)]
+        username: String,
+    },
     /// Report duplicate provider snapshots. Stop the server first.
     InspectSnapshotDuplicates,
     /// Deduplicate provider snapshots using a plan and a backup. Stop the server first.
@@ -1018,6 +1030,43 @@ async fn main() -> Result<()> {
             println!(
                 "Done: {} bytes removed, {} bytes added.",
                 plan.saved_bytes, plan.reference_bytes
+            );
+        }
+        Command::SplitCaptures {
+            item_id,
+            capture_id,
+            preserve_release,
+            username,
+        } => {
+            let user_id =
+                <Store as collector_app::AuthenticationPort>::user_by_name(&store, &username)?;
+            let actor = Principal {
+                user_id,
+                administrator: true,
+                device_id: None,
+            };
+            let current = <Store as collector_app::Catalog>::item(&store, item_id)?;
+            let service = collector_app::CollectionService::new(
+                store.clone(),
+                Arc::new(collector_modules::Registry::builtins()),
+            );
+            let context =
+                collector_app::CommandContext::new(format!("cli-split-{}", uuid::Uuid::now_v7()))?;
+            let result = service.split_item_captures(
+                &actor,
+                item_id,
+                collector_app::SplitItemCaptures {
+                    expected_revision: current.revision,
+                    capture_ids: capture_id,
+                    preserve_release,
+                },
+                &context,
+            )?;
+            println!(
+                "Moved {} capture(s) from {} to new entry {}.",
+                result.moved_captures.len(),
+                result.source_item_id,
+                result.new_item_id
             );
         }
         Command::Reindex => {

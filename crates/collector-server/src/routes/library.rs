@@ -286,26 +286,34 @@ pub(crate) async fn confirm_album_group(
         blocking(move || state.service.confirm_album_group(&actor, command, &context)).await?,
     ))
 }
-#[utoipa::path(get,path="/api/v1/album-groups/{id}/undo",params(("id"=TransactionId,Path)),responses((status=200,body=collector_app::AlbumGroupUndo),(status=403)))]
-pub(crate) async fn album_group_undo(
-    State(state): State<AppState>,
-    RequestPrincipal(actor): RequestPrincipal,
-    Path(id): Path<TransactionId>,
-) -> ApiResult<Json<collector_app::AlbumGroupUndo>> {
-    Ok(Json(
-        blocking(move || state.service.album_group_undo(&actor, id)).await?,
-    ))
-}
-#[utoipa::path(post,path="/api/v1/album-groups/{id}/undo",params(("id"=TransactionId,Path),("Idempotency-Key"=String,Header)),responses((status=200,body=collector_app::AlbumGroupResult),(status=403),(status=409)))]
-pub(crate) async fn undo_album_group(
+#[utoipa::path(
+    post,
+    path = "/api/v1/items/{id}/split-captures",
+    params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)),
+    request_body = collector_app::SplitItemCaptures,
+    responses(
+        (status = 200, body = collector_app::SplitItemCapturesResult),
+        (status = 400),
+        (status = 403),
+        (status = 404),
+        (status = 409)
+    )
+)]
+pub(crate) async fn split_item_captures(
     State(state): State<AppState>,
     RequestPrincipal(actor): RequestPrincipal,
     headers: HeaderMap,
-    Path(id): Path<TransactionId>,
-) -> ApiResult<Json<collector_app::AlbumGroupResult>> {
+    Path(id): Path<ItemId>,
+    Json(command): Json<collector_app::SplitItemCaptures>,
+) -> ApiResult<Json<collector_app::SplitItemCapturesResult>> {
     let context = command_context(&headers)?;
     Ok(Json(
-        blocking(move || state.service.undo_album_group(&actor, id, &context)).await?,
+        blocking(move || {
+            state
+                .service
+                .split_item_captures(&actor, id, command, &context)
+        })
+        .await?,
     ))
 }
 

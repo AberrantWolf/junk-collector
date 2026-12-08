@@ -1143,75 +1143,6 @@
         }
       }
     },
-    "/api/v1/album-groups/{id}/undo": {
-      "get": {
-        "operationId": "album_group_undo",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/TransactionId"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AlbumGroupUndo"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Forbidden"
-          }
-        }
-      },
-      "post": {
-        "operationId": "undo_album_group",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/TransactionId"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AlbumGroupResult"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Forbidden"
-          },
-          "409": {
-            "description": "Conflict"
-          }
-        }
-      }
-    },
     "/api/v1/auth/login": {
       "post": {
         "operationId": "login",
@@ -8286,6 +8217,64 @@
         }
       }
     },
+    "/api/v1/items/{id}/split-captures": {
+      "post": {
+        "operationId": "split_item_captures",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SplitItemCaptures"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitItemCapturesResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
     "/api/v1/items/{id}/verify": {
       "post": {
         "operationId": "verify",
@@ -12066,27 +12055,6 @@
             "items": {
               "$ref": "#/components/schemas/AlbumGroupSuggestion"
             }
-          }
-        }
-      },
-      "AlbumGroupUndo": {
-        "type": "object",
-        "required": [
-          "group",
-          "can_undo"
-        ],
-        "properties": {
-          "can_undo": {
-            "type": "boolean"
-          },
-          "group": {
-            "$ref": "#/components/schemas/AlbumGroupResult"
-          },
-          "reason": {
-            "type": [
-              "string",
-              "null"
-            ]
           }
         }
       },
@@ -28159,6 +28127,51 @@
       "SpecimenId": {
         "type": "string",
         "format": "uuid"
+      },
+      "SplitItemCaptures": {
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "capture_ids"
+        ],
+        "properties": {
+          "capture_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CaptureId"
+            }
+          },
+          "expected_revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "preserve_release": {
+            "type": "boolean",
+            "description": "When false (default), the split-off entry starts fresh without the\nparent's chosen release so it can be matched on its own. When true, the\nsplit-off entry inherits the parent's release and metadata as a copy of\nthe same edition."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SplitItemCapturesResult": {
+        "type": "object",
+        "required": [
+          "source_item_id",
+          "new_item_id",
+          "moved_captures"
+        ],
+        "properties": {
+          "moved_captures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CaptureId"
+            }
+          },
+          "new_item_id": {
+            "$ref": "#/components/schemas/ItemId"
+          },
+          "source_item_id": {
+            "$ref": "#/components/schemas/ItemId"
+          }
+        }
       },
       "StageInboxImport": {
         "type": "object",

@@ -35,8 +35,6 @@ use std::io::Write as _;
 /// Where older releases kept each deletion's plan as a file.
 pub(super) const JOURNALS: &str = "item-purges";
 pub(super) const TRASH: &str = ".purge";
-pub(super) const RETIRED: &str =
-    "An entry in this combine was permanently deleted, so it can't be undone.";
 pub(super) const LEGACY: &str = "These files are stored in a way Collector does not recognise, so they were left alone. Nothing was deleted.";
 
 /// Everything one deletion removes. Archive paths are relative to the archive root.
@@ -729,5 +727,3 @@ pub(crate) fn settle_at_startup(db: &mut Connection, archive: &Path, state: &Pat
     }
     Ok(())
 }
-
-pub(crate) use execute::retired_combine;

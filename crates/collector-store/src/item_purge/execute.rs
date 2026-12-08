@@ -1012,8 +1012,8 @@ pub(super) fn combine_records_naming(
     Ok(found)
 }
 
-/// Keep only the surviving members of a combine record and replace its undo
-/// data. A record with no survivors is deleted. Safe to repeat.
+/// Keep only the surviving members of a publication-group manifest and scrub
+/// any legacy decision payload. A manifest with no survivors is deleted. Safe to repeat.
 pub(super) fn retire_combine_record(
     archive: &Path,
     record: &str,
@@ -1036,20 +1036,11 @@ pub(super) fn retire_combine_record(
         fs::remove_file(&path).map_err(|error| fs_error("remove", &path, error))?;
         return sync_directory(parent);
     }
-    manifest.decision = RawJson::from_value(serde_json::json!({ "retired": RETIRED }));
+    manifest.decision = RawJson::from_value(serde_json::json!({ "kind": "retired" }));
     write_atomically(
         &path,
         &serde_json::to_vec_pretty(&manifest).map_err(storage)?,
     )
-}
-/// The note a retired combine record carries instead of its undo data.
-pub(crate) fn retired_combine(decision: &RawJson) -> Option<String> {
-    decision
-        .parse::<serde_json::Value>()
-        .ok()?
-        .get("retired")?
-        .as_str()
-        .map(str::to_owned)
 }
 
 pub(super) fn json<T: Serialize>(values: &T) -> Result<String> {

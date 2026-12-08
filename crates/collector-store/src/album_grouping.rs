@@ -3,6 +3,7 @@
 use super::*;
 use collector_app::{
     AlbumGroupPublication, AlbumGroupResult, AlbumGroupingPort, AutomaticAlbumGroupCandidate,
+    SplitItemCapturesPublication, SplitItemCapturesResult,
 };
 use std::collections::BTreeSet;
 
@@ -89,38 +90,6 @@ impl AlbumGroupingPort for Store {
         automatic_group_work_idle(&*lock(&self.db)?, items)
     }
 
-    fn album_group_publication(&self, group: TransactionId) -> Result<AlbumGroupPublication> {
-        let db = lock(&self.db)?;
-        let mut statement = db
-            .prepare("SELECT path FROM collections ORDER BY id")
-            .map_err(storage)?;
-        let paths = statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(storage)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(storage)?;
-        drop(statement);
-        drop(db);
-        for path in paths {
-            let path = self
-                .archive
-                .join(path)
-                .join("publication-groups")
-                .join(format!("{group}.json"));
-            if path.exists() {
-                let manifest: group_publication::GroupManifest =
-                    serde_json::from_slice(&fs::read(path).map_err(storage)?).map_err(storage)?;
-                if manifest.transaction_id != group {
-                    return Err(Error::Storage("group identity mismatch".into()));
-                }
-                if let Some(note) = item_purge::retired_combine(&manifest.decision) {
-                    return Err(Error::Invalid(note));
-                }
-                return manifest.decision.parse();
-            }
-        }
-        Err(Error::NotFound)
-    }
     fn publish_album_group(
         &self,
         user: UserId,
@@ -416,7 +385,7 @@ impl AlbumGroupingPort for Store {
             }
             candidate_history.insert(entry.after.id, candidates);
         }
-        let decision = RawJson::from_json(serde_json::to_string(&publication).map_err(storage)?)?;
+        let decision = RawJson::from_value(serde_json::json!({ "kind": "album_group" }));
         let scoped = self.with_command_result(&publication.result)?;
         let paths = group_publication::publish(
             &scoped,
@@ -480,6 +449,351 @@ impl AlbumGroupingPort for Store {
         tx.commit().map_err(storage)?;
         drop(db);
         finish_v3_publication(self, publication.result.group_id)?;
+        Ok(publication.result)
+    }
+
+    fn publish_split_item_captures(
+        &self,
+        user: UserId,
+        mut publication: SplitItemCapturesPublication,
+    ) -> Result<SplitItemCapturesResult> {
+        let _writer = lock(&self.writer)?;
+        let _gate = lock(&self.job_publication_gate)?;
+        let collection = publication.source_before.collection_id;
+        let collection_dir = collection_path(&*lock(&self.db)?, &self.archive, collection)?;
+        self.catch_up_item_projection_under_writer(publication.source_before.id)?;
+        self.catch_up_metadata_authority_under_writer(collection, publication.source_before.id)?;
+        let prefix = relative(&self.archive, &collection_dir)?;
+        let source_path = relative(
+            &self.archive,
+            &self.item_path(publication.source_before.id)?,
+        )?;
+        let new_item_path = format!("{prefix}/items/{}", publication.new_item.id);
+
+        let mut revisions = Vec::new();
+        let mut captures = Vec::new();
+        for capture in &mut publication.new_item.captures {
+            let current = Catalog::capture(self, capture.id)?;
+            capture.revision = Revision(current.revision.0.checked_add(1).ok_or(Error::Conflict)?);
+            let legacy_root = {
+                let db = lock(&self.db)?;
+                db.query_row(
+                    "SELECT item_id,relative_path FROM legacy_payload_locators WHERE capture_id=?",
+                    [capture.id.to_string()],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()
+                .map_err(storage)?
+                .map(|(item_id, relative_path)| {
+                    Ok::<_, Error>(archive_v3::LegacyCaptureRootV3 {
+                        item_id: item_id.parse().map_err(storage)?,
+                        relative_path,
+                    })
+                })
+                .transpose()?
+            };
+            revisions.push(revision(
+                publication.transaction_id,
+                collection,
+                format!(
+                    "{prefix}/captures/{}/revisions/{:020}",
+                    capture.id, capture.revision.0
+                ),
+                "capture",
+                capture.id.to_string(),
+                capture.revision,
+                archive_v3::CaptureRecordV3 {
+                    capture: capture.clone(),
+                    legacy_root,
+                },
+                vec![],
+            )?);
+            captures.push(capture.clone());
+        }
+        let moved_reps: BTreeSet<RepresentationId> = publication
+            .new_item
+            .captures
+            .iter()
+            .flat_map(|capture| capture.representations.iter().map(|rep| rep.id))
+            .collect();
+        let remaining_reps: BTreeSet<RepresentationId> = publication
+            .source_after
+            .captures
+            .iter()
+            .flat_map(|capture| capture.representations.iter().map(|rep| rep.id))
+            .collect();
+        let mut source_evidence = Vec::new();
+        let mut new_evidence = Vec::new();
+        let mut moved_evidence_records: Vec<(archive_v3::EvidenceRecordV3, Revision)> = Vec::new();
+        {
+            let db = lock(&self.db)?;
+            let mut statement = db
+                .prepare("SELECT record FROM evidence WHERE item_id=? ORDER BY id")
+                .map_err(storage)?;
+            let raw_rows = statement
+                .query_map([publication.source_after.id.to_string()], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(storage)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(storage)?;
+            for raw in raw_rows {
+                let mut record: archive_v3::EvidenceRecordV3 =
+                    serde_json::from_str(&raw).map_err(storage)?;
+                record.validate()?;
+                let hits_moved = record
+                    .representation_ids
+                    .iter()
+                    .any(|id| moved_reps.contains(id));
+                let hits_remaining = record
+                    .representation_ids
+                    .iter()
+                    .any(|id| remaining_reps.contains(id));
+                if hits_moved && !hits_remaining {
+                    record.item_id = Some(publication.new_item.id);
+                    let rev_dir = collection_dir
+                        .join("evidence")
+                        .join(record.id.to_string())
+                        .join("revisions");
+                    let latest = fs::read_dir(&rev_dir)
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u64>().ok())
+                        .max()
+                        .unwrap_or(1);
+                    let next_rev = latest.checked_add(1).ok_or(Error::Conflict)?;
+                    let sha256 =
+                        Digest::sha256(&serde_json::to_vec_pretty(&record).map_err(storage)?).hex;
+                    new_evidence.push(archive_v3::EvidenceReferenceV3 {
+                        id: record.id,
+                        sha256,
+                    });
+                    moved_evidence_records.push((record, Revision(next_rev)));
+                } else {
+                    source_evidence.push(archive_v3::EvidenceReferenceV3 {
+                        id: record.id,
+                        sha256: Digest::sha256(
+                            &serde_json::to_vec_pretty(&record).map_err(storage)?,
+                        )
+                        .hex,
+                    });
+                }
+            }
+        }
+        for (record, rev) in &moved_evidence_records {
+            revisions.push(revision(
+                publication.transaction_id,
+                collection,
+                format!("{prefix}/evidence/{}/revisions/{:020}", record.id, rev.0),
+                "evidence",
+                record.id.to_string(),
+                *rev,
+                record.clone(),
+                vec![],
+            )?);
+        }
+        revisions.push(revision(
+            publication.transaction_id,
+            collection,
+            format!(
+                "{prefix}/items/{}/revisions/{:020}",
+                publication.source_after.id, publication.source_after.revision.0
+            ),
+            "item",
+            publication.source_after.id.to_string(),
+            publication.source_after.revision,
+            archive_v3::ItemRecordV3::from(&publication.source_after),
+            source_evidence,
+        )?);
+        revisions.push(revision(
+            publication.transaction_id,
+            collection,
+            format!(
+                "{prefix}/items/{}/revisions/{:020}",
+                publication.new_item.id, publication.new_item.revision.0
+            ),
+            "item",
+            publication.new_item.id.to_string(),
+            publication.new_item.revision,
+            archive_v3::ItemRecordV3::from(&publication.new_item),
+            new_evidence,
+        )?);
+        for record in [
+            publication.source_metadata_after.as_ref(),
+            publication.new_metadata.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            record.validate()?;
+            let bytes = serde_json::to_vec_pretty(record).map_err(storage)?;
+            let manifest = processing::ManifestV4 {
+                schema_version: 4,
+                entity_type: "metadata_authority".into(),
+                entity_id: record.item_id.to_string(),
+                collection_id: collection,
+                revision: record.revision,
+                record_sha256: Digest::sha256(&bytes).hex,
+                transaction_id: publication.transaction_id,
+            };
+            revisions.push(group_publication::GroupRevision {
+                path: format!(
+                    "{prefix}/metadata_authorities/{}/revisions/{:020}",
+                    record.item_id, record.revision.0
+                ),
+                files: vec![
+                    ("record.v4.json".into(), bytes),
+                    (
+                        "manifest.v4.toml".into(),
+                        toml::to_string_pretty(&manifest)
+                            .map_err(storage)?
+                            .into_bytes(),
+                    ),
+                ],
+            });
+        }
+        let guard = || -> Result<()> {
+            let db = lock(&self.db)?;
+            let allowed: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM private.users u JOIN private.grants g ON g.user_id=u.id WHERE u.id=? AND u.enabled=1 AND g.collection_id=? AND g.role>=1)",
+                    params![user.to_string(), collection.to_string()],
+                    |row| row.get(0),
+                )
+                .map_err(storage)?;
+            drop(db);
+            if !allowed {
+                return Err(Error::Forbidden);
+            }
+            if !same(
+                &Catalog::item(self, publication.source_before.id)?,
+                &publication.source_before,
+            )? {
+                return Err(Error::Conflict);
+            }
+            let metadata = collector_app::ProcessingPort::metadata_authority(
+                self,
+                collection,
+                publication.source_before.id,
+            )?;
+            if !same(&metadata, &publication.source_metadata_before)? {
+                return Err(Error::Conflict);
+            }
+            Ok(())
+        };
+        guard()?;
+        publication.source_after.validate()?;
+        publication.new_item.validate()?;
+        let mut graph = CollectionGraph {
+            items: vec![
+                publication.source_after.clone(),
+                publication.new_item.clone(),
+            ],
+            captures: publication
+                .source_after
+                .captures
+                .iter()
+                .chain(publication.new_item.captures.iter())
+                .cloned()
+                .collect(),
+            assets: publication
+                .source_after
+                .assets
+                .iter()
+                .chain(publication.new_item.assets.iter())
+                .cloned()
+                .collect(),
+            ..Default::default()
+        };
+        let mut assets_seen = BTreeSet::new();
+        graph.assets.retain(|asset| assets_seen.insert(asset.id));
+        let roots = BTreeSet::from([
+            publication.source_before.id.to_string(),
+            publication.new_item.id.to_string(),
+        ]);
+        reference_index::validate_group_change(&*lock(&self.db)?, graph, collection, &roots)?;
+        let source_candidates = collector_app::ProcessingPort::metadata_candidates(
+            self,
+            collection,
+            publication.source_before.id,
+        )?;
+        let decision = RawJson::from_value(serde_json::json!({ "kind": "album_split" }));
+        let scoped = self.with_command_result(&publication.result)?;
+        let paths = group_publication::publish(
+            &scoped,
+            publication.transaction_id,
+            collection,
+            revisions,
+            decision,
+            &mut || guard(),
+        )?;
+        let checkpoint = index_checkpoint::PublishedCheckpoint::observe(&self.archive, &paths)?;
+        let mut db = lock(&self.db)?;
+        let tx = db.transaction().map_err(storage)?;
+        tx.execute(
+            "DELETE FROM entity_owners WHERE root_kind='item' AND root_id=?",
+            [publication.source_before.id.to_string()],
+        )
+        .map_err(storage)?;
+        tx.execute(
+            "DELETE FROM components WHERE item_id=?",
+            [publication.source_before.id.to_string()],
+        )
+        .map_err(storage)?;
+        for capture in &captures {
+            project_capture(&tx, capture)?;
+            tx.execute(
+                "UPDATE private.imports SET item_id=?1 WHERE capture_id=?2",
+                params![publication.new_item.id.to_string(), capture.id.to_string()],
+            )
+            .map_err(storage)?;
+            tx.execute(
+                "UPDATE private.guided_ingest_intents SET target_item_id=?1 WHERE import_id IN (SELECT id FROM private.imports WHERE capture_id=?2)",
+                params![publication.new_item.id.to_string(), capture.id.to_string()],
+            )
+            .map_err(storage)?;
+        }
+        for (record, _) in &moved_evidence_records {
+            tx.execute(
+                "UPDATE evidence SET item_id=?1,record=?2 WHERE id=?3",
+                params![
+                    publication.new_item.id.to_string(),
+                    serde_json::to_string(record).map_err(storage)?,
+                    record.id.to_string()
+                ],
+            )
+            .map_err(storage)?;
+        }
+        project(
+            &tx,
+            &RevisionRecord {
+                item: publication.source_after.clone(),
+                evidence: vec![],
+                legacy: None,
+            },
+            &source_path,
+        )?;
+        project(
+            &tx,
+            &RevisionRecord {
+                item: publication.new_item.clone(),
+                evidence: vec![],
+                legacy: None,
+            },
+            &new_item_path,
+        )?;
+        if let Some(record) = &publication.source_metadata_after {
+            processing::project_authority_revision(&tx, record, &source_candidates)?;
+        }
+        if let Some(record) = &publication.new_metadata {
+            processing::project_authority_revision(&tx, record, &[])?;
+        }
+        self.record_command(&tx, &publication.result)?;
+        checkpoint.apply(&tx)?;
+        tx.commit().map_err(storage)?;
+        drop(db);
+        finish_v3_publication(self, publication.transaction_id)?;
         Ok(publication.result)
     }
 }

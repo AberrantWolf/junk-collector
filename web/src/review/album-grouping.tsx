@@ -25,7 +25,6 @@ type Coverage = components['schemas']['MusicAlbumCoverage'];
 type Preview = components['schemas']['AlbumGroupPreview'];
 type Request = components['schemas']['PreviewAlbumGroup'];
 type Choices = components['schemas']['AlbumGroupChoices'];
-type Undo = components['schemas']['AlbumGroupUndo'];
 
 /**
  * Load music disc coverage for each music item in the list so grouping screens
@@ -68,74 +67,6 @@ function useMusicCoverages(items: readonly Item[]): Record<string, Coverage> {
     return () => controller.abort();
   }, [key]);
   return coverages;
-}
-
-export function GroupUndo({
-  groupId,
-  item,
-  onChanged,
-}: {
-  groupId: string;
-  item: Item;
-  onChanged: () => void;
-}) {
-  const [status, setStatus] = useState<Undo>();
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const lifecycle = useRef(new AbortController());
-  async function load(signal: AbortSignal) {
-    try {
-      const next = await api<Undo>(`/album-groups/${groupId}/undo`, { signal });
-      if (!signal.aborted) setStatus(next);
-    } catch (error) {
-      if (!signal.aborted) setError(requestErrorMessage(error));
-    }
-  }
-  useEffect(() => {
-    const controller = new AbortController();
-    lifecycle.current = controller;
-    setStatus(undefined);
-    setError('');
-    setBusy(false);
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [groupId, item]);
-  return (
-    <section aria-label="Album grouping history">
-      <h3>Album grouping history</h3>
-      {error && <p role="alert">{error}</p>}
-      {status && (
-        <>
-          {status.group.automatic && (
-            <p>
-              Grouped automatically from matching MusicBrainz discs. Undoing stops these entries
-              from being grouped automatically again.
-            </p>
-          )}
-          <p>{status.reason || 'Undo restores the separate entries.'}</p>
-          <button
-            disabled={busy || !status.can_undo}
-            onClick={async () => {
-              const signal = lifecycle.current.signal;
-              setBusy(true);
-              setError('');
-              try {
-                await api(`/album-groups/${groupId}/undo`, { method: 'POST', signal });
-                await load(signal);
-                if (!signal.aborted) onChanged();
-              } catch (error) {
-                if (!signal.aborted) setError(requestErrorMessage(error));
-              } finally {
-                if (!signal.aborted) setBusy(false);
-              }
-            }}
-          >
-            Undo album grouping
-          </button>
-        </>
-      )}
-    </section>
-  );
 }
 
 // `cancelLabel` names where leaving goes back to: Review's and the
@@ -625,7 +556,7 @@ export default function AlbumGrouping({
               {discSummary.missingPositions.map((position) => `Disc ${position}`).join(', ')}.
             </p>
           )}
-          <p>You can undo this until one of these entries changes.</p>
+          <p>To separate a disc back out later, use Move to new entry on the album’s Files tab.</p>
           {preview.conflicts.map((conflict, index) => (
             <p className="notice error" role="alert" key={index}>
               {conflict.message}
@@ -683,7 +614,7 @@ export function Thumbnail({ item }: { item: Item }) {
 // Album grouping on the entry page's Identity tab, for types whose entries
 // can be combined into one (the registry's `albumGroups`): the entries the
 // server suggests are the same album, with Check the grouping (the same
-// screen Review and the Library use) and These are separate, and the undo
+// screen Review and the Library use) and These are separate.
 // for a grouping this entry already is. With nothing to show it is absent.
 // Reading the suggestions reads catalog records only, never file contents.
 export function EntryGrouping({
@@ -813,7 +744,7 @@ export function EntryGrouping({
       </section>
     );
   const proposals = items || [];
-  if (!item.merge_group && !proposals.length)
+  if (!proposals.length)
     return error ? (
       <p role="alert" className="notice error">
         Album grouping suggestions could not be loaded. {error}{' '}
@@ -835,9 +766,6 @@ export function EntryGrouping({
         <p role="alert" className="notice error">
           {error}
         </p>
-      )}
-      {item.merge_group && (
-        <GroupUndo item={item} groupId={item.merge_group} onChanged={() => void reload()} />
       )}
       {proposals.length > 0 && (
         <section aria-label="Album grouping proposals">

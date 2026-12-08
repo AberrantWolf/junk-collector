@@ -456,16 +456,7 @@ export function LibraryGrouping({
     onRefresh();
     const title = items?.find((item) => item.id === destination)?.title;
     selection.setNotice({
-      text: `Combined ${counted(result.sources.length + 1, typeFactsOf(items))} into ${title ? `“${title}”` : 'one'}.`,
-      undo: {
-        label: 'Undo album grouping',
-        run: async () => {
-          await api(`/album-groups/${encodeURIComponent(result.group_id)}/undo`, {
-            method: 'POST',
-          });
-          return 'The entries are separate again.';
-        },
-      },
+      text: `Combined ${counted(result.sources.length + 1, typeFactsOf(items))} into ${title ? `“${title}”` : 'one'}. To move a disc back out later, use Move to new entry on its Files tab.`,
     });
     onNavigate({ group: '', item: destination }, true);
   }

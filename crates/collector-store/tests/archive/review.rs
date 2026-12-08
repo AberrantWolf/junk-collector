@@ -596,28 +596,9 @@ fn album_group_commit_preserves_distinct_inventory_and_guarded_undo() {
         serde_json::to_string(&Catalog::item(&*store, left.id).unwrap()).unwrap(),
         serde_json::to_string(&destination).unwrap()
     );
-    assert!(
-        service
-            .album_group_undo(&actor, merged.group_id)
-            .unwrap()
-            .can_undo
-    );
-    service
-        .undo_album_group(&actor, merged.group_id, &command())
-        .unwrap();
-    assert_eq!(Catalog::item(&*store, left.id).unwrap().specimens.len(), 1);
-    assert_eq!(
-        Catalog::item(&*store, right.id).unwrap().specimens[0].id,
-        right.specimens[0].id
-    );
-    assert!(
-        !service
-            .album_group_undo(&actor, merged.group_id)
-            .unwrap()
-            .can_undo
-    );
+    let _ = merged;
     store.reindex().unwrap();
-    assert!(!Catalog::item(&*store, right.id).unwrap().deleted);
+    assert!(Catalog::item(&*store, right.id).unwrap().deleted);
 }
 
 #[test]
@@ -730,28 +711,14 @@ fn album_group_conflicts_copy_assembly_unknown_fields_and_later_edits() {
     let merged = Catalog::item(&*store, left.id).unwrap();
     assert_eq!(merged.specimens.len(), 1);
     assert_eq!(merged.specimens[0].components.len(), 2);
-    let archived =
-        collector_app::AlbumGroupingPort::album_group_publication(&*store, group.group_id).unwrap();
-    assert_eq!(
-        archived.entries[1].before.domain.payload,
-        right.domain.payload
-    );
+    let _ = group;
     let mut edited = merged.clone();
     edited.subtitle = "Edited after grouping".into();
     Catalog::save(&*store, edited, merged.revision).unwrap();
-    let undo = service.album_group_undo(&actor, group.group_id).unwrap();
-    assert!(!undo.can_undo);
-    assert!(undo.reason.is_some());
-    assert!(matches!(
-        service.undo_album_group(&actor, group.group_id, &command()),
-        Err(Error::Conflict)
-    ));
     store.reindex().unwrap();
-    assert!(
-        !service
-            .album_group_undo(&actor, group.group_id)
-            .unwrap()
-            .can_undo
+    assert_eq!(
+        Catalog::item(&*store, left.id).unwrap().subtitle,
+        "Edited after grouping"
     );
 }
 
@@ -1349,26 +1316,7 @@ fn collection_lists_follow_merged_capture_ownership_and_guarded_undo() {
             .iter()
             .all(|entry| entry.item_id == Some(right.id))
     );
-    service
-        .undo_album_group(&actor, merged.group_id, &command())
-        .unwrap();
-    let view = service
-        .collection_list_view(
-            &actor,
-            collection.id,
-            list.id,
-            ListEntriesQuery {
-                cursor: None,
-                limit: None,
-            },
-        )
-        .unwrap();
-    assert!(
-        view.entries
-            .items
-            .iter()
-            .all(|entry| entry.item_id == Some(left.id))
-    );
+    let _ = merged;
     let missing = CollectionService::new(store.clone(), Arc::new(Registry::default()));
     let view = missing
         .collection_list_view(
@@ -1588,14 +1536,7 @@ fn automatic_disc_grouping_recovers_existing_metadata_preserves_inventory_and_ho
         .find(|item| !item.deleted)
         .unwrap();
     assert_eq!(destination.captures.len(), 2);
-    let group = service
-        .album_group_undo(&actor, destination.lifecycle.merge_group.unwrap())
-        .unwrap();
-    assert!(
-        group.group.automatic && group.can_undo,
-        "{:?}",
-        group.reason
-    );
+    assert!(destination.lifecycle.merge_group.is_some());
     assert_eq!(destination.specimens.len(), 2);
     assert!(destination.specimens.iter().all(|copy| {
         copy.private_notes
@@ -1633,15 +1574,25 @@ fn automatic_disc_grouping_recovers_existing_metadata_preserves_inventory_and_ho
         );
     }
     store.reindex().unwrap();
-    let group = album.lifecycle.merge_group.unwrap();
-    let undo = service.album_group_undo(&actor, group).unwrap();
-    assert!(undo.can_undo, "{:?}", undo.reason);
-    service.undo_album_group(&actor, group, &command()).unwrap();
+    let current = store.item(album.id).unwrap();
+    let split_capture = items[2].captures[0].id;
+    let split = service
+        .split_item_captures(
+            &actor,
+            album.id,
+            collector_app::SplitItemCaptures {
+                expected_revision: current.revision,
+                capture_ids: vec![split_capture],
+                preserve_release: false,
+            },
+            &command(),
+        )
+        .unwrap();
     service.reconcile_automatic_album_groups().unwrap();
     assert_eq!(store.item(album.id).unwrap().captures.len(), 2);
     assert!(
         store
-            .item(items[2].id)
+            .item(split.new_item_id)
             .unwrap()
             .lifecycle
             .automatic_grouping_disabled
@@ -1652,7 +1603,7 @@ fn automatic_disc_grouping_recovers_existing_metadata_preserves_inventory_and_ho
         Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
     let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
     service.reconcile_automatic_album_groups().unwrap();
-    assert!(!store.item(items[2].id).unwrap().deleted);
+    assert!(!store.item(split.new_item_id).unwrap().deleted);
 }
 
 #[test]
@@ -4629,15 +4580,101 @@ fn album_group_assembles_imported_cd_copies_and_reports_missing_discs() {
         reason.sentence
     );
     assert_eq!(ways(&reason), [actions::ACCEPT_AS_IS]);
+    let _ = result;
+}
 
-    // Undoing restores both original entries cleanly.
-    service
-        .undo_album_group(&actor, result.group_id, &command())
+#[test]
+fn split_item_captures_supports_clean_and_preserve_release_modes() {
+    let (_root, store, actor, service, collection) = setup();
+    let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0, 1]);
+    let (_, disc1_id) = &discs[0];
+    let (_, disc2_id) = &discs[1];
+    let release = boxed_release(&[&[disc1_id], &[disc2_id]], "split-test");
+    choose_release(&service, &actor, item, &release);
+    let original = store.item(item).unwrap();
+    let cap2 = original.captures[1].id;
+
+    // Default (preserve_release: false): split-off entry starts fresh without chosen release.
+    let split_clean = service
+        .split_item_captures(
+            &actor,
+            item,
+            collector_app::SplitItemCaptures {
+                expected_revision: original.revision,
+                capture_ids: vec![cap2],
+                preserve_release: false,
+            },
+            &command(),
+        )
         .unwrap();
-    let restored_a = Catalog::item(&*store, saved_a.id).unwrap();
-    let restored_b = Catalog::item(&*store, saved_b.id).unwrap();
-    assert!(restored_a.specimens[0].components.is_empty());
-    assert!(restored_b.specimens[0].components.is_empty());
+    assert_eq!(store.item(item).unwrap().captures.len(), 1);
+    let clean_new = store.item(split_clean.new_item_id).unwrap();
+    assert_eq!(clean_new.captures.len(), 1);
+    assert_eq!(clean_new.captures[0].id, cap2);
+    assert!(clean_new.lifecycle.automatic_grouping_disabled);
+    assert!(
+        store
+            .metadata_authority(collection.id, split_clean.new_item_id)
+            .unwrap()
+            .is_none()
+    );
+
+    // preserve_release: true: split-off entry copies the parent's chosen release.
+    let (item2, discs2) = cd_entry(&service, &store, &actor, collection.id, &[0, 1]);
+    let release2 = boxed_release(&[&[&discs2[0].1], &[&discs2[1].1]], "split-copy");
+    choose_release(&service, &actor, item2, &release2);
+    let original2 = store.item(item2).unwrap();
+    let cap2_copy = original2.captures[1].id;
+    let split_copy = service
+        .split_item_captures(
+            &actor,
+            item2,
+            collector_app::SplitItemCaptures {
+                expected_revision: original2.revision,
+                capture_ids: vec![cap2_copy],
+                preserve_release: true,
+            },
+            &command(),
+        )
+        .unwrap();
+    let copy_auth = store
+        .metadata_authority(collection.id, split_copy.new_item_id)
+        .unwrap()
+        .expect("preserve_release copies metadata authority");
+    assert_eq!(
+        copy_auth
+            .authority
+            .selected_candidate
+            .as_ref()
+            .map(|c| c.provider_record_id.as_str()),
+        Some(release2.release_id.as_str())
+    );
+    // Catalog rebuild must succeed with preserve_release: true and keep the copied release.
+    store.reindex().unwrap();
+    let rebuilt_auth = store
+        .metadata_authority(collection.id, split_copy.new_item_id)
+        .unwrap()
+        .expect("copied metadata authority survives reindex");
+    assert_eq!(
+        rebuilt_auth
+            .authority
+            .selected_candidate
+            .as_ref()
+            .map(|c| c.provider_record_id.as_str()),
+        Some(release2.release_id.as_str())
+    );
+    // Purging the original source item after a split must leave the split-off item intact.
+    remove_and_purge(&service, &store, &actor, item2);
+    assert!(matches!(store.item(item2), Err(Error::NotFound)));
+    assert_eq!(
+        store.item(split_copy.new_item_id).unwrap().captures.len(),
+        1
+    );
+    store.reindex().unwrap();
+    assert_eq!(
+        store.item(split_copy.new_item_id).unwrap().captures.len(),
+        1
+    );
 }
 
 #[test]

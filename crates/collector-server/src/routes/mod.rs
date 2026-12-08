@@ -282,7 +282,7 @@ pub(crate) fn curation_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(album_group_proposals))
         .routes(routes!(preview_album_group))
         .routes(routes!(confirm_album_group))
-        .routes(routes!(album_group_undo, undo_album_group))
+        .routes(routes!(split_item_captures))
         .routes(routes!(acquire_metadata))
         .routes(routes!(complete_metadata_acquisition))
         .routes(routes!(apply_metadata_snapshot))

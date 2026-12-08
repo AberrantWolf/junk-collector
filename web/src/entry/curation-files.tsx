@@ -48,14 +48,18 @@ function ImportCard({
   replacing,
   onUploading,
   onDeleted,
+  onSplit,
 }: CuratorPartProps & {
   capture: Capture;
   name: string;
   replacing: boolean;
   onUploading: (importId: string | undefined) => void;
   onDeleted: (message: string) => void;
+  onSplit: (message: string, newItemId: string) => void;
 }) {
-  const [action, setAction] = useState<'retained' | 'upload' | 'delete'>();
+  const [action, setAction] = useState<'retained' | 'upload' | 'split' | 'delete'>();
+  const [preserveRelease, setPreserveRelease] = useState(false);
+  const [splitting, setSplitting] = useState(false);
   const [queueNotice, setQueueNotice] = useState<{ error: boolean; text: string }>();
   const masters = originals(capture);
   const files = masters.flatMap((value) =>
@@ -93,6 +97,17 @@ function ImportCard({
             {!replacing && (
               <button type="button" onClick={() => setAction('upload')}>
                 Replace with new files
+              </button>
+            )}
+            {item.domain.module === 'org.junk.music' && item.captures.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPreserveRelease(false);
+                  setAction('split');
+                }}
+              >
+                Move to new entry…
               </button>
             )}
             <button type="button" onClick={() => setAction('delete')}>
@@ -157,6 +172,62 @@ function ImportCard({
           onError={fail}
           onClose={() => setAction(undefined)}
         />
+      )}
+      {action === 'split' && (
+        <div className="notice" role="region" aria-label="Move import to a new entry">
+          <p>Move {name} to its own separate entry.</p>
+          <label>
+            <input
+              type="checkbox"
+              checked={preserveRelease}
+              disabled={splitting}
+              onChange={(event) => setPreserveRelease(event.target.checked)}
+            />{' '}
+            Keep this entry’s release and details (split into a copy of the same release)
+          </label>
+          <p className="muted">
+            {preserveRelease
+              ? 'The new entry will inherit this entry’s chosen release and details.'
+              : 'The new entry will start fresh without this entry’s release so it can be matched on its own.'}
+          </p>
+          <div className="inline-actions">
+            <button
+              type="button"
+              className="primary"
+              disabled={splitting || busy}
+              onClick={async () => {
+                setSplitting(true);
+                setBusy(true);
+                try {
+                  const res = await api<S['SplitItemCapturesResult']>(
+                    `/items/${item.id}/split-captures`,
+                    {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        expected_revision: item.revision,
+                        capture_ids: [capture.id],
+                        preserve_release: preserveRelease,
+                      }),
+                    },
+                  );
+                  setAction(undefined);
+                  onSplit(`Moved ${name} to a new entry.`, res.new_item_id);
+                  await reload();
+                } catch (e) {
+                  fail(e);
+                } finally {
+                  setSplitting(false);
+                  setBusy(false);
+                }
+              }}
+            >
+              {splitting ? 'Moving…' : 'Move to new entry'}
+            </button>
+            <button type="button" disabled={splitting} onClick={() => setAction(undefined)}>
+              Cancel
+            </button>
+          </div>
+        </div>
       )}
       {action === 'delete' && (
         <DeleteFilesDialog
@@ -340,6 +411,7 @@ function Imports(props: CuratorPartProps) {
   // Said here, not on the import's card: deleting its files removes the card.
   // Named by date, source and size, since the card is gone afterwards.
   const [deleted, setDeleted] = useState('');
+  const [splitNotice, setSplitNotice] = useState<{ text: string; newItemId: string }>();
   const panel =
     item.reimport_import_id && item.reimport_import_id !== uploading
       ? item.reimport_import_id
@@ -367,6 +439,16 @@ function Imports(props: CuratorPartProps) {
           {deleted}
         </p>
       )}
+      {splitNotice && (
+        <p role="status" className="notice">
+          {splitNotice.text}{' '}
+          <a
+            href={`/entry/${encodeURIComponent(splitNotice.newItemId)}?collection=${encodeURIComponent(item.collection_id)}`}
+          >
+            Open new entry
+          </a>
+        </p>
+      )}
       {item.captures.length ? (
         item.captures.map((capture) => (
           <ImportCard
@@ -377,6 +459,7 @@ function Imports(props: CuratorPartProps) {
             replacing={replacing}
             onUploading={setUploading}
             onDeleted={setDeleted}
+            onSplit={(text, newItemId) => setSplitNotice({ text, newItemId })}
           />
         ))
       ) : (

@@ -3110,7 +3110,7 @@ fn a_disc_from_a_combined_album_can_be_deleted() {
     );
     // The disc that came from the merged entry is named in the combine record.
     let disc = store.item(merged).unwrap().captures[0].id;
-    let grouped = combine(&service, &store, &actor, album, merged);
+    let _grouped = combine(&service, &store, &actor, album, merged);
     let current = store.item(album).unwrap();
     service
         .purge_item_files(
@@ -3128,8 +3128,6 @@ fn a_disc_from_a_combined_album_can_be_deleted() {
         archive_paths_mentioning(root.path(), &disc.to_string()),
         Vec::<String>::new()
     );
-    let undo = service.album_group_undo(&actor, grouped);
-    assert!(matches!(undo, Err(Error::Invalid(_))));
     drop(service);
     drop(store);
     let store = reopen_and_rebuild(&root);

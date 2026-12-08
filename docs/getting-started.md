@@ -170,8 +170,9 @@ from (typing a new one makes it yours; **Use the match's name** puts it back),
 the chosen match set beside your own files (track counts, track lengths and the
 disc ID), other matches, a MusicBrainz search, the cover and, for an album
 another entry may belong with, album grouping: **Check the grouping** combines
-them (keeping every copy), **These are separate** stops the suggestion, and an
-album that is already a grouping has **Undo album grouping**. An uploaded cover
+them (keeping every copy), **These are separate** stops the suggestion, and a
+disc can be moved back out into its own entry from the album's **Files** tab
+(**Move to new entry…**). An uploaded cover
 is used at once; a cover you no longer want can be deleted for good, except the
 one you chose, until you choose another. **Copies** records the physical copies you own (with
 their parts, such as discs, case and booklet), who has one on loan (a loan's

@@ -67,10 +67,10 @@ observation, snapshot and recipe. Paths and SQLite row IDs are never identity.
   folder go with it, as do that entry's schema migration markers (startup
   checks each marker's entry exists, so they are removed first). An entry
   whose folder still holds another entry's files can only stay removed.
-- A combine record names the exact files of every entry it combined, and is
-  checked when the archive loads. Deleting any of those files retires the
-  record: it keeps the surviving members, and its undo data is replaced by a
-  note, so that combine can no longer be undone.
+- A publication-group manifest names the exact revision files committed together
+  atomically, and is checked when the archive loads. Deleting any of those
+  files trims them from the manifest (and scrubs legacy decision payloads) or
+  removes the manifest once no surviving members remain.
 - Importing a dump does not invent a physical copy unless the user confirms one
   (guided physical imports default to one owned copy). Digital purchases create
   no specimen.

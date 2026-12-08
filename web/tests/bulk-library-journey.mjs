@@ -193,18 +193,10 @@ export async function bulkLibraryJourney(page, { scratch, hasFlac, startProvider
   await grouping.getByRole('button', { name: 'Confirm album grouping', exact: true }).focus();
   await page.keyboard.press('Enter');
   // Review goes back to its list and says what was combined, with a way to
-  // the album; its Identity tab holds the undo.
+  // the album; its Files tab offers moving an import back out into a new entry.
   const combined = page.getByRole('status').filter({ hasText: /^Combined 2 entries into/ });
   await combined.getByRole('button', { name: 'Open it', exact: true }).click();
   await expect.poll(() => new URL(page.url()).pathname).toBe(`/entry/${ids[1]}`);
-  await page
-    .getByRole('navigation', { name: 'Bulk resolved album sections' })
-    .getByRole('button', { name: 'Identity', exact: true })
-    .click();
-  await page
-    .getByRole('region', { name: 'Album grouping history' })
-    .getByRole('button', { name: 'Undo album grouping' })
-    .waitFor();
   const destinationId = ids[1];
   const merged = await page.evaluate(
     async (ids) => Promise.all(ids.map(async (id) => await readCatalog(`/api/v1/items/${id}`))),

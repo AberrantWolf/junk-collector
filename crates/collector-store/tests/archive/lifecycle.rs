@@ -5278,27 +5278,36 @@ fn an_entry_combined_and_then_separated_can_still_be_deleted() {
         admit_one_track(&service, &actor, collection.id),
         admit_one_track(&service, &actor, collection.id),
     );
-    let grouped = combine(&service, &store, &actor, left, right);
-    service
-        .undo_album_group(&actor, grouped, &command())
+    let _grouped = combine(&service, &store, &actor, left, right);
+    let combined = store.item(left).unwrap();
+    let split_capture = combined.captures[1].id;
+    let split = service
+        .split_item_captures(
+            &actor,
+            left,
+            collector_app::SplitItemCaptures {
+                expected_revision: combined.revision,
+                capture_ids: vec![split_capture],
+                preserve_release: false,
+            },
+            &command(),
+        )
         .unwrap();
-    remove_and_purge(&service, &store, &actor, right);
-    assert!(matches!(store.item(right), Err(Error::NotFound)));
+    let separated = split.new_item_id;
+    remove_and_purge(&service, &store, &actor, separated);
+    assert!(matches!(store.item(separated), Err(Error::NotFound)));
     assert_eq!(
-        rows_mentioning_outside_lookup_history(root.path(), &right.to_string()),
+        rows_mentioning_outside_lookup_history(root.path(), &separated.to_string()),
         Vec::<String>::new()
-    );
-    // The combine named the deleted entry, so it can no longer be undone.
-    let refused = service.album_group_undo(&actor, grouped);
-    assert!(
-        matches!(&refused, Err(Error::Invalid(message)) if message.contains("permanently deleted")),
-        "{refused:?}"
     );
     assert_eq!(store.item(left).unwrap().captures.len(), 1);
     drop(service);
     drop(store);
     let store = reopen_and_rebuild(&root);
-    assert!(matches!(Catalog::item(&store, right), Err(Error::NotFound)));
+    assert!(matches!(
+        Catalog::item(&store, separated),
+        Err(Error::NotFound)
+    ));
     assert_eq!(Catalog::item(&store, left).unwrap().captures.len(), 1);
 }
 

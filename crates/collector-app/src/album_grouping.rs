@@ -92,11 +92,34 @@ pub struct AlbumGroupResult {
     pub destination: ItemId,
     pub sources: Vec<ItemId>,
 }
-#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
-pub struct AlbumGroupUndo {
-    pub group: AlbumGroupResult,
-    pub can_undo: bool,
-    pub reason: Option<String>,
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SplitItemCaptures {
+    pub expected_revision: Revision,
+    pub capture_ids: Vec<CaptureId>,
+    /// When false (default), the split-off entry starts fresh without the
+    /// parent's chosen release so it can be matched on its own. When true, the
+    /// split-off entry inherits the parent's release and metadata as a copy of
+    /// the same edition.
+    #[serde(default)]
+    pub preserve_release: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct SplitItemCapturesResult {
+    pub source_item_id: ItemId,
+    pub new_item_id: ItemId,
+    pub moved_captures: Vec<CaptureId>,
+}
+#[derive(Clone, Debug)]
+pub struct SplitItemCapturesPublication {
+    pub transaction_id: TransactionId,
+    pub result: SplitItemCapturesResult,
+    pub source_before: Item,
+    pub source_after: Item,
+    pub source_metadata_before: Option<MetadataAuthorityRecord>,
+    pub source_metadata_after: Option<MetadataAuthorityRecord>,
+    pub new_item: Item,
+    pub new_metadata: Option<MetadataAuthorityRecord>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GroupedItemRevision {
@@ -109,7 +132,6 @@ pub struct GroupedItemRevision {
 pub struct AlbumGroupPublication {
     pub result: AlbumGroupResult,
     pub entries: Vec<GroupedItemRevision>,
-    pub undo_of: Option<TransactionId>,
     /// Read-set guards used before commit only, not retained as duplicate history.
     #[serde(skip)]
     pub membership_guards: Vec<(ItemId, Digest, Digest)>,
@@ -128,7 +150,11 @@ pub trait AlbumGroupingPort: Send + Sync {
         user: UserId,
         publication: AlbumGroupPublication,
     ) -> Result<AlbumGroupResult>;
-    fn album_group_publication(&self, group: TransactionId) -> Result<AlbumGroupPublication>;
+    fn publish_split_item_captures(
+        &self,
+        user: UserId,
+        publication: SplitItemCapturesPublication,
+    ) -> Result<SplitItemCapturesResult>;
 }
 
 fn identical<T: Serialize>(left: &T, right: &T) -> Result<bool> {
@@ -790,7 +816,6 @@ impl CollectionService {
                     sources,
                 },
                 entries,
-                undo_of: None,
                 membership_guards: vec![],
                 membership_groups: vec![],
             },
@@ -1098,119 +1123,423 @@ impl CollectionService {
         record.validate_display(&candidates)?;
         Ok(record)
     }
-    pub fn album_group_undo(
+    pub fn split_item_captures(
         &self,
         actor: &Principal,
-        group: TransactionId,
-    ) -> Result<AlbumGroupUndo> {
-        let publication = self.grouping.album_group_publication(group)?;
-        for entry in &publication.entries {
-            self.authorize(actor, entry.after.collection_id, Action::Curate)?;
-        }
-        let mut reason = None;
-        for entry in &publication.entries {
-            let item = self.reader.item(entry.after.id)?;
-            if !identical(&item, &entry.after)? {
-                reason=Some("Something in this group changed since grouping, so it can't be undone automatically.".into());
-                break;
-            }
-            let authority = self
-                .processing
-                .metadata_authority(item.collection_id, item.id)?;
-            if !identical(
-                &authority,
-                &entry
-                    .metadata_after
-                    .as_ref()
-                    .or(entry.metadata_before.as_ref())
-                    .cloned(),
-            )? {
-                reason =
-                    Some("Names or details changed after grouping, so it can no longer be undone automatically.".into());
-                break;
-            }
-        }
-        Ok(AlbumGroupUndo {
-            group: publication.result,
-            can_undo: reason.is_none(),
-            reason,
-        })
-    }
-    pub fn undo_album_group(
-        &self,
-        actor: &Principal,
-        group: TransactionId,
+        item_id: ItemId,
+        command: SplitItemCaptures,
         context: &CommandContext,
-    ) -> Result<AlbumGroupResult> {
-        self.execute_command(actor, context, "album.group.undo", &group, |effects| {
-            if !self.album_group_undo(actor, group)?.can_undo {
-                return Err(Error::Conflict);
-            }
-            let original = self.grouping.album_group_publication(group)?;
-            let mut inverse = original.clone();
-            inverse.undo_of = Some(group);
-            inverse.result.group_id = TransactionId(deterministic_inventory_uuid(
-                actor.user_id,
-                "album.group.undo",
-                context.key(),
-            ));
-            for entry in &mut inverse.entries {
-                std::mem::swap(&mut entry.before, &mut entry.after);
-                entry.after.revision = Revision(
-                    entry
-                        .before
+    ) -> Result<SplitItemCapturesResult> {
+        self.execute_command(
+            actor,
+            context,
+            "item.split_captures",
+            &(item_id, &command),
+            |effects| {
+                let source_before = self.reader.item(item_id)?;
+                self.authorize(actor, source_before.collection_id, Action::Curate)?;
+                if source_before.deleted {
+                    return Err(Error::NotFound);
+                }
+                if source_before.domain.module.0 != "org.junk.music" {
+                    return Err(Error::Invalid(
+                        "Splitting imports into a new entry is only supported for music albums."
+                            .into(),
+                    ));
+                }
+                let eligibility =
+                    self.content_write_eligibility(actor, source_before.collection_id)?;
+                self.validate_owned_domain(&eligibility, &source_before.domain)?;
+                if source_before.revision != command.expected_revision {
+                    return Err(Error::Conflict);
+                }
+                if command.capture_ids.is_empty() {
+                    return Err(Error::Invalid(
+                        "Choose at least one import to move to a new entry.".into(),
+                    ));
+                }
+                let mut move_set = BTreeSet::new();
+                for capture_id in &command.capture_ids {
+                    if !move_set.insert(*capture_id) {
+                        return Err(Error::Invalid(
+                            "Each import can only be listed once.".into(),
+                        ));
+                    }
+                    if !source_before
+                        .captures
+                        .iter()
+                        .any(|capture| capture.id == *capture_id)
+                    {
+                        return Err(Error::Invalid(
+                            "That import does not belong to this entry.".into(),
+                        ));
+                    }
+                }
+                if move_set.len() >= source_before.captures.len() {
+                    return Err(Error::Invalid(
+                        "Leave at least one import on this entry.".into(),
+                    ));
+                }
+                let now = self.authentication.now();
+                let transaction_id = TransactionId(deterministic_inventory_uuid(
+                    actor.user_id,
+                    "item.split_captures.tx",
+                    context.key(),
+                ));
+                let new_item_id = ItemId(deterministic_inventory_uuid(
+                    actor.user_id,
+                    "item.split_captures.item",
+                    context.key(),
+                ));
+                let mut source_after = source_before.clone();
+                source_after.revision = Revision(
+                    source_before
                         .revision
                         .0
                         .checked_add(1)
                         .ok_or(Error::Conflict)?,
                 );
-                entry.after.updated_at = self.authentication.now();
-                if original.result.automatic {
-                    entry.after.lifecycle.automatic_grouping_disabled = true;
+                source_after.updated_at = now;
+
+                let mut moved_captures = Vec::new();
+                let mut remaining_captures = Vec::new();
+                for capture in source_before.captures.iter().cloned() {
+                    if move_set.contains(&capture.id) {
+                        moved_captures.push(capture);
+                    } else {
+                        remaining_captures.push(capture);
+                    }
                 }
-                let current = entry
-                    .metadata_after
-                    .clone()
-                    .or(entry.metadata_before.clone());
-                let mut restored =
-                    entry
-                        .metadata_before
-                        .clone()
-                        .unwrap_or_else(|| MetadataAuthorityRecord {
-                            resolution_policy: crate::METADATA_RESOLUTION_POLICY,
-                            current_candidates: Some(vec![]),
-                            inventory: Some((&entry.after).into()),
-                            collection_id: entry.after.collection_id,
-                            item_id: entry.after.id,
-                            revision: Revision(0),
-                            authority: MetadataAuthority::default(),
-                            observations: vec![],
-                            display: None,
-                            updated_at: entry.after.updated_at,
-                        });
-                if current.is_some() {
-                    restored.revision = Revision(
-                        current
-                            .as_ref()
-                            .map_or(0, |value| value.revision.0)
-                            .checked_add(1)
-                            .ok_or(Error::Conflict)?,
-                    );
-                    restored.inventory = Some((&entry.after).into());
-                    restored.observations.clear();
-                    restored.updated_at = entry.after.updated_at;
-                    let history = self
-                        .processing
-                        .metadata_candidates(restored.collection_id, restored.item_id)?;
-                    restored.display =
-                        Some(resolve_record_metadata(&entry.after, &restored, &history)?);
-                    entry.metadata_after = Some(restored);
+                let moved_reps: BTreeSet<RepresentationId> = moved_captures
+                    .iter()
+                    .flat_map(|capture| capture.representations.iter().map(|rep| rep.id))
+                    .collect();
+
+                // Move specimens referenced exclusively by moved captures (via
+                // either `specimen_id` or `component_id`) and not pinned by
+                // remaining captures, loans, or assets staying on the source.
+                let moved_specimens_ref: BTreeSet<SpecimenId> = moved_captures
+                    .iter()
+                    .filter_map(|capture| capture.association.specimen_id)
+                    .collect();
+                let remaining_specimens_ref: BTreeSet<SpecimenId> = remaining_captures
+                    .iter()
+                    .filter_map(|capture| capture.association.specimen_id)
+                    .collect();
+                let moved_components: BTreeSet<ComponentId> = moved_captures
+                    .iter()
+                    .filter_map(|capture| capture.association.component_id)
+                    .collect();
+                let remaining_components: BTreeSet<ComponentId> = remaining_captures
+                    .iter()
+                    .filter_map(|capture| capture.association.component_id)
+                    .collect();
+                let asset_pinned_specimens: BTreeSet<SpecimenId> = source_before
+                    .assets
+                    .iter()
+                    .filter_map(|asset| match asset.subject {
+                        AssetSubject::Specimen { specimen_id } => Some(specimen_id),
+                        _ => None,
+                    })
+                    .collect();
+                let mut moved_specimens = Vec::new();
+                let mut remaining_specimens = Vec::new();
+                for specimen in source_before.specimens.iter().cloned() {
+                    let has_moved = moved_specimens_ref.contains(&specimen.id)
+                        || specimen
+                            .components
+                            .iter()
+                            .any(|component| moved_components.contains(&component.id));
+                    let has_remaining = remaining_specimens_ref.contains(&specimen.id)
+                        || specimen
+                            .components
+                            .iter()
+                            .any(|component| remaining_components.contains(&component.id));
+                    if has_moved
+                        && !has_remaining
+                        && specimen.loans.is_empty()
+                        && !asset_pinned_specimens.contains(&specimen.id)
+                    {
+                        moved_specimens.push(specimen);
+                    } else {
+                        remaining_specimens.push(specimen);
+                    }
+                }
+                let moved_specimen_ids: BTreeSet<SpecimenId> =
+                    moved_specimens.iter().map(|specimen| specimen.id).collect();
+                let moved_specimen_components: BTreeSet<ComponentId> = moved_specimens
+                    .iter()
+                    .flat_map(|specimen| specimen.components.iter().map(|c| c.id))
+                    .collect();
+                for capture in &mut moved_captures {
+                    capture.association.item_id = Some(new_item_id);
+                    if capture
+                        .association
+                        .specimen_id
+                        .is_some_and(|sid| !moved_specimen_ids.contains(&sid))
+                    {
+                        capture.association.specimen_id = None;
+                        capture.association.component_id = None;
+                        capture.association.carrier_id = None;
+                    }
+                    if capture
+                        .association
+                        .component_id
+                        .is_some_and(|cid| !moved_specimen_components.contains(&cid))
+                    {
+                        capture.association.component_id = None;
+                        capture.association.carrier_id = None;
+                    }
+                }
+                let mut moved_assets = Vec::new();
+                let mut remaining_assets = Vec::new();
+                for asset in source_before.assets.iter().cloned() {
+                    let belongs_to_moved = match asset.subject {
+                        AssetSubject::Capture { capture_id } => move_set.contains(&capture_id),
+                        AssetSubject::Specimen { specimen_id } => {
+                            moved_specimen_ids.contains(&specimen_id)
+                        }
+                        AssetSubject::Component { component_id } => {
+                            moved_specimen_components.contains(&component_id)
+                        }
+                        _ => false,
+                    };
+                    if belongs_to_moved {
+                        moved_assets.push(asset);
+                    } else {
+                        remaining_assets.push(asset);
+                    }
+                }
+                let moved_asset_ids: BTreeSet<AssetId> =
+                    moved_assets.iter().map(|asset| asset.id).collect();
+                source_after.captures = remaining_captures;
+                source_after.specimens = remaining_specimens;
+                source_after.assets = remaining_assets;
+
+                let new_title = if command.preserve_release {
+                    source_before.title.clone()
                 } else {
-                    entry.metadata_after = None;
+                    let import_names = self.provisional_imports.import_names_for_captures(
+                        &moved_captures.iter().map(|c| c.id).collect::<Vec<_>>(),
+                    )?;
+                    moved_captures
+                        .first()
+                        .and_then(|capture| import_names.get(&capture.id))
+                        .map(|(_, name, _)| name.trim().to_owned())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| source_before.title.clone())
+                };
+                let new_item = Item {
+                    id: new_item_id,
+                    collection_id: source_before.collection_id,
+                    revision: Revision(1),
+                    title: new_title,
+                    subtitle: if command.preserve_release {
+                        source_before.subtitle.clone()
+                    } else {
+                        String::new()
+                    },
+                    identity_link: if command.preserve_release {
+                        source_before.identity_link
+                    } else {
+                        ItemIdentityLink::None
+                    },
+                    metadata: MetadataState::default(),
+                    domain: if command.preserve_release {
+                        source_before.domain.clone()
+                    } else {
+                        ModuleData {
+                            module: source_before.domain.module.clone(),
+                            schema_version: source_before.domain.schema_version,
+                            payload: RawJson::from_value(serde_json::json!({})),
+                        }
+                    },
+                    identity: if command.preserve_release {
+                        source_before.identity.clone()
+                    } else {
+                        IdentityState::Unidentified
+                    },
+                    translations: if command.preserve_release {
+                        source_before.translations.clone()
+                    } else {
+                        vec![]
+                    },
+                    identifiers: if command.preserve_release {
+                        source_before.identifiers.clone()
+                    } else {
+                        vec![]
+                    },
+                    specimens: moved_specimens,
+                    captures: moved_captures,
+                    assets: moved_assets,
+                    purchase_orders: vec![],
+                    wishlist: false,
+                    lifecycle: ItemLifecycle {
+                        automatic_grouping_disabled: true,
+                        ..ItemLifecycle::default()
+                    },
+                    deleted: false,
+                    updated_at: now,
+                };
+                source_after.validate()?;
+                new_item.validate()?;
+
+                let source_metadata_before = self
+                    .processing
+                    .metadata_authority(source_before.collection_id, source_before.id)?;
+                let mut source_metadata_after = None;
+                let mut new_metadata = None;
+                if let Some(before_meta) = source_metadata_before.as_ref() {
+                    let mut next_source_auth = before_meta.authority.clone();
+                    if next_source_auth
+                        .artwork_choice
+                        .is_some_and(|asset_id| moved_asset_ids.contains(&asset_id))
+                    {
+                        next_source_auth.artwork_choice = None;
+                    }
+                    if let Some(ref mut overrides) = next_source_auth.domain_overrides
+                        && overrides.module.0 == "org.junk.music"
+                        && overrides.schema_version == 1
+                        && let Ok(mut music_overrides) =
+                            overrides
+                                .payload
+                                .parse::<collector_modules::music::MusicMetadataOverrides>()
+                    {
+                        let had_changes = music_overrides
+                            .disc_assignments
+                            .iter()
+                            .any(|a| moved_reps.contains(&a.source_representation_id))
+                            || music_overrides
+                                .track_overrides
+                                .iter()
+                                .any(|t| moved_reps.contains(&t.source_representation_id));
+                        if had_changes {
+                            music_overrides
+                                .disc_assignments
+                                .retain(|a| !moved_reps.contains(&a.source_representation_id));
+                            music_overrides
+                                .track_overrides
+                                .retain(|t| !moved_reps.contains(&t.source_representation_id));
+                            overrides.payload = RawJson::from_value(
+                                serde_json::to_value(&music_overrides)
+                                    .map_err(|e| Error::Invalid(e.to_string()))?,
+                            );
+                        }
+                    }
+                    let candidates = self
+                        .processing
+                        .metadata_candidates(source_before.collection_id, source_before.id)?;
+                    let mut record = MetadataAuthorityRecord {
+                        resolution_policy: crate::METADATA_RESOLUTION_POLICY,
+                        current_candidates: before_meta.current_candidates.clone(),
+                        inventory: Some((&source_after).into()),
+                        collection_id: source_after.collection_id,
+                        item_id: source_after.id,
+                        revision: Revision(
+                            before_meta
+                                .revision
+                                .0
+                                .checked_add(1)
+                                .ok_or(Error::Conflict)?,
+                        ),
+                        authority: next_source_auth,
+                        observations: vec![],
+                        display: None,
+                        updated_at: now,
+                    };
+                    record.display = Some(resolve_record_metadata(
+                        &source_after,
+                        &record,
+                        &candidates,
+                    )?);
+                    record.validate()?;
+                    source_metadata_after = Some(record);
+
+                    if command.preserve_release {
+                        let mut copied_auth = before_meta.authority.clone();
+                        copied_auth.artwork_choice = None;
+                        if let Some(ref mut overrides) = copied_auth.domain_overrides
+                            && overrides.module.0 == "org.junk.music"
+                            && overrides.schema_version == 1
+                            && let Ok(mut music_overrides) =
+                                overrides
+                                    .payload
+                                    .parse::<collector_modules::music::MusicMetadataOverrides>()
+                        {
+                            music_overrides
+                                .disc_assignments
+                                .retain(|a| moved_reps.contains(&a.source_representation_id));
+                            music_overrides
+                                .track_overrides
+                                .retain(|t| moved_reps.contains(&t.source_representation_id));
+                            overrides.payload = RawJson::from_value(
+                                serde_json::to_value(&music_overrides)
+                                    .map_err(|e| Error::Invalid(e.to_string()))?,
+                            );
+                        }
+                        let copied_candidates: Vec<MetadataCandidateObservation> = candidates
+                            .iter()
+                            .cloned()
+                            .map(|mut candidate| {
+                                candidate.artwork = None;
+                                candidate
+                            })
+                            .collect();
+                        let copied_observations = if copied_candidates.is_empty() {
+                            vec![]
+                        } else {
+                            vec![MetadataRefreshObservation {
+                                id: ObservationId(transaction_id.0),
+                                outcome: MetadataRefreshOutcome::Candidates,
+                                candidates: copied_candidates.clone(),
+                                raw_observation: RawJson::from_value(
+                                    serde_json::json!({ "kind": "album_split" }),
+                                ),
+                                observed_at: now,
+                            }]
+                        };
+                        let mut new_record = MetadataAuthorityRecord {
+                            resolution_policy: crate::METADATA_RESOLUTION_POLICY,
+                            current_candidates: before_meta.current_candidates.clone(),
+                            inventory: Some((&new_item).into()),
+                            collection_id: new_item.collection_id,
+                            item_id: new_item.id,
+                            revision: Revision(1),
+                            authority: copied_auth,
+                            observations: copied_observations,
+                            display: None,
+                            updated_at: now,
+                        };
+                        new_record.display = Some(resolve_record_metadata(
+                            &new_item,
+                            &new_record,
+                            &copied_candidates,
+                        )?);
+                        new_record.validate()?;
+                        new_record.validate_display(&copied_candidates)?;
+                        new_metadata = Some(new_record);
+                    }
                 }
-                entry.metadata_before = current;
-            }
-            effects.publish_album_group(actor.user_id, inverse)
-        })
+
+                let result = SplitItemCapturesResult {
+                    source_item_id: source_before.id,
+                    new_item_id,
+                    moved_captures: command.capture_ids.clone(),
+                };
+                effects.publish_split_item_captures(
+                    actor.user_id,
+                    SplitItemCapturesPublication {
+                        transaction_id,
+                        result,
+                        source_before,
+                        source_after,
+                        source_metadata_before,
+                        source_metadata_after,
+                        new_item,
+                        new_metadata,
+                    },
+                )
+            },
+        )
     }
 }

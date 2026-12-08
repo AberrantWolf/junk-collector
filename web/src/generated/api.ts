@@ -370,22 +370,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/album-groups/{id}/undo": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["album_group_undo"];
-        put?: never;
-        post: operations["undo_album_group"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -2421,6 +2405,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/items/{id}/split-captures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["split_item_captures"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/items/{id}/verify": {
         parameters: {
             query?: never;
@@ -3613,11 +3613,6 @@ export interface components {
         };
         AlbumGroupSuggestions: {
             groups: components["schemas"]["AlbumGroupSuggestion"][];
-        };
-        AlbumGroupUndo: {
-            can_undo: boolean;
-            group: components["schemas"]["AlbumGroupResult"];
-            reason?: string | null;
         };
         /**
          * @description Why an album can't play as a whole.
@@ -7845,6 +7840,22 @@ export interface components {
         };
         /** Format: uuid */
         SpecimenId: string;
+        SplitItemCaptures: {
+            capture_ids: components["schemas"]["CaptureId"][];
+            expected_revision: components["schemas"]["Revision"];
+            /**
+             * @description When false (default), the split-off entry starts fresh without the
+             *     parent's chosen release so it can be matched on its own. When true, the
+             *     split-off entry inherits the parent's release and metadata as a copy of
+             *     the same edition.
+             */
+            preserve_release?: boolean;
+        };
+        SplitItemCapturesResult: {
+            moved_captures: components["schemas"]["CaptureId"][];
+            new_item_id: components["schemas"]["ItemId"];
+            source_item_id: components["schemas"]["ItemId"];
+        };
         StageInboxImport: {
             package: string;
         };
@@ -9191,73 +9202,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AlbumGroupPreview"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    album_group_undo: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: components["schemas"]["TransactionId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AlbumGroupUndo"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    undo_album_group: {
-        parameters: {
-            query?: never;
-            header: {
-                "Idempotency-Key": string;
-            };
-            path: {
-                id: components["schemas"]["TransactionId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AlbumGroupResult"];
                 };
             };
             /** @description Forbidden */
@@ -15450,6 +15394,62 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    split_item_captures: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: components["schemas"]["ItemId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SplitItemCaptures"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SplitItemCapturesResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

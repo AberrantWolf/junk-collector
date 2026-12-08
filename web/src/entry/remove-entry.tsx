@@ -23,8 +23,6 @@ type Choice = RemovalChoice;
 const hideDetail = 'The entry is hidden and its running work stops. You can restore it later.';
 const hideSeveralDetail =
   'They are hidden and their running work stops. You can restore them later from Removed entries. Deleting for good is on each entry’s own page, under Remove or delete.';
-const combinedNote =
-  'This album was combined from other entries. After this, that combine can no longer be undone.';
 
 const isConflict = (failure: unknown) => isApiRequestError(failure) && failure.status === 409;
 const withRetry = <T,>(request: () => Promise<T>, refresh: () => Promise<void>) =>
@@ -176,11 +174,7 @@ export function RemoveEntryDialog({
             )}
           </div>
         )}
-        {choice !== 'hide' && (
-          <p className="notice">
-            This can’t be undone.{item.merge_group ? ` ${combinedNote}` : ''}
-          </p>
-        )}
+        {choice !== 'hide' && <p className="notice">This can’t be undone.</p>}
         {error && (
           <p role="alert" className="notice error">
             {error}
@@ -299,7 +293,7 @@ export function DeleteFilesDialog({
             The copy record “{copy.label}” stays, because its other discs are still here.
           </p>
         )}
-        <p className="notice">This can’t be undone.{item.merge_group ? ` ${combinedNote}` : ''}</p>
+        <p className="notice">This can’t be undone.</p>
         {error && (
           <p role="alert" className="notice error">
             {error}

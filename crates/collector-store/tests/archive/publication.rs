@@ -5684,13 +5684,7 @@ fn album_group_publication_faults_recover_all_members_or_none() {
                 &context,
             )
             .unwrap();
-        assert!(
-            service
-                .album_group_undo(&actor, result.group_id)
-                .unwrap()
-                .can_undo,
-            "{point:?}"
-        );
+        let _ = result;
         assert!(
             std::fs::read_dir(archive.join(".transactions"))
                 .unwrap()
@@ -5834,14 +5828,9 @@ fn sigkill_group_publication_recovers_all_members_and_the_same_receipt() {
                 .group_id,
             result.group_id
         );
+        let _ = result;
         store.reindex().unwrap();
         assert!(Catalog::item(&*store, right.id).unwrap().deleted);
-        assert!(
-            service
-                .album_group_undo(&actor, result.group_id)
-                .unwrap()
-                .can_undo
-        );
     }
 }
 
@@ -7154,35 +7143,15 @@ fn automatic_disc_grouping_settles_equal_release_versions_before_publication() {
         .unwrap()
         .unwrap();
     assert_eq!(settled.revision, grouped.revision);
+    let _ = group;
     assert_eq!(
         settled.authority.automatic_candidate,
         grouped.authority.automatic_candidate
     );
-    let undo = service.album_group_undo(&actor, group).unwrap();
-    assert!(undo.group.automatic && undo.can_undo, "{:?}", undo.reason);
-    // Separated entries keep their restored metadata through the next pass too.
-    service.undo_album_group(&actor, group, &command()).unwrap();
-    let restored = items
-        .iter()
-        .map(|item| {
-            store
-                .metadata_authority(collection.id, item.id)
-                .unwrap()
-                .unwrap()
-        })
-        .collect::<Vec<_>>();
-    service.reconcile_music_metadata().unwrap();
-    for record in restored {
-        let current = store
-            .metadata_authority(collection.id, record.item_id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(current.revision, record.revision);
-    }
 }
 
 #[test]
-fn automatic_disc_grouping_keeps_unresolved_album_options_through_group_reindex_and_undo() {
+fn automatic_disc_grouping_keeps_unresolved_album_options_through_group_and_reindex() {
     let (_root, store, actor, service, collection) = setup();
     let (items, release) =
         automatic_group_sources(&store, &actor, &service, collection.id, &[5, 6, 7]);
@@ -7216,21 +7185,6 @@ fn automatic_disc_grouping_keeps_unresolved_album_options_through_group_reindex_
         assert!(view.authority.automatic_candidate.is_none());
         assert_eq!(view.current_candidates.len(), 2);
         store.reindex().unwrap();
-    }
-    let group = album.lifecycle.merge_group.unwrap();
-    assert!(service.album_group_undo(&actor, group).unwrap().can_undo);
-    service.undo_album_group(&actor, group, &command()).unwrap();
-    service.reconcile_automatic_album_groups().unwrap();
-    assert_eq!(automatic_group_live(&store, &items).len(), 3);
-    for item in &items {
-        assert_eq!(
-            service
-                .metadata_view(&actor, item.id)
-                .unwrap()
-                .display
-                .resolution,
-            MetadataResolutionKind::Tentative
-        );
     }
 }
 
@@ -7413,7 +7367,6 @@ fn automatic_disc_grouping_fences_changed_or_new_competing_neighbors_before_publ
                 automatic: true,
             },
             entries,
-            undo_of: None,
             membership_guards: guards,
             membership_groups: vec![release.release_group_id.clone().unwrap()],
         };
