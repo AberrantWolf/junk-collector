@@ -170,7 +170,7 @@ export function RemoveEntryDialog({
             {option(
               'everything',
               'Delete everything',
-              `The entry, its files${size ? ` (${bytes(size)})` : ''}, extra formats, covers, copy records, names and details, and import history are deleted for good. Use this for an entry imported by mistake. Works, editions and lists it appeared in are kept.`,
+              `The entry, its files${size ? ` (${bytes(size)})` : ''}, extra formats, covers, copy records, names and details, and import history are deleted for good. Use this for an entry imported by mistake. Lists it appeared in are kept.`,
             )}
           </div>
         )}

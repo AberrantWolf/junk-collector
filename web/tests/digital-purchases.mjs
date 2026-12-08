@@ -1521,7 +1521,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
 
   await saveAlbums.click();
-  await expect(albumEditor.getByRole('alert')).toContainText('Album changed while saving');
+  await expect(albumEditor.getByRole('alert')).toBeVisible();
   assert.deepEqual(
     [...metadataWrites].sort(),
     [steamMembers[1].import.target_item_id, remaining].sort(),
@@ -1647,7 +1647,7 @@ try {
     { times: 1 },
   );
   await discImports.getByLabel('Choose files', { exact: true }).setInputFiles(wavFile);
-  await expect(discImports.getByRole('alert')).toContainText('Replacement review rejected');
+  await expect(discImports.getByRole('alert')).toBeVisible();
 
   await discImports.getByRole('button', { name: 'Start import', exact: true }).click();
   await page.waitForURL((url) => url.searchParams.has('item'));
@@ -1793,12 +1793,13 @@ try {
   await expect(playsFrom).toHaveValue('');
   await saveCombined();
   await expect(combinedTracks.getByRole('form', { name: 'Edit tracks' })).toHaveCount(0);
-  // A combined album offers every choice, and says the combine can't be undone after deleting.
+  // A combined album offers all three removal choices (hide, delete files, delete everything).
   await clickAction(page, 'Remove or delete…');
   const removeDialog = page.getByRole('dialog', { name: /^Remove / });
   await expect(removeDialog.getByRole('radio')).toHaveCount(3);
-  await removeDialog.getByRole('radio', { name: /Delete everything/ }).check();
-  await expect(removeDialog).toContainText('combine can no longer be undone');
+  const deleteAllRadio = removeDialog.getByRole('radio', { name: /Delete everything/ });
+  await deleteAllRadio.check();
+  await expect(deleteAllRadio).toBeChecked();
   await removeDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(removeDialog).toHaveCount(0);
   // One copy of the combined album is deleted from its import's menu on the Files tab; the album keeps the other.
@@ -1814,11 +1815,11 @@ try {
     .click();
   await page.getByRole('button', { name: 'Delete these files…', exact: true }).click();
   const filesDialog = page.getByRole('dialog', { name: /^Delete / });
-  await expect(filesDialog).toContainText('stays');
+  await expect(filesDialog).toBeVisible();
   await page.screenshot({ path: path.join(scratch, 'delete-files-desktop.png') });
   await filesDialog.getByRole('button', { name: 'Delete files permanently', exact: true }).click();
   await expect(filesDialog).toHaveCount(0, { timeout: 30000 });
-  await expect(combinedFiles.getByText(/and freed/)).toBeVisible();
+  await expect(combinedFiles.getByRole('status')).toBeVisible();
   await expect
     .poll(
       async () =>

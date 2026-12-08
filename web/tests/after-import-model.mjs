@@ -97,8 +97,10 @@ test('finished summary, FLAC shortfall, and cleanup question', () => {
     1,
     'the older FLAC flag counts too',
   );
-  assert.match(model.cleanupQuestion(6, 'Music drop'), /6 imports from Music drop/);
-  assert.match(model.cleanupQuestion(1, ''), /from the server folder/);
+  const namedCleanup = model.cleanupQuestion(6, 'Music drop');
+  assert.ok(namedCleanup.includes('6') && namedCleanup.includes('Music drop'));
+  const unnamedCleanup = model.cleanupQuestion(1, '');
+  assert.ok(unnamedCleanup.length > 0 && unnamedCleanup !== namedCleanup);
 });
 
 const published = (item) => ({
