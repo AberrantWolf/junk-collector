@@ -85,7 +85,6 @@ fn startup_undoes_a_deletion_a_crash_interrupted_before_its_rows_went() {
                 revision: Revision(0),
                 title: title.into(),
                 subtitle: String::new(),
-                identity_link: ItemIdentityLink::None,
                 domain: ModuleData {
                     module: ModuleId("org.junk.music".into()),
                     schema_version: 1,
@@ -181,7 +180,6 @@ fn deleting_an_entry_added_by_direct_upload_leaves_a_store_that_opens() {
             revision: Revision(0),
             title: "Uploaded".into(),
             subtitle: String::new(),
-            identity_link: ItemIdentityLink::None,
             domain: ModuleData {
                 module: ModuleId("org.junk.music".into()),
                 schema_version: 1,
@@ -308,7 +306,6 @@ fn pending_deletion(archive: &Path, state: &Path) -> (ItemId, ItemPurgePlan) {
         revision: Revision(0),
         title: "Doomed".into(),
         subtitle: String::new(),
-        identity_link: ItemIdentityLink::None,
         domain: ModuleData {
             module: ModuleId("org.junk.music".into()),
             schema_version: 1,
@@ -384,7 +381,6 @@ fn a_deletion_hands_staged_folders_on_and_leaves_no_rows_about_its_jobs() {
         revision: Revision(0),
         title: "Staged".into(),
         subtitle: String::new(),
-        identity_link: ItemIdentityLink::None,
         domain: ModuleData {
             module: ModuleId("org.junk.music".into()),
             schema_version: 1,
@@ -562,7 +558,6 @@ fn uploaded_entry(archive: &Path, state: &Path) -> (Arc<Store>, Item) {
         revision: Revision(0),
         title: "Uploaded".into(),
         subtitle: String::new(),
-        identity_link: ItemIdentityLink::None,
         domain: ModuleData {
             module: ModuleId("org.junk.music".into()),
             schema_version: 1,
@@ -760,7 +755,6 @@ fn upload_into(
         revision: Revision(0),
         title: title.into(),
         subtitle: String::new(),
-        identity_link: ItemIdentityLink::None,
         domain: ModuleData {
             module: ModuleId("org.junk.music".into()),
             schema_version: 1,

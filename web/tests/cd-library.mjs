@@ -181,7 +181,6 @@ try {
               collection_id: collection,
               title: `Excluded entry ${String(index).padStart(3, '0')}`,
               subtitle: '',
-              identity_link: { kind: 'none' },
               domain_edit: { module: 'org.junk.music', fields: {} },
               identity: 'unidentified',
               translations: [],

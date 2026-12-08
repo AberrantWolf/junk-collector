@@ -93,7 +93,6 @@ try {
           collection_id: collection.id,
           title: 'Existing album',
           subtitle: 'First edition',
-          identity_link: { kind: 'none' },
           domain_edit: { module: 'org.junk.music', fields: { artist: 'Existing artist' } },
           identity: 'unidentified',
           translations: [],

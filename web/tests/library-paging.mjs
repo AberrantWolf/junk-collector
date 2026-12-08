@@ -103,7 +103,6 @@ try {
                   index === count - 2
                     ? 'Edition alternate'
                     : 'Edition ' + Math.floor(index / Math.ceil(count / 3)),
-                identity_link: { kind: 'none' },
                 domain_edit: {
                   module: 'org.junk.music',
                   fields: {

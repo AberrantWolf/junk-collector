@@ -595,7 +595,6 @@ pub struct PresentedItem {
     pub inventory_title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inventory_subtitle: Option<String>,
-    pub identity_link: ItemIdentityLink,
     pub domain: PresentedModuleData,
     pub identity: IdentityState,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -647,7 +646,6 @@ pub struct SaveItemCommand {
     pub collection_id: CollectionId,
     pub title: String,
     pub subtitle: String,
-    pub identity_link: ItemIdentityLink,
     pub domain: ModuleData,
     pub identity: IdentityState,
     pub translations: Vec<LocalizedText>,
@@ -663,7 +661,6 @@ pub struct SaveItemEditCommand {
     pub collection_id: CollectionId,
     pub title: String,
     pub subtitle: String,
-    pub identity_link: ItemIdentityLink,
     pub domain_edit: DomainEdit,
     pub identity: IdentityState,
     pub translations: Vec<LocalizedText>,
@@ -677,7 +674,6 @@ impl From<Item> for SaveItemCommand {
             collection_id: item.collection_id,
             title: item.title,
             subtitle: item.subtitle,
-            identity_link: item.identity_link,
             domain: item.domain,
             identity: item.identity,
             translations: item.translations,
@@ -797,50 +793,6 @@ pub struct CreateAssetCommand {
 pub struct UpdateAssetCommand {
     pub visibility: Visibility,
     pub alt_text: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SaveWorkCommand {
-    pub collection_id: CollectionId,
-    pub provisional: bool,
-    pub title: String,
-    pub translations: Vec<LocalizedText>,
-    pub identifiers: Vec<ProviderIdentity>,
-}
-impl From<Work> for SaveWorkCommand {
-    fn from(work: Work) -> Self {
-        Self {
-            collection_id: work.collection_id,
-            provisional: work.provisional,
-            title: work.title,
-            translations: work.translations,
-            identifiers: work.identifiers,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SaveEditionCommand {
-    pub collection_id: CollectionId,
-    pub work_id: Option<WorkId>,
-    pub provisional: bool,
-    pub title: String,
-    pub expected_components: Vec<ExpectedComponent>,
-    pub identifiers: Vec<ProviderIdentity>,
-}
-impl From<Edition> for SaveEditionCommand {
-    fn from(edition: Edition) -> Self {
-        Self {
-            collection_id: edition.collection_id,
-            work_id: edition.work_id,
-            provisional: edition.provisional,
-            title: edition.title,
-            expected_components: edition.expected_components,
-            identifiers: edition.identifiers,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]

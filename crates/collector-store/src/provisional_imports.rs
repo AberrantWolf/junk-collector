@@ -2435,7 +2435,7 @@ impl Store {
         capture.validate()?;
         {
             let db = lock(&self.db)?;
-            reference_index::validate_change(
+            validate_change(
                 &db,
                 CollectionGraph {
                     captures: vec![capture.clone()],

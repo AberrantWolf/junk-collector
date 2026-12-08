@@ -937,7 +937,6 @@ impl CollectionService {
                     revision: Revision(0),
                     title: intent.default_title.clone(),
                     subtitle: String::new(),
-                    identity_link: ItemIdentityLink::None,
                     domain: ModuleData {
                         module: eligibility.owner.clone(),
                         schema_version: eligibility.schema_version,
@@ -1318,7 +1317,6 @@ impl CollectionService {
             || !item.assets.is_empty()
             || item.title != intent.default_title
             || !item.subtitle.is_empty()
-            || item.identity_link != ItemIdentityLink::None
             || item.identity != IdentityState::Unidentified
             || !item.translations.is_empty()
             || !item.identifiers.is_empty()

@@ -136,8 +136,6 @@ test('attachment groups, subject choices, staging, failure recovery, and deletio
   );
   assert.equal(model.subjectLabel(item, { kind: 'capture', capture_id: 'gone' }), 'An import');
   assert.equal(model.subjectLabel(item, { kind: 'specimen', specimen_id: 'unknown' }), 'A copy');
-  assert.equal(model.sharedWithOtherEntries({ kind: 'work', work_id: 'w' }), true);
-  assert.equal(model.sharedWithOtherEntries({ kind: 'specimen', specimen_id: 'copy-a' }), false);
 
   // New rows: documents start private, pictures shared; bad files are marked
   // and never sent.

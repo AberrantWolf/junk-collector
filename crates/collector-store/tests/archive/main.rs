@@ -223,47 +223,6 @@ fn subprocess_command_receipt_worker() {
                 .unwrap(),
         )
         .unwrap(),
-        "work.save" => serde_json::to_value(
-            effects
-                .save_work(
-                    Work {
-                        id: WorkId::new(),
-                        collection_id: collection,
-                        revision: Revision(0),
-                        provisional: true,
-                        title: "Work".into(),
-                        translations: vec![],
-                        identifiers: vec![],
-                        migration_provenance: vec![],
-                        deleted: false,
-                        updated_at: chrono::Utc::now(),
-                    },
-                    Revision(0),
-                )
-                .unwrap(),
-        )
-        .unwrap(),
-        "edition.save" => serde_json::to_value(
-            effects
-                .save_edition(
-                    Edition {
-                        id: EditionId::new(),
-                        collection_id: collection,
-                        revision: Revision(0),
-                        work_id: None,
-                        provisional: true,
-                        title: "Edition".into(),
-                        expected_components: vec![],
-                        identifiers: vec![],
-                        migration_provenance: vec![],
-                        deleted: false,
-                        updated_at: chrono::Utc::now(),
-                    },
-                    Revision(0),
-                )
-                .unwrap(),
-        )
-        .unwrap(),
         "capture.save" => serde_json::to_value(
             effects
                 .save_capture(

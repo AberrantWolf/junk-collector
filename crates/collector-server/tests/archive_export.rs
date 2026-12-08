@@ -76,7 +76,6 @@ fn archive_export_cli_preserves_history_unknown_data_artwork_and_lists_with_fres
                 collection_id,
                 title: "Exported Game".into(),
                 subtitle: String::new(),
-                identity_link: ItemIdentityLink::None,
                 domain: ModuleData {
                     module: ModuleId("org.junk.games".into()),
                     schema_version: 1,

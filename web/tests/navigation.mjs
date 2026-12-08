@@ -72,7 +72,6 @@ try {
             collection_id: collections[0].id,
             title,
             subtitle,
-            identity_link: { kind: 'none' },
             domain_edit: { module: 'org.junk.music', fields: { artist } },
             identity: 'unidentified',
             translations: [],

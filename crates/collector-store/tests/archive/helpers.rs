@@ -764,7 +764,6 @@ pub(crate) fn item(collection: CollectionId) -> Item {
         revision: Revision(0),
         title: "風の歌".into(),
         subtitle: "Artist · CD".into(),
-        identity_link: ItemIdentityLink::None,
         domain: ModuleData {
             module: ModuleId("org.junk.music".into()),
             schema_version: 1,
@@ -822,26 +821,6 @@ pub(crate) fn save_inventory(
 ) -> Result<Item> {
     let id = item.id;
     service.save_item(actor, id, item.into(), expected, &command())
-}
-
-pub(crate) fn save_work_record(
-    service: &CollectionService,
-    actor: &Principal,
-    work: Work,
-    expected: Revision,
-) -> Result<Work> {
-    let id = work.id;
-    service.save_work(actor, id, work.into(), expected, &command())
-}
-
-pub(crate) fn save_edition_record(
-    service: &CollectionService,
-    actor: &Principal,
-    edition: Edition,
-    expected: Revision,
-) -> Result<Edition> {
-    let id = edition.id;
-    service.save_edition(actor, id, edition.into(), expected, &command())
 }
 
 pub(crate) fn save_capture_record(

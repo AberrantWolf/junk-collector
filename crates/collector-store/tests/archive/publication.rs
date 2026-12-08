@@ -3565,9 +3565,10 @@ fn domain_patch_receipts_bind_original_request_not_resolved_payload() {
     let edit = |fields: serde_json::Value| -> collector_app::SaveItemEditCommand {
         serde_json::from_value(serde_json::json!({
             "collection_id":collection.id,"title":"Patch replay","subtitle":"",
-            "identity_link":{"kind":"none"},"domain_edit":{"module":"org.junk.music","fields":fields},
+            "domain_edit":{"module":"org.junk.music","fields":fields},
             "identity":"unidentified","translations":[],"identifiers":[],"wishlist":false
-        })).unwrap()
+        }))
+        .unwrap()
     };
     let first = edit(serde_json::json!({"artist":"A"}));
     let key = command();
@@ -5186,11 +5187,11 @@ fn checkpoint_missing_malformed_and_incomplete_projection_rebuild_without_losing
     for damage in [
         "DELETE FROM catalog_checkpoint",
         "UPDATE catalog_checkpoint SET format=999",
-        "DROP TABLE entity_owners",
+        "DROP TABLE components",
         "DROP TABLE collection_lists",
         "DROP TRIGGER checkpoint_collection_lists_INSERT",
         "DROP TABLE items",
-        "DROP TRIGGER references_items_INSERT",
+        "DROP TRIGGER checkpoint_items_INSERT",
     ] {
         let (root, store, actor, service, collection) = setup();
         let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();

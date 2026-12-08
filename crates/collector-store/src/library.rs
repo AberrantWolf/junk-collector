@@ -27,8 +27,6 @@ pub(crate) fn install(connection: &Connection) -> Result<()> {
     }
     drop(rows);
     drop(statement);
-    db.execute_batch("CREATE INDEX IF NOT EXISTS editions_work ON editions(work_id);")
-        .map_err(storage)?;
     for (table, item) in [
         ("items", "SELECT {r}.id AS item_id"),
         (
@@ -40,33 +38,20 @@ pub(crate) fn install(connection: &Connection) -> Result<()> {
         ("metadata_refreshes", "SELECT {r}.item_id"),
         (
             "processing_observations",
-            "SELECT c.item_id FROM entity_owners o JOIN captures c ON c.id=o.root_id WHERE {r}.source_scope='representation' AND o.kind='representation' AND o.id={r}.source_id AND o.collection_id={r}.collection_id AND o.root_kind='capture' AND c.item_id IS NOT NULL",
+            "SELECT cr.item_id FROM capture_representations cr WHERE {r}.source_scope='representation' AND cr.representation_id={r}.source_id AND cr.collection_id={r}.collection_id AND cr.item_id IS NOT NULL",
         ),
         (
             "conversion_recipes",
-            "SELECT c.item_id FROM entity_owners o JOIN captures c ON c.id=o.root_id WHERE o.kind='representation' AND o.id={r}.id AND o.collection_id={r}.collection_id AND o.root_kind='capture' AND c.item_id IS NOT NULL",
+            "SELECT cr.item_id FROM capture_representations cr WHERE cr.representation_id={r}.id AND cr.collection_id={r}.collection_id AND cr.item_id IS NOT NULL",
         ),
-        // Scope asset, work, and edition invalidation to the items that
-        // actually reference them instead of the whole collection.
+        // Scope asset invalidation to the items that actually reference them.
         (
             "assets",
             "SELECT i.id AS item_id FROM items i WHERE i.id=json_extract({r}.record,'$.asset.subject.item_id')
-             UNION SELECT o.root_id AS item_id FROM entity_owners o WHERE o.kind IN ('specimen','component') AND o.id IN (json_extract({r}.record,'$.asset.subject.specimen_id'),json_extract({r}.record,'$.asset.subject.component_id')) AND o.root_kind='item'
+             UNION SELECT i.id AS item_id FROM items i WHERE i.collection_id={r}.collection_id AND json_extract({r}.record,'$.asset.subject.specimen_id') IS NOT NULL AND instr(i.record,json_extract({r}.record,'$.asset.subject.specimen_id'))>0
+             UNION SELECT c.item_id AS item_id FROM components c WHERE c.id=json_extract({r}.record,'$.asset.subject.component_id')
              UNION SELECT c.item_id AS item_id FROM captures c WHERE c.id=json_extract({r}.record,'$.asset.subject.capture_id') AND c.item_id IS NOT NULL
-             UNION SELECT er.root_id AS item_id FROM entity_references er WHERE er.target_kind='work' AND er.target_id=json_extract({r}.record,'$.asset.subject.work_id') AND er.root_kind='item'
-             UNION SELECT er.root_id AS item_id FROM editions e JOIN entity_references er ON er.target_kind='edition' AND er.target_id=e.id AND er.root_kind='item' WHERE e.work_id=json_extract({r}.record,'$.asset.subject.work_id')
-             UNION SELECT er.root_id AS item_id FROM entity_references er WHERE er.target_kind='edition' AND er.target_id=json_extract({r}.record,'$.asset.subject.edition_id') AND er.root_kind='item'
              UNION SELECT ma.id AS item_id FROM metadata_authorities ma WHERE ma.collection_id={r}.collection_id AND json_extract(ma.record,'$.authority.artwork_choice')={r}.id",
-        ),
-        (
-            "works",
-            "SELECT er.root_id AS item_id FROM entity_references er WHERE er.target_kind='work' AND er.target_id={r}.id AND er.root_kind='item'
-             UNION SELECT er.root_id AS item_id FROM editions e JOIN entity_references er ON er.target_kind='edition' AND er.target_id=e.id AND er.root_kind='item' WHERE e.work_id={r}.id",
-        ),
-        (
-            "editions",
-            "SELECT er.root_id AS item_id FROM entity_references er WHERE er.target_kind='edition' AND er.target_id={r}.id AND er.root_kind='item'
-             UNION SELECT er.root_id AS item_id FROM entity_references er WHERE er.target_kind='work' AND er.target_id={r}.work_id AND er.root_kind='item'",
         ),
         (
             "collections",
@@ -460,7 +445,6 @@ mod tests {
             revision: Revision(0),
             title: "Recorded album".into(),
             subtitle: String::new(),
-            identity_link: ItemIdentityLink::None,
             domain: ModuleData {
                 module: ModuleId("org.junk.music".into()),
                 schema_version: 1,
@@ -1716,90 +1700,6 @@ mod tests {
                 .revision,
             first_rev.revision
         );
-
-        // Edition-level and work-level artwork invalidate items linked to that
-        // edition/work without invalidating unrelated items.
-        let work_id = WorkId::new();
-        let edition_id = EditionId::new();
-        let linked = Catalog::save(
-            &*store,
-            Item {
-                id: ItemId::new(),
-                revision: Revision(0),
-                title: "Linked album".into(),
-                ..first.clone()
-            },
-            Revision(0),
-        )
-        .unwrap();
-        {
-            let db = lock(&store.db).unwrap();
-            db.execute(
-                "INSERT INTO works(id,collection_id,revision,record) VALUES(?,?,1,'{}')",
-                params![work_id.to_string(), first.collection_id.to_string()],
-            )
-            .unwrap();
-            db.execute(
-                "INSERT INTO editions(id,collection_id,revision,work_id,record) VALUES(?,?,1,?,'{}')",
-                params![
-                    edition_id.to_string(),
-                    first.collection_id.to_string(),
-                    work_id.to_string()
-                ],
-            )
-            .unwrap();
-            let link_json =
-                serde_json::to_string(&ItemIdentityLink::Edition { edition_id }).unwrap();
-            db.execute(
-                "UPDATE items SET record=json_set(record,'$.identity_link',json(?1)) WHERE id=?2",
-                params![link_json, linked.id.to_string()],
-            )
-            .unwrap();
-        }
-        let linked_before_edition_art = token(linked.id);
-        let first_before_edition_art = token(first.id);
-        let edition_asset_id = AssetId::new();
-        lock(&store.db)
-            .unwrap()
-            .execute(
-                "INSERT INTO assets(id,collection_id,revision,record,deleted) VALUES(?,?,1,?,0)",
-                params![
-                    edition_asset_id.to_string(),
-                    first.collection_id.to_string(),
-                    serde_json::json!({
-                        "asset": {
-                            "id": edition_asset_id,
-                            "subject": { "edition_id": edition_id }
-                        }
-                    })
-                    .to_string()
-                ],
-            )
-            .unwrap();
-        assert_eq!(token(first.id), first_before_edition_art);
-        assert_ne!(token(linked.id), linked_before_edition_art);
-
-        let linked_before_work_art = token(linked.id);
-        let work_asset_id = AssetId::new();
-        lock(&store.db)
-            .unwrap()
-            .execute(
-                "INSERT INTO assets(id,collection_id,revision,record,deleted) VALUES(?,?,1,?,0)",
-                params![
-                    work_asset_id.to_string(),
-                    first.collection_id.to_string(),
-                    serde_json::json!({
-                        "asset": {
-                            "id": work_asset_id,
-                            "subject": { "work_id": work_id }
-                        }
-                    })
-                    .to_string()
-                ],
-            )
-            .unwrap();
-        assert_eq!(token(first.id), first_before_edition_art);
-        assert_ne!(token(linked.id), linked_before_work_art);
 
         // Choosing an asset as cover via metadata_authorities invalidates the
         // choosing item when that asset changes, without invalidating others.

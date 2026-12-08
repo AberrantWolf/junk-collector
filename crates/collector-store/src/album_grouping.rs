@@ -351,7 +351,6 @@ impl AlbumGroupingPort for Store {
                 .iter()
                 .flat_map(|entry| entry.after.assets.clone())
                 .collect(),
-            ..Default::default()
         };
         let mut assets_seen = BTreeSet::new();
         graph.assets.retain(|asset| assets_seen.insert(asset.id));
@@ -360,7 +359,7 @@ impl AlbumGroupingPort for Store {
             .iter()
             .map(|entry| entry.before.id.to_string())
             .collect::<BTreeSet<_>>();
-        reference_index::validate_group_change(&*lock(&self.db)?, graph, collection, &roots)?;
+        validate_group_change(&*lock(&self.db)?, graph, collection, &roots)?;
         let mut candidate_history = std::collections::BTreeMap::new();
         for entry in &publication.entries {
             let mut candidates = collector_app::ProcessingPort::metadata_candidates(
@@ -399,11 +398,6 @@ impl AlbumGroupingPort for Store {
         let mut db = lock(&self.db)?;
         let tx = db.transaction().map_err(storage)?;
         for root in &roots {
-            tx.execute(
-                "DELETE FROM entity_owners WHERE root_kind='item' AND root_id=?",
-                [root],
-            )
-            .map_err(storage)?;
             tx.execute("DELETE FROM components WHERE item_id=?", [root])
                 .map_err(storage)?;
         }
@@ -704,7 +698,6 @@ impl AlbumGroupingPort for Store {
                 .chain(publication.new_item.assets.iter())
                 .cloned()
                 .collect(),
-            ..Default::default()
         };
         let mut assets_seen = BTreeSet::new();
         graph.assets.retain(|asset| assets_seen.insert(asset.id));
@@ -712,7 +705,7 @@ impl AlbumGroupingPort for Store {
             publication.source_before.id.to_string(),
             publication.new_item.id.to_string(),
         ]);
-        reference_index::validate_group_change(&*lock(&self.db)?, graph, collection, &roots)?;
+        validate_group_change(&*lock(&self.db)?, graph, collection, &roots)?;
         let source_candidates = collector_app::ProcessingPort::metadata_candidates(
             self,
             collection,
@@ -731,11 +724,6 @@ impl AlbumGroupingPort for Store {
         let checkpoint = index_checkpoint::PublishedCheckpoint::observe(&self.archive, &paths)?;
         let mut db = lock(&self.db)?;
         let tx = db.transaction().map_err(storage)?;
-        tx.execute(
-            "DELETE FROM entity_owners WHERE root_kind='item' AND root_id=?",
-            [publication.source_before.id.to_string()],
-        )
-        .map_err(storage)?;
         tx.execute(
             "DELETE FROM components WHERE item_id=?",
             [publication.source_before.id.to_string()],

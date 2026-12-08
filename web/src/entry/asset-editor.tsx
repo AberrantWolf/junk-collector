@@ -15,7 +15,6 @@ import {
   attachmentGroups,
   canSend,
   deleteRequest,
-  sharedWithOtherEntries,
   sizeText,
   subjectChoices,
   type UploadRow,
@@ -498,12 +497,6 @@ function DeleteDialog({
           <strong>You can't undo this.</strong> Its stored file is deleted too, which frees the
           space; backups you made keep their own copy. To have it here again, add the file again.
         </p>
-        {sharedWithOtherEntries(asset.subject) && (
-          <p className="notice">
-            It belongs to the release this entry is linked to, so it also goes from the other
-            entries linked to that release.
-          </p>
-        )}
         {chosenCover ? (
           <p className="notice" role="note">
             It is the cover you chose for this entry, so it can't be deleted yet. Choose another

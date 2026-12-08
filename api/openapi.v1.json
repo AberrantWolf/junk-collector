@@ -2139,8 +2139,6 @@
             "schema": {
               "type": "string",
               "enum": [
-                "work",
-                "edition",
                 "item",
                 "specimen",
                 "component",
@@ -12399,42 +12397,6 @@
                 ]
               }
             }
-          },
-          {
-            "type": "object",
-            "required": [
-              "work_id",
-              "kind"
-            ],
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "work"
-                ]
-              },
-              "work_id": {
-                "$ref": "#/components/schemas/WorkId"
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "edition_id",
-              "kind"
-            ],
-            "properties": {
-              "edition_id": {
-                "$ref": "#/components/schemas/EditionId"
-              },
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "edition"
-                ]
-              }
-            }
           }
         ]
       },
@@ -15467,10 +15429,6 @@
           }
         ]
       },
-      "EditionId": {
-        "type": "string",
-        "format": "uuid"
-      },
       "EffectivePermissions": {
         "type": "object",
         "required": [
@@ -17965,7 +17923,6 @@
           "revision",
           "title",
           "subtitle",
-          "identity_link",
           "domain",
           "identity",
           "translations",
@@ -18012,9 +17969,6 @@
           "identity": {
             "$ref": "#/components/schemas/IdentityState"
           },
-          "identity_link": {
-            "$ref": "#/components/schemas/ItemIdentityLink"
-          },
           "lifecycle": {
             "$ref": "#/components/schemas/ItemLifecycle"
           },
@@ -18060,60 +18014,6 @@
       "ItemId": {
         "type": "string",
         "format": "uuid"
-      },
-      "ItemIdentityLink": {
-        "oneOf": [
-          {
-            "type": "object",
-            "required": [
-              "kind"
-            ],
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "none"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "work_id",
-              "kind"
-            ],
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "work"
-                ]
-              },
-              "work_id": {
-                "$ref": "#/components/schemas/WorkId"
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "edition_id",
-              "kind"
-            ],
-            "properties": {
-              "edition_id": {
-                "$ref": "#/components/schemas/EditionId"
-              },
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "edition"
-                ]
-              }
-            }
-          }
-        ]
       },
       "ItemLifecycle": {
         "type": "object",
@@ -24117,7 +24017,6 @@
                 "revision",
                 "title",
                 "subtitle",
-                "identity_link",
                 "domain",
                 "identity",
                 "translations",
@@ -24222,9 +24121,6 @@
                 },
                 "identity": {
                   "$ref": "#/components/schemas/IdentityState"
-                },
-                "identity_link": {
-                  "$ref": "#/components/schemas/ItemIdentityLink"
                 },
                 "import_in_progress": {
                   "type": "boolean"
@@ -25497,7 +25393,6 @@
           "revision",
           "title",
           "subtitle",
-          "identity_link",
           "domain",
           "identity",
           "translations",
@@ -25602,9 +25497,6 @@
           },
           "identity": {
             "$ref": "#/components/schemas/IdentityState"
-          },
-          "identity_link": {
-            "$ref": "#/components/schemas/ItemIdentityLink"
           },
           "import_in_progress": {
             "type": "boolean"
@@ -27306,7 +27198,6 @@
           "collection_id",
           "title",
           "subtitle",
-          "identity_link",
           "domain",
           "identity",
           "translations",
@@ -27328,9 +27219,6 @@
           },
           "identity": {
             "$ref": "#/components/schemas/IdentityState"
-          },
-          "identity_link": {
-            "$ref": "#/components/schemas/ItemIdentityLink"
           },
           "subtitle": {
             "type": "string"
@@ -27373,7 +27261,6 @@
           "collection_id",
           "title",
           "subtitle",
-          "identity_link",
           "domain_edit",
           "identity",
           "translations",
@@ -27395,9 +27282,6 @@
           },
           "identity": {
             "$ref": "#/components/schemas/IdentityState"
-          },
-          "identity_link": {
-            "$ref": "#/components/schemas/ItemIdentityLink"
           },
           "subtitle": {
             "type": "string"
@@ -29062,10 +28946,6 @@
           }
         },
         "additionalProperties": false
-      },
-      "WorkId": {
-        "type": "string",
-        "format": "uuid"
       },
       "WorkJobView": {
         "type": "object",

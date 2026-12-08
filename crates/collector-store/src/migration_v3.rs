@@ -145,9 +145,83 @@ pub(crate) fn read_assets(
         let Some(revision) = revisions.last() else {
             continue;
         };
-        records.push(read_asset_revision(collection, collection_id, revision)?);
+        if let Some(asset) = read_asset_revision_checked(collection, collection_id, revision)? {
+            records.push(asset);
+        }
     }
     Ok(records)
+}
+
+/// Reads and verifies one Asset revision folder, skipping legacy `work`/`edition`
+/// subject assets cleanly (without deleting files) only after manifest & digest
+/// verification succeeds.
+fn read_asset_revision_checked(
+    collection: &Path,
+    collection_id: CollectionId,
+    revision: &Path,
+) -> Result<Option<AssetRecordV3>> {
+    let manifest: V3Manifest =
+        toml::from_str(&fs::read_to_string(revision.join("manifest.v3.toml")).map_err(storage)?)
+            .map_err(storage)?;
+    let bytes = fs::read(revision.join("record.v3.json")).map_err(storage)?;
+    verify_manifest(&manifest, "asset", collection_id, &bytes)?;
+    let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(storage)?;
+    if matches!(
+        raw.pointer("/record/asset/subject/kind")
+            .and_then(serde_json::Value::as_str),
+        Some("work" | "edition")
+    ) {
+        tracing::warn!(
+            path = %revision.display(),
+            "ignoring legacy work/edition asset during index rebuild"
+        );
+        return Ok(None);
+    }
+    let envelope: RevisionEnvelopeV3<AssetRecordV3> =
+        serde_json::from_value(raw).map_err(storage)?;
+    if envelope.schema_version != 3
+        || envelope.record.asset.id.to_string() != manifest.entity_id
+        || envelope.record.collection_id != collection_id
+        || envelope.record.revision != manifest.revision
+    {
+        return Err(Error::Storage(
+            "asset revision envelope does not match manifest".into(),
+        ));
+    }
+    for (role, file) in std::iter::once(("original", &envelope.record.asset.file)).chain(
+        envelope
+            .record
+            .asset
+            .thumbnail
+            .as_ref()
+            .map(|file| ("thumbnail", file)),
+    ) {
+        let mut expected = collection
+            .join("assets")
+            .join(envelope.record.asset.id.to_string())
+            .join("payload")
+            .join(&file.name);
+        if !expected.try_exists().map_err(storage)?
+            && let Some(locator) = envelope
+                .record
+                .legacy_payloads
+                .iter()
+                .find(|locator| locator.role == role)
+        {
+            expected = collection.join(&locator.relative_path);
+        }
+        if !expected.try_exists().map_err(storage)? {
+            return Err(Error::Storage(format!(
+                "missing asset payload {}",
+                expected.display()
+            )));
+        }
+        let actual = Digest::sha256(&fs::read(&expected).map_err(storage)?);
+        if actual.hex != file.digest.hex {
+            return Err(Error::Storage("asset payload digest mismatch".into()));
+        }
+    }
+    Ok(Some(envelope.record))
 }
 
 /// Reads one Asset revision folder, checking its bytes against its manifest

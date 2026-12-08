@@ -1227,11 +1227,6 @@ impl Store {
 
     pub(crate) fn asset_states_for_item_record(&self, item_id: ItemId) -> Result<Vec<AssetState>> {
         let item = self.item(item_id)?;
-        let inherited_work = match item.identity_link {
-            ItemIdentityLink::Work { work_id } => Some(work_id),
-            ItemIdentityLink::Edition { edition_id } => self.edition(edition_id)?.work_id,
-            ItemIdentityLink::None => None,
-        };
         let db = self.read_db()?;
         let mut statement = db
             .prepare("SELECT record FROM assets WHERE collection_id=? ORDER BY id")
@@ -1245,7 +1240,7 @@ impl Store {
         for row in rows {
             let record: archive_v3::AssetRecordV3 =
                 serde_json::from_str(&row.map_err(storage)?).map_err(storage)?;
-            if asset_belongs_to_item(&record.asset, &item, inherited_work) {
+            if asset_belongs_to_item(&record.asset, &item) {
                 states.push(AssetState {
                     collection_id: record.collection_id,
                     revision: record.revision,
@@ -1264,8 +1259,6 @@ impl Store {
     ) -> Result<CollectionId> {
         match subject {
             AssetSubject::Item { item_id } => Ok(self.item(item_id)?.collection_id),
-            AssetSubject::Work { work_id } => Ok(self.work(work_id)?.collection_id),
-            AssetSubject::Edition { edition_id } => Ok(self.edition(edition_id)?.collection_id),
             AssetSubject::Capture { capture_id } => Ok(self.capture(capture_id)?.collection_id),
             AssetSubject::Specimen { .. } | AssetSubject::Component { .. } => {
                 let id = self
@@ -1291,16 +1284,14 @@ impl Store {
             AssetSubject::Component { component_id } => self
                 .subject_owner("component", component_id.0)
                 .map(|(id, _)| Some(id)),
-            AssetSubject::Work { .. } | AssetSubject::Edition { .. } => Ok(None),
         }
     }
 
     fn subject_owner(&self, kind: &str, id: uuid::Uuid) -> Result<(ItemId, CollectionId)> {
-        let db = lock(&self.db)?;
-        db.query_row("SELECT root_id,collection_id FROM entity_owners WHERE kind=? AND id=? AND root_kind='item'",
-            params![kind,id.to_string()], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))
-            .optional().map_err(storage)?.map(|(item,collection)| Ok((ItemId(uuid::Uuid::parse_str(&item).map_err(storage)?),CollectionId(uuid::Uuid::parse_str(&collection).map_err(storage)?))))
-            .unwrap_or(Err(Error::NotFound))
+        let db = self.read_db()?;
+        find_item_owning_nested(&db, None, kind, id)?
+            .map(|item| (item.id, item.collection_id))
+            .ok_or(Error::NotFound)
     }
 
     pub(crate) fn create_asset_record(

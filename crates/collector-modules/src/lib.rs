@@ -245,8 +245,6 @@ pub struct PackageAccess {
 }
 #[derive(Clone, Debug)]
 pub enum OperationEntity {
-    Work(WorkId),
-    Edition(EditionId),
     Item(ItemId),
     Specimen(SpecimenId),
     Component(ComponentId),

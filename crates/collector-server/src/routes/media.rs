@@ -86,8 +86,6 @@ pub(crate) async fn asset_thumbnail(
 #[derive(Clone, Copy, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AssetSubjectKind {
-    Work,
-    Edition,
     Item,
     Specimen,
     Component,
@@ -111,12 +109,6 @@ impl CreateAssetQuery {
     fn subject(&self) -> Result<AssetSubject> {
         let invalid = || Error::Invalid("asset subject ID is invalid".into());
         Ok(match self.subject_kind {
-            AssetSubjectKind::Work => AssetSubject::Work {
-                work_id: self.subject_id.parse().map_err(|_| invalid())?,
-            },
-            AssetSubjectKind::Edition => AssetSubject::Edition {
-                edition_id: self.subject_id.parse().map_err(|_| invalid())?,
-            },
             AssetSubjectKind::Item => AssetSubject::Item {
                 item_id: self.subject_id.parse().map_err(|_| invalid())?,
             },

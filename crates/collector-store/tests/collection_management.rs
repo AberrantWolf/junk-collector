@@ -103,7 +103,6 @@ impl Fixture {
             revision: Revision(0),
             title: "Harbour Lights".into(),
             subtitle: String::new(),
-            identity_link: ItemIdentityLink::None,
             domain: ModuleData {
                 module: ModuleId("org.junk.music".into()),
                 schema_version: 1,

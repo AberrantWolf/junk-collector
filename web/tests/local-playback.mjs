@@ -137,7 +137,6 @@ try {
         collection_id: collection.id,
         title: 'Private route audio',
         subtitle: '',
-        identity_link: { kind: 'none' },
         domain: { module: 'org.junk.music', schema_version: 1, payload: {} },
         identity: 'unidentified',
         translations: [],

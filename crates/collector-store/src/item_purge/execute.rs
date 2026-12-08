@@ -729,7 +729,6 @@ impl Store {
                 AssetSubject::Capture { capture_id } => {
                     scope.captures.contains(&capture_id.to_string())
                 }
-                AssetSubject::Work { .. } | AssetSubject::Edition { .. } => false,
             };
             if !owned {
                 if record
@@ -1176,6 +1175,7 @@ pub(crate) fn entry_row_statements() -> Vec<String> {
         format!("DELETE FROM browse_items WHERE id IN {ITEMS}"),
         format!("DELETE FROM components WHERE item_id IN {ITEMS}"),
         "DELETE FROM captures WHERE id IN (SELECT value FROM json_each(:captures))".into(),
+        "DELETE FROM capture_representations WHERE capture_id IN (SELECT value FROM json_each(:captures))".into(),
         "DELETE FROM legacy_payload_locators WHERE capture_id IN (SELECT value FROM json_each(:captures))".into(),
         "DELETE FROM assets WHERE id IN (SELECT value FROM json_each(:assets))".into(),
         "DELETE FROM evidence WHERE id IN (SELECT value FROM json_each(:evidence))".into(),
@@ -1200,8 +1200,6 @@ pub(crate) fn entry_row_statements() -> Vec<String> {
         format!("DELETE FROM library_entry_basics WHERE item_id IN {ITEMS}"),
         format!("DELETE FROM library_track_entries WHERE item_id IN {ITEMS}"),
         format!("DELETE FROM library_entry_versions WHERE item_id IN {ITEMS}"),
-        "DELETE FROM entity_owners WHERE root_id IN (SELECT value FROM json_each(:roots))".into(),
-        "DELETE FROM entity_references WHERE root_id IN (SELECT value FROM json_each(:roots))".into(),
         // Private rows: the imports, their work and history.
         format!("DELETE FROM private.guided_ingest_intents WHERE (target_item_id IN {ITEMS} AND import_id NOT IN (SELECT value FROM json_each(:kept_imports))) OR import_id IN (SELECT value FROM json_each(:imports))"),
         "DELETE FROM private.imports WHERE id IN (SELECT value FROM json_each(:imports))".into(),

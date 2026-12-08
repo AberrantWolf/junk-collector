@@ -111,7 +111,6 @@ try {
           collection_id: collection.id,
           title: 'Smoke album',
           subtitle: 'Short acceptance',
-          identity_link: { kind: 'none' },
           domain_edit: { module: 'org.junk.music', fields: { artist: 'Fixture ensemble' } },
           identity: 'unidentified',
           translations: [],

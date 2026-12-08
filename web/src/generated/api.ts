@@ -3713,14 +3713,6 @@ export interface components {
             capture_id: components["schemas"]["CaptureId"];
             /** @enum {string} */
             kind: "capture";
-        } | {
-            /** @enum {string} */
-            kind: "work";
-            work_id: components["schemas"]["WorkId"];
-        } | {
-            edition_id: components["schemas"]["EditionId"];
-            /** @enum {string} */
-            kind: "edition";
         };
         /** @description Private operator policy; saved preferences override the startup default. */
         AudioConnectionSettings: {
@@ -4528,8 +4520,6 @@ export interface components {
             /** @enum {string} */
             type: "structured";
         };
-        /** Format: uuid */
-        EditionId: string;
         EffectivePermissions: {
             can_browse: boolean;
             can_curate: boolean;
@@ -5196,7 +5186,6 @@ export interface components {
             id: components["schemas"]["ItemId"];
             identifiers: components["schemas"]["ProviderIdentity"][];
             identity: components["schemas"]["IdentityState"];
-            identity_link: components["schemas"]["ItemIdentityLink"];
             lifecycle?: components["schemas"]["ItemLifecycle"];
             metadata: components["schemas"]["MetadataState"];
             purchase_orders?: components["schemas"]["PurchaseOrder"][];
@@ -5211,18 +5200,6 @@ export interface components {
         };
         /** Format: uuid */
         ItemId: string;
-        ItemIdentityLink: {
-            /** @enum {string} */
-            kind: "none";
-        } | {
-            /** @enum {string} */
-            kind: "work";
-            work_id: components["schemas"]["WorkId"];
-        } | {
-            edition_id: components["schemas"]["EditionId"];
-            /** @enum {string} */
-            kind: "edition";
-        };
         /** @description Archive-owned current workflow and capture selection. Historical captures stay addressable. */
         ItemLifecycle: {
             /** @description An explicit group undo preserves the user's choice to keep entries apart. */
@@ -6812,7 +6789,6 @@ export interface components {
                 id: components["schemas"]["ItemId"];
                 identifiers: components["schemas"]["ProviderIdentity"][];
                 identity: components["schemas"]["IdentityState"];
-                identity_link: components["schemas"]["ItemIdentityLink"];
                 import_in_progress: boolean;
                 inventory_subtitle?: string | null;
                 inventory_title?: string | null;
@@ -7141,7 +7117,6 @@ export interface components {
             id: components["schemas"]["ItemId"];
             identifiers: components["schemas"]["ProviderIdentity"][];
             identity: components["schemas"]["IdentityState"];
-            identity_link: components["schemas"]["ItemIdentityLink"];
             import_in_progress: boolean;
             inventory_subtitle?: string | null;
             inventory_title?: string | null;
@@ -7621,7 +7596,6 @@ export interface components {
             domain: components["schemas"]["ModuleData"];
             identifiers: components["schemas"]["ProviderIdentity"][];
             identity: components["schemas"]["IdentityState"];
-            identity_link: components["schemas"]["ItemIdentityLink"];
             subtitle: string;
             title: string;
             translations: components["schemas"]["LocalizedText"][];
@@ -7640,7 +7614,6 @@ export interface components {
             domain_edit: components["schemas"]["DomainEdit"];
             identifiers: components["schemas"]["ProviderIdentity"][];
             identity: components["schemas"]["IdentityState"];
-            identity_link: components["schemas"]["ItemIdentityLink"];
             subtitle: string;
             title: string;
             translations: components["schemas"]["LocalizedText"][];
@@ -8065,8 +8038,6 @@ export interface components {
             action: components["schemas"]["WorkHistoryAction"];
             target: components["schemas"]["WorkTarget"];
         };
-        /** Format: uuid */
-        WorkId: string;
         WorkJobView: {
             job: components["schemas"]["JobView"];
             prior_failures: components["schemas"]["IngestAttemptView"][];
@@ -10087,7 +10058,7 @@ export interface operations {
     create_asset: {
         parameters: {
             query: {
-                subject_kind: "work" | "edition" | "item" | "specimen" | "component" | "capture";
+                subject_kind: "item" | "specimen" | "component" | "capture";
                 subject_id: string;
                 kind: "cover" | "photo" | "scan" | "document" | "other";
                 visibility: "shared" | "curators";

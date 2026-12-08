@@ -230,11 +230,7 @@ impl Store {
                     .collect::<Result<Vec<_>>>()?
             }
             PackageScope::Representation(id) => {
-                let capture = reference_index::capture_for_representation(
-                    &*lock(&self.db)?,
-                    collection_id,
-                    id,
-                )?;
+                let capture = capture_for_representation(&*lock(&self.db)?, collection_id, id)?;
                 let representation = capture
                     .representations
                     .iter()
@@ -287,11 +283,7 @@ impl Store {
                 open_package_file(&self.state, &path, inventory.files[index].bytes)
             }
             PackageScope::Representation(id) => {
-                let capture = reference_index::capture_for_representation(
-                    &*lock(&self.db)?,
-                    collection_id,
-                    id,
-                )?;
+                let capture = capture_for_representation(&*lock(&self.db)?, collection_id, id)?;
                 let path = if let Some(item_id) = capture.association.item_id {
                     self.representation_path(item_id, id, index)?.0
                 } else {
@@ -894,7 +886,15 @@ fn project_processing(
     tx.execute("INSERT INTO processing_groups(id,result_key,scan_key,first_checked_at,last_checked_at,occurrences) VALUES(?,?,?,?,?,1) ON CONFLICT(result_key) DO UPDATE SET first_checked_at=MIN(first_checked_at,excluded.first_checked_at),last_checked_at=MAX(last_checked_at,excluded.last_checked_at),occurrences=occurrences+1",params![record.observation.id.to_string(),key,scan_key,record.observation.created_at.timestamp_millis(),record.observation.created_at.timestamp_millis()]).map_err(storage)?;
     tx.execute("INSERT INTO processing_members(id,result_id) SELECT ?,id FROM processing_groups WHERE result_key=?",params![record.observation.id.to_string(),key]).map_err(storage)?;
     if let PackageScope::Representation(source) = record.observation.source_fingerprint.source {
-        let item:Option<String>=tx.query_row("SELECT c.item_id FROM entity_owners o JOIN captures c ON c.id=o.root_id WHERE o.kind='representation' AND o.id=?",[source.to_string()],|r|r.get(0)).optional().map_err(storage)?.flatten();
+        let item: Option<String> = tx
+            .query_row(
+                "SELECT item_id FROM capture_representations WHERE representation_id=?1",
+                [source.to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(storage)?
+            .flatten();
         if let Some(item) = item {
             music_search::refresh(tx, item.parse().map_err(storage)?)?;
             // A new result (a read of the tracks, an AccurateRip check) can
@@ -1247,8 +1247,7 @@ impl ProcessingPort for Store {
         source: PackageScope,
     ) -> Result<SourceFingerprint> {
         if let PackageScope::Representation(id) = source {
-            let capture =
-                reference_index::capture_for_representation(&*self.read_db()?, collection, id)?;
+            let capture = capture_for_representation(&*self.read_db()?, collection, id)?;
             let representation = capture
                 .representations
                 .iter()
@@ -1266,7 +1265,7 @@ impl ProcessingPort for Store {
                 .map(|file| file.digest.ok_or(Error::Conflict))
                 .collect::<Result<Vec<_>>>()?,
             PackageScope::Representation(id) => {
-                reference_index::capture_for_representation(&*self.read_db()?, collection, id)?
+                capture_for_representation(&*self.read_db()?, collection, id)?
                     .representations
                     .into_iter()
                     .find(|value| value.id == id)

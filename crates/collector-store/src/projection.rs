@@ -360,22 +360,7 @@ pub(crate) fn project(tx: &Connection, record: &RevisionRecord, path: &str) -> R
     Ok(())
 }
 
-pub(crate) fn item_work_id(item: &Item, editions: &[Edition]) -> Option<WorkId> {
-    match item.identity_link {
-        ItemIdentityLink::Work { work_id } => Some(work_id),
-        ItemIdentityLink::Edition { edition_id } => editions
-            .iter()
-            .find(|edition| edition.id == edition_id)
-            .and_then(|edition| edition.work_id),
-        ItemIdentityLink::None => None,
-    }
-}
-
-pub(crate) fn asset_belongs_to_item(
-    asset: &Asset,
-    item: &Item,
-    inherited_work: Option<WorkId>,
-) -> bool {
+pub(crate) fn asset_belongs_to_item(asset: &Asset, item: &Item) -> bool {
     match asset.subject {
         AssetSubject::Item { item_id } => item_id == item.id,
         AssetSubject::Specimen { specimen_id } => item
@@ -391,11 +376,551 @@ pub(crate) fn asset_belongs_to_item(
         AssetSubject::Capture { capture_id } => {
             item.captures.iter().any(|capture| capture.id == capture_id)
         }
-        AssetSubject::Work { work_id } => inherited_work == Some(work_id),
-        AssetSubject::Edition { edition_id } => {
-            matches!(item.identity_link, ItemIdentityLink::Edition { edition_id: id } if id == edition_id)
+    }
+}
+
+pub(crate) fn capture_for_representation(
+    db: &Connection,
+    collection: CollectionId,
+    id: RepresentationId,
+) -> Result<Capture> {
+    let raw: String = db
+        .query_row(
+            "SELECT c.record FROM capture_representations cr
+             JOIN captures c ON c.id=cr.capture_id
+             WHERE cr.representation_id=?1 AND cr.collection_id=?2",
+            params![id.to_string(), collection.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage)?
+        .ok_or(Error::NotFound)?;
+    serde_json::from_str(&raw).map_err(storage)
+}
+
+pub(crate) fn assets_for_item(
+    db: &Connection,
+    item: &Item,
+) -> Result<Vec<archive_v3::AssetRecordV3>> {
+    let mut subjects = std::collections::BTreeSet::from([("item", item.id.0)]);
+    for specimen in &item.specimens {
+        subjects.insert(("specimen", specimen.id.0));
+        for component in &specimen.components {
+            subjects.insert(("component", component.id.0));
         }
     }
+    subjects.extend(
+        item.captures
+            .iter()
+            .map(|capture| ("capture", capture.id.0)),
+    );
+    let mut assets = std::collections::BTreeMap::new();
+    let mut statement = db
+        .prepare(
+            "SELECT record FROM assets
+             WHERE collection_id=?1 AND deleted=0
+               AND json_extract(record,'$.asset.subject.kind')=?2
+               AND COALESCE(
+                 json_extract(record,'$.asset.subject.item_id'),
+                 json_extract(record,'$.asset.subject.specimen_id'),
+                 json_extract(record,'$.asset.subject.component_id'),
+                 json_extract(record,'$.asset.subject.capture_id')
+               )=?3",
+        )
+        .map_err(storage)?;
+    for (kind, id) in subjects {
+        let rows = statement
+            .query_map(
+                params![item.collection_id.to_string(), kind, id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(storage)?;
+        for row in rows {
+            let record: archive_v3::AssetRecordV3 =
+                serde_json::from_str(&row.map_err(storage)?).map_err(storage)?;
+            assets.insert(record.asset.id, record);
+        }
+    }
+    for id in item.assets.iter().map(|asset| asset.id) {
+        if let Some(raw) = db
+            .query_row(
+                "SELECT record FROM assets WHERE id=?",
+                [id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(storage)?
+        {
+            let record: archive_v3::AssetRecordV3 = serde_json::from_str(&raw).map_err(storage)?;
+            assets.insert(record.asset.id, record);
+        }
+    }
+    Ok(assets.into_values().collect())
+}
+
+fn item_nested_ids(item: &Item) -> Vec<(&'static str, uuid::Uuid)> {
+    let mut ids = Vec::new();
+    for specimen in &item.specimens {
+        ids.push(("specimen", specimen.id.0));
+        for loan in &specimen.loans {
+            ids.push(("loan", loan.id.0));
+        }
+        for component in &specimen.components {
+            ids.push(("component", component.id.0));
+            if let Some(carrier) = &component.carrier {
+                ids.push(("carrier", carrier.id.0));
+            }
+        }
+    }
+    ids
+}
+
+fn item_contains_nested(item: &Item, kind: &str, id: uuid::Uuid) -> bool {
+    match kind {
+        "specimen" => item.specimens.iter().any(|s| s.id.0 == id),
+        "loan" => item
+            .specimens
+            .iter()
+            .any(|s| s.loans.iter().any(|l| l.id.0 == id)),
+        "component" => item
+            .specimens
+            .iter()
+            .any(|s| s.components.iter().any(|c| c.id.0 == id)),
+        "carrier" => item.specimens.iter().any(|s| {
+            s.components
+                .iter()
+                .any(|c| c.carrier.as_ref().is_some_and(|car| car.id.0 == id))
+        }),
+        _ => false,
+    }
+}
+
+pub(crate) fn find_item_owning_nested(
+    db: &Connection,
+    collection: Option<CollectionId>,
+    kind: &str,
+    id: uuid::Uuid,
+) -> Result<Option<Item>> {
+    let id_str = id.to_string();
+    // Fast indexed path via components table for component/carrier/specimen.
+    let fast_item_id: Option<String> = match kind {
+        "component" => db
+            .query_row(
+                "SELECT item_id FROM components WHERE id=?1 AND (?2 IS NULL OR collection_id=?2)",
+                params![&id_str, collection.map(|c| c.to_string())],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?,
+        "carrier" => db
+            .query_row(
+                "SELECT item_id FROM components WHERE carrier_id=?1 AND (?2 IS NULL OR collection_id=?2) LIMIT 1",
+                params![&id_str, collection.map(|c| c.to_string())],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?,
+        "specimen" => db
+            .query_row(
+                "SELECT item_id FROM components WHERE specimen_id=?1 AND (?2 IS NULL OR collection_id=?2) LIMIT 1",
+                params![&id_str, collection.map(|c| c.to_string())],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?,
+        _ => None,
+    };
+    if let Some(item_id) = fast_item_id
+        && let Some(raw) = db
+            .query_row("SELECT record FROM items WHERE id=?1", [&item_id], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()
+            .map_err(storage)?
+    {
+        let mut item: Item = serde_json::from_str(&raw).map_err(storage)?;
+        if item_contains_nested(&item, kind, id) {
+            item.captures.clear();
+            item.assets.clear();
+            return Ok(Some(item));
+        }
+    }
+    if matches!(kind, "component" | "carrier") {
+        // Every persisted component and carrier is projected into `components`.
+        return Ok(None);
+    }
+    let rows: Vec<String> = if let Some(collection) = collection {
+        let mut stmt = db
+            .prepare("SELECT record FROM items WHERE collection_id=?1 AND instr(record,?2)>0")
+            .map_err(storage)?;
+        let iter = stmt
+            .query_map(params![collection.to_string(), &id_str], |row| row.get(0))
+            .map_err(storage)?;
+        iter.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(storage)?
+    } else {
+        let mut stmt = db
+            .prepare("SELECT record FROM items WHERE instr(record,?1)>0")
+            .map_err(storage)?;
+        let iter = stmt
+            .query_map([&id_str], |row| row.get(0))
+            .map_err(storage)?;
+        iter.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(storage)?
+    };
+    for raw in rows {
+        let mut item: Item = serde_json::from_str(&raw).map_err(storage)?;
+        if item_contains_nested(&item, kind, id) {
+            item.captures.clear();
+            item.assets.clear();
+            return Ok(Some(item));
+        }
+    }
+    Ok(None)
+}
+
+fn add_item_to_graph(
+    db: &Connection,
+    graph: &mut CollectionGraph,
+    id: ItemId,
+    collection: CollectionId,
+) -> Result<bool> {
+    if graph.items.iter().any(|v| v.id == id) {
+        return Ok(false);
+    }
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT record FROM items WHERE id=?1 AND collection_id=?2",
+            params![id.to_string(), collection.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage)?;
+    let Some(raw) = raw else {
+        return Ok(false);
+    };
+    let mut item: Item = serde_json::from_str(&raw).map_err(storage)?;
+    item.captures.clear();
+    item.assets.clear();
+    graph.items.push(item);
+    Ok(true)
+}
+
+fn add_capture_to_graph(
+    db: &Connection,
+    graph: &mut CollectionGraph,
+    id: CaptureId,
+    collection: CollectionId,
+) -> Result<bool> {
+    if graph.captures.iter().any(|v| v.id == id) {
+        return Ok(false);
+    }
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT record FROM captures WHERE id=?1 AND collection_id=?2",
+            params![id.to_string(), collection.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage)?;
+    let Some(raw) = raw else {
+        return Ok(false);
+    };
+    graph
+        .captures
+        .push(serde_json::from_str(&raw).map_err(storage)?);
+    Ok(true)
+}
+
+pub(crate) fn validate_change(
+    db: &Connection,
+    graph: CollectionGraph,
+    collection: CollectionId,
+) -> Result<()> {
+    validate_group_change(db, graph, collection, &std::collections::BTreeSet::new())
+}
+
+pub(crate) fn validate_group_change(
+    db: &Connection,
+    mut graph: CollectionGraph,
+    collection: CollectionId,
+    transferred_roots: &std::collections::BTreeSet<String>,
+) -> Result<()> {
+    let owner: Collection = projected_record(db, "collections", &collection.to_string())?;
+    if matches!(owner.binding, CollectionBinding::LegacyUnassigned) {
+        return Err(Error::Invalid(
+            "legacy unassigned collections are content-read-only".into(),
+        ));
+    }
+    let collection_str = collection.to_string();
+    // 1. Check root and nested UUID ownership across collections and items.
+    for item in &graph.items {
+        let existing_col: Option<String> = db
+            .query_row(
+                "SELECT collection_id FROM items WHERE id=?1",
+                [item.id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        if let Some(existing_col) = existing_col
+            && existing_col != collection_str
+        {
+            return Err(Error::Invalid(
+                "entity identity is reused across collections".into(),
+            ));
+        }
+        let item_id_str = item.id.to_string();
+        for (kind, nested_id) in item_nested_ids(item) {
+            if let Some(existing_owner) = find_item_owning_nested(db, None, kind, nested_id)? {
+                if existing_owner.collection_id != collection {
+                    return Err(Error::Invalid(
+                        "entity identity is reused across collections".into(),
+                    ));
+                }
+                let existing_owner_id = existing_owner.id.to_string();
+                if existing_owner.id != item.id
+                    && !(transferred_roots.contains(&existing_owner_id)
+                        && transferred_roots.contains(&item_id_str))
+                {
+                    return Err(Error::Invalid(
+                        "entity identity is reused by another owner".into(),
+                    ));
+                }
+            }
+        }
+    }
+    let mut rep_lookup = db
+        .prepare("SELECT capture_id,collection_id FROM capture_representations WHERE representation_id=?1")
+        .map_err(storage)?;
+    for capture in &graph.captures {
+        let existing_col: Option<String> = db
+            .query_row(
+                "SELECT collection_id FROM captures WHERE id=?1",
+                [capture.id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        if let Some(existing_col) = existing_col
+            && existing_col != collection_str
+        {
+            return Err(Error::Invalid(
+                "entity identity is reused across collections".into(),
+            ));
+        }
+        let capture_id_str = capture.id.to_string();
+        for rep in &capture.representations {
+            let existing: Option<(String, String)> = rep_lookup
+                .query_row([rep.id.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+                .map_err(storage)?;
+            if let Some((existing_cap_id, existing_col)) = existing {
+                if existing_col != collection_str {
+                    return Err(Error::Invalid(
+                        "entity identity is reused across collections".into(),
+                    ));
+                }
+                if existing_cap_id != capture_id_str {
+                    return Err(Error::Invalid(
+                        "entity identity is reused by another owner".into(),
+                    ));
+                }
+            }
+        }
+    }
+    drop(rep_lookup);
+    for asset in &graph.assets {
+        let existing_col: Option<String> = db
+            .query_row(
+                "SELECT collection_id FROM assets WHERE id=?1",
+                [asset.id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        if let Some(existing_col) = existing_col
+            && existing_col != collection_str
+        {
+            return Err(Error::Invalid(
+                "entity identity is reused across collections".into(),
+            ));
+        }
+    }
+    // 2. Load inbound captures and assets for each item in graph (both its
+    //    existing persisted state and its new state) so removing or moving a
+    //    nested physical part cannot leave an unattached Capture/Asset dangling.
+    let initial_item_ids: Vec<ItemId> = graph.items.iter().map(|i| i.id).collect();
+    let mut cap_by_item = db
+        .prepare("SELECT record FROM captures WHERE collection_id=?1 AND item_id=?2")
+        .map_err(storage)?;
+    let mut cap_by_specimen = db
+        .prepare("SELECT record FROM captures WHERE collection_id=?1 AND json_extract(record,'$.association.specimen_id')=?2")
+        .map_err(storage)?;
+    let mut cap_by_component = db
+        .prepare("SELECT record FROM captures WHERE collection_id=?1 AND json_extract(record,'$.association.component_id')=?2")
+        .map_err(storage)?;
+    let mut cap_by_carrier = db
+        .prepare("SELECT record FROM captures WHERE collection_id=?1 AND json_extract(record,'$.association.carrier_id')=?2")
+        .map_err(storage)?;
+    for item_id in initial_item_ids {
+        let mut check_items = Vec::new();
+        if let Some(raw) = db
+            .query_row(
+                "SELECT record FROM items WHERE id=?1 AND collection_id=?2",
+                params![item_id.to_string(), &collection_str],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(storage)?
+        {
+            let mut existing: Item = serde_json::from_str(&raw).map_err(storage)?;
+            existing.captures.clear();
+            for raw in cap_by_item
+                .query_map(params![&collection_str, item_id.to_string()], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(storage)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(storage)?
+            {
+                let cap: Capture = serde_json::from_str(&raw).map_err(storage)?;
+                if !graph.captures.iter().any(|c| c.id == cap.id) {
+                    graph.captures.push(cap.clone());
+                }
+                existing.captures.push(cap);
+            }
+            check_items.push(existing);
+        } else {
+            for raw in cap_by_item
+                .query_map(params![&collection_str, item_id.to_string()], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(storage)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(storage)?
+            {
+                let cap: Capture = serde_json::from_str(&raw).map_err(storage)?;
+                if !graph.captures.iter().any(|c| c.id == cap.id) {
+                    graph.captures.push(cap);
+                }
+            }
+        }
+        if let Some(current) = graph.items.iter().find(|i| i.id == item_id).cloned() {
+            check_items.push(current);
+        }
+        for check_item in &check_items {
+            for (kind, nested_id) in item_nested_ids(check_item) {
+                let stmt = match kind {
+                    "specimen" => &mut cap_by_specimen,
+                    "component" => &mut cap_by_component,
+                    "carrier" => &mut cap_by_carrier,
+                    _ => continue,
+                };
+                for raw in stmt
+                    .query_map(params![&collection_str, nested_id.to_string()], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .map_err(storage)?
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .map_err(storage)?
+                {
+                    let cap: Capture = serde_json::from_str(&raw).map_err(storage)?;
+                    if !graph.captures.iter().any(|c| c.id == cap.id) {
+                        graph.captures.push(cap);
+                    }
+                }
+            }
+            for record in assets_for_item(db, check_item)? {
+                if !record.deleted && !graph.assets.iter().any(|a| a.id == record.asset.id) {
+                    graph.assets.push(record.asset);
+                }
+            }
+        }
+    }
+    drop(cap_by_item);
+    drop(cap_by_specimen);
+    drop(cap_by_component);
+    drop(cap_by_carrier);
+    // 3. Load outbound targets referenced by captures and assets in graph.
+    loop {
+        let mut added = false;
+        let captures_snapshot = graph.captures.clone();
+        for cap in &captures_snapshot {
+            if let Some(item_id) = cap.association.item_id {
+                added |= add_item_to_graph(db, &mut graph, item_id, collection)?;
+            }
+            for (kind, id) in [
+                ("specimen", cap.association.specimen_id.map(|v| v.0)),
+                ("component", cap.association.component_id.map(|v| v.0)),
+                ("carrier", cap.association.carrier_id.map(|v| v.0)),
+            ] {
+                if let Some(id) = id {
+                    let already = graph
+                        .items
+                        .iter()
+                        .any(|i| item_contains_nested(i, kind, id));
+                    if !already
+                        && let Some(owner_item) =
+                            find_item_owning_nested(db, Some(collection), kind, id)?
+                        && !graph.items.iter().any(|i| i.id == owner_item.id)
+                    {
+                        graph.items.push(owner_item);
+                        added = true;
+                    }
+                }
+            }
+        }
+        let assets_snapshot = graph.assets.clone();
+        for asset in &assets_snapshot {
+            match asset.subject {
+                AssetSubject::Item { item_id } => {
+                    added |= add_item_to_graph(db, &mut graph, item_id, collection)?;
+                }
+                AssetSubject::Capture { capture_id } => {
+                    added |= add_capture_to_graph(db, &mut graph, capture_id, collection)?;
+                }
+                AssetSubject::Specimen { specimen_id } => {
+                    if !graph
+                        .items
+                        .iter()
+                        .any(|i| item_contains_nested(i, "specimen", specimen_id.0))
+                        && let Some(owner_item) = find_item_owning_nested(
+                            db,
+                            Some(collection),
+                            "specimen",
+                            specimen_id.0,
+                        )?
+                        && !graph.items.iter().any(|i| i.id == owner_item.id)
+                    {
+                        graph.items.push(owner_item);
+                        added = true;
+                    }
+                }
+                AssetSubject::Component { component_id } => {
+                    if !graph
+                        .items
+                        .iter()
+                        .any(|i| item_contains_nested(i, "component", component_id.0))
+                        && let Some(owner_item) = find_item_owning_nested(
+                            db,
+                            Some(collection),
+                            "component",
+                            component_id.0,
+                        )?
+                        && !graph.items.iter().any(|i| i.id == owner_item.id)
+                    {
+                        graph.items.push(owner_item);
+                        added = true;
+                    }
+                }
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    graph.validate_for_collection(&owner)
 }
 
 pub(crate) fn asset_legacy_payloads(
@@ -493,10 +1018,26 @@ pub(crate) fn project_capture(tx: &Connection, capture: &Capture) -> Result<()> 
         .map_err(storage)?
         .flatten();
 
+    let capture_id_str = capture.id.to_string();
+    let collection_id_str = capture.collection_id.to_string();
+    let item_id_str = capture.association.item_id.map(|id| id.to_string());
     tx.execute(
         "INSERT INTO captures VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET collection_id=excluded.collection_id,revision=excluded.revision,item_id=excluded.item_id,record=excluded.record",
-        params![capture.id.to_string(), capture.collection_id.to_string(), capture.revision.0, capture.association.item_id.map(|id| id.to_string()), serde_json::to_string(capture).map_err(storage)?],
+        params![&capture_id_str, &collection_id_str, capture.revision.0, &item_id_str, serde_json::to_string(capture).map_err(storage)?],
     ).map_err(storage)?;
+    tx.execute(
+        "DELETE FROM capture_representations WHERE capture_id=?1",
+        [&capture_id_str],
+    )
+    .map_err(storage)?;
+    for rep in &capture.representations {
+        tx.execute(
+            "INSERT INTO capture_representations(representation_id,collection_id,capture_id,item_id) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(representation_id) DO UPDATE SET collection_id=excluded.collection_id,capture_id=excluded.capture_id,item_id=excluded.item_id",
+            params![rep.id.to_string(), &collection_id_str, &capture_id_str, &item_id_str],
+        )
+        .map_err(storage)?;
+    }
     if let Some(previous) = previous_item
         .map(|id| id.parse::<ItemId>())
         .transpose()
@@ -622,23 +1163,8 @@ pub(crate) fn hydrate_captures(db: &Connection, item: &mut Item) -> Result<()> {
         .drain(..)
         .map(|asset| (asset.id, asset))
         .collect::<std::collections::BTreeMap<_, _>>();
-    let inherited_work = match item.identity_link {
-        ItemIdentityLink::Edition { edition_id } => db
-            .query_row(
-                "SELECT record FROM editions WHERE id=? AND collection_id=?",
-                [edition_id.to_string(), item.collection_id.to_string()],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(storage)?
-            .map(|record| serde_json::from_str::<Edition>(&record).map_err(storage))
-            .transpose()?
-            .and_then(|edition| edition.work_id),
-        ItemIdentityLink::Work { work_id } => Some(work_id),
-        ItemIdentityLink::None => None,
-    };
-    for record in reference_index::assets_for_item(db, item, inherited_work)? {
-        if asset_belongs_to_item(&record.asset, item, inherited_work) {
+    for record in assets_for_item(db, item)? {
+        if asset_belongs_to_item(&record.asset, item) {
             if record.deleted {
                 assets.remove(&record.asset.id);
             } else {
@@ -681,16 +1207,6 @@ pub(crate) fn graph_from_projection(
         collection,
     )?;
     Ok(CollectionGraph {
-        works: projected_records(
-            db,
-            "SELECT record FROM works WHERE collection_id=?",
-            collection,
-        )?,
-        editions: projected_records(
-            db,
-            "SELECT record FROM editions WHERE collection_id=?",
-            collection,
-        )?,
         captures: projected_records(
             db,
             "SELECT record FROM captures WHERE collection_id=?",
@@ -1121,30 +1637,6 @@ impl TypedArchiveEntity for CollectionBindingRevision {
     const KIND: &'static str = "collection_metadata";
     fn archive_id(&self) -> String {
         self.collection_id.to_string()
-    }
-    fn archive_collection(&self) -> CollectionId {
-        self.collection_id
-    }
-    fn archive_revision(&self) -> Revision {
-        self.revision
-    }
-}
-impl TypedArchiveEntity for Work {
-    const KIND: &'static str = "work";
-    fn archive_id(&self) -> String {
-        self.id.to_string()
-    }
-    fn archive_collection(&self) -> CollectionId {
-        self.collection_id
-    }
-    fn archive_revision(&self) -> Revision {
-        self.revision
-    }
-}
-impl TypedArchiveEntity for Edition {
-    const KIND: &'static str = "edition";
-    fn archive_id(&self) -> String {
-        self.id.to_string()
     }
     fn archive_collection(&self) -> CollectionId {
         self.collection_id

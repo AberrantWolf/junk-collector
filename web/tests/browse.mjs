@@ -97,7 +97,6 @@ try {
             collection_id: music.id,
             title: 'Album ' + String(n).padStart(3, '0'),
             subtitle: 'Browser fixture',
-            identity_link: { kind: 'none' },
             domain_edit: {
               module: 'org.junk.music',
               fields: { artist: n % 2 ? 'Zebra' : 'Alpha' },

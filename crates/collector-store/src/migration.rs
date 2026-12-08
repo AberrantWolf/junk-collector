@@ -40,9 +40,6 @@ pub(crate) fn migrate_schema_one(archive: &Path) -> Result<()> {
     }
     fs::create_dir_all(checkpoint.join("records")).map_err(storage)?;
 
-    let mut referenced_works = BTreeMap::<WorkId, (CollectionId, BTreeSet<ItemId>)>::new();
-    let mut referenced_editions =
-        BTreeMap::<EditionId, (CollectionId, Option<WorkId>, BTreeSet<ItemId>)>::new();
     let mut capture_states = BTreeMap::<CaptureId, (CollectionId, Vec<u8>, u64)>::new();
     let mut latest_items = BTreeMap::<ItemId, Item>::new();
     let mut item_owners = BTreeMap::<ItemId, CollectionId>::new();
@@ -98,62 +95,8 @@ pub(crate) fn migrate_schema_one(archive: &Path) -> Result<()> {
                     .get_mut("item")
                     .and_then(Value::as_object_mut)
                     .ok_or_else(|| Error::Invalid("schema-1 revision has no item object".into()))?;
-                let work_id = optional_id::<WorkId>(item.remove("work_id"))?;
-                let edition_id = optional_id::<EditionId>(item.remove("edition_id"))?;
-                if let Some(id) = work_id {
-                    match referenced_works.get(&id) {
-                        Some((owner, _)) if *owner != collection.id => {
-                            return Err(Error::Invalid("work reused across collections".into()));
-                        }
-                        Some(_) => {
-                            referenced_works
-                                .get_mut(&id)
-                                .unwrap()
-                                .1
-                                .insert(manifest.item_id);
-                        }
-                        None => {
-                            referenced_works
-                                .insert(id, (collection.id, BTreeSet::from([manifest.item_id])));
-                        }
-                    }
-                }
-                if let Some(id) = edition_id {
-                    let value = (collection.id, work_id, BTreeSet::from([manifest.item_id]));
-                    match referenced_editions.get(&id) {
-                        Some((owner, existing_work, _))
-                            if *owner != collection.id
-                                || (*existing_work).is_some()
-                                    && work_id.is_some()
-                                    && *existing_work != work_id =>
-                        {
-                            return Err(Error::Invalid("edition is reused across collections or associated with conflicting works".into()));
-                        }
-                        Some((_, None, items)) if work_id.is_some() => {
-                            let mut items = items.clone();
-                            items.insert(manifest.item_id);
-                            referenced_editions.insert(id, (collection.id, work_id, items));
-                        }
-                        Some(_) => {
-                            referenced_editions
-                                .get_mut(&id)
-                                .unwrap()
-                                .2
-                                .insert(manifest.item_id);
-                        }
-                        None => {
-                            referenced_editions.insert(id, value);
-                        }
-                    }
-                }
-                item.insert(
-                    "identity_link".into(),
-                    match (edition_id, work_id) {
-                        (Some(edition_id), _) => json!({"kind":"edition","edition_id":edition_id}),
-                        (None, Some(work_id)) => json!({"kind":"work","work_id":work_id}),
-                        _ => json!({"kind":"none"}),
-                    },
-                );
+                let _ = item.remove("work_id");
+                let _ = item.remove("edition_id");
                 migrate_specimens(item)?;
                 migrate_captures(item, collection.id, manifest.item_id)?;
                 migrate_assets(item, manifest.item_id)?;
@@ -277,12 +220,6 @@ pub(crate) fn migrate_schema_one(archive: &Path) -> Result<()> {
                 }
             }
         }
-        emit_identity_records(
-            &collection_dir,
-            &collection,
-            &referenced_works,
-            &referenced_editions,
-        )?;
     }
     sync_directory(&checkpoint.join("records"))?;
     for collection_dir in directories(&archive.join("collections"))? {
@@ -293,8 +230,6 @@ pub(crate) fn migrate_schema_one(archive: &Path) -> Result<()> {
         let collection: Collection =
             toml::from_str(&fs::read_to_string(path).map_err(storage)?).map_err(storage)?;
         CollectionGraph {
-            works: super::read_latest_records(&collection_dir.join("works"), collection.id)?,
-            editions: super::read_latest_records(&collection_dir.join("editions"), collection.id)?,
             items: latest_items
                 .values()
                 .filter(|item| item.collection_id == collection.id)
@@ -423,76 +358,6 @@ fn migrate_assets(item: &mut Map<String, Value>, item_id: ItemId) -> Result<()> 
     Ok(())
 }
 
-fn emit_identity_records(
-    collection_dir: &Path,
-    collection: &Collection,
-    works: &BTreeMap<WorkId, (CollectionId, BTreeSet<ItemId>)>,
-    editions: &BTreeMap<EditionId, (CollectionId, Option<WorkId>, BTreeSet<ItemId>)>,
-) -> Result<()> {
-    for (id, (_, items)) in works
-        .iter()
-        .filter(|(_, (owner, _))| *owner == collection.id)
-    {
-        emit_typed_record(
-            collection_dir,
-            "works",
-            id.to_string(),
-            collection.id,
-            1,
-            &Work {
-                id: *id,
-                collection_id: collection.id,
-                revision: Revision(1),
-                provisional: true,
-                title: String::new(),
-                translations: vec![],
-                identifiers: vec![],
-                migration_provenance: items
-                    .iter()
-                    .map(|item_id| LegacyRelationshipProvenance {
-                        item_id: *item_id,
-                        legacy_field: "work_id".into(),
-                    })
-                    .collect(),
-                deleted: false,
-                updated_at: collection.created_at,
-            },
-        )?;
-    }
-    for (id, (_, work_id, items)) in editions
-        .iter()
-        .filter(|(_, (owner, _, _))| *owner == collection.id)
-    {
-        emit_typed_record(
-            collection_dir,
-            "editions",
-            id.to_string(),
-            collection.id,
-            1,
-            &Edition {
-                id: *id,
-                collection_id: collection.id,
-                revision: Revision(1),
-                work_id: *work_id,
-                provisional: true,
-                title: String::new(),
-                expected_components: vec![],
-                identifiers: vec![],
-                migration_provenance: items
-                    .iter()
-                    .map(|item_id| LegacyRelationshipProvenance {
-                        item_id: *item_id,
-                        legacy_field: "edition_id".into(),
-                    })
-                    .collect(),
-                deleted: false,
-                updated_at: collection.created_at,
-            },
-        )?;
-    }
-    Ok(())
-}
-
 pub(crate) fn emit_typed_record<T: Serialize>(
     collection: &Path,
     kind: &str,
@@ -571,16 +436,6 @@ fn deterministic_component(carrier: CarrierId) -> ComponentId {
     ComponentId(uuid::Uuid::from_bytes(bytes))
 }
 
-fn optional_id<T: std::str::FromStr>(value: Option<Value>) -> Result<Option<T>>
-where
-    T::Err: std::fmt::Display,
-{
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => value.parse().map(Some).map_err(storage),
-        _ => Err(Error::Invalid("legacy identity is not a string".into())),
-    }
-}
 fn claim_owner<K: Ord + Copy>(
     owners: &mut BTreeMap<K, CollectionId>,
     id: K,

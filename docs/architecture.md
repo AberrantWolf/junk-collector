@@ -46,9 +46,9 @@ links in the docs.
 
 A collection holds either games or music and is bound to the module that owns
 its type. Inside it, these identities are separate Rust newtypes and never
-interchangeable: work, edition, item, specimen (a physical copy), component,
-carrier, capture, representation, package file, asset, evidence, processing
-observation, snapshot and recipe. Paths and SQLite row IDs are never identity.
+interchangeable: item, specimen (a physical copy), component, carrier, capture,
+representation, package file, asset, evidence, processing observation, snapshot
+and recipe. Paths and SQLite row IDs are never identity.
 
 - An item can exist without files (inventory, wishlist) and a capture can exist
   without an item (an unidentified dump).
@@ -60,8 +60,8 @@ observation, snapshot and recipe. Paths and SQLite row IDs are never identity.
   (imports, jobs, history), plus the placeholders of entries merged into it. Its
   id is recorded so it can't be published again. Alternatively, chosen originals
   of an entry that stays can be deleted, optionally with the copy records only
-  they came from; the entry then gets a new revision. Works, editions, snapshots,
-  list entries and analysis results another dump shares are kept, as are ids in
+  they came from; the entry then gets a new revision. Snapshots, list entries
+  and analysis results another dump shares are kept, as are ids in
   a surviving entry's metadata lookup history and evidence owned by a merged
   placeholder. Originals and covers an older archive kept inside the entry's
   folder go with it, as do that entry's schema migration markers (startup
@@ -91,14 +91,14 @@ original files, assets and JSON evidence. It holds no credentials or grants:
 collections/<name at creation>--<collection-id>/
   collection.toml
   collection_names/<collection-id>/revisions/<n>/...   (after a rename)
-  works/<id>/revisions/<n>/...
-  editions/<id>/revisions/<n>/...
   items/<title>--<id>/revisions/<n>/...
   captures/<id>/revisions/<n>/...
   captures/<id>/payload/<representation-id>/<original package paths>
   assets/<id>/payload/original.<ext>, thumbnail.png
   evidence/<id>/revisions/<n>/...
 ```
+Older archives may also contain legacy `works/` and `editions/` directories,
+which are left untouched on disk and ignored during catalog rebuilds.
 
 Two SQLite databases sit beside it on local disk (even when the archive is on a
 NAS):

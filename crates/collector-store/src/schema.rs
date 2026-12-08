@@ -574,8 +574,6 @@ pub(crate) fn migrate_databases(db: &mut Connection) -> Result<()> {
           CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(id UNINDEXED, title, subtitle, tokenize='unicode61 remove_diacritics 2');
           CREATE TABLE IF NOT EXISTS evidence (id TEXT PRIMARY KEY, item_id TEXT NOT NULL, record TEXT NOT NULL);
           CREATE INDEX IF NOT EXISTS evidence_item ON evidence(item_id);
-          CREATE TABLE IF NOT EXISTS works (id TEXT PRIMARY KEY, collection_id TEXT NOT NULL, revision INTEGER NOT NULL, record TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS editions (id TEXT PRIMARY KEY, collection_id TEXT NOT NULL, revision INTEGER NOT NULL, work_id TEXT, record TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS captures (id TEXT PRIMARY KEY, collection_id TEXT NOT NULL, revision INTEGER NOT NULL, item_id TEXT, record TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS components (id TEXT PRIMARY KEY, collection_id TEXT NOT NULL, item_id TEXT NOT NULL, specimen_id TEXT NOT NULL, position INTEGER NOT NULL, carrier_id TEXT, record TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS legacy_payload_locators (capture_id TEXT PRIMARY KEY, item_id TEXT NOT NULL, relative_path TEXT NOT NULL);
@@ -708,6 +706,29 @@ pub(crate) fn migrate_databases(db: &mut Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS browse_artist ON browse_items(artist_key,title_key,id);
         CREATE INDEX IF NOT EXISTS browse_platform ON browse_items(platform_key,title_key,id);
         CREATE INDEX IF NOT EXISTS captures_item ON captures(item_id,id);
+        CREATE INDEX IF NOT EXISTS captures_collection ON captures(collection_id,id);
+        CREATE INDEX IF NOT EXISTS captures_specimen ON captures(collection_id,json_extract(record,'$.association.specimen_id')) WHERE json_extract(record,'$.association.specimen_id') IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS captures_component ON captures(collection_id,json_extract(record,'$.association.component_id')) WHERE json_extract(record,'$.association.component_id') IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS captures_carrier ON captures(collection_id,json_extract(record,'$.association.carrier_id')) WHERE json_extract(record,'$.association.carrier_id') IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS capture_representations (
+          representation_id TEXT PRIMARY KEY,
+          collection_id TEXT NOT NULL,
+          capture_id TEXT NOT NULL,
+          item_id TEXT
+        );
+        CREATE INDEX IF NOT EXISTS capture_representations_capture ON capture_representations(capture_id);
+        CREATE INDEX IF NOT EXISTS components_specimen ON components(specimen_id);
+        CREATE INDEX IF NOT EXISTS components_carrier ON components(carrier_id) WHERE carrier_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS assets_subject ON assets(
+          collection_id,
+          json_extract(record,'$.asset.subject.kind'),
+          COALESCE(
+            json_extract(record,'$.asset.subject.item_id'),
+            json_extract(record,'$.asset.subject.specimen_id'),
+            json_extract(record,'$.asset.subject.component_id'),
+            json_extract(record,'$.asset.subject.capture_id')
+          )
+        ) WHERE deleted=0;
         CREATE INDEX IF NOT EXISTS private.jobs_item_owner_state ON jobs(item_id,user_id,state);
         CREATE INDEX IF NOT EXISTS private.imports_item_owner_phase ON imports(item_id,user_id,phase);
         DROP INDEX IF EXISTS private.imports_capture;
@@ -720,7 +741,28 @@ pub(crate) fn migrate_databases(db: &mut Connection) -> Result<()> {
     collection_lists::install(db)?;
     music_credits::install(db)?;
     music_search::install(db)?;
-    reference_index::install(db)?;
+    db.execute_batch(
+        "DROP TABLE IF EXISTS works;
+         DROP TABLE IF EXISTS editions;
+         DROP TABLE IF EXISTS entity_owners;
+         DROP TABLE IF EXISTS entity_references;
+         DROP TRIGGER IF EXISTS references_items_INSERT;
+         DROP TRIGGER IF EXISTS references_items_UPDATE;
+         DROP TRIGGER IF EXISTS references_items_DELETE;
+         DROP TRIGGER IF EXISTS references_works_INSERT;
+         DROP TRIGGER IF EXISTS references_works_UPDATE;
+         DROP TRIGGER IF EXISTS references_works_DELETE;
+         DROP TRIGGER IF EXISTS references_editions_INSERT;
+         DROP TRIGGER IF EXISTS references_editions_UPDATE;
+         DROP TRIGGER IF EXISTS references_editions_DELETE;
+         DROP TRIGGER IF EXISTS references_captures_INSERT;
+         DROP TRIGGER IF EXISTS references_captures_UPDATE;
+         DROP TRIGGER IF EXISTS references_captures_DELETE;
+         DROP TRIGGER IF EXISTS references_assets_INSERT;
+         DROP TRIGGER IF EXISTS references_assets_UPDATE;
+         DROP TRIGGER IF EXISTS references_assets_DELETE;",
+    )
+    .map_err(storage)?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS private.import_publication_stages(
         job_id TEXT PRIMARY KEY REFERENCES jobs(id), import_revision INTEGER NOT NULL,

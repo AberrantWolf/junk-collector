@@ -471,16 +471,6 @@ impl CollectionService {
                 "Choose the artist or edition text to keep.",
             ));
         }
-        if command.choices.identity_from.is_none()
-            && records
-                .iter()
-                .any(|(item, _)| item.identity_link != result.identity_link)
-        {
-            conflicts.push(conflict(
-                GroupConflictKind::IdentityLink,
-                "Choose the destination identity link.",
-            ));
-        }
         for (item, _) in records {
             if command.choices.domain_from.is_none() && !identical(&item.domain, &result.domain)? {
                 conflicts.push(conflict(
@@ -548,7 +538,6 @@ impl CollectionService {
         }
         result.title = chosen(command.choices.title_from)?.0.title.clone();
         result.subtitle = chosen(command.choices.subtitle_from)?.0.subtitle.clone();
-        result.identity_link = chosen(command.choices.identity_from)?.0.identity_link;
         result.domain = chosen(command.choices.domain_from)?.0.domain.clone();
         result.specimens = records
             .iter()
@@ -737,18 +726,6 @@ impl CollectionService {
                 asset
             })
             .collect();
-        let destination_work = match result.identity_link {
-            ItemIdentityLink::Work { work_id } => Some(work_id),
-            ItemIdentityLink::Edition { edition_id } => self.reader.edition(edition_id)?.work_id,
-            ItemIdentityLink::None => None,
-        };
-        result.assets.retain(|asset| match asset.subject {
-            AssetSubject::Work { work_id } => Some(work_id) == destination_work,
-            AssetSubject::Edition { edition_id } => {
-                result.identity_link == ItemIdentityLink::Edition { edition_id }
-            }
-            _ => true,
-        });
         let mut asset_ids = BTreeSet::new();
         result.assets.retain(|value| asset_ids.insert(value.id));
         result.assets.sort_by_key(|asset| asset.id);
@@ -772,12 +749,7 @@ impl CollectionService {
                 let mut item = before.clone();
                 item.specimens.clear();
                 item.captures.clear();
-                item.assets.retain(|asset| {
-                    matches!(
-                        asset.subject,
-                        AssetSubject::Work { .. } | AssetSubject::Edition { .. }
-                    )
-                });
+                item.assets.clear();
                 item.deleted = true;
                 item.lifecycle.merged_into = Some(result.id);
                 item.lifecycle.generation = item
@@ -1338,11 +1310,6 @@ impl CollectionService {
                         source_before.subtitle.clone()
                     } else {
                         String::new()
-                    },
-                    identity_link: if command.preserve_release {
-                        source_before.identity_link
-                    } else {
-                        ItemIdentityLink::None
                     },
                     metadata: MetadataState::default(),
                     domain: if command.preserve_release {

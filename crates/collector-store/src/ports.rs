@@ -1688,111 +1688,6 @@ impl Catalog for Store {
         Ok(())
     }
 
-    fn work(&self, id: WorkId) -> Result<Work> {
-        projected_record(&*self.read_db()?, "works", &id.to_string())
-    }
-    fn save_work(&self, mut work: Work, expected: Revision) -> Result<Work> {
-        work.validate()?;
-        let _writer = lock(&self.writer)?;
-        let db = self.read_db()?;
-        let current = projected_revision(&db, "works", &work.id.to_string(), work.collection_id)?;
-        if current != expected.0 {
-            return Err(Error::Conflict);
-        }
-        work.revision = Revision(
-            current
-                .checked_add(1)
-                .ok_or_else(|| Error::Invalid("work revision overflow".into()))?,
-        );
-        reference_index::validate_change(
-            &db,
-            CollectionGraph {
-                works: vec![work.clone()],
-                ..Default::default()
-            },
-            work.collection_id,
-        )?;
-        let collection = collection_path(&db, &self.archive, work.collection_id)?;
-        drop(db);
-        let publication = publish_v3_revision(
-            &self.with_command_result(&work)?,
-            V3RevisionTarget {
-                collection: &collection,
-                directory_kind: "works",
-                entity_id: work.id.to_string(),
-                collection_id: work.collection_id,
-                expected: Revision(current),
-                revision: work.revision,
-            },
-            work.clone(),
-            vec![],
-        )?;
-        let mut db = lock(&self.db)?;
-        let tx = db.transaction().map_err(storage)?;
-        tx.execute(
-            "INSERT INTO works VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET collection_id=excluded.collection_id,revision=excluded.revision,record=excluded.record",
-            params![work.id.to_string(), work.collection_id.to_string(), work.revision.0, serde_json::to_string(&work).map_err(storage)?],
-        ).map_err(storage)?;
-        tx.commit().map_err(storage)?;
-        drop(db);
-        finish_v3_publication(self, publication)?;
-        Ok(work)
-    }
-    fn edition(&self, id: EditionId) -> Result<Edition> {
-        projected_record(&*self.read_db()?, "editions", &id.to_string())
-    }
-    fn save_edition(&self, mut edition: Edition, expected: Revision) -> Result<Edition> {
-        edition.validate()?;
-        let _writer = lock(&self.writer)?;
-        let db = self.read_db()?;
-        let current = projected_revision(
-            &db,
-            "editions",
-            &edition.id.to_string(),
-            edition.collection_id,
-        )?;
-        if current != expected.0 {
-            return Err(Error::Conflict);
-        }
-        edition.revision = Revision(
-            current
-                .checked_add(1)
-                .ok_or_else(|| Error::Invalid("edition revision overflow".into()))?,
-        );
-        reference_index::validate_change(
-            &db,
-            CollectionGraph {
-                editions: vec![edition.clone()],
-                ..Default::default()
-            },
-            edition.collection_id,
-        )?;
-        let collection = collection_path(&db, &self.archive, edition.collection_id)?;
-        drop(db);
-        let publication = publish_v3_revision(
-            &self.with_command_result(&edition)?,
-            V3RevisionTarget {
-                collection: &collection,
-                directory_kind: "editions",
-                entity_id: edition.id.to_string(),
-                collection_id: edition.collection_id,
-                expected: Revision(current),
-                revision: edition.revision,
-            },
-            edition.clone(),
-            vec![],
-        )?;
-        let mut db = lock(&self.db)?;
-        let tx = db.transaction().map_err(storage)?;
-        tx.execute(
-            "INSERT INTO editions VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET collection_id=excluded.collection_id,revision=excluded.revision,work_id=excluded.work_id,record=excluded.record",
-            params![edition.id.to_string(), edition.collection_id.to_string(), edition.revision.0, edition.work_id.map(|id| id.to_string()), serde_json::to_string(&edition).map_err(storage)?],
-        ).map_err(storage)?;
-        tx.commit().map_err(storage)?;
-        drop(db);
-        finish_v3_publication(self, publication)?;
-        Ok(edition)
-    }
     fn capture(&self, id: CaptureId) -> Result<Capture> {
         let record: String = self
             .read_db()?
@@ -1825,7 +1720,7 @@ impl Catalog for Store {
                 .checked_add(1)
                 .ok_or_else(|| Error::Invalid("capture revision overflow".into()))?,
         );
-        reference_index::validate_change(
+        validate_change(
             &db,
             CollectionGraph {
                 captures: vec![capture.clone()],

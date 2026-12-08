@@ -139,12 +139,6 @@ function DeleteCover({
             It is the cover shown now. Afterwards the entry shows its next cover, or none.
           </p>
         )}
-        {(asset.subject.kind === 'work' || asset.subject.kind === 'edition') && (
-          <p className="notice">
-            It belongs to the release this entry is linked to, so it also goes from the other
-            entries linked to that release.
-          </p>
-        )}
         {error && (
           <p className="notice error" role="alert">
             {error}

@@ -626,7 +626,7 @@ impl CollectionService {
                 },
                 Err(Error::NotFound) if command.expected_revision==Revision(0)=>{
                     if eligibility.owner.0!="org.junk.games" { return Err(Error::Invalid("New purchase entries need a Games collection; link others to an existing entry".into())); }
-                    Item {purchase_orders:vec![],lifecycle:ItemLifecycle::default(),id:command.item_id,collection_id:suggestion.collection_id,revision:Revision(0),title:command.title.trim().to_owned(),subtitle:String::new(),identity_link:ItemIdentityLink::None,domain:ModuleData { module: eligibility.owner.clone(), schema_version: eligibility.schema_version, payload: RawJson::from_json("{}")? },identity:IdentityState::Unidentified,translations:vec![],identifiers:vec![],specimens:vec![],wishlist:false,captures:vec![],assets:vec![],metadata:MetadataState::default(),deleted:false,updated_at:Utc::now()}
+                    Item {purchase_orders:vec![],lifecycle:ItemLifecycle::default(),id:command.item_id,collection_id:suggestion.collection_id,revision:Revision(0),title:command.title.trim().to_owned(),subtitle:String::new(),domain:ModuleData { module: eligibility.owner.clone(), schema_version: eligibility.schema_version, payload: RawJson::from_json("{}")? },identity:IdentityState::Unidentified,translations:vec![],identifiers:vec![],specimens:vec![],wishlist:false,captures:vec![],assets:vec![],metadata:MetadataState::default(),deleted:false,updated_at:Utc::now()}
                 },
                 Err(e)=>return Err(e),
             };

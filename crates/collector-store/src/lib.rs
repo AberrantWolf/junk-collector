@@ -39,7 +39,6 @@ mod processing;
 mod provisional_imports;
 mod publication;
 mod read_pool;
-mod reference_index;
 mod storage_guard;
 mod work_history;
 mod write_admission;

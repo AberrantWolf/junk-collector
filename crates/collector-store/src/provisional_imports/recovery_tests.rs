@@ -60,7 +60,6 @@ fn fixture() -> Fixture {
             revision: Revision(0),
             title: "Album".into(),
             subtitle: String::new(),
-            identity_link: ItemIdentityLink::None,
             domain: ModuleData {
                 module: ModuleId("org.junk.music".into()),
                 schema_version: 1,

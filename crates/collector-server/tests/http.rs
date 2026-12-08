@@ -515,8 +515,7 @@ async fn authenticated_descriptors_drive_third_module_create_edit_browse_and_rei
                             "collection_id": collection.id,
                             "title": "Blue definitive",
                             "subtitle": "Perforated issue",
-                            "identity_link": {"kind":"none"},
-                            "domain_edit": {
+                                                        "domain_edit": {
                                 "module": "org.example.stamps",
                                 "fields": {"denomination":20,"unit":"cents"}
                             },
@@ -580,8 +579,7 @@ async fn authenticated_descriptors_drive_third_module_create_edit_browse_and_rei
                             "collection_id": collection.id,
                             "title": "Invalid",
                             "subtitle": "",
-                            "identity_link": {"kind":"none"},
-                            "domain_edit": {"module":"org.example.stamps","fields":{"denomination":"twenty","unit":"cents"}},
+                                                        "domain_edit": {"module":"org.example.stamps","fields":{"denomination":"twenty","unit":"cents"}},
                             "identity": "unidentified",
                             "translations": [],
                             "identifiers": [],
@@ -1217,7 +1215,6 @@ async fn legacy_upload_routes_delegate_to_imports_and_use_a_distinct_publication
         revision: Revision(0),
         title: "Compatibility adapter".into(),
         subtitle: String::new(),
-        identity_link: ItemIdentityLink::None,
         domain: ModuleData {
             module: ModuleId("org.junk.music".into()),
             schema_version: 1,
@@ -2979,7 +2976,6 @@ fn published_disc() -> PublishedDisc {
         revision: Revision(0),
         title: "HTTP derivative disc".into(),
         subtitle: "Range fixture".into(),
-        identity_link: ItemIdentityLink::None,
         domain: ModuleData {
             module: ModuleId("org.junk.music".into()),
             schema_version: 1,
@@ -3024,7 +3020,6 @@ fn published_disc() -> PublishedDisc {
                 revision: Revision(0),
                 title: "Other collection item".into(),
                 subtitle: String::new(),
-                identity_link: ItemIdentityLink::None,
                 domain: ModuleData {
                     module: ModuleId("org.junk.music".into()),
                     schema_version: 1,
@@ -4270,7 +4265,6 @@ async fn unavailable_module_is_preserved_and_presented_as_non_executable() {
         revision: Revision(0),
         title: "Opaque record".into(),
         subtitle: String::new(),
-        identity_link: ItemIdentityLink::None,
         domain: ModuleData {
             module: ModuleId("org.example.absent".into()),
             schema_version: 8,
@@ -4383,7 +4377,6 @@ async fn integrity_endpoint_enqueues_a_durable_job_instead_of_doing_request_work
         revision: Revision(0),
         title: "Queued verification".into(),
         subtitle: String::new(),
-        identity_link: ItemIdentityLink::None,
         domain: ModuleData {
             module: ModuleId("org.junk.music".into()),
             schema_version: 1,
@@ -4614,7 +4607,6 @@ async fn viewer_item_dto_omits_private_fields_and_admin_without_grant_is_denied(
         revision: Revision(0),
         title: "Viewer-safe title".into(),
         subtitle: String::new(),
-        identity_link: ItemIdentityLink::None,
         domain: ModuleData {
             module: ModuleId("org.junk.music".into()),
             schema_version: 1,
@@ -4994,41 +4986,6 @@ async fn asset_routes_filter_metadata_and_bytes_before_role_aware_artwork_select
             &command(),
         )
         .unwrap();
-    let work = Catalog::save_work(
-        &*state.store,
-        Work {
-            id: WorkId::new(),
-            collection_id: collection.id,
-            revision: Revision(0),
-            provisional: false,
-            title: "Inherited art work".into(),
-            translations: vec![],
-            identifiers: vec![],
-            migration_provenance: vec![],
-            deleted: false,
-            updated_at: chrono::Utc::now(),
-        },
-        Revision(0),
-    )
-    .unwrap();
-    let edition = Catalog::save_edition(
-        &*state.store,
-        Edition {
-            id: EditionId::new(),
-            collection_id: collection.id,
-            revision: Revision(0),
-            work_id: Some(work.id),
-            provisional: false,
-            title: "Inherited art edition".into(),
-            expected_components: vec![],
-            identifiers: vec![],
-            migration_provenance: vec![],
-            deleted: false,
-            updated_at: chrono::Utc::now(),
-        },
-        Revision(0),
-    )
-    .unwrap();
     let item = Catalog::save(
         &*state.store,
         Item {
@@ -5039,9 +4996,6 @@ async fn asset_routes_filter_metadata_and_bytes_before_role_aware_artwork_select
             revision: Revision(0),
             title: "Inherited art item".into(),
             subtitle: String::new(),
-            identity_link: ItemIdentityLink::Edition {
-                edition_id: edition.id,
-            },
             domain: ModuleData {
                 module: ModuleId("org.junk.music".into()),
                 schema_version: 1,
@@ -5079,8 +5033,8 @@ async fn asset_routes_filter_metadata_and_bytes_before_role_aware_artwork_select
             Request::builder()
                 .method("POST")
                 .uri(format!(
-                    "/api/v1/collections/{}/assets?subject_kind=work&subject_id={}&kind=cover&visibility=shared&alt_text=Inherited%20cover",
-                    collection.id, work.id
+                    "/api/v1/collections/{}/assets?subject_kind=item&subject_id={}&kind=cover&visibility=shared&alt_text=Inherited%20cover",
+                    collection.id, item.id
                 ))
                 .header("authorization", format!("Bearer {owner_token}"))
                 .header("origin", "https://collector.example")
@@ -5677,7 +5631,6 @@ async fn bounded_item_command_accepts_editable_fields_and_rejects_owned_state() 
         "collection_id": collection.id,
         "title": "Bounded command",
         "subtitle": "Editable",
-        "identity_link": {"kind":"none"},
         "domain": {
             "module": "org.junk.music",
             "schema_version": 1,
@@ -5806,7 +5759,6 @@ async fn focused_inventory_routes_require_curator_role_and_revisioned_idempotent
         revision: Revision(0),
         title: "Lifecycle".into(),
         subtitle: String::new(),
-        identity_link: ItemIdentityLink::None,
         domain: ModuleData {
             module: ModuleId("org.junk.music".into()),
             schema_version: 1,
@@ -5936,8 +5888,7 @@ async fn mutation_requires_key_and_http_replay_has_stable_conflict_code() {
         "collection_id": collection.id,
         "title": "One effect",
         "subtitle": "",
-        "identity_link": {"kind":"none"},
-        "domain": {"module":"org.junk.music","schema_version":1,"payload":{}},
+                "domain": {"module":"org.junk.music","schema_version":1,"payload":{}},
         "identity": "unidentified",
         "translations": [],
         "identifiers": [],
@@ -6046,7 +5997,6 @@ async fn full_item_envelope_preserves_server_owned_state_and_rejects_changes() {
         revision: Revision(0),
         title: "Before".into(),
         subtitle: String::new(),
-        identity_link: ItemIdentityLink::None,
         domain: ModuleData {
             module: ModuleId("org.junk.music".into()),
             schema_version: 1,
@@ -6188,7 +6138,6 @@ async fn metadata_review_routes_are_curation_only_and_effective_display_is_viewe
                 collection_id: collection.id,
                 title: "Inventory title".into(),
                 subtitle: "Inventory edition".into(),
-                identity_link: ItemIdentityLink::None,
                 domain: ModuleData {
                     module: ModuleId("org.junk.music".into()),
                     schema_version: 1,
@@ -6458,7 +6407,6 @@ async fn metadata_review_routes_are_curation_only_and_effective_display_is_viewe
                     collection_id: changed.collection_id,
                     title: changed.title,
                     subtitle: changed.subtitle,
-                    identity_link: changed.identity_link,
                     domain: changed.domain,
                     identity: changed.identity,
                     translations: changed.translations,
@@ -7298,7 +7246,6 @@ async fn review_routes_return_the_types_reasons_with_words_and_ways_out() {
                 collection_id: music.id,
                 title: "No cover yet".into(),
                 subtitle: String::new(),
-                identity_link: ItemIdentityLink::None,
                 domain: ModuleData {
                     module: ModuleId("org.junk.music".into()),
                     schema_version: 1,

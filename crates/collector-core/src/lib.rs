@@ -35,8 +35,6 @@ identity!(
     ServerId,
     CollectionId,
     ItemId,
-    WorkId,
-    EditionId,
     SpecimenId,
     ComponentId,
     CarrierId,
@@ -539,98 +537,6 @@ impl CollectionBindingRevision {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct Work {
-    pub id: WorkId,
-    pub collection_id: CollectionId,
-    pub revision: Revision,
-    pub provisional: bool,
-    pub title: String,
-    pub translations: Vec<LocalizedText>,
-    pub identifiers: Vec<ProviderIdentity>,
-    #[serde(default)]
-    pub migration_provenance: Vec<LegacyRelationshipProvenance>,
-    pub deleted: bool,
-    pub updated_at: DateTime<Utc>,
-}
-impl Work {
-    pub fn validate(&self) -> Result<()> {
-        if !self.provisional && self.title.trim().is_empty() {
-            return Err(Error::Invalid(
-                "a non-provisional work requires a title".into(),
-            ));
-        }
-        if self.title.len() > 4096 {
-            return Err(Error::Invalid("work title is too long".into()));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct Edition {
-    pub id: EditionId,
-    pub collection_id: CollectionId,
-    pub revision: Revision,
-    /// `None` is permitted only while `provisional` is true.
-    pub work_id: Option<WorkId>,
-    pub provisional: bool,
-    pub title: String,
-    #[serde(default)]
-    pub expected_components: Vec<ExpectedComponent>,
-    pub identifiers: Vec<ProviderIdentity>,
-    #[serde(default)]
-    pub migration_provenance: Vec<LegacyRelationshipProvenance>,
-    pub deleted: bool,
-    pub updated_at: DateTime<Utc>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct LegacyRelationshipProvenance {
-    pub item_id: ItemId,
-    pub legacy_field: String,
-}
-impl Edition {
-    pub fn validate(&self) -> Result<()> {
-        if self.work_id.is_none() && !self.provisional {
-            return Err(Error::Invalid(
-                "a non-provisional edition must identify its work".into(),
-            ));
-        }
-        let mut positions = BTreeSet::new();
-        let mut previous = None;
-        for expected in &self.expected_components {
-            if !positions.insert(expected.position) {
-                return Err(Error::Invalid(
-                    "duplicate expected component position".into(),
-                ));
-            }
-            if previous.is_some_and(|value| expected.position <= value) {
-                return Err(Error::Invalid(
-                    "expected component slots must be ordered".into(),
-                ));
-            }
-            previous = Some(expected.position);
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct ExpectedComponent {
-    pub position: u16,
-    pub label: String,
-    pub kind: ComponentKind,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ItemIdentityLink {
-    None,
-    Work { work_id: WorkId },
-    Edition { edition_id: EditionId },
-}
-
 /// Archive-owned current workflow and capture selection. Historical captures stay addressable.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ItemLifecycle {
@@ -667,7 +573,6 @@ pub struct Item {
     pub revision: Revision,
     pub title: String,
     pub subtitle: String,
-    pub identity_link: ItemIdentityLink,
     pub domain: ModuleData,
     pub identity: IdentityState,
     pub translations: Vec<LocalizedText>,
@@ -807,7 +712,6 @@ impl Item {
                 AssetSubject::Specimen { specimen_id } => ids.contains(&specimen_id),
                 AssetSubject::Component { component_id } => component_ids.contains(&component_id),
                 AssetSubject::Capture { capture_id } => capture_ids.contains(&capture_id),
-                AssetSubject::Work { .. } | AssetSubject::Edition { .. } => true,
             };
             if !valid {
                 return Err(Error::Invalid(
@@ -1177,8 +1081,6 @@ pub enum AssetSubject {
     Specimen { specimen_id: SpecimenId },
     Component { component_id: ComponentId },
     Capture { capture_id: CaptureId },
-    Work { work_id: WorkId },
-    Edition { edition_id: EditionId },
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1208,8 +1110,6 @@ impl Visibility {
 /// HTTP shape; new persistence treats these vectors as views of these top-level rows.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CollectionGraph {
-    pub works: Vec<Work>,
-    pub editions: Vec<Edition>,
     pub items: Vec<Item>,
     pub captures: Vec<Capture>,
     pub assets: Vec<Asset>,
@@ -1235,8 +1135,6 @@ impl CollectionGraph {
     pub fn validate_disjoint(&self, other: &Self) -> Result<()> {
         fn ids(graph: &CollectionGraph) -> HashSet<(&'static str, Uuid)> {
             let mut ids = HashSet::new();
-            ids.extend(graph.works.iter().map(|v| ("work", v.id.0)));
-            ids.extend(graph.editions.iter().map(|v| ("edition", v.id.0)));
             ids.extend(graph.items.iter().map(|v| ("item", v.id.0)));
             ids.extend(graph.assets.iter().map(|v| ("asset", v.id.0)));
             for item in &graph.items {
@@ -1277,11 +1175,6 @@ impl CollectionGraph {
             }
             Ok(())
         };
-        unique(self.works.iter().map(|value| value.id.0).collect(), "work")?;
-        unique(
-            self.editions.iter().map(|value| value.id.0).collect(),
-            "edition",
-        )?;
         unique(self.items.iter().map(|value| value.id.0).collect(), "item")?;
         unique(
             self.captures.iter().map(|value| value.id.0).collect(),
@@ -1335,16 +1228,6 @@ impl CollectionGraph {
             self.assets.iter().map(|value| value.id.0).collect(),
             "asset",
         )?;
-        let works = self
-            .works
-            .iter()
-            .map(|work| work.id)
-            .collect::<HashSet<_>>();
-        let editions = self
-            .editions
-            .iter()
-            .map(|edition| (edition.id, edition.work_id))
-            .collect::<BTreeMap<_, _>>();
         let items = self
             .items
             .iter()
@@ -1403,37 +1286,10 @@ impl CollectionGraph {
                     .map(|carrier| (carrier.id, component.id))
             })
             .collect::<BTreeMap<_, _>>();
-        for work in &self.works {
-            work.validate()?;
-            if work.collection_id != collection_id {
-                return Err(Error::Invalid("work crosses collection boundary".into()));
-            }
-        }
-        for edition in &self.editions {
-            edition.validate()?;
-            if edition.collection_id != collection_id {
-                return Err(Error::Invalid("edition crosses collection boundary".into()));
-            }
-            if let Some(work) = edition.work_id
-                && !works.contains(&work)
-            {
-                return Err(Error::Invalid("edition references an absent work".into()));
-            }
-        }
         for item in &self.items {
             item.validate()?;
             if item.collection_id != collection_id {
                 return Err(Error::Invalid("item crosses collection boundary".into()));
-            }
-            match item.identity_link {
-                ItemIdentityLink::None => {}
-                ItemIdentityLink::Work { work_id } if works.contains(&work_id) => {}
-                ItemIdentityLink::Edition { edition_id } if editions.contains_key(&edition_id) => {}
-                _ => {
-                    return Err(Error::Invalid(
-                        "item identity references an absent collection record".into(),
-                    ));
-                }
             }
         }
         for capture in &self.captures {
@@ -1484,8 +1340,6 @@ impl CollectionGraph {
                 thumbnail.digest.validate()?;
             }
             let exists = match asset.subject {
-                AssetSubject::Work { work_id } => works.contains(&work_id),
-                AssetSubject::Edition { edition_id } => editions.contains_key(&edition_id),
                 AssetSubject::Item { item_id } => items.contains(&item_id),
                 AssetSubject::Specimen { specimen_id } => specimens.contains(&specimen_id),
                 AssetSubject::Component { component_id } => components.contains(&component_id),
@@ -1801,7 +1655,6 @@ mod tests {
             revision: Revision(1),
             title: "Set".into(),
             subtitle: String::new(),
-            identity_link: ItemIdentityLink::None,
             domain: ModuleData {
                 module: ModuleId("org.example.unknown".into()),
                 schema_version: 9,

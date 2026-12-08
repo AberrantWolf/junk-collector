@@ -117,7 +117,6 @@ async fn paired_lan_authentication_and_ranged_download_work_without_a_public_rou
         revision: Revision(0),
         title: "Offline LAN fixture".into(),
         subtitle: String::new(),
-        identity_link: ItemIdentityLink::None,
         domain: ModuleData {
             module: ModuleId("org.junk.games".into()),
             schema_version: 1,

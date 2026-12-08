@@ -460,12 +460,7 @@ impl CollectionService {
             .iter()
             .filter(|state| {
                 state.asset.kind == AssetKind::Cover
-                    && matches!(
-                        state.asset.subject,
-                        AssetSubject::Item { .. }
-                            | AssetSubject::Edition { .. }
-                            | AssetSubject::Work { .. }
-                    )
+                    && matches!(state.asset.subject, AssetSubject::Item { .. })
             })
             .collect::<Vec<_>>();
         fallback.sort_by(|left, right| {
@@ -602,7 +597,6 @@ impl CollectionService {
                 .unwrap_or_default(),
             inventory_title: private.then_some(inventory_title),
             inventory_subtitle: private.then_some(inventory_subtitle),
-            identity_link: item.identity_link,
             domain: PresentedModuleData {
                 module: item.domain.module,
                 schema_version: item.domain.schema_version,
@@ -887,7 +881,6 @@ impl CollectionService {
                 collection_id: command.collection_id,
                 title: command.title,
                 subtitle: command.subtitle,
-                identity_link: command.identity_link,
                 domain,
                 identity: command.identity,
                 translations: command.translations,
@@ -983,7 +976,6 @@ impl CollectionService {
             revision,
             title: command.title,
             subtitle: command.subtitle,
-            identity_link: command.identity_link,
             domain: command.domain,
             identity: command.identity,
             translations: command.translations,
@@ -1702,105 +1694,6 @@ impl CollectionService {
         }
         self.provisional_imports
             .import_sources_for_captures(captures)
-    }
-    pub fn work(&self, actor: &Principal, id: WorkId) -> Result<Work> {
-        let work = self.reader.work(id)?;
-        self.authorize(actor, work.collection_id, Action::Browse)?;
-        Ok(work)
-    }
-    pub fn save_work(
-        &self,
-        actor: &Principal,
-        id: WorkId,
-        command: SaveWorkCommand,
-        expected: Revision,
-        context: &CommandContext,
-    ) -> Result<Work> {
-        let request = (id, expected, command.clone());
-        self.content_write_eligibility(actor, command.collection_id)?;
-        let (revision, migration_provenance, deleted, updated_at) = match self.reader.work(id) {
-            Ok(previous) => {
-                self.content_write_eligibility(actor, previous.collection_id)?;
-                if previous.collection_id != command.collection_id {
-                    return Err(Error::Invalid("work cannot move across collections".into()));
-                }
-                (
-                    previous.revision,
-                    previous.migration_provenance,
-                    previous.deleted,
-                    previous.updated_at,
-                )
-            }
-            Err(Error::NotFound) => (Revision(0), vec![], false, Utc::now()),
-            Err(error) => return Err(error),
-        };
-        let work = Work {
-            id,
-            collection_id: command.collection_id,
-            revision,
-            provisional: command.provisional,
-            title: command.title,
-            translations: command.translations,
-            identifiers: command.identifiers,
-            migration_provenance,
-            deleted,
-            updated_at,
-        };
-        work.validate()?;
-        self.execute_command(actor, context, "work.save", &request, |effects| {
-            effects.save_work(work, expected)
-        })
-    }
-    pub fn edition(&self, actor: &Principal, id: EditionId) -> Result<Edition> {
-        let edition = self.reader.edition(id)?;
-        self.authorize(actor, edition.collection_id, Action::Browse)?;
-        Ok(edition)
-    }
-    pub fn save_edition(
-        &self,
-        actor: &Principal,
-        id: EditionId,
-        command: SaveEditionCommand,
-        expected: Revision,
-        context: &CommandContext,
-    ) -> Result<Edition> {
-        let request = (id, expected, command.clone());
-        self.content_write_eligibility(actor, command.collection_id)?;
-        let (revision, migration_provenance, deleted, updated_at) = match self.reader.edition(id) {
-            Ok(previous) => {
-                self.content_write_eligibility(actor, previous.collection_id)?;
-                if previous.collection_id != command.collection_id {
-                    return Err(Error::Invalid(
-                        "edition cannot move across collections".into(),
-                    ));
-                }
-                (
-                    previous.revision,
-                    previous.migration_provenance,
-                    previous.deleted,
-                    previous.updated_at,
-                )
-            }
-            Err(Error::NotFound) => (Revision(0), vec![], false, Utc::now()),
-            Err(error) => return Err(error),
-        };
-        let edition = Edition {
-            id,
-            collection_id: command.collection_id,
-            revision,
-            work_id: command.work_id,
-            provisional: command.provisional,
-            title: command.title,
-            expected_components: command.expected_components,
-            identifiers: command.identifiers,
-            migration_provenance,
-            deleted,
-            updated_at,
-        };
-        edition.validate()?;
-        self.execute_command(actor, context, "edition.save", &request, |effects| {
-            effects.save_edition(edition, expected)
-        })
     }
     pub fn save_capture(
         &self,

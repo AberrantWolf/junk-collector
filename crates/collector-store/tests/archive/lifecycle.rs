@@ -86,63 +86,156 @@ fn standalone_unidentified_capture_round_trips_without_fabricated_links() {
 }
 
 #[test]
-fn clean_work_edition_and_edition_linked_item_round_trip() {
-    let (_root, store, actor, service, collection) = setup();
-    let work = save_work_record(
-        &service,
-        &actor,
-        Work {
-            id: WorkId::new(),
-            collection_id: collection.id,
-            revision: Revision(0),
-            provisional: false,
-            title: "A work".into(),
-            translations: vec![],
-            identifiers: vec![],
-            migration_provenance: vec![],
-            deleted: false,
-            updated_at: chrono::Utc::now(),
-        },
-        Revision(0),
+fn legacy_works_editions_and_identity_link_archive_reindexes_without_data_loss() {
+    let (root, store, actor, service, collection) = setup();
+    let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
+
+    // Plant legacy works/, editions/, work/edition assets (with valid manifests),
+    // and inject a legacy identity_link field into the item's on-disk record.v3.json.
+    let col_dir = std::fs::read_dir(root.path().join("archive/collections"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.join("collection.toml").exists())
+        .expect("collection directory exists");
+    let legacy_work =
+        col_dir.join("works/00000000-0000-4000-8000-000000000001/revisions/00000000000000000001");
+    let legacy_edition = col_dir
+        .join("editions/00000000-0000-4000-8000-000000000002/revisions/00000000000000000001");
+    std::fs::create_dir_all(&legacy_work).unwrap();
+    std::fs::create_dir_all(&legacy_edition).unwrap();
+    std::fs::write(legacy_work.join("record.v3.json"), b"{\"legacy\":\"work\"}").unwrap();
+    std::fs::write(
+        legacy_edition.join("record.v3.json"),
+        b"{\"legacy\":\"edition\"}",
     )
     .unwrap();
-    let edition = save_edition_record(
-        &service,
-        &actor,
-        Edition {
-            id: EditionId::new(),
-            collection_id: collection.id,
-            revision: Revision(0),
-            work_id: Some(work.id),
-            provisional: false,
-            title: "An edition".into(),
-            expected_components: vec![ExpectedComponent {
-                position: 1,
-                label: "Disc 1".into(),
-                kind: ComponentKind::OpticalDisc,
-            }],
-            identifiers: vec![],
-            migration_provenance: vec![],
-            deleted: false,
-            updated_at: chrono::Utc::now(),
-        },
-        Revision(0),
-    )
-    .unwrap();
-    let mut value = item(collection.id);
-    value.identity_link = ItemIdentityLink::Edition {
-        edition_id: edition.id,
-    };
-    let saved = save_inventory(&service, &actor, value, Revision(0)).unwrap();
-    store.reindex().unwrap();
-    assert_eq!(service.work(&actor, work.id).unwrap().revision, Revision(1));
+
+    let mut legacy_asset_files = Vec::new();
+    for (asset_id, kind, field, target_id) in [
+        (
+            "00000000-0000-4000-8000-000000000003",
+            "work",
+            "work_id",
+            "00000000-0000-4000-8000-000000000001",
+        ),
+        (
+            "00000000-0000-4000-8000-000000000004",
+            "edition",
+            "edition_id",
+            "00000000-0000-4000-8000-000000000002",
+        ),
+    ] {
+        let dir = col_dir.join(format!("assets/{asset_id}/revisions/00000000000000000001"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let record_bytes = serde_json::to_vec(&serde_json::json!({
+            "schema_version": 3,
+            "record": {
+                "asset": {
+                    "id": asset_id,
+                    "subject": { "kind": kind, field: target_id }
+                }
+            }
+        }))
+        .unwrap();
+        let digest = Digest::sha256(&record_bytes).hex;
+        std::fs::write(dir.join("record.v3.json"), &record_bytes).unwrap();
+        std::fs::write(
+            dir.join("manifest.v3.toml"),
+            format!(
+                "schema_version = 3\nentity_type = \"asset\"\nentity_id = \"{asset_id}\"\ncollection_id = \"{}\"\nrevision = 1\nrecord_sha256 = \"{digest}\"\n",
+                collection.id
+            ),
+        )
+        .unwrap();
+        legacy_asset_files.push(dir.join("record.v3.json"));
+    }
+
+    // Rewrite the item's on-disk record.v3.json to include a legacy identity_link field
+    // and update its manifest.v3.toml digest accordingly.
+    let item_rev_dir = std::fs::read_dir(col_dir.join("items"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().contains(&saved.id.to_string()))
+        .expect("item directory exists")
+        .join("revisions/00000000000000000001");
+    let mut envelope: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(item_rev_dir.join("record.v3.json")).unwrap())
+            .unwrap();
+    envelope["record"]["identity_link"] = serde_json::json!({
+        "kind": "edition",
+        "edition_id": "00000000-0000-4000-8000-000000000002"
+    });
+    let updated_bytes = serde_json::to_vec(&envelope).unwrap();
+    let updated_digest = Digest::sha256(&updated_bytes).hex;
+    std::fs::write(item_rev_dir.join("record.v3.json"), &updated_bytes).unwrap();
+    let manifest_text = std::fs::read_to_string(item_rev_dir.join("manifest.v3.toml")).unwrap();
+    let updated_manifest: String = manifest_text
+        .lines()
+        .map(|line| {
+            if line.starts_with("record_sha256 = ") {
+                format!("record_sha256 = \"{updated_digest}\"")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(item_rev_dir.join("manifest.v3.toml"), updated_manifest).unwrap();
+
+    // Simulate a pre-Wave-3 schema-19 catalog.sqlite with the 4 old tables and a trigger.
+    drop(service);
+    drop(store);
+    {
+        let db = rusqlite::Connection::open(root.path().join("state/catalog.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE works(id TEXT PRIMARY KEY, collection_id TEXT NOT NULL, revision INTEGER NOT NULL, record TEXT NOT NULL);
+             CREATE TABLE editions(id TEXT PRIMARY KEY, collection_id TEXT NOT NULL, revision INTEGER NOT NULL, work_id TEXT, record TEXT NOT NULL);
+             CREATE TABLE entity_owners(kind TEXT NOT NULL, id TEXT NOT NULL, collection_id TEXT NOT NULL, root_kind TEXT NOT NULL, root_id TEXT NOT NULL, PRIMARY KEY(kind,id));
+             CREATE TABLE entity_references(root_kind TEXT NOT NULL, root_id TEXT NOT NULL, target_kind TEXT NOT NULL, target_id TEXT NOT NULL, collection_id TEXT NOT NULL);
+             CREATE TRIGGER references_items_INSERT AFTER INSERT ON items BEGIN SELECT 1; END;
+             PRAGMA main.user_version = 19;",
+        )
+        .unwrap();
+    }
+
+    // Reopen must cleanly rebuild/upgrade from the archive with zero data loss.
+    let reopened =
+        Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
+    let reopened_service = CollectionService::new(reopened.clone(), Arc::new(Registry::builtins()));
     assert_eq!(
-        service.edition(&actor, edition.id).unwrap().work_id,
-        Some(work.id)
+        reopened_service
+            .item_presented(&actor, saved.id)
+            .unwrap()
+            .id,
+        saved.id
     );
-    assert!(
-        matches!(service.item_presented(&actor, saved.id).unwrap().identity_link, ItemIdentityLink::Edition { edition_id } if edition_id == edition.id)
-    );
+    assert!(legacy_work.join("record.v3.json").exists());
+    assert!(legacy_edition.join("record.v3.json").exists());
+    for file in &legacy_asset_files {
+        assert!(file.exists());
+    }
+
+    // Dropped tables and triggers must not exist in catalog.sqlite.
+    let db = rusqlite::Connection::open(root.path().join("state/catalog.sqlite")).unwrap();
+    for table in ["works", "editions", "entity_owners", "entity_references"] {
+        let exists: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!exists, "dropped table {table} should not exist");
+    }
+    let ref_triggers: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'references_%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(ref_triggers, 0, "references_* triggers should be gone");
 }
 
 #[test]
@@ -253,48 +346,7 @@ fn malicious_paths_and_invented_file_references_are_rejected() {
 #[test]
 fn standalone_assets_cover_all_subjects_and_keep_independent_history() {
     let (root, store, actor, service, collection) = setup();
-    let work = save_work_record(
-        &service,
-        &actor,
-        Work {
-            id: WorkId::new(),
-            collection_id: collection.id,
-            revision: Revision(0),
-            provisional: false,
-            title: "Asset work".into(),
-            translations: vec![],
-            identifiers: vec![],
-            migration_provenance: vec![],
-            deleted: false,
-            updated_at: chrono::Utc::now(),
-        },
-        Revision(0),
-    )
-    .unwrap();
-    let edition = save_edition_record(
-        &service,
-        &actor,
-        Edition {
-            id: EditionId::new(),
-            collection_id: collection.id,
-            revision: Revision(0),
-            work_id: Some(work.id),
-            provisional: false,
-            title: "Asset edition".into(),
-            expected_components: vec![],
-            identifiers: vec![],
-            migration_provenance: vec![],
-            deleted: false,
-            updated_at: chrono::Utc::now(),
-        },
-        Revision(0),
-    )
-    .unwrap();
-    let mut inventory = item(collection.id);
-    inventory.identity_link = ItemIdentityLink::Edition {
-        edition_id: edition.id,
-    };
-    let inventory = save_inventory(&service, &actor, inventory, Revision(0)).unwrap();
+    let inventory = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
     let inventory = service
         .create_specimen(
             &actor,
@@ -366,10 +418,6 @@ fn standalone_assets_cover_all_subjects_and_keep_independent_history() {
         AssetSubject::Component { component_id },
         AssetSubject::Capture {
             capture_id: capture.id,
-        },
-        AssetSubject::Work { work_id: work.id },
-        AssetSubject::Edition {
-            edition_id: edition.id,
         },
     ];
     let formats = [
@@ -3266,39 +3314,6 @@ fn content_policy_keeps_legacy_reads_and_independent_activity_and_access() {
                 acquisition: None,
                 private_notes: None,
             },
-            &command(),
-        ),
-        Err(Error::Unavailable(_))
-    ));
-    assert!(matches!(
-        service.save_work(
-            &actor,
-            WorkId::new(),
-            collector_app::SaveWorkCommand {
-                collection_id,
-                provisional: true,
-                title: "blocked work".into(),
-                translations: vec![],
-                identifiers: vec![],
-            },
-            Revision(0),
-            &command(),
-        ),
-        Err(Error::Unavailable(_))
-    ));
-    assert!(matches!(
-        service.save_edition(
-            &actor,
-            EditionId::new(),
-            collector_app::SaveEditionCommand {
-                collection_id,
-                work_id: None,
-                provisional: true,
-                title: "blocked edition".into(),
-                expected_components: vec![],
-                identifiers: vec![],
-            },
-            Revision(0),
             &command(),
         ),
         Err(Error::Unavailable(_))

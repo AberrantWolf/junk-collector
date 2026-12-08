@@ -134,7 +134,6 @@ export default function DetailsForm({
         collection_id: collectionId,
         title,
         subtitle,
-        identity_link: item?.identity_link || { kind: 'none' },
         domain_edit: { module: descriptor.id, fields: domainPatch as never },
         identity: item?.identity || 'unidentified',
         translations: item?.translations || [],

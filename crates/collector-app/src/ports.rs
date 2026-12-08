@@ -81,10 +81,6 @@ pub trait Catalog: Send + Sync {
         item: Item,
         authority_revision: Option<Revision>,
     ) -> Result<()>;
-    fn work(&self, id: WorkId) -> Result<Work>;
-    fn save_work(&self, work: Work, expected: Revision) -> Result<Work>;
-    fn edition(&self, id: EditionId) -> Result<Edition>;
-    fn save_edition(&self, edition: Edition, expected: Revision) -> Result<Edition>;
     fn capture(&self, id: CaptureId) -> Result<Capture>;
     fn save_capture(&self, capture: Capture, expected: Revision) -> Result<Capture>;
     fn evidence(&self, item: ItemId) -> Result<Vec<Evidence>>;
@@ -134,8 +130,6 @@ pub trait CollectionReadPort: Send + Sync {
         item: ItemId,
         captures: &[CaptureId],
     ) -> Result<Option<EntryDeletionAccess>>;
-    fn work(&self, id: WorkId) -> Result<Work>;
-    fn edition(&self, id: EditionId) -> Result<Edition>;
     fn capture(&self, id: CaptureId) -> Result<Capture>;
     fn evidence(&self, item: ItemId) -> Result<Vec<Evidence>>;
 }
@@ -201,12 +195,6 @@ impl<T: Catalog + ?Sized> CollectionReadPort for T {
     ) -> Result<Option<EntryDeletionAccess>> {
         Catalog::file_deletion_access(self, item, captures)
     }
-    fn work(&self, id: WorkId) -> Result<Work> {
-        Catalog::work(self, id)
-    }
-    fn edition(&self, id: EditionId) -> Result<Edition> {
-        Catalog::edition(self, id)
-    }
     fn capture(&self, id: CaptureId) -> Result<Capture> {
         Catalog::capture(self, id)
     }
@@ -252,8 +240,6 @@ pub trait CollectionWritePort: Send + Sync {
         item: Item,
         authority_revision: Option<Revision>,
     ) -> Result<()>;
-    fn save_work(&self, work: Work, expected: Revision) -> Result<Work>;
-    fn save_edition(&self, edition: Edition, expected: Revision) -> Result<Edition>;
     fn save_capture(&self, capture: Capture, expected: Revision) -> Result<Capture>;
 }
 
@@ -2049,12 +2035,6 @@ impl<T: Catalog + ?Sized> CollectionWritePort for T {
         authority_revision: Option<Revision>,
     ) -> Result<()> {
         Catalog::retire_item_if_unchanged(self, item, authority_revision)
-    }
-    fn save_work(&self, work: Work, expected: Revision) -> Result<Work> {
-        Catalog::save_work(self, work, expected)
-    }
-    fn save_edition(&self, edition: Edition, expected: Revision) -> Result<Edition> {
-        Catalog::save_edition(self, edition, expected)
     }
     fn save_capture(&self, capture: Capture, expected: Revision) -> Result<Capture> {
         Catalog::save_capture(self, capture, expected)

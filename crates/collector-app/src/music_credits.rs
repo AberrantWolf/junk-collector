@@ -698,7 +698,6 @@ mod tests {
             revision: Revision(1),
             title: "Low".into(),
             subtitle: "David Bowie".into(),
-            identity_link: ItemIdentityLink::None,
             domain: ModuleData {
                 module: ModuleId("org.junk.music".into()),
                 schema_version: 1,

@@ -408,8 +408,6 @@ impl Store {
         let mut collections = Vec::new();
         let mut records = Vec::new();
         let mut lists = Vec::new();
-        let mut works = Vec::new();
-        let mut editions = Vec::new();
         let mut captures = Vec::new();
         let mut capture_locators = Vec::new();
         let mut assets_v3 = Vec::new();
@@ -471,14 +469,8 @@ impl Store {
                     .into_iter()
                     .filter(|evidence| !pending_evidence.contains(&evidence.id.to_string())),
             );
-            works.extend(read_latest_records::<Work>(
-                &dir.join("works"),
-                collection.id,
-            )?);
-            editions.extend(read_latest_records::<Edition>(
-                &dir.join("editions"),
-                collection.id,
-            )?);
+            // Legacy works/ and editions/ directories on disk are left untouched
+            // and ignored during rebuild.
 
             let items_dir = dir.join("items");
             if !items_dir.try_exists().map_err(storage)? {
@@ -646,14 +638,10 @@ impl Store {
                 })
                 .cloned()
                 .collect();
-            let inherited_work = item_work_id(&record.item, &editions);
             let mut item_assets = std::collections::BTreeMap::new();
             for asset in assets_v3
                 .iter()
-                .filter(|asset| {
-                    !asset.deleted
-                        && asset_belongs_to_item(&asset.asset, &record.item, inherited_work)
-                })
+                .filter(|asset| !asset.deleted && asset_belongs_to_item(&asset.asset, &record.item))
                 .map(|asset| asset.asset.clone())
                 .chain(record.item.assets.clone())
             {
@@ -669,16 +657,6 @@ impl Store {
                 .map(|(record, _)| record.item.clone())
                 .collect::<Vec<_>>();
             let graph = CollectionGraph {
-                works: works
-                    .iter()
-                    .filter(|work| work.collection_id == collection.id)
-                    .cloned()
-                    .collect(),
-                editions: editions
-                    .iter()
-                    .filter(|edition| edition.collection_id == collection.id)
-                    .cloned()
-                    .collect(),
                 captures: captures
                     .iter()
                     .filter(|capture| capture.collection_id == collection.id)
@@ -757,7 +735,7 @@ impl Store {
         let mut db = lock(&self.db)?;
         let tx = db.transaction().map_err(storage)?;
         tx.execute_batch(
-            "DELETE FROM library_entry_attempts; DELETE FROM library_entry_basics; DELETE FROM library_entries; DELETE FROM library_entry_versions; DELETE FROM collection_lists; DELETE FROM metadata_language_display; DELETE FROM metadata_health; DELETE FROM album_group_members; DELETE FROM metadata_authorities; DELETE FROM metadata_candidates; DELETE FROM browse_items; DELETE FROM music_credits; DELETE FROM music_search; DELETE FROM collections; DELETE FROM items; DELETE FROM search; DELETE FROM evidence; DELETE FROM assets; DELETE FROM works; DELETE FROM editions; DELETE FROM captures; DELETE FROM components; DELETE FROM legacy_payload_locators;",
+            "DELETE FROM library_entry_attempts; DELETE FROM library_entry_basics; DELETE FROM library_entries; DELETE FROM library_entry_versions; DELETE FROM collection_lists; DELETE FROM metadata_language_display; DELETE FROM metadata_health; DELETE FROM album_group_members; DELETE FROM metadata_authorities; DELETE FROM metadata_candidates; DELETE FROM browse_items; DELETE FROM music_credits; DELETE FROM music_search; DELETE FROM collections; DELETE FROM items; DELETE FROM search; DELETE FROM evidence; DELETE FROM assets; DELETE FROM captures; DELETE FROM capture_representations; DELETE FROM components; DELETE FROM legacy_payload_locators;",
         )
         .map_err(storage)?;
         for (collection, path) in collections {
@@ -773,31 +751,6 @@ impl Store {
         }
         for list in lists {
             collection_lists::project(&tx, &list)?;
-        }
-        for work in works {
-            tx.execute(
-                "INSERT INTO works VALUES (?,?,?,?)",
-                params![
-                    work.id.to_string(),
-                    work.collection_id.to_string(),
-                    work.revision.0,
-                    serde_json::to_string(&work).map_err(storage)?
-                ],
-            )
-            .map_err(storage)?;
-        }
-        for edition in editions {
-            tx.execute(
-                "INSERT INTO editions VALUES (?,?,?,?,?)",
-                params![
-                    edition.id.to_string(),
-                    edition.collection_id.to_string(),
-                    edition.revision.0,
-                    edition.work_id.map(|id| id.to_string()),
-                    serde_json::to_string(&edition).map_err(storage)?
-                ],
-            )
-            .map_err(storage)?;
         }
         for capture in captures {
             project_capture(&tx, &capture)?;
@@ -1192,13 +1145,12 @@ impl Store {
                     }
                 }
             }
-            reference_index::validate_change(
+            validate_change(
                 &db,
                 CollectionGraph {
                     items: vec![item.clone()],
                     captures: item.captures.clone(),
                     assets: item.assets.clone(),
-                    ..Default::default()
                 },
                 item.collection_id,
             )?;

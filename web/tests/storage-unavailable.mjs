@@ -71,7 +71,6 @@ try {
           collection_id: collection.id,
           title: 'Retained manual album',
           subtitle: 'Storage recovery fixture',
-          identity_link: { kind: 'none' },
           domain_edit: { module: 'org.junk.music', fields: { artist: 'Retained artist' } },
           identity: 'unidentified',
           translations: [],

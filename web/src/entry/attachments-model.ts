@@ -150,9 +150,7 @@ export function subjectChoices(item: Pick<Item, 'id' | 'specimens'>): SubjectCho
 const copyLabel = (index: number, label: string) =>
   `Copy ${index + 1}${label ? ` (${label})` : ''}`;
 
-// What an existing attachment belongs to, in words. An attachment can also
-// sit on the release this entry is linked to, and then other entries linked
-// to the same release show it too.
+// What an existing attachment belongs to, in words.
 export function subjectLabel(
   item: Pick<Item, 'id' | 'specimens' | 'captures'>,
   subject: Subject,
@@ -160,9 +158,6 @@ export function subjectLabel(
   switch (subject.kind) {
     case 'item':
       return subject.item_id === item.id ? 'This entry' : 'Another entry';
-    case 'work':
-    case 'edition':
-      return 'The linked release';
     case 'capture':
       return importTitles(item.captures).get(subject.capture_id) ?? 'An import';
     case 'specimen':
@@ -175,8 +170,6 @@ export function subjectLabel(
     }
   }
 }
-export const sharedWithOtherEntries = (subject: Subject) =>
-  subject.kind === 'work' || subject.kind === 'edition';
 
 // One file waiting to be attached, being sent, or sent and failed.
 // `key` is the request's idempotency key: sending the same request again

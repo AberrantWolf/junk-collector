@@ -10,7 +10,6 @@ fn item() -> Item {
         revision: Revision(1),
         title: "Inventory title".into(),
         subtitle: String::new(),
-        identity_link: ItemIdentityLink::None,
         domain: ModuleData {
             module: ModuleId("org.junk.music".into()),
             schema_version: 1,

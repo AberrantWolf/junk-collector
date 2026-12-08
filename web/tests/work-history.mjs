@@ -344,7 +344,6 @@ try {
             collection_id: collectionId,
             title: `Matrix entry ${index}`,
             subtitle: '',
-            identity_link: { kind: 'none' },
             domain_edit: { module: 'org.junk.games', fields: { platform: 'nes' } },
             identity: 'unidentified',
             translations: [],

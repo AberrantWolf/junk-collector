@@ -3,14 +3,13 @@ use super::*;
 use std::collections::BTreeMap;
 
 const FORMAT: u32 = 5;
-pub(crate) const CATALOG_SCHEMA: u32 = 19;
+pub(crate) const CATALOG_SCHEMA: u32 = 20;
 pub(crate) const TABLES: &[&str] = &[
     "collections",
     "collection_lists",
     "items",
-    "works",
-    "editions",
     "captures",
+    "capture_representations",
     "assets",
     "evidence",
     "components",
@@ -29,8 +28,6 @@ pub(crate) const TABLES: &[&str] = &[
     "conversion_recipes",
     "processing_groups",
     "processing_members",
-    "entity_owners",
-    "entity_references",
     "archive_index_files",
 ];
 
@@ -319,9 +316,6 @@ pub(crate) fn open_catalog(state: &Path) -> Result<Connection> {
             }
             for operation in ["INSERT", "UPDATE", "DELETE"] {
                 required.push(format!("checkpoint_search_{operation}"));
-                for table in ["items", "works", "editions", "captures", "assets"] {
-                    required.push(format!("references_{table}_{operation}"));
-                }
             }
             for name in required {
                 let exists: bool = db

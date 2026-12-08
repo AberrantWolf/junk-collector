@@ -517,7 +517,6 @@ fn automatic_choices(
     for (item, _) in records {
         if item.wishlist != first.wishlist
             || item.identity != first.identity
-            || item.identity_link != first.identity_link
             || !same(&item.domain, &first.domain)?
             || !same(&item.translations, &first.translations)?
             || !same(&item.identifiers, &first.identifiers)?
