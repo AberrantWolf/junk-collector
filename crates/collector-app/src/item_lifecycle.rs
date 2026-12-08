@@ -33,7 +33,8 @@ impl CollectionService {
         let item = self.reader.item(id)?;
         if item.lifecycle.merged_into.is_some() {
             return Err(Error::Invalid(
-                "Use guarded group undo to restore merged entries.".into(),
+                "Merged entries cannot be restored; split discs from the combined album instead."
+                    .into(),
             ));
         }
         self.content_write_eligibility(actor, item.collection_id)?;

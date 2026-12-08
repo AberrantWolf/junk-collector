@@ -666,6 +666,13 @@ pub(crate) fn migrate_databases(db: &mut Connection) -> Result<()> {
             "CREATE TABLE IF NOT EXISTS metadata_refreshes (
                 id TEXT PRIMARY KEY, collection_id TEXT NOT NULL, item_id TEXT NOT NULL, record TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS metadata_refreshes_collection_item
+              ON metadata_refreshes(collection_id,item_id);
+            CREATE TABLE IF NOT EXISTS metadata_refresh_ids (
+                id TEXT PRIMARY KEY, collection_id TEXT NOT NULL, item_id TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS metadata_refresh_ids_item
+              ON metadata_refresh_ids(collection_id,item_id);
             CREATE TABLE IF NOT EXISTS metadata_candidates (
               item_id TEXT NOT NULL,
               collection_id TEXT NOT NULL,
@@ -680,6 +687,18 @@ pub(crate) fn migrate_databases(db: &mut Connection) -> Result<()> {
         .map_err(storage)?;
         tx.commit().map_err(storage)?;
     }
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS metadata_refreshes_collection_item
+           ON metadata_refreshes(collection_id,item_id);
+         CREATE TABLE IF NOT EXISTS metadata_refresh_ids (
+           id TEXT PRIMARY KEY, collection_id TEXT NOT NULL, item_id TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS metadata_refresh_ids_item
+           ON metadata_refresh_ids(collection_id,item_id);
+         INSERT OR IGNORE INTO metadata_refresh_ids(id,collection_id,item_id)
+           SELECT id,collection_id,item_id FROM metadata_refreshes;",
+    )
+    .map_err(storage)?;
     db.execute_batch("CREATE INDEX IF NOT EXISTS assets_item_cover_state ON assets(json_extract(record,'$.asset.subject.item_id'),deleted,id) WHERE json_extract(record,'$.asset.kind')='cover';
         CREATE TABLE IF NOT EXISTS browse_items (
         id TEXT PRIMARY KEY, collection_id TEXT NOT NULL, title_key TEXT NOT NULL,

@@ -1185,6 +1185,7 @@ pub(crate) fn entry_row_statements() -> Vec<String> {
         "DELETE FROM processing_groups WHERE id IN (SELECT value FROM json_each(:groups))".into(),
         format!("DELETE FROM metadata_authorities WHERE id IN {ITEMS}"),
         format!("DELETE FROM metadata_refreshes WHERE item_id IN {ITEMS}"),
+        format!("DELETE FROM metadata_refresh_ids WHERE item_id IN {ITEMS}"),
         format!("DELETE FROM metadata_candidates WHERE item_id IN {ITEMS}"),
         format!("DELETE FROM metadata_health WHERE item_id IN {ITEMS}"),
         format!("DELETE FROM review_derived WHERE item_id IN {ITEMS}"),

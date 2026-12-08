@@ -1336,8 +1336,8 @@ fn collection_lists_follow_merged_capture_ownership_and_guarded_undo() {
     service
         .set_item_removed(
             &actor,
-            left.id,
-            Catalog::item(store.as_ref(), left.id).unwrap().revision,
+            right.id,
+            Catalog::item(store.as_ref(), right.id).unwrap().revision,
             true,
             &command(),
         )
@@ -3403,9 +3403,11 @@ fn refreshing_a_chosen_release_that_now_lists_lengths_keeps_it_chosen_with_lengt
     let release: collector_modules::music::MusicBrainzReleaseObservation =
         candidate.observation.parse().unwrap();
     assert_eq!(release.media[0].tracks[0].length_ms, Some(180_001));
-    // The older version is still stored.
+    // The older superseded version is pruned.
+    assert_eq!(view.candidates.len(), 1);
     assert!(
-        view.candidates
+        !view
+            .candidates
             .iter()
             .any(|candidate| candidate.identity == chosen)
     );
@@ -4674,6 +4676,78 @@ fn split_item_captures_supports_clean_and_preserve_release_modes() {
     assert_eq!(
         store.item(split_copy.new_item_id).unwrap().captures.len(),
         1
+    );
+}
+
+#[test]
+fn refreshing_same_release_prunes_stale_candidate_and_refresh_history() {
+    let (root, store, actor, service, collection) = setup();
+    let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0, 1]);
+    let (_, disc1_id) = &discs[0];
+    let (_, disc2_id) = &discs[1];
+    let refresh_ids = || -> Vec<ObservationId> {
+        let db = rusqlite::Connection::open(root.path().join("state/catalog.sqlite")).unwrap();
+        let mut stmt = db
+            .prepare("SELECT id FROM metadata_refreshes WHERE item_id=? ORDER BY rowid")
+            .unwrap();
+        stmt.query_map([item.to_string()], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|id| ObservationId(id.unwrap().parse().unwrap()))
+            .collect()
+    };
+
+    // First refresh: stub release without medium formats.
+    let stub = boxed_release(&[&[disc1_id], &[disc2_id]], "stub");
+    choose_release(&service, &actor, item, &stub);
+    let before_view = service.metadata_view(&actor, item).unwrap();
+    assert_eq!(before_view.candidates.len(), 1);
+    let before_refreshes = refresh_ids();
+    assert_eq!(before_refreshes.len(), 1);
+    let first_refresh_id = before_refreshes[0];
+
+    // Second refresh: same release ID with medium formats & details_fetched.
+    let mut detailed = stub.clone();
+    detailed.media[0].format = Some("CD".into());
+    detailed.media[1].format = Some("DVD".into());
+    detailed.details_fetched = true;
+    choose_release(&service, &actor, item, &detailed);
+
+    let after_view = service.metadata_view(&actor, item).unwrap();
+    assert_eq!(
+        after_view.candidates.len(),
+        1,
+        "stale older version of the same release should be pruned"
+    );
+    let after_refreshes = refresh_ids();
+    assert_eq!(
+        after_refreshes.len(),
+        1,
+        "stale older refresh row should be pruned"
+    );
+    let second_refresh_id = after_refreshes[0];
+    assert_ne!(first_refresh_id, second_refresh_id);
+    // Pruned refresh observation ID must still be recognized for retry idempotency.
+    assert!(
+        store
+            .metadata_refresh_observed(collection.id, item, first_refresh_id)
+            .unwrap()
+    );
+    assert!(
+        store
+            .metadata_refresh_observed(collection.id, item, second_refresh_id)
+            .unwrap()
+    );
+
+    store.reindex().unwrap();
+    let rebuilt_view = service.metadata_view(&actor, item).unwrap();
+    assert_eq!(rebuilt_view.candidates.len(), 1);
+    let rebuilt_refreshes = refresh_ids();
+    assert_eq!(rebuilt_refreshes.len(), 1);
+    assert_eq!(rebuilt_refreshes[0], second_refresh_id);
+    assert!(
+        store
+            .metadata_refresh_observed(collection.id, item, first_refresh_id)
+            .unwrap()
     );
 }
 

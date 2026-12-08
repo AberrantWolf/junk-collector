@@ -860,19 +860,25 @@ impl CollectionService {
         } else {
             merge_metadata_candidates(&mut candidates, &command.observation.candidates)?;
             if let Some(previous) = previous_choice.filter(|_| available) {
-                authority.selected_candidate = Some(
-                    command
-                        .observation
-                        .candidates
-                        .iter()
-                        .find(|incoming| {
-                            metadata_candidates_equivalent(&previous, incoming)
-                                || metadata_candidate_adds_artwork(&previous, incoming)
-                                || metadata_candidate_adds_track_lengths(&previous, incoming)
-                        })
-                        .map(|incoming| incoming.identity.clone())
-                        .unwrap_or(previous.identity),
-                );
+                let updated = command
+                    .observation
+                    .candidates
+                    .iter()
+                    .find(|incoming| {
+                        metadata_candidates_equivalent(&previous, incoming)
+                            || metadata_candidate_adds_artwork(&previous, incoming)
+                            || metadata_candidate_adds_track_lengths(&previous, incoming)
+                    })
+                    .map(|incoming| incoming.identity.clone())
+                    .unwrap_or(previous.identity);
+                if authority.automatic_candidate.as_ref().is_some_and(|auto| {
+                    auto.provider == updated.provider
+                        && auto.provider_record_id == updated.provider_record_id
+                        && auto.provider_record_version != updated.provider_record_version
+                }) {
+                    authority.automatic_candidate = Some(updated.clone());
+                }
+                authority.selected_candidate = Some(updated);
             }
         }
         authority.automatic_language = Some(LanguageTag::new(preferred_language)?);

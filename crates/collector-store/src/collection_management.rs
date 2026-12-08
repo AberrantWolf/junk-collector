@@ -1357,6 +1357,7 @@ const COLLECTION_ROWS: &[&str] = &[
        AND NOT EXISTS(SELECT 1 FROM processing_members m WHERE m.result_id=processing_groups.id)",
     "DELETE FROM metadata_authorities WHERE collection_id=?1",
     "DELETE FROM metadata_refreshes WHERE collection_id=?1",
+    "DELETE FROM metadata_refresh_ids WHERE collection_id=?1",
     "DELETE FROM metadata_candidates WHERE collection_id=?1",
     "DELETE FROM metadata_health WHERE collection_id=?1",
     "DELETE FROM review_derived WHERE item_id IN (SELECT id FROM temp.purge_items)",

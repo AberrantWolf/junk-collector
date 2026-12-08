@@ -19,7 +19,8 @@ impl Store {
         let mut item = Catalog::item(self, id)?;
         if item.lifecycle.merged_into.is_some() {
             return Err(Error::Invalid(
-                "Use guarded group undo to restore merged entries.".into(),
+                "Merged entries cannot be restored; split discs from the combined album instead."
+                    .into(),
             ));
         }
         if item.revision != expected || item.deleted == removed {

@@ -732,6 +732,13 @@ pub(super) fn apply_authority_change(
                         .map(|c| &c.provider_record_id)
                         != Some(&candidate.provider_record_id));
             authority.selected_candidate = Some(candidate.clone());
+            if authority.automatic_candidate.as_ref().is_some_and(|auto| {
+                auto.provider == candidate.provider
+                    && auto.provider_record_id == candidate.provider_record_id
+                    && auto.provider_record_version != candidate.provider_record_version
+            }) {
+                authority.automatic_candidate = Some(candidate.clone());
+            }
             authority.detached = false;
             if switching_musicbrainz {
                 authority.domain_overrides = collector_modules::music::clear_discogs_detached(

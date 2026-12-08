@@ -2421,7 +2421,7 @@ pub(crate) fn last_refresh_no_match(
 ) -> Result<bool> {
     let outcome: Option<String> = db
         .query_row(
-            "SELECT json_extract(record,'$.outcome') FROM metadata_refreshes WHERE collection_id=? AND item_id=? ORDER BY rowid DESC LIMIT 1",
+            "SELECT json_extract(record,'$.outcome') FROM metadata_refreshes WHERE collection_id=? AND item_id=? ORDER BY json_extract(record,'$.observed_at') DESC, rowid DESC LIMIT 1",
             params![collection.to_string(), item.to_string()],
             |row| row.get(0),
         )

@@ -647,7 +647,7 @@ impl Store {
                 authorities.insert(record.item_id, record);
             }
         }
-        tx.execute_batch("DELETE FROM processing_members; DELETE FROM processing_groups; DELETE FROM processing_observations; DELETE FROM snapshots; DELETE FROM conversion_recipes; DELETE FROM metadata_authorities; DELETE FROM metadata_candidates; DELETE FROM metadata_refreshes;")
+        tx.execute_batch("DELETE FROM processing_members; DELETE FROM processing_groups; DELETE FROM processing_observations; DELETE FROM snapshots; DELETE FROM conversion_recipes; DELETE FROM metadata_authorities; DELETE FROM metadata_candidates; DELETE FROM metadata_refreshes; DELETE FROM metadata_refresh_ids;")
             .map_err(storage)?;
         for (record, path) in snapshots {
             tx.execute(
@@ -716,7 +716,9 @@ impl Store {
                 project_metadata_candidate(tx, collection, item, &candidate)?;
             }
         }
-        for (collection, item, observation) in refreshes.into_values() {
+        let mut sorted_refreshes: Vec<_> = refreshes.into_values().collect();
+        sorted_refreshes.sort_by_key(|(_, _, obs)| (obs.observed_at, obs.id));
+        for (collection, item, observation) in sorted_refreshes {
             tx.execute(
                 "INSERT INTO metadata_refreshes(id,collection_id,item_id,record) VALUES(?,?,?,?)",
                 params![
@@ -727,9 +729,20 @@ impl Store {
                 ],
             )
             .map_err(storage)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO metadata_refresh_ids(id,collection_id,item_id) VALUES(?,?,?)",
+                params![
+                    observation.id.to_string(),
+                    collection.to_string(),
+                    item.to_string()
+                ],
+            )
+            .map_err(storage)?;
         }
         for record in authorities.into_values() {
             tx.execute("INSERT INTO metadata_authorities(id,collection_id,revision,record) VALUES(?,?,?,?)",params![record.item_id.to_string(),record.collection_id.to_string(),record.revision.0,serde_json::to_string(&record).map_err(storage)?]).map_err(storage)?;
+            prune_stale_metadata_candidates(tx, &record)?;
+            prune_stale_metadata_refreshes(tx, record.collection_id, record.item_id)?;
             project_effective_metadata_search(tx, &record)?;
         }
         Ok(())
@@ -1645,7 +1658,7 @@ impl ProcessingPort for Store {
         item: collector_core::ItemId,
         observation: collector_core::ObservationId,
     ) -> Result<bool> {
-        self.read_db()?.query_row("SELECT EXISTS(SELECT 1 FROM metadata_refreshes WHERE id=? AND collection_id=? AND item_id=?)", params![observation.to_string(), collection.to_string(), item.to_string()], |row| row.get(0)).map_err(storage)
+        self.read_db()?.query_row("SELECT EXISTS(SELECT 1 FROM metadata_refresh_ids WHERE id=? AND collection_id=? AND item_id=?)", params![observation.to_string(), collection.to_string(), item.to_string()], |row| row.get(0)).map_err(storage)
     }
 
     fn last_metadata_refresh_no_match(
@@ -2167,6 +2180,15 @@ pub(crate) fn project_authority_revision(
 ) -> Result<()> {
     for observation in &record.observations {
         tx.execute("INSERT OR IGNORE INTO metadata_refreshes(id,collection_id,item_id,record) VALUES(?,?,?,?)", params![observation.id.to_string(),record.collection_id.to_string(),record.item_id.to_string(),serde_json::to_string(observation).map_err(storage)?]).map_err(storage)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO metadata_refresh_ids(id,collection_id,item_id) VALUES(?,?,?)",
+            params![
+                observation.id.to_string(),
+                record.collection_id.to_string(),
+                record.item_id.to_string()
+            ],
+        )
+        .map_err(storage)?;
     }
     for candidate in candidates {
         project_metadata_candidate(tx, record.collection_id, record.item_id, candidate)?;
@@ -2177,8 +2199,130 @@ pub(crate) fn project_authority_revision(
         }
     }
     tx.execute("INSERT INTO metadata_authorities(id,collection_id,revision,record) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,record=excluded.record",params![record.item_id.to_string(),record.collection_id.to_string(),record.revision.0,serde_json::to_string(&record).map_err(storage)?]).map_err(storage)?;
+    prune_stale_metadata_candidates(tx, record)?;
+    prune_stale_metadata_refreshes(tx, record.collection_id, record.item_id)?;
     project_effective_metadata_search(tx, record)?;
 
+    Ok(())
+}
+
+/// Remove unreferenced older versions of a `(provider, provider_record_id)`
+/// from `metadata_candidates` once a newer observation of that same release is
+/// current, keeping every identity referenced by the authority or current set.
+fn prune_stale_metadata_candidates(
+    tx: &rusqlite::Transaction<'_>,
+    record: &MetadataAuthorityRecord,
+) -> Result<()> {
+    let mut pinned = std::collections::BTreeSet::new();
+    let mut current_records = std::collections::BTreeSet::new();
+    for id in record
+        .authority
+        .selected_candidate
+        .iter()
+        .chain(record.authority.automatic_candidate.iter())
+        .chain(record.display.as_ref().and_then(|d| d.candidate.as_ref()))
+    {
+        pinned.insert(serde_json::to_string(id).map_err(storage)?);
+    }
+    for id in record.current_candidates.iter().flatten() {
+        pinned.insert(serde_json::to_string(id).map_err(storage)?);
+        current_records.insert((id.provider.0.clone(), id.provider_record_id.clone()));
+    }
+    for candidate in record.observations.iter().flat_map(|obs| &obs.candidates) {
+        pinned.insert(serde_json::to_string(&candidate.identity).map_err(storage)?);
+        current_records.insert((
+            candidate.identity.provider.0.clone(),
+            candidate.identity.provider_record_id.clone(),
+        ));
+    }
+    if current_records.is_empty() {
+        return Ok(());
+    }
+    let mut statement = tx
+        .prepare(
+            "SELECT candidate_key,record FROM metadata_candidates WHERE collection_id=? AND item_id=?",
+        )
+        .map_err(storage)?;
+    let rows = statement
+        .query_map(
+            params![record.collection_id.to_string(), record.item_id.to_string()],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .map_err(storage)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(storage)?;
+    drop(statement);
+    for (key, raw) in rows {
+        if pinned.contains(&key) {
+            continue;
+        }
+        if let Ok(candidate) = serde_json::from_str::<MetadataCandidateObservation>(&raw)
+            && current_records.contains(&(
+                candidate.identity.provider.0,
+                candidate.identity.provider_record_id,
+            ))
+        {
+            tx.execute(
+                "DELETE FROM metadata_candidates WHERE item_id=? AND candidate_key=?",
+                params![record.item_id.to_string(), key],
+            )
+            .map_err(storage)?;
+        }
+    }
+    Ok(())
+}
+
+/// Keep only the latest refresh row per item (plus the latest MusicBrainz
+/// refresh row if the newest refresh was from another provider) so
+/// `metadata_refreshes` does not grow unboundedly across repeated lookups.
+fn prune_stale_metadata_refreshes(
+    tx: &rusqlite::Transaction<'_>,
+    collection_id: CollectionId,
+    item_id: ItemId,
+) -> Result<()> {
+    let mut statement = tx
+        .prepare(
+            "SELECT id,record FROM metadata_refreshes WHERE collection_id=? AND item_id=? ORDER BY json_extract(record,'$.observed_at') DESC, rowid DESC",
+        )
+        .map_err(storage)?;
+    let rows = statement
+        .query_map(
+            params![collection_id.to_string(), item_id.to_string()],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .map_err(storage)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(storage)?;
+    drop(statement);
+    if rows.len() <= 1 {
+        return Ok(());
+    }
+    let mut keep = std::collections::BTreeSet::new();
+    let mut kept_musicbrainz = false;
+    for (index, (id, raw)) in rows.iter().enumerate() {
+        let has_mb = serde_json::from_str::<collector_core::MetadataRefreshObservation>(raw)
+            .ok()
+            .is_some_and(|obs| {
+                obs.candidates
+                    .iter()
+                    .any(|c| c.identity.provider.0 == "org.junk.providers.musicbrainz")
+            });
+        if index == 0 {
+            keep.insert(id.as_str());
+            if has_mb {
+                kept_musicbrainz = true;
+            }
+        } else if !kept_musicbrainz && has_mb {
+            keep.insert(id.as_str());
+            kept_musicbrainz = true;
+        }
+    }
+    for (id, _) in &rows {
+        if !keep.contains(id.as_str()) {
+            tx.execute("DELETE FROM metadata_refreshes WHERE id=?", [id])
+                .map_err(storage)?;
+        }
+    }
     Ok(())
 }
 

@@ -1374,8 +1374,8 @@ fn metadata_refresh_replaces_versions_and_preserves_unmatched_choice() {
     let matched = service.metadata_view(&actor, saved.id).unwrap();
     assert_eq!(
         matched.candidates.len(),
-        2,
-        "Equivalent internal versions share one choice; genuinely changed metadata stays separate."
+        1,
+        "Superseded older versions of the same release are pruned once a newer version is current."
     );
     assert_eq!(
         matched.authority.selected_candidate,
@@ -1389,18 +1389,17 @@ fn metadata_refresh_replaces_versions_and_preserves_unmatched_choice() {
             .unwrap()
             .candidates
             .len(),
-        2
+        1
     );
     assert_eq!(
         store
             .metadata_candidates(collection.id, saved.id)
             .unwrap()
             .len(),
-        3,
-        "Consolidating choices must preserve immutable source versions."
+        1,
+        "Superseded older versions of the same release are pruned from metadata_candidates."
     );
     let mut reused_identity = equivalent.clone();
-    reused_identity.identity = original;
     reused_identity.title.value = "Conflicting reuse".into();
     assert!(matches!(
         service.refresh_metadata(&actor, saved.id, refresh(5, reused_identity), &command()),
@@ -1417,7 +1416,6 @@ fn metadata_refresh_replaces_versions_and_preserves_unmatched_choice() {
         )
         .unwrap();
     let cover = store.asset_states_for_item(saved.id).unwrap()[0].asset.id;
-    let without_cover = equivalent.identity.clone();
     let mut enriched = equivalent;
     enriched.identity.provider_record_version = Some("with-cover".into());
     enriched.artwork = Some(cover);
@@ -1431,16 +1429,13 @@ fn metadata_refresh_replaces_versions_and_preserves_unmatched_choice() {
     );
     assert_eq!(with_cover.display.artwork, Some(cover));
     assert!(with_cover.authority.artwork_choice.is_none());
-    assert!(
+    assert_eq!(
         store
             .metadata_candidates(collection.id, saved.id)
             .unwrap()
-            .iter()
-            .any(
-                |c| c.identity.provider_record_version.as_deref() == Some("equivalent-new")
-                    && c.artwork.is_none()
-            ),
-        "enrichment must retain the earlier immutable source version"
+            .len(),
+        1,
+        "enrichment replaces the earlier superseded version of the same release"
     );
     // A distinct manual cover keeps authority while the selected source gains artwork.
     service
@@ -1469,20 +1464,6 @@ fn metadata_refresh_replaces_versions_and_preserves_unmatched_choice() {
                 expected_revision: with_cover.revision,
                 change: MetadataAuthorityChange::SetArtworkChoice {
                     asset_id: manual_cover,
-                },
-            },
-            &command(),
-        )
-        .unwrap();
-    let revision = service.metadata_view(&actor, saved.id).unwrap().revision;
-    service
-        .update_metadata_authority(
-            &actor,
-            saved.id,
-            UpdateMetadataAuthorityCommand {
-                expected_revision: revision,
-                change: MetadataAuthorityChange::SelectCandidate {
-                    candidate: without_cover,
                 },
             },
             &command(),
@@ -3792,8 +3773,8 @@ fn equivalent_metadata_versions_consolidate_without_losing_selected_sources_or_a
             .metadata_candidates(collection.id, items[0].id)
             .unwrap()
             .len(),
-        3,
-        "immutable source versions remain recoverable"
+        1,
+        "superseded duplicate versions of the same release are pruned"
     );
     let revision = view.revision;
     service.reconcile_music_metadata().unwrap();
