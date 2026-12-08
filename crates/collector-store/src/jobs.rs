@@ -83,7 +83,7 @@ impl Store {
             collector_app::WorkTarget::Job(id) => ("job", id.to_string()),
         };
         let db = self.read_db()?;
-        let mut stmt=db.prepare("SELECT id,user_id,collection_id,item_id,kind,state,phase,completed_units,total_units,attempt,created_at,updated_at,error,limitation,result FROM private.jobs j WHERE user_id=?1 AND NOT EXISTS(SELECT 1 FROM private.purged_collections pc WHERE pc.collection_id=j.collection_id) AND ((?2='import' AND (json_extract(request,'$.import_id')=?3 OR id IN (SELECT job_id FROM private.scan_requests WHERE kind='import' AND owner=?3))) OR (?2='job' AND (id=?3 OR id IN (SELECT job_id FROM private.preparation_members WHERE batch_id=?3) OR id IN (SELECT job_id FROM private.game_scan_members WHERE parent=?3) OR id IN (SELECT child FROM private.digital_children WHERE parent=?3)))) AND (?4 IS NULL OR id>?4) ORDER BY id LIMIT ?5").map_err(storage)?;
+        let mut stmt=db.prepare("SELECT id,user_id,collection_id,item_id,kind,state,phase,completed_units,total_units,attempt,created_at,updated_at,error,limitation,result FROM private.jobs j WHERE user_id=?1 AND NOT EXISTS(SELECT 1 FROM private.pending_deletes pc WHERE pc.kind='purged_collection' AND pc.id=j.collection_id) AND ((?2='import' AND (json_extract(request,'$.import_id')=?3 OR id IN (SELECT job_id FROM private.scan_requests WHERE kind='import' AND owner=?3))) OR (?2='job' AND (id=?3 OR id IN (SELECT job_id FROM private.preparation_members WHERE batch_id=?3) OR id IN (SELECT job_id FROM private.game_scan_members WHERE parent=?3) OR id IN (SELECT child FROM private.digital_children WHERE parent=?3)))) AND (?4 IS NULL OR id>?4) ORDER BY id LIMIT ?5").map_err(storage)?;
         let mut items = stmt
             .query_map(
                 params![
@@ -339,7 +339,7 @@ impl Store {
                 continue;
             };
             let (direct, shared): (bool, bool) = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM private.derivative_direct_requests WHERE job_id=?1),
+                "SELECT COALESCE((SELECT direct_request FROM private.jobs WHERE id=?1),0)<>0,
                    EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.jobs j ON j.id=m.batch_id
                           WHERE m.job_id=?1 AND m.batch_id<>?2 AND j.cancellation_requested=0 AND j.state<>'cancelled')",
                 params![job_id.to_string(),id.to_string()], |row| Ok((row.get(0)?,row.get(1)?))
@@ -896,14 +896,24 @@ impl Store {
                 ensure_album_admission_capacity(&tx, spec.user_id, spec.id)?;
             }
             ensure_import_allows_work(&tx, &spec.request)?;
-            tx.execute("INSERT OR IGNORE INTO private.item_job_generations(job_id,generation) SELECT ?1,COALESCE(json_extract(record,'$.lifecycle.generation'),0) FROM items WHERE id=COALESCE(?2,(SELECT item_id FROM private.imports WHERE id=?3))",params![spec.id.to_string(),spec.item_id.map(|id|id.to_string()),spec.request.get("import_id").and_then(serde_json::Value::as_str)]).map_err(storage)?;
+            let item_gen: Option<i64> = tx
+                .query_row(
+                    "SELECT COALESCE(json_extract(record,'$.lifecycle.generation'),0) FROM items WHERE id=COALESCE(?1,(SELECT item_id FROM private.imports WHERE id=?2))",
+                    params![
+                        spec.item_id.map(|id| id.to_string()),
+                        spec.request.get("import_id").and_then(serde_json::Value::as_str)
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(storage)?;
             tx.execute(
                 "INSERT INTO private.jobs(
                   id,user_id,collection_id,item_id,kind,state,phase,
                   completed_units,total_units,attempt,created_at,updated_at,
                   error,limitation,request,result,worker_instance,lease_expires,
-                  claim_token,cancellation_requested
-                ) VALUES(?,?,?,?,?,'queued',?,0,?,1,?,?,NULL,NULL,?,NULL,NULL,NULL,NULL,0)",
+                  claim_token,cancellation_requested,item_generation
+                ) VALUES(?,?,?,?,?,'queued',?,0,?,1,?,?,NULL,NULL,?,NULL,NULL,NULL,NULL,0,?)",
                 params![
                     spec.id.to_string(),
                     spec.user_id.to_string(),
@@ -915,6 +925,7 @@ impl Store {
                     now,
                     now,
                     request,
+                    item_gen,
                 ],
             )
             .map_err(storage)?;
@@ -957,7 +968,7 @@ impl Store {
         }
         if spec.kind == "music_derivative" && batch.is_none() {
             tx.execute(
-                "INSERT OR IGNORE INTO private.derivative_direct_requests(job_id) VALUES(?)",
+                "UPDATE private.jobs SET direct_request=1 WHERE id=?",
                 [spec.id.to_string()],
             )
             .map_err(storage)?;
@@ -1600,7 +1611,7 @@ impl Store {
         }
         if kind == "music_derivative" {
             tx.execute(
-                "DELETE FROM private.derivative_direct_requests WHERE job_id=?",
+                "UPDATE private.jobs SET direct_request=0 WHERE id=?",
                 [id.to_string()],
             )
             .map_err(storage)?;
@@ -1618,7 +1629,7 @@ impl Store {
                 "SELECT id,user_id,collection_id,item_id,kind,state,phase,
                    completed_units,total_units,attempt,created_at,updated_at,error,limitation,result
                  FROM private.jobs j WHERE id=? AND user_id=?
-                   AND NOT EXISTS(SELECT 1 FROM private.purged_collections pc WHERE pc.collection_id=j.collection_id)",
+                   AND NOT EXISTS(SELECT 1 FROM private.pending_deletes pc WHERE pc.kind='purged_collection' AND pc.id=j.collection_id)",
                 params![id.to_string(), user.to_string()],
                 read_job_record,
             )
@@ -1657,8 +1668,8 @@ impl Store {
                  FROM private.jobs j
                  WHERE user_id=? AND (? IS NULL OR created_at<? OR (created_at=? AND id<?))
                    -- A deleted collection's job history is hidden while it is removed.
-                   AND NOT EXISTS(SELECT 1 FROM private.purged_collections pc WHERE pc.collection_id=j.collection_id)
-                   AND (j.item_id IS NULL OR NOT EXISTS(SELECT 1 FROM private.purged_items pi WHERE pi.item_id=j.item_id))
+                   AND NOT EXISTS(SELECT 1 FROM private.pending_deletes pc WHERE pc.kind='purged_collection' AND pc.id=j.collection_id)
+                   AND (j.item_id IS NULL OR NOT EXISTS(SELECT 1 FROM private.pending_deletes pi WHERE pi.kind='purged_item' AND pi.id=j.item_id))
                  ORDER BY created_at DESC,id DESC LIMIT ?",
             )
             .map_err(storage)?;
@@ -1875,7 +1886,7 @@ impl Store {
                 requeue_failed_preparation(tx, child_id, user, self.clock.now().timestamp())?;
                 tx.execute("DELETE FROM private.acquisition_links WHERE owner_job=? AND snapshot_id IS NULL AND acquisition_job IN (SELECT id FROM private.jobs WHERE state IN ('failed','cancelled'))",[child]).map_err(storage)?;
             }
-            tx.execute("UPDATE private.digital_checkpoints SET record=json_set(record,'$.artwork_error',NULL) WHERE job_id=?",[id.to_string()]).map_err(storage)?;
+            tx.execute("UPDATE private.jobs SET checkpoint=json_set(checkpoint,'$.artwork_error',NULL) WHERE id=? AND checkpoint IS NOT NULL",[id.to_string()]).map_err(storage)?;
         }
         let direct:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM private.scan_requests WHERE job_id=? AND kind='direct' AND owner=?)",params![id.to_string(),user.to_string()],|row|row.get(0)).map_err(storage)?;
         ensure_import_work(tx, &request, direct && kind == "import_analysis")?;
@@ -2010,7 +2021,7 @@ fn ensure_import_work(
              OR EXISTS(SELECT 1 FROM private.guided_ingest_intents g JOIN private.intake_sessions s ON s.id=json_extract(g.bulk_context,'$.intake_id') WHERE g.import_id=?1 AND s.state IN ('cancelling','cancelled') AND NOT ?2)
              OR EXISTS(SELECT 1 FROM private.import_cleanup WHERE import_id=?1)
              OR EXISTS(SELECT 1 FROM private.imports p JOIN items i ON i.id=p.item_id
-                       WHERE p.id=?1 AND NOT ?2 AND COALESCE(json_extract(i.record,'$.lifecycle.generation'),0)<>COALESCE((SELECT generation FROM private.item_import_generations g WHERE g.import_id=p.id),0))
+                       WHERE p.id=?1 AND NOT ?2 AND COALESCE(json_extract(i.record,'$.lifecycle.generation'),0)<>COALESCE(p.item_generation,0))
              OR EXISTS(SELECT 1 FROM private.guided_ingest_intents g JOIN items i
                        ON i.id=g.target_item_id WHERE g.import_id=?1 AND i.deleted=1 AND NOT ?2)
              OR EXISTS(SELECT 1 FROM private.imports p JOIN items i ON i.id=p.item_id
@@ -2289,7 +2300,7 @@ impl Store {
 // Shared computation remains eligible while an independent owner needs it.
 // A committed publication may finish its private receipt after supersession.
 pub(crate) fn job_generation_obsolete(db: &rusqlite::Connection, id: JobId) -> Result<bool> {
-    db.query_row("SELECT (EXISTS(SELECT 1 FROM items i WHERE i.id=COALESCE(jobs.item_id,(SELECT item_id FROM private.imports WHERE id=json_extract(jobs.request,'$.import_id'))) AND COALESCE(json_extract(i.record,'$.lifecycle.generation'),0)<>COALESCE((SELECT generation FROM private.item_job_generations g WHERE g.job_id=jobs.id),0)) AND NOT EXISTS(SELECT 1 FROM private.scan_requests r WHERE r.job_id=jobs.id AND r.kind='direct') AND NOT EXISTS(SELECT 1 FROM private.derivative_direct_requests r WHERE r.job_id=jobs.id) AND NOT (jobs.kind='import_publication' AND EXISTS(SELECT 1 FROM private.imports p JOIN captures c ON c.id=p.capture_id WHERE p.id=json_extract(jobs.request,'$.import_id')))) FROM private.jobs WHERE id=?", [id.to_string()], |row|row.get::<_,bool>(0)).optional().map_err(storage).map(|value|value.unwrap_or(false))
+    db.query_row("SELECT (EXISTS(SELECT 1 FROM items i WHERE i.id=COALESCE(jobs.item_id,(SELECT item_id FROM private.imports WHERE id=json_extract(jobs.request,'$.import_id'))) AND COALESCE(json_extract(i.record,'$.lifecycle.generation'),0)<>COALESCE(jobs.item_generation,0)) AND NOT EXISTS(SELECT 1 FROM private.scan_requests r WHERE r.job_id=jobs.id AND r.kind='direct') AND jobs.direct_request=0 AND NOT (jobs.kind='import_publication' AND EXISTS(SELECT 1 FROM private.imports p JOIN captures c ON c.id=p.capture_id WHERE p.id=json_extract(jobs.request,'$.import_id')))) FROM private.jobs WHERE id=?", [id.to_string()], |row|row.get::<_,bool>(0)).optional().map_err(storage).map(|value|value.unwrap_or(false))
 }
 
 fn ensure_bulk_allows_work(db: &Connection, request: &serde_json::Value) -> Result<()> {

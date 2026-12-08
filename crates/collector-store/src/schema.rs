@@ -11,8 +11,7 @@ pub(crate) fn migrate_databases(db: &mut Connection) -> Result<()> {
     }
     db.execute_batch("CREATE TABLE IF NOT EXISTS private.game_direct_members(request_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,job_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS private.game_scan_members(parent TEXT NOT NULL,item_id TEXT NOT NULL,representation_id TEXT NOT NULL,job_id TEXT NOT NULL,PRIMARY KEY(parent,item_id,representation_id));
-            CREATE TABLE IF NOT EXISTS private.active_game_catalogs(collection_id TEXT NOT NULL,system TEXT NOT NULL,catalog TEXT NOT NULL,byte_domain TEXT NOT NULL,snapshot_id TEXT NOT NULL,activated_at INTEGER NOT NULL,PRIMARY KEY(collection_id,system,catalog,byte_domain));
-            CREATE TABLE IF NOT EXISTS private.recovery_prompts(user_id TEXT PRIMARY KEY,answered_at INTEGER NOT NULL);").map_err(storage)?;
+            CREATE TABLE IF NOT EXISTS private.active_game_catalogs(collection_id TEXT NOT NULL,system TEXT NOT NULL,catalog TEXT NOT NULL,byte_domain TEXT NOT NULL,snapshot_id TEXT NOT NULL,activated_at INTEGER NOT NULL,PRIMARY KEY(collection_id,system,catalog,byte_domain));").map_err(storage)?;
     email_purchases::install(db)?;
     if private_version < 2 {
         let tx = db.transaction().map_err(storage)?;
@@ -454,11 +453,85 @@ pub(crate) fn migrate_databases(db: &mut Connection) -> Result<()> {
             .map_err(storage)?;
         }
     }
-    db.execute_batch("CREATE INDEX IF NOT EXISTS private.guided_ingest_item_activity ON guided_ingest_intents(target_item_id,settled,cancelled);
-        CREATE TABLE IF NOT EXISTS private.item_job_generations(job_id TEXT PRIMARY KEY, generation INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS private.item_import_generations(import_id TEXT PRIMARY KEY, generation INTEGER NOT NULL)").map_err(storage)?;
-    item_purge::install(db)?;
-    asset_purge::install(db)?;
-    collection_management::install(db)?;
+    db.execute_batch("CREATE INDEX IF NOT EXISTS private.guided_ingest_item_activity ON guided_ingest_intents(target_item_id,settled,cancelled);").map_err(storage)?;
+    pending_deletes::install(db)?;
+    {
+        let tx = db.transaction().map_err(storage)?;
+        let add_col = |tx: &Connection, table: &str, col: &str, decl: &str| -> Result<()> {
+            let exists: bool = tx
+                .query_row(
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}','private') WHERE name=?1)"
+                    ),
+                    [col],
+                    |row| row.get(0),
+                )
+                .map_err(storage)?;
+            if !exists {
+                tx.execute_batch(&format!(
+                    "ALTER TABLE private.{table} ADD COLUMN {col} {decl};"
+                ))
+                .map_err(storage)?;
+            }
+            Ok(())
+        };
+        add_col(&tx, "jobs", "item_generation", "INTEGER")?;
+        add_col(&tx, "jobs", "direct_request", "INTEGER NOT NULL DEFAULT 0")?;
+        add_col(&tx, "jobs", "checkpoint", "TEXT")?;
+        add_col(&tx, "imports", "item_generation", "INTEGER")?;
+        add_col(&tx, "users", "recovery_prompt_answered_at", "INTEGER")?;
+        let table_exists = |tx: &Connection, name: &str| -> Result<bool> {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM private.sqlite_master WHERE type='table' AND name=?1)",
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(storage)
+        };
+        if table_exists(&tx, "item_job_generations")? {
+            tx.execute_batch(
+                "UPDATE private.jobs SET item_generation=(SELECT generation FROM private.item_job_generations g WHERE g.job_id=private.jobs.id)
+                 WHERE EXISTS(SELECT 1 FROM private.item_job_generations g WHERE g.job_id=private.jobs.id);
+                 DROP TABLE private.item_job_generations;",
+            )
+            .map_err(storage)?;
+        }
+        if table_exists(&tx, "item_import_generations")? {
+            tx.execute_batch(
+                "UPDATE private.imports SET item_generation=(SELECT generation FROM private.item_import_generations g WHERE g.import_id=private.imports.id)
+                 WHERE EXISTS(SELECT 1 FROM private.item_import_generations g WHERE g.import_id=private.imports.id);
+                 DROP TABLE private.item_import_generations;",
+            )
+            .map_err(storage)?;
+        }
+        if table_exists(&tx, "derivative_direct_requests")? {
+            tx.execute_batch(
+                "UPDATE private.jobs SET direct_request=1
+                 WHERE id IN (SELECT job_id FROM private.derivative_direct_requests);
+                 DROP TABLE private.derivative_direct_requests;",
+            )
+            .map_err(storage)?;
+        }
+        if table_exists(&tx, "digital_checkpoints")? {
+            tx.execute_batch(
+                "UPDATE private.jobs SET checkpoint=(SELECT record FROM private.digital_checkpoints c WHERE c.job_id=private.jobs.id)
+                 WHERE EXISTS(SELECT 1 FROM private.digital_checkpoints c WHERE c.job_id=private.jobs.id);
+                 DROP TABLE private.digital_checkpoints;",
+            )
+            .map_err(storage)?;
+        }
+        if table_exists(&tx, "recovery_prompts")? {
+            tx.execute_batch(
+                "UPDATE private.users SET recovery_prompt_answered_at=(SELECT answered_at FROM private.recovery_prompts p WHERE p.user_id=private.users.id)
+                 WHERE EXISTS(SELECT 1 FROM private.recovery_prompts p WHERE p.user_id=private.users.id);
+                 DROP TABLE private.recovery_prompts;",
+            )
+            .map_err(storage)?;
+        }
+        tx.pragma_update(Some("private"), "user_version", PRIVATE_SCHEMA)
+            .map_err(storage)?;
+        tx.commit().map_err(storage)?;
+    }
     let cleanup_complete_column: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('import_cleanup','private') WHERE name='completed')", [], |row| row.get(0)).map_err(storage)?;
     if !cleanup_complete_column {
         db.execute_batch(
@@ -472,21 +545,20 @@ pub(crate) fn migrate_databases(db: &mut Connection) -> Result<()> {
     let has_preparation_members: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM private.sqlite_master WHERE type='table' AND name='preparation_members')", [], |row| row.get(0)).map_err(storage)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS private.preparation_members (
         batch_id TEXT NOT NULL, job_id TEXT NOT NULL, PRIMARY KEY(batch_id,job_id));
-        CREATE INDEX IF NOT EXISTS private.preparation_member_job ON preparation_members(job_id,batch_id);
-        CREATE TABLE IF NOT EXISTS private.derivative_direct_requests(job_id TEXT PRIMARY KEY);").map_err(storage)?;
+        CREATE INDEX IF NOT EXISTS private.preparation_member_job ON preparation_members(job_id,batch_id);").map_err(storage)?;
     if !has_preparation_members {
         tx.execute_batch("INSERT OR IGNORE INTO private.preparation_members
         SELECT j.id,json_extract(m.value,'$.job_id') FROM private.jobs j
         JOIN private.processing_jobs p ON p.job_id=j.id,
         json_each(p.frozen_input,'$.input.members') m
         WHERE j.kind='music_derivative_batch' AND json_extract(m.value,'$.disposition')='prepare';
-        INSERT OR IGNORE INTO private.derivative_direct_requests
-        SELECT json_extract(m.value,'$.job_id') FROM private.jobs j
-        JOIN private.processing_jobs p ON p.job_id=j.id, json_each(p.frozen_input,'$.input.members') m
-        WHERE j.kind='music_derivative_batch' AND json_extract(m.value,'$.owned_job')=0;
-        INSERT OR IGNORE INTO private.derivative_direct_requests
-        SELECT j.id FROM private.jobs j WHERE j.kind='music_derivative'
-        AND NOT EXISTS(SELECT 1 FROM private.preparation_members m WHERE m.job_id=j.id);
+        UPDATE private.jobs SET direct_request=1 WHERE id IN (
+          SELECT json_extract(m.value,'$.job_id') FROM private.jobs j
+          JOIN private.processing_jobs p ON p.job_id=j.id, json_each(p.frozen_input,'$.input.members') m
+          WHERE j.kind='music_derivative_batch' AND json_extract(m.value,'$.owned_job')=0
+        );
+        UPDATE private.jobs SET direct_request=1 WHERE kind='music_derivative'
+        AND NOT EXISTS(SELECT 1 FROM private.preparation_members m WHERE m.job_id=private.jobs.id);
     ").map_err(storage)?;
     }
     tx.commit().map_err(storage)?;
@@ -518,7 +590,7 @@ pub(crate) fn migrate_databases(db: &mut Connection) -> Result<()> {
       ")
         .map_err(storage)?;
     if private_version < 20 {
-        tx.execute_batch("INSERT OR IGNORE INTO private.snapshot_bindings(job_id,snapshot_id,item_id,generation) SELECT j.id,COALESCE(json_extract(j.result,'$.completion.snapshot_id'),json_extract(j.result,'$.snapshot_id')),j.item_id,COALESCE(g.generation,0) FROM private.jobs j LEFT JOIN private.item_job_generations g ON g.job_id=j.id WHERE j.state='completed' AND j.item_id IS NOT NULL AND COALESCE(json_extract(j.result,'$.completion.snapshot_id'),json_extract(j.result,'$.snapshot_id')) IS NOT NULL;").map_err(storage)?;
+        tx.execute_batch("INSERT OR IGNORE INTO private.snapshot_bindings(job_id,snapshot_id,item_id,generation) SELECT j.id,COALESCE(json_extract(j.result,'$.completion.snapshot_id'),json_extract(j.result,'$.snapshot_id')),j.item_id,COALESCE(j.item_generation,0) FROM private.jobs j WHERE j.state='completed' AND j.item_id IS NOT NULL AND COALESCE(json_extract(j.result,'$.completion.snapshot_id'),json_extract(j.result,'$.snapshot_id')) IS NOT NULL;").map_err(storage)?;
         Store::adopt_existing_acquisitions(&tx)?;
     }
     tx.commit().map_err(storage)?;
@@ -569,7 +641,7 @@ pub(crate) fn migrate_databases(db: &mut Connection) -> Result<()> {
         let tx = db.transaction().map_err(storage)?;
         tx.execute_batch("
           CREATE TABLE IF NOT EXISTS collections (id TEXT PRIMARY KEY, record TEXT NOT NULL, path TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, collection_id TEXT NOT NULL, revision INTEGER NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, record TEXT NOT NULL, path TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, collection_id TEXT NOT NULL, revision INTEGER NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, record TEXT NOT NULL, path TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, title_key TEXT NOT NULL DEFAULT '', artist_key TEXT NOT NULL DEFAULT '', platform_key TEXT NOT NULL DEFAULT '', recent_key TEXT NOT NULL DEFAULT '');
           CREATE INDEX IF NOT EXISTS items_collection ON items(collection_id, id);
           CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(id UNINDEXED, title, subtitle, tokenize='unicode61 remove_diacritics 2');
           CREATE TABLE IF NOT EXISTS evidence (id TEXT PRIMARY KEY, item_id TEXT NOT NULL, record TEXT NOT NULL);
@@ -698,13 +770,11 @@ pub(crate) fn migrate_databases(db: &mut Connection) -> Result<()> {
     )
     .map_err(storage)?;
     db.execute_batch("CREATE INDEX IF NOT EXISTS assets_item_cover_state ON assets(json_extract(record,'$.asset.subject.item_id'),deleted,id) WHERE json_extract(record,'$.asset.kind')='cover';
-        CREATE TABLE IF NOT EXISTS browse_items (
-        id TEXT PRIMARY KEY, collection_id TEXT NOT NULL, title_key TEXT NOT NULL,
-        artist_key TEXT NOT NULL, platform_key TEXT NOT NULL, recent_key TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS browse_title ON browse_items(title_key,id);
-        CREATE INDEX IF NOT EXISTS browse_recent ON browse_items(recent_key,id);
-        CREATE INDEX IF NOT EXISTS browse_artist ON browse_items(artist_key,title_key,id);
-        CREATE INDEX IF NOT EXISTS browse_platform ON browse_items(platform_key,title_key,id);
+        DROP TABLE IF EXISTS browse_items;
+        CREATE INDEX IF NOT EXISTS browse_title ON items(title_key,id);
+        CREATE INDEX IF NOT EXISTS browse_recent ON items(recent_key,id);
+        CREATE INDEX IF NOT EXISTS browse_artist ON items(artist_key,title_key,id);
+        CREATE INDEX IF NOT EXISTS browse_platform ON items(platform_key,title_key,id);
         CREATE INDEX IF NOT EXISTS captures_item ON captures(item_id,id);
         CREATE INDEX IF NOT EXISTS captures_collection ON captures(collection_id,id);
         CREATE INDEX IF NOT EXISTS captures_specimen ON captures(collection_id,json_extract(record,'$.association.specimen_id')) WHERE json_extract(record,'$.association.specimen_id') IS NOT NULL;
@@ -767,8 +837,7 @@ pub(crate) fn migrate_databases(db: &mut Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS private.import_publication_stages(
         job_id TEXT PRIMARY KEY REFERENCES jobs(id), import_revision INTEGER NOT NULL,
         directory TEXT, stamps TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS private.retired_capture_stages(directory TEXT PRIMARY KEY);",
+    );",
     )
     .map_err(storage)?;
     library::install(db)?;

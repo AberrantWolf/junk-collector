@@ -11,7 +11,7 @@
 //! the record keeps only the surviving members, and its undo data is replaced
 //! by a note that an entry was deleted, so that combine can no longer be undone.
 //!
-//! Each deletion has one row in `private.item_purge_runs`, holding its plan and
+//! Each deletion has one row in `private.pending_deletes` (`kind='item_run'`), holding its plan and
 //! its phase. The row is the only record of where the deletion stands; every
 //! caller decides what to do from it. See [`Phase`] for what each phase means
 //! and what startup, a restore, a retry, a rebuild and an export do in it.
@@ -66,7 +66,7 @@ pub(crate) struct ItemPurgePlan {
     requested_by: Option<UserId>,
 }
 
-/// Where one deletion stands, as its row in `private.item_purge_runs` says.
+/// Where one deletion stands, as its row in `private.pending_deletes` says.
 /// Each phase is written right after the step that completes it; "rows
 /// deleted" is written in the same transaction that deletes the rows. When
 /// the deletion is done its row goes.
@@ -133,19 +133,26 @@ pub(super) struct Run {
 pub(super) fn runs(db: &Connection, item: Option<ItemId>) -> Result<Vec<Run>> {
     let mut statement = db
         .prepare(
-            "SELECT item_id,plan,phase,hidden FROM private.item_purge_runs
-             WHERE ?1 IS NULL OR item_id=?1 ORDER BY item_id",
+            "SELECT id,json_extract(payload,'$.plan'),phase,COALESCE(json_extract(payload,'$.hidden'),0)
+             FROM private.pending_deletes
+             WHERE kind=?1 AND (?2 IS NULL OR id=?2) ORDER BY id",
         )
         .map_err(storage)?;
     let rows = statement
-        .query_map([item.map(|id| id.to_string())], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, bool>(3)?,
-            ))
-        })
+        .query_map(
+            params![
+                pending_deletes::KIND_ITEM_RUN,
+                item.map(|id| id.to_string())
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, bool>(3)?,
+                ))
+            },
+        )
         .map_err(storage)?
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(storage)?;
@@ -171,8 +178,13 @@ pub(super) fn runs(db: &Connection, item: Option<ItemId>) -> Result<Vec<Run>> {
 
 pub(super) fn set_phase(db: &Connection, item: ItemId, phase: Phase) -> Result<()> {
     db.execute(
-        "UPDATE private.item_purge_runs SET phase=?2,updated_at=?3 WHERE item_id=?1",
-        params![item.to_string(), phase.name(), Utc::now().timestamp()],
+        "UPDATE private.pending_deletes SET phase=?2,updated_at=?3 WHERE kind=?4 AND id=?1",
+        params![
+            item.to_string(),
+            phase.name(),
+            Utc::now().timestamp(),
+            pending_deletes::KIND_ITEM_RUN
+        ],
     )
     .map_err(storage)?;
     Ok(())
@@ -180,8 +192,15 @@ pub(super) fn set_phase(db: &Connection, item: ItemId, phase: Phase) -> Result<(
 
 pub(super) fn record_failure(db: &Connection, item: ItemId, error: &Error) {
     if let Err(write) = db.execute(
-        "UPDATE private.item_purge_runs SET failure=?2,updated_at=?3 WHERE item_id=?1",
-        params![item.to_string(), error.to_string(), Utc::now().timestamp()],
+        "UPDATE private.pending_deletes
+         SET payload=json_set(payload,'$.failure',?2),updated_at=?3
+         WHERE kind=?4 AND id=?1",
+        params![
+            item.to_string(),
+            error.to_string(),
+            Utc::now().timestamp(),
+            pending_deletes::KIND_ITEM_RUN
+        ],
     ) {
         tracing::warn!(%item, %write, "could not note why a permanent deletion stopped");
     }
@@ -200,8 +219,8 @@ pub(super) fn undo_with_db(
     let id = plan.item_id.to_string();
     with_db(&|db| {
         db.execute(
-            "DELETE FROM private.item_purge_runs WHERE item_id=? AND phase IN ('planned','moved')",
-            [&id],
+            "DELETE FROM private.pending_deletes WHERE kind=?1 AND id=?2 AND phase IN ('planned','moved')",
+            params![pending_deletes::KIND_ITEM_RUN, &id],
         )
         .map_err(storage)?;
         Ok(())
@@ -304,44 +323,6 @@ pub(super) struct Scope {
     pub(super) kept: Option<ItemId>,
 }
 
-pub(crate) fn install(db: &Connection) -> Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS private.purged_items(item_id TEXT PRIMARY KEY, collection_id TEXT NOT NULL, purged_at INTEGER NOT NULL);
-         CREATE TABLE IF NOT EXISTS private.item_purge_runs(item_id TEXT PRIMARY KEY, collection_id TEXT NOT NULL,
-           phase TEXT NOT NULL CHECK(phase IN ('planned','moved','rows_deleted','files_removed')),
-           plan TEXT NOT NULL, hidden INTEGER NOT NULL DEFAULT 0, failure TEXT, updated_at INTEGER NOT NULL);",
-    )
-    .map_err(storage)?;
-    // A finished deletion keeps who asked for it and its plan, so a later
-    // retry can check access and look for leftovers. Rows written before
-    // these columns existed keep them empty: a retry then looks by the
-    // entry's id alone.
-    let columns = db
-        .prepare("PRAGMA private.table_info(purged_items)")
-        .map_err(storage)?
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(storage)?
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(storage)?;
-    for (column, declaration) in [("requested_by", "TEXT"), ("plan", "TEXT")] {
-        if !columns.iter().any(|name| name == column) {
-            db.execute_batch(&format!(
-                "ALTER TABLE private.purged_items ADD COLUMN {column} {declaration};"
-            ))
-            .map_err(storage)?;
-        }
-    }
-    // The same for a finished deletion of chosen originals of an entry that
-    // stays, one row per original. Deletions finished before it existed
-    // have none, so a retry of one is still not found.
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS private.purged_captures(capture_id TEXT PRIMARY KEY,
-           item_id TEXT NOT NULL, collection_id TEXT NOT NULL, purged_at INTEGER NOT NULL,
-           requested_by TEXT, plan TEXT NOT NULL);",
-    )
-    .map_err(storage)
-}
-
 /// The finished deletions that covered every one of these originals of this
 /// entry, and who may retry them: None unless each original was deleted
 /// from this entry by a finished deletion, and all by one person (or, for
@@ -357,9 +338,14 @@ pub(super) fn finished_file_deletions(
     for capture in captures {
         let row = db
             .query_row(
-                "SELECT collection_id,requested_by,plan FROM private.purged_captures
-                 WHERE capture_id=? AND item_id=?",
-                params![capture.to_string(), item.to_string()],
+                "SELECT collection_id,json_extract(payload,'$.requested_by'),json_extract(payload,'$.plan')
+                 FROM private.pending_deletes
+                 WHERE kind=?1 AND id=?2 AND item_id=?3",
+                params![
+                    pending_deletes::KIND_PURGED_CAPTURE,
+                    capture.to_string(),
+                    item.to_string()
+                ],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -396,13 +382,14 @@ pub(super) fn finished_file_deletions(
 }
 
 /// Who asked for a finished deletion, and its plan, as its
-/// `private.purged_items` row keeps them. None when the entry was never
+/// `private.pending_deletes` row keeps them. None when the entry was never
 /// deleted for good.
 pub(super) fn purged_record(db: &Connection, id: ItemId) -> Result<Option<PurgedRecord>> {
     let row = db
         .query_row(
-            "SELECT collection_id,requested_by,plan FROM private.purged_items WHERE item_id=?",
-            [id.to_string()],
+            "SELECT collection_id,json_extract(payload,'$.requested_by'),json_extract(payload,'$.plan')
+             FROM private.pending_deletes WHERE kind=?1 AND id=?2",
+            params![pending_deletes::KIND_PURGED_ITEM, id.to_string()],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -434,7 +421,7 @@ pub(super) fn purged_record(db: &Connection, id: ItemId) -> Result<Option<Purged
     }))
 }
 
-/// A finished deletion's `private.purged_items` row.
+/// A finished deletion's `private.pending_deletes` row.
 pub(super) struct PurgedRecord {
     pub(super) collection_id: CollectionId,
     /// Absent for deletions finished before it was recorded.
@@ -447,8 +434,8 @@ pub(super) struct PurgedRecord {
 /// example by a replayed command that would otherwise create it afresh.
 pub(crate) fn was_purged(db: &Connection, id: ItemId) -> Result<bool> {
     db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM private.purged_items WHERE item_id=?)",
-        [id.to_string()],
+        "SELECT EXISTS(SELECT 1 FROM private.pending_deletes WHERE kind=?1 AND id=?2)",
+        params![pending_deletes::KIND_PURGED_ITEM, id.to_string()],
         |row| row.get(0),
     )
     .map_err(storage)
@@ -535,8 +522,10 @@ pub(super) fn convert_journals(
         }
         if files_done {
             db.execute(
-                "INSERT OR IGNORE INTO private.item_purge_runs(item_id,collection_id,phase,plan,updated_at) VALUES(?,?,?,?,?)",
+                "INSERT OR IGNORE INTO private.pending_deletes(kind,id,collection_id,item_id,phase,done,payload,updated_at)
+                 VALUES(?1,?2,?3,?2,?4,0,json_object('plan',?5,'hidden',0,'failure',NULL),?6)",
                 params![
+                    pending_deletes::KIND_ITEM_RUN,
                     plan.item_id.to_string(),
                     plan.collection_id.to_string(),
                     Phase::FilesRemoved.name(),
@@ -609,8 +598,8 @@ pub(crate) fn forget_runs_in_collection(
         }
     }
     db.execute(
-        "DELETE FROM private.item_purge_runs WHERE collection_id=?",
-        [collection.to_string()],
+        "DELETE FROM private.pending_deletes WHERE kind=?1 AND collection_id=?2",
+        params![pending_deletes::KIND_ITEM_RUN, collection.to_string()],
     )
     .map_err(storage)?;
     remove_empty_trash_root(archive)
@@ -652,8 +641,8 @@ impl HideRuns {
             if run.phase.undoable() {
                 hidden.undoable = true;
                 db.execute(
-                    "UPDATE private.item_purge_runs SET hidden=1 WHERE item_id=?",
-                    [run.plan.item_id.to_string()],
+                    "UPDATE private.pending_deletes SET payload=json_set(payload,'$.hidden',1) WHERE kind=?1 AND id=?2",
+                    params![pending_deletes::KIND_ITEM_RUN, run.plan.item_id.to_string()],
                 )
                 .map_err(storage)?;
             }

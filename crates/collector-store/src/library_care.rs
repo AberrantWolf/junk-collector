@@ -10,7 +10,7 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
     // Superseded by the generation-fenced library cache.
     db.execute_batch("DROP TABLE IF EXISTS preparation_readiness")
         .map_err(storage)?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS metadata_health(item_id TEXT PRIMARY KEY,collection_id TEXT NOT NULL,title_key TEXT NOT NULL,reasons TEXT NOT NULL,needs_attention INTEGER NOT NULL,polish INTEGER NOT NULL,setup INTEGER NOT NULL,blocked INTEGER NOT NULL,setup_system TEXT);
+    db.execute_batch("CREATE TABLE IF NOT EXISTS metadata_health(item_id TEXT PRIMARY KEY,collection_id TEXT NOT NULL,title_key TEXT NOT NULL,reasons TEXT NOT NULL,needs_attention INTEGER NOT NULL,polish INTEGER NOT NULL,setup INTEGER NOT NULL,blocked INTEGER NOT NULL,setup_system TEXT,details TEXT,derived_token TEXT,derived_reasons TEXT NOT NULL DEFAULT '[]',derived_blocked INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS album_group_members(item_id TEXT NOT NULL,collection_id TEXT NOT NULL,album_id TEXT NOT NULL,PRIMARY KEY(item_id,album_id));
     CREATE INDEX IF NOT EXISTS album_group_matches ON album_group_members(collection_id,album_id,item_id);
     CREATE TABLE IF NOT EXISTS metadata_language_display(item_id TEXT NOT NULL,language TEXT NOT NULL,title TEXT NOT NULL,subtitle TEXT NOT NULL,title_key TEXT NOT NULL,PRIMARY KEY(item_id,language));
@@ -18,7 +18,7 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
     CREATE INDEX IF NOT EXISTS metadata_health_attention ON metadata_health(needs_attention,collection_id,title_key,item_id);
     CREATE INDEX IF NOT EXISTS metadata_health_collection ON metadata_health(collection_id,title_key,item_id);
     CREATE INDEX IF NOT EXISTS metadata_health_polish ON metadata_health(polish,collection_id,title_key,item_id);
-    CREATE TABLE IF NOT EXISTS review_derived(item_id TEXT PRIMARY KEY,token TEXT NOT NULL,reasons TEXT NOT NULL,blocked INTEGER NOT NULL);
+    DROP TABLE IF EXISTS review_derived;
     CREATE TABLE IF NOT EXISTS album_group_separations(owner_id TEXT NOT NULL,item_id TEXT NOT NULL,peer_id TEXT NOT NULL,PRIMARY KEY(owner_id,item_id,peer_id));
     CREATE INDEX IF NOT EXISTS album_group_separations_pair ON album_group_separations(item_id,peer_id);").map_err(storage)?;
     let columns = db
@@ -28,16 +28,23 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
         .map_err(storage)?
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(storage)?;
-    if !columns.iter().any(|column| column == "details") {
-        // Recorded facts a reason's sentence names (a file count, a system).
-        db.execute_batch("ALTER TABLE metadata_health ADD COLUMN details TEXT;")
+    for (column, decl) in [
+        ("details", "TEXT"),
+        ("derived_token", "TEXT"),
+        ("derived_reasons", "TEXT NOT NULL DEFAULT '[]'"),
+        ("derived_blocked", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !columns.iter().any(|c| c == column) {
+            db.execute_batch(&format!(
+                "ALTER TABLE metadata_health ADD COLUMN {column} {decl};"
+            ))
             .map_err(storage)?;
+        }
     }
     db.execute_batch("CREATE TABLE IF NOT EXISTS private.metadata_preferences(user_id TEXT PRIMARY KEY REFERENCES users(id),revision INTEGER NOT NULL,language TEXT NOT NULL);").map_err(storage)?;
     Ok(())
 }
 const PREPARATION_ROWS: &str = "FROM items i
-            JOIN browse_items b ON b.id=i.id
             JOIN library_entry_basics basic ON basic.item_id=i.id
             JOIN library_entry_versions v ON v.item_id=i.id
             LEFT JOIN metadata_language_display d ON d.item_id=i.id AND d.language=:display
@@ -60,7 +67,7 @@ const FAILED_LOOKUP: &str = "EXISTS(SELECT 1 FROM private.jobs j WHERE j.item_id
 /// heading. The cursor carries this whole key, so the order holds across
 /// pages.
 fn review_order(query: &MetadataCareQuery) -> String {
-    let blocked = "h.blocked=1 OR EXISTS(SELECT 1 FROM review_derived rd JOIN library_entry_versions rv ON rv.item_id=rd.item_id AND rv.token=rd.token WHERE rd.item_id=i.id AND rd.blocked=1)";
+    let blocked = "h.blocked=1 OR (h.derived_blocked=1 AND EXISTS(SELECT 1 FROM library_entry_versions rv WHERE rv.item_id=h.item_id AND rv.token=h.derived_token))";
     if query.include_polish {
         format!(
             "(CASE WHEN {blocked} THEN '0' WHEN {} THEN '1' WHEN h.setup=1 THEN '2' ELSE '3' END||COALESCE(d.title_key,h.title_key))",
@@ -114,7 +121,7 @@ const INTEGRITY_MISMATCH: &str = "EXISTS(SELECT 1 FROM evidence e WHERE e.item_i
 /// playback, how CD imports fit the release), saved for the entry's current
 /// version. A saved set for an older version is never used. Ignored while an
 /// import of the entry still works, as the Library does.
-const DERIVED_CURRENT: &str = "EXISTS(SELECT 1 FROM review_derived rd JOIN library_entry_versions rv ON rv.item_id=rd.item_id AND rv.token=rd.token WHERE rd.item_id=i.id AND rd.reasons<>'[]'";
+const DERIVED_CURRENT: &str = "(h.derived_reasons<>'[]' AND EXISTS(SELECT 1 FROM library_entry_versions rv WHERE rv.item_id=h.item_id AND rv.token=h.derived_token)";
 fn playback_blocked() -> String {
     format!("({DERIVED_CURRENT}) AND NOT {})", import_working())
 }
@@ -766,7 +773,8 @@ impl LibraryCarePort for Store {
     ) -> Result<()> {
         lock(&self.db)?
             .execute(
-                "INSERT OR REPLACE INTO review_derived SELECT ?1,token,?3,?4 FROM library_entry_versions WHERE item_id=?1 AND token=?2",
+                "UPDATE metadata_health SET derived_token=?2,derived_reasons=?3,derived_blocked=?4
+                 WHERE item_id=?1 AND EXISTS(SELECT 1 FROM library_entry_versions WHERE item_id=?1 AND token=?2)",
                 params![
                     item.to_string(),
                     generation,
@@ -1441,10 +1449,10 @@ impl LibraryCarePort for Store {
         let common = rusqlite::named_params! {":display":display_language,":user":user,":namespace":namespace,":language":language,":collection":collection,":search":query.search};
         let state: i64 = snapshot.query_row(&format!("SELECT COALESCE(MAX(CASE WHEN c.item_id IS NOT NULL THEN 0 WHEN a.item_id IS NULL THEN 2 ELSE 1 END),0) {from}"), common, |row| row.get(0)).map_err(storage)?;
         let mut stmt = snapshot.prepare(&format!("SELECT COALESCE(json_remove(c.record,'$.preparation'),json_set(basic.record,'$.title',COALESCE(d.title,i.title),'$.subtitle',COALESCE(d.subtitle,i.subtitle))),
-            COALESCE(d.title_key,b.title_key), i.revision, json_extract(c.record,:profile), a.item_id IS NOT NULL
+            COALESCE(d.title_key,i.title_key), i.revision, json_extract(c.record,:profile), a.item_id IS NOT NULL
             {from} AND (:attention=0 OR json_extract(c.record,:profile||'.needs_attention')=1)
-            AND (:after=0 OR (COALESCE(d.title_key,b.title_key),i.id)>(:title,:id))
-            ORDER BY COALESCE(d.title_key,b.title_key),i.id LIMIT :limit")).map_err(storage)?;
+            AND (:after=0 OR (COALESCE(d.title_key,i.title_key),i.id)>(:title,:id))
+            ORDER BY COALESCE(d.title_key,i.title_key),i.id LIMIT :limit")).map_err(storage)?;
         let mut parameters = common.to_vec();
         let after = cursor.is_some();
         let title = cursor.as_ref().map(|v| v.0.as_str()).unwrap_or("");
@@ -1672,7 +1680,7 @@ fn reason_filter(reason: Option<collector_app::MetadataReviewReason>) -> String 
         Some(reason) if collector_app::review_states::derived_reasons().contains(&reason) => {
             // Disc numbers are also worked out when the entry is saved.
             format!(
-                "(instr(h.reasons,'\"{key}\"')>0 OR (({DERIVED_CURRENT} AND instr(rd.reasons,'\"{key}\"')>0) AND NOT {working})))",
+                "(instr(h.reasons,'\"{key}\"')>0 OR (({DERIVED_CURRENT} AND instr(h.derived_reasons,'\"{key}\"')>0) AND NOT {working})))",
                 key = reason.key(),
                 working = import_working()
             )
@@ -2054,7 +2062,7 @@ pub(crate) fn live_reasons(
         // Saved for the entry's current version only.
         let derived: Option<String> = db
             .query_row(
-                "SELECT rd.reasons FROM review_derived rd JOIN library_entry_versions rv ON rv.item_id=rd.item_id AND rv.token=rd.token WHERE rd.item_id=?1",
+                "SELECT h.derived_reasons FROM metadata_health h JOIN library_entry_versions rv ON rv.item_id=h.item_id AND rv.token=h.derived_token WHERE h.item_id=?1",
                 [item.to_string()],
                 |row| row.get(0),
             )

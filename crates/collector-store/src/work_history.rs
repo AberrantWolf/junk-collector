@@ -40,11 +40,11 @@ WITH roots AS (
  CASE WHEN j.state IN ('queued','running','cancel_requested') THEN 'active' ELSE j.state END,
  0,0,0,NULL,''
  FROM private.jobs j
- WHERE NOT EXISTS(SELECT 1 FROM private.purged_collections pc WHERE pc.collection_id=j.collection_id)
- AND (j.item_id IS NULL OR NOT EXISTS(SELECT 1 FROM private.purged_items pi WHERE pi.item_id=j.item_id))
+ WHERE NOT EXISTS(SELECT 1 FROM private.pending_deletes pc WHERE pc.kind='purged_collection' AND pc.id=j.collection_id)
+ AND (j.item_id IS NULL OR NOT EXISTS(SELECT 1 FROM private.pending_deletes pi WHERE pi.kind='purged_item' AND pi.id=j.item_id))
  AND (NOT EXISTS(SELECT 1 FROM private.imports i WHERE i.id=json_extract(j.request,'$.import_id')) OR EXISTS(SELECT 1 FROM private.scan_requests sr WHERE sr.job_id=j.id AND sr.kind='direct'))
  AND (NOT EXISTS(SELECT 1 FROM private.digital_children d WHERE d.child=j.id) OR EXISTS(SELECT 1 FROM private.scan_requests sr WHERE sr.job_id=j.id AND sr.kind='direct'))
- AND (NOT EXISTS(SELECT 1 FROM private.preparation_members m WHERE m.job_id=j.id) OR EXISTS(SELECT 1 FROM private.derivative_direct_requests d WHERE d.job_id=j.id))
+ AND (NOT EXISTS(SELECT 1 FROM private.preparation_members m WHERE m.job_id=j.id) OR j.direct_request=1)
 ), work AS (
  SELECT r.*,coalesce(json_extract(c.record,'$.name'),'Server work') AS collection_name,it.title AS item_title,
  coalesce(h.archived,0) AS archived,coalesce(h.pending,0) AS clear_pending,h.error AS clear_error

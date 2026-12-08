@@ -120,7 +120,7 @@ Schema version constants live in `collector-store`.
 - On startup, interrupted publications are settled before any new write is
   accepted. Unknown staging is kept, not deleted.
 - Each permanent deletion of an entry, or of chosen files of one, has one
-  row in `private.item_purge_runs` holding its plan and its phase. The row is
+  row in `private.pending_deletes` (`kind='item_run'`) holding its plan and its phase. The row is
   the only record of where it stands, and every caller decides from it. Each
   phase is written right after the step that completes it; "rows deleted" is
   written in the transaction that deletes the rows. The row goes when the
@@ -168,7 +168,7 @@ Schema version constants live in `collector-store`.
   and so may anyone who can curate that collection now. Anyone else gets the
   same "not found" as for an entry that never existed.
 
-  When the deletion is done, `private.purged_items` keeps each deleted
+  When the deletion is done, `private.pending_deletes` (`kind='purged_item'`) keeps each deleted
   entry's id, its collection, who asked and the plan, so the same check
   still applies to a retry after that, for example when the first answer
   was lost. Such a retry looks for anything the deletion left behind and
@@ -196,7 +196,7 @@ Schema version constants live in `collector-store`.
   rows keep only their ids.
 
   Deleting chosen originals of an entry that stays works the same way:
-  `private.purged_captures` keeps, for each deleted original, its entry,
+  `private.pending_deletes` (`kind='purged_capture'`) keeps, for each deleted original, its entry,
   who asked and the plan. A retry naming only originals already gone from
   that entry looks for the same leftovers, except that the entry, and
   anything named by its id, stays; it answers success whatever revision of
@@ -213,7 +213,7 @@ Schema version constants live in `collector-store`.
   last looked, and its folder holds live originals until it is undone. If
   one is saved, the retry removes nothing and asks to try again later.
 - Deleting one attachment deletes its catalog row and saves its plan
-  (`private.asset_purges`) in one transaction, then removes its files. A
+  (`private.pending_deletes`, `kind='asset'`) in one transaction, then removes its files. A
   failure removing them answers success with `cleanup_pending`; asking
   again, the next start or an export finishes it, and an export refuses,
   naming it, while it can't. Some attachment ids are worked out from their
@@ -223,7 +223,7 @@ Schema version constants live in `collector-store`.
   deletion's point of no return, is refused until it is settled.
 - Deleting a whole collection drops its catalog rows and the private rows
   that make it visible or let work start, and saves a small plan in
-  `private.collection_purges`, in one transaction checked against the caller's
+  `private.pending_deletes` (`kind='collection_run'`), in one transaction checked against the caller's
   current role inside it. Background work then moves its folder into
   `archive/.purge/` under the writer and deletes it with no lock held, and
   removes its job history and stored answers a page at a time, retrying on

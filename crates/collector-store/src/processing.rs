@@ -1788,7 +1788,7 @@ pub(crate) fn project_effective_metadata_search(
         .map(|value| value.value.clone())
         .unwrap_or_else(|| collector_app::browse_sort_fields(&item).1);
     tx.execute(
-        "UPDATE browse_items SET title_key=?,platform_key=? WHERE id=?",
+        "UPDATE items SET title_key=?,platform_key=? WHERE id=?",
         params![
             display.title.value.to_lowercase(),
             if platform.is_empty() {

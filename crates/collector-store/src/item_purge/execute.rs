@@ -215,8 +215,8 @@ impl Store {
                 Ok(Some(result)) if result.cleanup_pending => {
                     let failure: Option<String> = lock(&self.db)?
                         .query_row(
-                            "SELECT failure FROM private.item_purge_runs WHERE item_id=?",
-                            [id.to_string()],
+                            "SELECT json_extract(payload,'$.failure') FROM private.pending_deletes WHERE kind=?1 AND id=?2",
+                            params![pending_deletes::KIND_ITEM_RUN, id.to_string()],
                             |row| row.get(0),
                         )
                         .optional()
@@ -490,9 +490,11 @@ impl Store {
             faults::point("entry.plan_write")?;
             let added = db
                 .execute(
-                    "INSERT INTO private.item_purge_runs(item_id,collection_id,phase,plan,updated_at) VALUES(?,?,?,?,?)
-                     ON CONFLICT(item_id) DO NOTHING",
+                    "INSERT INTO private.pending_deletes(kind,id,collection_id,item_id,phase,done,payload,updated_at)
+                     VALUES(?1,?2,?3,?2,?4,0,json_object('plan',?5,'hidden',0,'failure',NULL),?6)
+                     ON CONFLICT(kind,id) DO NOTHING",
                     params![
+                        pending_deletes::KIND_ITEM_RUN,
                         plan.item_id.to_string(),
                         plan.collection_id.to_string(),
                         Phase::Planned.name(),
@@ -538,8 +540,8 @@ impl Store {
         faults::point("entry.done")?;
         lock(&self.db)?
             .execute(
-                "DELETE FROM private.item_purge_runs WHERE item_id=?",
-                [plan.item_id.to_string()],
+                "DELETE FROM private.pending_deletes WHERE kind=?1 AND id=?2",
+                params![pending_deletes::KIND_ITEM_RUN, plan.item_id.to_string()],
             )
             .map_err(storage)?;
         Ok(())
@@ -1154,8 +1156,8 @@ pub(super) fn finish_removed_files_db(
     }
     if plan.edit.is_none() {
         db.execute(
-            "DELETE FROM private.item_purge_runs WHERE item_id=?",
-            [plan.item_id.to_string()],
+            "DELETE FROM private.pending_deletes WHERE kind=?1 AND id=?2",
+            params![pending_deletes::KIND_ITEM_RUN, plan.item_id.to_string()],
         )
         .map_err(storage)?;
     }
@@ -1172,7 +1174,6 @@ pub(crate) fn entry_row_statements() -> Vec<String> {
     vec![
         format!("DELETE FROM items WHERE id IN {ITEMS}"),
         format!("DELETE FROM search WHERE id IN {ITEMS}"),
-        format!("DELETE FROM browse_items WHERE id IN {ITEMS}"),
         format!("DELETE FROM components WHERE item_id IN {ITEMS}"),
         "DELETE FROM captures WHERE id IN (SELECT value FROM json_each(:captures))".into(),
         "DELETE FROM capture_representations WHERE capture_id IN (SELECT value FROM json_each(:captures))".into(),
@@ -1188,7 +1189,6 @@ pub(crate) fn entry_row_statements() -> Vec<String> {
         format!("DELETE FROM metadata_refresh_ids WHERE item_id IN {ITEMS}"),
         format!("DELETE FROM metadata_candidates WHERE item_id IN {ITEMS}"),
         format!("DELETE FROM metadata_health WHERE item_id IN {ITEMS}"),
-        format!("DELETE FROM review_derived WHERE item_id IN {ITEMS}"),
         // A separation names its owner and both entries of the pair.
         format!("DELETE FROM album_group_separations WHERE owner_id IN {ITEMS} OR item_id IN {ITEMS} OR peer_id IN {ITEMS}"),
         format!("DELETE FROM metadata_language_display WHERE item_id IN {ITEMS}"),
@@ -1203,7 +1203,6 @@ pub(crate) fn entry_row_statements() -> Vec<String> {
         // Private rows: the imports, their work and history.
         format!("DELETE FROM private.guided_ingest_intents WHERE (target_item_id IN {ITEMS} AND import_id NOT IN (SELECT value FROM json_each(:kept_imports))) OR import_id IN (SELECT value FROM json_each(:imports))"),
         "DELETE FROM private.imports WHERE id IN (SELECT value FROM json_each(:imports))".into(),
-        "DELETE FROM private.item_import_generations WHERE import_id IN (SELECT value FROM json_each(:imports))".into(),
         "DELETE FROM private.import_cleanup WHERE import_id IN (SELECT value FROM json_each(:imports))".into(),
         "DELETE FROM private.inbox_cleanup WHERE import_id IN (SELECT value FROM json_each(:imports))".into(),
         "DELETE FROM private.intake_members WHERE import_id IN (SELECT value FROM json_each(:imports))".into(),
@@ -1211,15 +1210,12 @@ pub(crate) fn entry_row_statements() -> Vec<String> {
         "DELETE FROM private.scan_requests WHERE job_id IN (SELECT value FROM json_each(:jobs)) OR owner IN (SELECT value FROM json_each(:imports))".into(),
         "DELETE FROM private.scan_admissions WHERE job_id IN (SELECT value FROM json_each(:jobs))".into(),
         "DELETE FROM private.preparation_members WHERE batch_id IN (SELECT value FROM json_each(:jobs)) OR job_id IN (SELECT value FROM json_each(:jobs))".into(),
-        "DELETE FROM private.derivative_direct_requests WHERE job_id IN (SELECT value FROM json_each(:jobs))".into(),
         "DELETE FROM private.game_direct_members WHERE job_id IN (SELECT value FROM json_each(:jobs))".into(),
         "DELETE FROM private.processing_jobs WHERE job_id IN (SELECT value FROM json_each(:jobs))".into(),
         // A staged import folder in `archive/.staging` is handed to the
         // retired list, which removes it, rather than forgotten.
-        "INSERT OR IGNORE INTO private.retired_capture_stages(directory) SELECT directory FROM private.import_publication_stages WHERE job_id IN (SELECT value FROM json_each(:jobs)) AND directory IS NOT NULL".into(),
+        "INSERT OR IGNORE INTO private.pending_deletes(kind,id,done,payload,updated_at) SELECT 'retired_stage',directory,0,'',0 FROM private.import_publication_stages WHERE job_id IN (SELECT value FROM json_each(:jobs)) AND directory IS NOT NULL".into(),
         "DELETE FROM private.import_publication_stages WHERE job_id IN (SELECT value FROM json_each(:jobs))".into(),
-        "DELETE FROM private.item_job_generations WHERE job_id IN (SELECT value FROM json_each(:jobs))".into(),
-        "DELETE FROM private.digital_checkpoints WHERE job_id IN (SELECT value FROM json_each(:jobs))".into(),
         "DELETE FROM private.digital_children WHERE parent IN (SELECT value FROM json_each(:jobs)) OR child IN (SELECT value FROM json_each(:jobs))".into(),
         "DELETE FROM private.digital_waits WHERE parent IN (SELECT value FROM json_each(:jobs)) OR child IN (SELECT value FROM json_each(:jobs))".into(),
         "DELETE FROM private.acquisition_links WHERE owner_job IN (SELECT value FROM json_each(:jobs))".into(),
@@ -1275,14 +1271,15 @@ pub(super) fn unlist(db: &mut Connection, archive: &Path, plan: &ItemPurgePlan) 
     let saved_plan = json(plan)?;
     for item in &plan.items {
         tx.execute(
-            "INSERT OR IGNORE INTO private.purged_items(item_id,collection_id,purged_at,requested_by,plan)
-             VALUES(?,?,?,?,?)",
+            "INSERT OR IGNORE INTO private.pending_deletes(kind,id,collection_id,item_id,done,payload,updated_at)
+             VALUES(?1,?2,?3,?2,1,json_object('requested_by',?4,'plan',?5),?6)",
             params![
+                pending_deletes::KIND_PURGED_ITEM,
                 item,
                 plan.collection_id.to_string(),
-                Utc::now().timestamp(),
                 plan.requested_by.map(|user| user.to_string()),
-                saved_plan
+                saved_plan,
+                Utc::now().timestamp(),
             ],
         )
         .map_err(storage)?;
@@ -1290,15 +1287,16 @@ pub(super) fn unlist(db: &mut Connection, archive: &Path, plan: &ItemPurgePlan) 
     if plan.edit.is_some() {
         for capture in &plan.captures {
             tx.execute(
-                "INSERT OR IGNORE INTO private.purged_captures(capture_id,item_id,collection_id,purged_at,requested_by,plan)
-                 VALUES(?,?,?,?,?,?)",
+                "INSERT OR IGNORE INTO private.pending_deletes(kind,id,collection_id,item_id,done,payload,updated_at)
+                 VALUES(?1,?2,?3,?4,1,json_object('requested_by',?5,'plan',?6),?7)",
                 params![
+                    pending_deletes::KIND_PURGED_CAPTURE,
                     capture,
-                    plan.item_id.to_string(),
                     plan.collection_id.to_string(),
-                    Utc::now().timestamp(),
+                    plan.item_id.to_string(),
                     plan.requested_by.map(|user| user.to_string()),
-                    saved_plan
+                    saved_plan,
+                    Utc::now().timestamp(),
                 ],
             )
             .map_err(storage)?;
@@ -1307,9 +1305,11 @@ pub(super) fn unlist(db: &mut Connection, archive: &Path, plan: &ItemPurgePlan) 
     // The point of no return, in the same transaction as the rows. An older
     // release's plan has no row yet, so it is written here.
     tx.execute(
-        "INSERT INTO private.item_purge_runs(item_id,collection_id,phase,plan,updated_at) VALUES(?1,?2,?3,?4,?5)
-         ON CONFLICT(item_id) DO UPDATE SET phase=excluded.phase,updated_at=excluded.updated_at",
+        "INSERT INTO private.pending_deletes(kind,id,collection_id,item_id,phase,done,payload,updated_at)
+         VALUES(?1,?2,?3,?2,?4,0,json_object('plan',?5,'hidden',0,'failure',NULL),?6)
+         ON CONFLICT(kind,id) DO UPDATE SET phase=excluded.phase,updated_at=excluded.updated_at",
         params![
+            pending_deletes::KIND_ITEM_RUN,
             plan.item_id.to_string(),
             plan.collection_id.to_string(),
             Phase::RowsDeleted.name(),

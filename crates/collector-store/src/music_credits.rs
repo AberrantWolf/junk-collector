@@ -247,14 +247,13 @@ pub(super) fn entries(
             "SELECT c.item_id
             FROM music_credits c
             JOIN items i ON i.id = c.item_id
-            LEFT JOIN browse_items b ON b.id = c.item_id
             JOIN private.grants g ON g.collection_id = c.collection_id AND g.user_id = ?1
             WHERE c.collection_id = ?2
               AND i.deleted = 0
               AND {soft_match_sql}
               AND (?4 IS NULL OR c.role = ?4)
             GROUP BY c.item_id
-            ORDER BY COALESCE(b.title_key, lower(i.title)), c.item_id
+            ORDER BY COALESCE(NULLIF(i.title_key, ''), lower(i.title)), c.item_id
             LIMIT ?5 OFFSET ?6"
         ))
         .map_err(storage)?;

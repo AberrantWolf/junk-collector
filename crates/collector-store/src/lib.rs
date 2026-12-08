@@ -35,6 +35,7 @@ pub use backup::{restore_backup, validate_backup};
 mod snapshot_compaction;
 pub use snapshot_compaction::{SnapshotDuplicate, SnapshotDuplicatePlan};
 mod inbox_cleanup;
+mod pending_deletes;
 mod processing;
 mod provisional_imports;
 mod publication;
@@ -68,7 +69,7 @@ pub(crate) use std::{
 };
 pub use storage_guard::{ArchiveMount, validate_remote_archive_target};
 
-pub(crate) const PRIVATE_SCHEMA: u32 = 24;
+pub(crate) const PRIVATE_SCHEMA: u32 = 25;
 
 pub(crate) fn storage(e: impl std::fmt::Display) -> Error {
     let message = e.to_string();

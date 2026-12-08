@@ -606,8 +606,7 @@ impl JobPort for Store {
         // track jobs of any person. Read once per skip, never while browsing.
         self.read_db()?
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM private.jobs WHERE id=?1 AND state='completed')
-                   AND NOT EXISTS(SELECT 1 FROM private.derivative_direct_requests WHERE job_id=?1)
+                "SELECT EXISTS(SELECT 1 FROM private.jobs WHERE id=?1 AND state='completed' AND direct_request=0)
                    AND NOT EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.jobs j ON j.id=m.batch_id
                              WHERE m.job_id=?1 AND m.batch_id<>?2 AND j.cancellation_requested=0 AND j.state<>'cancelled')
                    AND NOT EXISTS(SELECT 1 FROM private.jobs j JOIN private.processing_jobs p ON p.job_id=j.id

@@ -12,7 +12,7 @@
 //! delete the collection as confirmed, deletes every catalog and private row
 //! the collection owns, records the deleted ids so they are never published
 //! again, writes a security audit entry and saves the plan in
-//! `private.collection_purges`. The request is answered when it commits.
+//! `private.pending_deletes`. The request is answered when it commits.
 //!
 //! Step two is background work: it moves the collection's folder (and the
 //! migration markers of its entries) into `archive/.purge/collection-<id>`
@@ -103,21 +103,11 @@ struct CollectionPurgePlan {
     entries: u64,
 }
 
-/// What `private.purged_collections` keeps about a deleted collection.
+/// What `private.pending_deletes` (`kind='purged_collection'`) keeps about a deleted collection.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct PurgedRecord {
     deleted_entries: u64,
     owners: Vec<UserId>,
-}
-
-pub(crate) fn install(db: &Connection) -> Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS private.purged_collections(collection_id TEXT PRIMARY KEY, name TEXT NOT NULL, purged_at INTEGER NOT NULL, record TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS private.collection_purge_imports(collection_id TEXT NOT NULL, import_id TEXT NOT NULL, PRIMARY KEY(collection_id,import_id));
-         CREATE TABLE IF NOT EXISTS private.collection_purges(collection_id TEXT PRIMARY KEY, record TEXT NOT NULL,
-           failure TEXT, failed_at INTEGER, last_tried_at INTEGER, attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at INTEGER);",
-    )
-    .map_err(storage)
 }
 
 /// Forgetting a collection's job history looks these up by job, a page at a
@@ -165,8 +155,9 @@ pub(crate) fn install_admission_guards(db: &Connection) -> Result<()> {
             "1",
         ),
     ] {
-        let deleted =
-            format!("{collection} IN (SELECT collection_id FROM private.purged_collections)");
+        let deleted = format!(
+            "{collection} IN (SELECT id FROM private.pending_deletes WHERE kind='purged_collection')"
+        );
         let absent =
             format!("NOT EXISTS(SELECT 1 FROM main.collections c WHERE c.id={collection})");
         sql.push_str(&format!(
@@ -218,7 +209,7 @@ pub(crate) fn apply_latest_name(dir: &Path, collection: &mut Collection) -> Resu
 /// step two is pending; a rebuild must never read them.
 pub(crate) fn purged_ids(db: &Connection) -> Result<BTreeSet<String>> {
     let mut statement = db
-        .prepare("SELECT collection_id FROM private.purged_collections")
+        .prepare("SELECT id FROM private.pending_deletes WHERE kind='purged_collection'")
         .map_err(storage)?;
     statement
         .query_map([], |row| row.get::<_, String>(0))
@@ -492,8 +483,9 @@ fn access(db: &Connection, collection: CollectionId, user: UserId) -> Result<Col
 fn purged(db: &Connection, id: CollectionId) -> Result<Option<PurgedCollection>> {
     let row: Option<(String, String, bool)> = db
         .query_row(
-            "SELECT name,record,EXISTS(SELECT 1 FROM private.collection_purges p WHERE p.collection_id=c.collection_id)
-             FROM private.purged_collections c WHERE collection_id=?",
+            "SELECT json_extract(c.payload,'$.name'),json_extract(c.payload,'$.record'),
+                    EXISTS(SELECT 1 FROM private.pending_deletes p WHERE p.kind='collection_run' AND p.id=c.id)
+             FROM private.pending_deletes c WHERE c.kind='purged_collection' AND c.id=?",
             [id.to_string()],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -531,7 +523,8 @@ type ReadPlans = (Vec<CollectionPurgePlan>, Vec<(String, String)>);
 fn read_plans(db: &Connection) -> Result<ReadPlans> {
     let mut statement = db
         .prepare(
-            "SELECT collection_id,record FROM private.collection_purges ORDER BY collection_id",
+            "SELECT id,json_extract(payload,'$.record') FROM private.pending_deletes
+             WHERE kind='collection_run' ORDER BY id",
         )
         .map_err(storage)?;
     let rows = statement
@@ -644,9 +637,13 @@ impl CollectionManagementPort for Store {
         let db = self.read_db()?;
         let mut statement = db
             .prepare(
-                "SELECT c.collection_id,c.name,c.purged_at,c.record,p.record,p.failure,p.failed_at,p.last_tried_at
-                 FROM private.collection_purges p JOIN private.purged_collections c USING(collection_id)
-                 ORDER BY c.purged_at,c.collection_id",
+                "SELECT c.id,json_extract(c.payload,'$.name'),c.updated_at,json_extract(c.payload,'$.record'),
+                        json_extract(p.payload,'$.record'),json_extract(p.payload,'$.failure'),
+                        json_extract(p.payload,'$.failed_at'),json_extract(p.payload,'$.last_tried_at')
+                 FROM private.pending_deletes p
+                 JOIN private.pending_deletes c ON c.kind='purged_collection' AND c.id=p.id
+                 WHERE p.kind='collection_run'
+                 ORDER BY c.updated_at,c.id",
             )
             .map_err(storage)?;
         let rows = statement
@@ -823,7 +820,8 @@ impl CollectionManagementPort for Store {
             // removal never holds up another.
             let due: bool = lock(&self.db)?
                 .query_row(
-                    "SELECT coalesce(next_attempt_at,0)<=? FROM private.collection_purges WHERE collection_id=?",
+                    "SELECT coalesce(json_extract(payload,'$.next_attempt_at'),0)<=?1
+                     FROM private.pending_deletes WHERE kind='collection_run' AND id=?2",
                     params![now, plan.collection_id.to_string()],
                     |row| row.get(0),
                 )
@@ -861,7 +859,8 @@ impl Store {
         let db = lock(&self.db)?;
         let (previous, attempts): (Option<String>, u32) = db
             .query_row(
-                "SELECT failure,attempts FROM private.collection_purges WHERE collection_id=?",
+                "SELECT json_extract(payload,'$.failure'),COALESCE(json_extract(payload,'$.attempts'),0)
+                 FROM private.pending_deletes WHERE kind='collection_run' AND id=?",
                 [plan.collection_id.to_string()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -874,10 +873,17 @@ impl Store {
         }
         // `failed_at` is when this problem began; `last_tried_at` the latest try.
         db.execute(
-            "UPDATE private.collection_purges SET failure=?1,
-               failed_at=CASE WHEN ?2 THEN ?3 ELSE coalesce(failed_at,?3) END,
-               last_tried_at=?3, attempts=attempts+1, next_attempt_at=?3+?4
-             WHERE collection_id=?5",
+            "UPDATE private.pending_deletes SET
+               payload=json_set(
+                 payload,
+                 '$.failure',?1,
+                 '$.failed_at',CASE WHEN ?2 THEN ?3 ELSE coalesce(json_extract(payload,'$.failed_at'),?3) END,
+                 '$.last_tried_at',?3,
+                 '$.attempts',COALESCE(json_extract(payload,'$.attempts'),0)+1,
+                 '$.next_attempt_at',?3+?4
+               ),
+               updated_at=?3
+             WHERE kind='collection_run' AND id=?5",
             params![
                 message,
                 changed,
@@ -901,7 +907,7 @@ impl Store {
     ) -> Result<bool> {
         let mut names = strings(
             &*self.read_db()?,
-            "SELECT item_id FROM private.purged_items WHERE collection_id=?1",
+            "SELECT id FROM private.pending_deletes WHERE kind='purged_item' AND collection_id=?1",
             &collection.to_string(),
         )?
         .into_iter()
@@ -1044,7 +1050,7 @@ impl Store {
         }
         let imports = strings(
             &*self.read_db()?,
-            "SELECT import_id FROM private.collection_purge_imports WHERE collection_id=?1",
+            "SELECT payload FROM private.pending_deletes WHERE kind='collection_import' AND collection_id=?1",
             &plan.collection_id.to_string(),
         )?;
         for import in &imports {
@@ -1066,7 +1072,7 @@ impl Store {
         {
             let entries = strings(
                 &*self.read_db()?,
-                "SELECT item_id FROM private.purged_items WHERE collection_id=?1",
+                "SELECT id FROM private.pending_deletes WHERE kind='purged_item' AND collection_id=?1",
                 &plan.collection_id.to_string(),
             )?;
             let _writer = lock(&self.writer)?;
@@ -1090,12 +1096,14 @@ impl Store {
             {
                 let db = lock(&self.db)?;
                 db.execute(
-                    "UPDATE private.purged_items SET plan=NULL,requested_by=NULL WHERE collection_id=?1",
+                    "UPDATE private.pending_deletes
+                     SET payload=json_object('requested_by',NULL,'plan',NULL)
+                     WHERE kind='purged_item' AND collection_id=?1",
                     [plan.collection_id.to_string()],
                 )
                 .map_err(storage)?;
                 db.execute(
-                    "DELETE FROM private.purged_captures WHERE collection_id=?1",
+                    "DELETE FROM private.pending_deletes WHERE kind='purged_capture' AND collection_id=?1",
                     [plan.collection_id.to_string()],
                 )
                 .map_err(storage)?;
@@ -1111,12 +1119,7 @@ impl Store {
         faults::point("collection.plan_remove")?;
         let db = lock(&self.db)?;
         db.execute(
-            "DELETE FROM private.collection_purge_imports WHERE collection_id=?",
-            [plan.collection_id.to_string()],
-        )
-        .map_err(storage)?;
-        db.execute(
-            "DELETE FROM private.collection_purges WHERE collection_id=?",
+            "DELETE FROM private.pending_deletes WHERE kind IN ('collection_import','collection_run') AND collection_id=?",
             [plan.collection_id.to_string()],
         )
         .map_err(storage)?;
@@ -1136,14 +1139,14 @@ impl Store {
         let id = collection.to_string();
         let items = strings(
             &*self.read_db()?,
-            "SELECT item_id FROM private.purged_items WHERE collection_id=?1",
+            "SELECT id FROM private.pending_deletes WHERE kind='purged_item' AND collection_id=?1",
             &id,
         )?
         .into_iter()
         .collect::<std::collections::HashSet<_>>();
         let imports = strings(
             &*self.read_db()?,
-            "SELECT import_id FROM private.collection_purge_imports WHERE collection_id=?1",
+            "SELECT payload FROM private.pending_deletes WHERE kind='collection_import' AND collection_id=?1",
             &id,
         )?
         .into_iter()
@@ -1320,7 +1323,7 @@ pub(crate) fn finish_interrupted(db: &mut Connection, archive: &Path) -> Result<
         // since background work logs only changes.
         let failure: Option<String> = db
             .query_row(
-                "SELECT failure FROM private.collection_purges WHERE collection_id=?",
+                "SELECT json_extract(payload,'$.failure') FROM private.pending_deletes WHERE kind='collection_run' AND id=?",
                 [plan.collection_id.to_string()],
                 |row| row.get(0),
             )
@@ -1343,7 +1346,6 @@ const COLLECTION_ROWS: &[&str] = &[
     // Catalog rows.
     "DELETE FROM items WHERE collection_id=?1",
     "DELETE FROM search WHERE id IN (SELECT id FROM temp.purge_items)",
-    "DELETE FROM browse_items WHERE collection_id=?1",
     "DELETE FROM components WHERE collection_id=?1",
     "DELETE FROM legacy_payload_locators WHERE item_id IN (SELECT id FROM temp.purge_items) OR capture_id IN (SELECT id FROM temp.purge_captures)",
     "DELETE FROM captures WHERE collection_id=?1",
@@ -1361,7 +1363,6 @@ const COLLECTION_ROWS: &[&str] = &[
     "DELETE FROM metadata_refresh_ids WHERE collection_id=?1",
     "DELETE FROM metadata_candidates WHERE collection_id=?1",
     "DELETE FROM metadata_health WHERE collection_id=?1",
-    "DELETE FROM review_derived WHERE item_id IN (SELECT id FROM temp.purge_items)",
     "DELETE FROM album_group_separations WHERE owner_id IN (SELECT id FROM temp.purge_items) OR item_id IN (SELECT id FROM temp.purge_items) OR peer_id IN (SELECT id FROM temp.purge_items)",
     "DELETE FROM metadata_language_display WHERE item_id IN (SELECT id FROM temp.purge_items)",
     "DELETE FROM album_group_members WHERE collection_id=?1",
@@ -1375,13 +1376,10 @@ const COLLECTION_ROWS: &[&str] = &[
     "DELETE FROM library_entry_basics WHERE item_id IN (SELECT id FROM temp.purge_items)",
     "DELETE FROM library_track_entries WHERE item_id IN (SELECT id FROM temp.purge_items)",
     "DELETE FROM library_entry_versions WHERE item_id IN (SELECT id FROM temp.purge_items)",
-    // Attachment deletions: their folders go with the collection's.
-    "DELETE FROM private.asset_purges WHERE collection_id=?1",
-    // Finished deletions of chosen files: their entries go with it.
-    "DELETE FROM private.purged_captures WHERE collection_id=?1",
+    // Attachment deletions & finished deletions of chosen files: their folders go with the collection's.
+    "DELETE FROM private.pending_deletes WHERE kind IN ('asset','purged_capture') AND collection_id=?1",
     // Private rows: imports, their work and history.
     "DELETE FROM private.guided_ingest_intents WHERE target_item_id IN (SELECT id FROM temp.purge_items) OR import_id IN (SELECT id FROM temp.purge_imports)",
-    "DELETE FROM private.item_import_generations WHERE import_id IN (SELECT id FROM temp.purge_imports)",
     "DELETE FROM private.import_cleanup WHERE import_id IN (SELECT id FROM temp.purge_imports)",
     "DELETE FROM private.inbox_cleanup WHERE import_id IN (SELECT id FROM temp.purge_imports)",
     "DELETE FROM private.intake_members WHERE import_id IN (SELECT id FROM temp.purge_imports) OR intake_id IN (SELECT id FROM temp.purge_intakes)",
@@ -1422,14 +1420,11 @@ const JOB_ROWS: &[&str] = &[
     "DELETE FROM private.scan_requests WHERE job_id IN (SELECT id FROM temp.purge_jobs)",
     "DELETE FROM private.scan_admissions WHERE job_id IN (SELECT id FROM temp.purge_jobs)",
     "DELETE FROM private.preparation_members WHERE batch_id IN (SELECT id FROM temp.purge_jobs) OR job_id IN (SELECT id FROM temp.purge_jobs)",
-    "DELETE FROM private.derivative_direct_requests WHERE job_id IN (SELECT id FROM temp.purge_jobs)",
     "DELETE FROM private.processing_jobs WHERE job_id IN (SELECT id FROM temp.purge_jobs)",
     // A staged import folder in `archive/.staging` is handed to the retired
     // list, which removes it, rather than forgotten.
-    "INSERT OR IGNORE INTO private.retired_capture_stages(directory) SELECT directory FROM private.import_publication_stages WHERE job_id IN (SELECT id FROM temp.purge_jobs) AND directory IS NOT NULL",
+    "INSERT OR IGNORE INTO private.pending_deletes(kind,id,done,payload,updated_at) SELECT 'retired_stage',directory,0,'',0 FROM private.import_publication_stages WHERE job_id IN (SELECT id FROM temp.purge_jobs) AND directory IS NOT NULL",
     "DELETE FROM private.import_publication_stages WHERE job_id IN (SELECT id FROM temp.purge_jobs)",
-    "DELETE FROM private.item_job_generations WHERE job_id IN (SELECT id FROM temp.purge_jobs)",
-    "DELETE FROM private.digital_checkpoints WHERE job_id IN (SELECT id FROM temp.purge_jobs)",
     "DELETE FROM private.digital_children WHERE parent IN (SELECT id FROM temp.purge_jobs) OR child IN (SELECT id FROM temp.purge_jobs)",
     "DELETE FROM private.digital_waits WHERE parent IN (SELECT id FROM temp.purge_jobs) OR child IN (SELECT id FROM temp.purge_jobs)",
     "DELETE FROM private.acquisition_links WHERE owner_job IN (SELECT id FROM temp.purge_jobs) OR acquisition_job IN (SELECT id FROM temp.purge_jobs)",
@@ -1451,7 +1446,7 @@ pub(crate) fn collection_row_statements() -> Vec<String> {
         "INSERT OR IGNORE INTO temp.purge_captures SELECT id FROM captures WHERE collection_id=?1".into(),
         "INSERT OR IGNORE INTO temp.purge_imports SELECT id FROM private.imports WHERE collection_id=?1".into(),
         // Kept until the background step has removed their jobs and folders.
-        "INSERT OR IGNORE INTO private.collection_purge_imports(collection_id,import_id) SELECT ?1,id FROM temp.purge_imports".into(),
+        "INSERT OR IGNORE INTO private.pending_deletes(kind,id,collection_id,done,payload,updated_at) SELECT 'collection_import',?1 || ':' || id,?1,0,id,0 FROM temp.purge_imports".into(),
         "INSERT OR IGNORE INTO temp.purge_intakes SELECT id FROM private.intake_sessions WHERE collection_id=?1".into(),
         "INSERT OR IGNORE INTO temp.purge_discoveries SELECT id FROM private.intake_discoveries WHERE collection_id=?1".into(),
         "INSERT OR IGNORE INTO temp.purge_observations SELECT id FROM processing_observations WHERE collection_id=?1".into(),
@@ -1525,7 +1520,8 @@ fn unlist(
     }
     let now = Utc::now().timestamp();
     tx.execute(
-        "INSERT OR IGNORE INTO private.purged_items(item_id,collection_id,purged_at) SELECT id,?,? FROM temp.purge_items",
+        "INSERT OR IGNORE INTO private.pending_deletes(kind,id,collection_id,item_id,done,payload,updated_at)
+         SELECT 'purged_item',id,?1,id,1,json_object('requested_by',NULL,'plan',NULL),?2 FROM temp.purge_items",
         params![id, now],
     )
     .map_err(storage)?;
@@ -1547,12 +1543,13 @@ fn unlist(
     };
     let first = tx
         .execute(
-            "INSERT OR IGNORE INTO private.purged_collections VALUES(?,?,?,?)",
+            "INSERT OR IGNORE INTO private.pending_deletes(kind,id,collection_id,done,payload,updated_at)
+             VALUES('purged_collection',?1,?1,1,json_object('name',?2,'record',?3),?4)",
             params![
                 id,
                 plan.name,
+                serde_json::to_string(&record).map_err(storage)?,
                 now,
-                serde_json::to_string(&record).map_err(storage)?
             ],
         )
         .map_err(storage)?
@@ -1573,8 +1570,9 @@ fn unlist(
     // A saved plan is never replaced.
     faults::point("collection.plan_write")?;
     tx.execute(
-        "INSERT INTO private.collection_purges(collection_id,record) VALUES(?,?)
-         ON CONFLICT(collection_id) DO NOTHING",
+        "INSERT INTO private.pending_deletes(kind,id,collection_id,done,payload,updated_at)
+         VALUES('collection_run',?1,?1,0,json_object('record',?2,'failure',NULL,'failed_at',NULL,'last_tried_at',NULL,'attempts',0,'next_attempt_at',NULL),0)
+         ON CONFLICT(kind,id) DO NOTHING",
         params![id, serde_json::to_string(plan).map_err(storage)?],
     )
     .map_err(storage)?;
@@ -1710,7 +1708,7 @@ mod tests {
             lock(&store.db)
                 .unwrap()
                 .execute(
-                    "INSERT INTO private.collection_purges(collection_id,record) VALUES(?,?)",
+                    "INSERT INTO private.pending_deletes(kind,id,collection_id,done,payload,updated_at) VALUES('collection_run',?1,?1,0,json_object('record',?2,'failure',NULL,'failed_at',NULL,'last_tried_at',NULL,'attempts',0,'next_attempt_at',NULL),0)",
                     params![
                         plan.collection_id.to_string(),
                         serde_json::to_string(&plan).unwrap()
@@ -1933,33 +1931,11 @@ mod tests {
         ("enrollments", "accounts belong to the server"),
         ("recovery_batches", "accounts belong to the server"),
         ("recovery_codes", "accounts belong to the server"),
-        ("recovery_prompts", "accounts belong to the server"),
         ("metadata_preferences", "accounts belong to the server"),
         ("security_audit", "the audit log is never trimmed"),
         (
-            "purged_items",
-            "remembers deleted entry ids so they are never published again",
-        ),
-        ("purged_collections", "remembers deleted collection ids"),
-        (
-            "purged_captures",
-            "an entry deletion of chosen files writes it so a retry can find its leftovers; a collection deletion removes its rows",
-        ),
-        (
-            "collection_purges",
-            "holds the plan until the folder is gone",
-        ),
-        (
-            "collection_purge_imports",
-            "a deleted collection's import ids, until the background step is done",
-        ),
-        (
-            "retired_capture_stages",
-            "a deletion adds staged folders here to be removed",
-        ),
-        (
-            "item_purge_runs",
-            "an entry deletion's own row, removed when it is done; a collection deletion removes its entries' rows in the background",
+            "pending_deletes",
+            "tracks in-progress and finished entry, capture, asset, stage, and collection deletions",
         ),
     ];
 
@@ -1979,10 +1955,6 @@ mod tests {
     /// entry deletion leaves them.
     const COLLECTION_ONLY: &[(&str, &str)] = &[
         ("collections", "the collection itself"),
-        (
-            "asset_purges",
-            "a deleted attachment's own row; an entry deletion leaves it, as the attachment is already gone",
-        ),
         (
             "collection_lists",
             "lists stay; deleted entries show as removed in them",
@@ -2290,14 +2262,6 @@ mod tests {
                 &[&owner_id, &i],
             );
             run(
-                "INSERT INTO private.derivative_direct_requests(job_id) VALUES(?1)",
-                &[&job],
-            );
-            run(
-                "INSERT INTO private.digital_checkpoints(job_id,record) VALUES(?1,'{}')",
-                &[&job],
-            );
-            run(
                 "INSERT INTO private.digital_children(parent,child) VALUES(?1,?2)",
                 &[&job, &fresh()],
             );
@@ -2344,14 +2308,6 @@ mod tests {
             run(
                 "INSERT INTO private.intake_discovery_pages(id,kind,position,record) VALUES(?1,'folders',0,'{}')",
                 &[&discovery],
-            );
-            run(
-                "INSERT INTO private.item_import_generations(import_id,generation) VALUES(?1,0)",
-                &[&import],
-            );
-            run(
-                "INSERT INTO private.item_job_generations(job_id,generation) VALUES(?1,0)",
-                &[&job],
             );
             run(
                 "INSERT OR IGNORE INTO private.library_dirty(item_id) VALUES(?1)",
@@ -2471,7 +2427,7 @@ mod tests {
                 .unwrap()
         );
         // Only the records of the deletion itself may still name it.
-        let kept_on_purpose = ["purged_collections", "purged_items", "security_audit"];
+        let kept_on_purpose = ["pending_deletes", "security_audit"];
         for needle in &tied[&doomed] {
             let left = mentions(needle)
                 .into_iter()
@@ -2497,7 +2453,7 @@ mod tests {
             lock(&store.db)
                 .unwrap()
                 .execute(
-                    "INSERT INTO private.collection_purges(collection_id,record) VALUES(?,?)",
+                    "INSERT INTO private.pending_deletes(kind,id,collection_id,done,payload,updated_at) VALUES('collection_run',?1,?1,0,json_object('record',?2,'failure',NULL,'failed_at',NULL,'last_tried_at',NULL,'attempts',0,'next_attempt_at',NULL),0)",
                     params![doomed.to_string(), serde_json::to_string(&plan).unwrap()],
                 )
                 .unwrap();
@@ -3175,7 +3131,7 @@ mod tests {
             let db = lock(&store.db).unwrap();
             for _ in 0..2_000 {
                 db.execute(
-                    "INSERT INTO private.purged_items(item_id,collection_id,purged_at) VALUES(?1,?2,0)",
+                    "INSERT INTO private.pending_deletes(kind,id,collection_id,item_id,done,payload,updated_at) VALUES('purged_item',?1,?2,?1,1,json_object('requested_by',NULL,'plan',NULL),0)",
                     params![ItemId::new().to_string(), doomed.to_string()],
                 )
                 .unwrap();
@@ -3404,7 +3360,7 @@ mod tests {
             rusqlite::Connection::open(state.join("private.sqlite"))
                 .unwrap()
                 .execute(
-                    "INSERT INTO item_purge_runs(item_id,collection_id,phase,plan,updated_at) VALUES(?,?,'rows_deleted',?,0)",
+                    "INSERT INTO pending_deletes(kind,id,collection_id,item_id,phase,done,payload,updated_at) VALUES('item_run',?1,?2,?1,'rows_deleted',0,json_object('plan',?3,'hidden',0,'failure',NULL),0)",
                     params![item, doomed.to_string(), plan.to_string()],
                 )
                 .unwrap();
@@ -3474,8 +3430,7 @@ mod tests {
             let db = lock(&store.db).unwrap();
             let left: i64 = db
                 .query_row(
-                    "SELECT (SELECT count(*) FROM private.collection_purges)
-                          + (SELECT count(*) FROM private.collection_purge_imports)
+                    "SELECT (SELECT count(*) FROM private.pending_deletes WHERE kind IN ('collection_run','collection_import'))
                           + (SELECT count(*) FROM private.jobs WHERE collection_id=?1)
                           + (SELECT count(*) FROM private.command_receipts WHERE operation='test')",
                     [self.doomed.to_string()],
@@ -3608,7 +3563,7 @@ mod tests {
         let plan: i64 = lock(&store.db)
             .unwrap()
             .query_row(
-                "SELECT length(record) FROM private.collection_purges",
+                "SELECT length(json_extract(payload,'$.record')) FROM private.pending_deletes WHERE kind='collection_run'",
                 [],
                 |row| row.get(0),
             )
@@ -3646,7 +3601,7 @@ mod tests {
         lock(&store.db)
             .unwrap()
             .execute(
-                "UPDATE private.collection_purges SET record='not a plan'",
+                "UPDATE private.pending_deletes SET payload=json_set(payload,'$.record','not a plan') WHERE kind='collection_run'",
                 [],
             )
             .unwrap();

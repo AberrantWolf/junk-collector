@@ -277,7 +277,7 @@ pub(crate) fn role_from_database(value: i64) -> Result<Role> {
 pub(crate) fn project(tx: &Connection, record: &RevisionRecord, path: &str) -> Result<()> {
     let item = &record.item;
     item.validate()?;
-    tx.execute("INSERT INTO items VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,title=excluded.title,subtitle=excluded.subtitle,record=excluded.record,path=excluded.path,deleted=excluded.deleted", params![item.id.to_string(),item.collection_id.to_string(),item.revision.0,item.title,item.subtitle,serde_json::to_string(item).map_err(storage)?,path,item.deleted]).map_err(storage)?;
+    tx.execute("INSERT INTO items(id,collection_id,revision,title,subtitle,record,path,deleted) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,title=excluded.title,subtitle=excluded.subtitle,record=excluded.record,path=excluded.path,deleted=excluded.deleted", params![item.id.to_string(),item.collection_id.to_string(),item.revision.0,item.title,item.subtitle,serde_json::to_string(item).map_err(storage)?,path,item.deleted]).map_err(storage)?;
     browse::project(tx, item)?;
     music_credits::project(tx, item, None, &[], None, None)?;
     music_search::project(tx, item, None, &[], None)?;

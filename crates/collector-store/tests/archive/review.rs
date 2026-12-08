@@ -2987,7 +2987,7 @@ fn the_startup_pass_gives_every_existing_entry_its_reasons() {
     // The old catalog: no saved facts, and no entry has saved reasons.
     let catalog = rusqlite::Connection::open(root.path().join("state/catalog.sqlite")).unwrap();
     catalog
-        .execute_batch("DELETE FROM metadata_health; DROP TABLE IF EXISTS review_derived;")
+        .execute_batch("DELETE FROM metadata_health;")
         .unwrap();
     drop(catalog);
     let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
@@ -3887,7 +3887,10 @@ fn an_entry_review_works_out_track_reasons_before_the_library_build() {
     // As if the library build had not reached the entry yet.
     rusqlite::Connection::open(root.path().join("state/catalog.sqlite"))
         .unwrap()
-        .execute("DELETE FROM review_derived", [])
+        .execute(
+            "UPDATE metadata_health SET derived_token=NULL,derived_reasons='[]',derived_blocked=0",
+            [],
+        )
         .unwrap();
     let review = service.metadata_review(&actor, item).unwrap();
     assert!(!review.track_reasons_pending);

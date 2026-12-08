@@ -4,7 +4,7 @@
 //! The order keeps one crash at any step safe:
 //!
 //! 1. One transaction deletes the attachment's catalog row and saves a run
-//!    row naming the folders to remove (`private.asset_purges`). From then on
+//!    row naming the folders to remove (`private.pending_deletes`). From then on
 //!    nothing in the catalog points at the files.
 //! 2. The files are removed. Removing them again is harmless.
 //! 3. The run row is marked done. It stays, so a retried request can answer
@@ -20,14 +20,6 @@
 //! nothing else refers to are removed.
 use super::*;
 use std::collections::BTreeSet;
-
-pub(crate) fn install(db: &Connection) -> Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS private.asset_purges(asset_id TEXT PRIMARY KEY, collection_id TEXT NOT NULL,
-           plan TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, freed INTEGER NOT NULL, updated_at INTEGER NOT NULL);",
-    )
-    .map_err(storage)
-}
 
 /// What one deletion removes. Paths are relative to the archive.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -48,8 +40,9 @@ struct Run {
 
 fn run(db: &Connection, asset: AssetId) -> Result<Option<Run>> {
     db.query_row(
-        "SELECT collection_id,plan,done,freed FROM private.asset_purges WHERE asset_id=?",
-        [asset.to_string()],
+        "SELECT collection_id,json_extract(payload,'$.plan'),done,COALESCE(json_extract(payload,'$.freed'),0)
+         FROM private.pending_deletes WHERE kind=?1 AND id=?2",
+        params![pending_deletes::KIND_ASSET, asset.to_string()],
         |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -75,10 +68,10 @@ fn run(db: &Connection, asset: AssetId) -> Result<Option<Run>> {
 /// Folders of deletions not finished yet, which a rebuild must leave out.
 pub(crate) fn unfinished_folders(db: &Connection) -> Result<Vec<String>> {
     let mut statement = db
-        .prepare("SELECT plan FROM private.asset_purges WHERE done=0")
+        .prepare("SELECT json_extract(payload,'$.plan') FROM private.pending_deletes WHERE kind=?1 AND done=0")
         .map_err(storage)?;
     let plans = statement
-        .query_map([], |row| row.get::<_, String>(0))
+        .query_map([pending_deletes::KIND_ASSET], |row| row.get::<_, String>(0))
         .map_err(storage)?
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(storage)?;
@@ -278,8 +271,8 @@ fn finish_with_db(
     faults::point("asset.done")?;
     with_db(&|db| {
         db.execute(
-            "UPDATE private.asset_purges SET done=1,updated_at=? WHERE asset_id=?",
-            params![Utc::now().timestamp(), &id],
+            "UPDATE private.pending_deletes SET done=1,updated_at=?1 WHERE kind=?2 AND id=?3",
+            params![Utc::now().timestamp(), pending_deletes::KIND_ASSET, &id],
         )
         .map_err(storage)?;
         Ok(())
@@ -296,10 +289,10 @@ fn finish(db: &Connection, archive: &Path, asset: AssetId, plan: &AssetPurgePlan
 /// is logged and tried at the next start or the next request for it.
 pub(crate) fn settle_at_startup(db: &mut Connection, archive: &Path) -> Result<()> {
     let mut statement = db
-        .prepare("SELECT asset_id,plan FROM private.asset_purges WHERE done=0")
+        .prepare("SELECT id,json_extract(payload,'$.plan') FROM private.pending_deletes WHERE kind=?1 AND done=0")
         .map_err(storage)?;
     let runs = statement
-        .query_map([], |row| {
+        .query_map([pending_deletes::KIND_ASSET], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
         .map_err(storage)?
@@ -361,10 +354,12 @@ impl Store {
         let ids = {
             let db = lock(&self.db)?;
             let mut statement = db
-                .prepare("SELECT asset_id FROM private.asset_purges WHERE done=0 ORDER BY asset_id")
+                .prepare(
+                    "SELECT id FROM private.pending_deletes WHERE kind=?1 AND done=0 ORDER BY id",
+                )
                 .map_err(storage)?;
             statement
-                .query_map([], |row| row.get::<_, String>(0))
+                .query_map([pending_deletes::KIND_ASSET], |row| row.get::<_, String>(0))
                 .map_err(storage)?
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(storage)?
@@ -422,8 +417,8 @@ impl Store {
                     // cover's is), so a deleted attachment can be added again
                     // under the same id. The old run answers for nothing now.
                     db.execute(
-                        "DELETE FROM private.asset_purges WHERE asset_id=?",
-                        [asset.to_string()],
+                        "DELETE FROM private.pending_deletes WHERE kind=?1 AND id=?2",
+                        params![pending_deletes::KIND_ASSET, asset.to_string()],
                     )
                     .map_err(storage)?;
                     None
@@ -493,8 +488,10 @@ impl Store {
                     .map_err(storage)?;
             }
             tx.execute(
-                "INSERT INTO private.asset_purges(asset_id,collection_id,plan,done,freed,updated_at) VALUES(?,?,?,0,?,?)",
+                "INSERT INTO private.pending_deletes(kind,id,collection_id,done,payload,updated_at)
+                 VALUES(?1,?2,?3,0,json_object('plan',?4,'freed',?5),?6)",
                 params![
+                    pending_deletes::KIND_ASSET,
                     asset.to_string(),
                     collection_id.to_string(),
                     serde_json::to_string(&plan).map_err(storage)?,
@@ -649,7 +646,7 @@ mod tests {
             let unfinished: i64 = lock(&store.db)
                 .unwrap()
                 .query_row(
-                    "SELECT COUNT(*) FROM private.asset_purges WHERE done=0",
+                    "SELECT COUNT(*) FROM private.pending_deletes WHERE kind='asset' AND done=0",
                     [],
                     |row| row.get(0),
                 )

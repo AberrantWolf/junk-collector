@@ -29,7 +29,17 @@ pub(super) fn project(db: &Connection, item: &Item) -> Result<()> {
             value.to_lowercase()
         }
     };
-    db.execute("INSERT INTO browse_items VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title_key=excluded.title_key,artist_key=excluded.artist_key,platform_key=excluded.platform_key", params![item.id.to_string(),item.collection_id.to_string(),item.title.to_lowercase(),missing_last(artist),missing_last(platform),recent_key(item.updated_at)]).map_err(storage)?;
+    db.execute(
+        "UPDATE items SET title_key=?1,artist_key=?2,platform_key=?3,recent_key=CASE WHEN recent_key='' THEN ?4 ELSE recent_key END WHERE id=?5",
+        params![
+            item.title.to_lowercase(),
+            missing_last(artist),
+            missing_last(platform),
+            recent_key(item.updated_at),
+            item.id.to_string()
+        ],
+    )
+    .map_err(storage)?;
     crate::library::project_basic(db, item)?;
     library_care::project_health(db, item)
 }
@@ -46,7 +56,7 @@ pub(super) fn set_added(
     time: chrono::DateTime<chrono::Utc>,
 ) -> Result<()> {
     db.execute(
-        "UPDATE browse_items SET recent_key=? WHERE id=?",
+        "UPDATE items SET recent_key=? WHERE id=?",
         params![recent_key(time), id.to_string()],
     )
     .map_err(storage)?;
@@ -256,10 +266,10 @@ fn query_parts(
         None => None,
     };
     let key = match query.sort {
-        BrowseSort::Title => "b.title_key",
-        BrowseSort::RecentlyAdded => "b.recent_key",
-        BrowseSort::Artist => "b.artist_key",
-        BrowseSort::Platform => "b.platform_key",
+        BrowseSort::Title => "i.title_key",
+        BrowseSort::RecentlyAdded => "i.recent_key",
+        BrowseSort::Artist => "i.artist_key",
+        BrowseSort::Platform => "i.platform_key",
     };
     // These filters select committed records, never inspect source payloads.
     let filter = match query.filter {
@@ -325,7 +335,7 @@ fn query_parts(
         ""
     };
     let sql = format!(
-        "SELECT {selected},{key},b.title_key,i.id,i.collection_id,g.role,{basics} FROM browse_items b JOIN items i ON i.id=b.id JOIN private.grants g ON g.collection_id=i.collection_id AND g.user_id=?1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1{joins} WHERE i.deleted={} AND {} AND (?2 IS NULL OR i.collection_id=?2) AND ({filter}) AND ({listening}) AND (?8=0 OR ({key},b.title_key,i.id)>(?3,?4,?5)){fts}{ids_filter} ORDER BY {key},b.title_key,i.id LIMIT ?6",
+        "SELECT {selected},{key},i.title_key,i.id,i.collection_id,g.role,{basics} FROM items i JOIN private.grants g ON g.collection_id=i.collection_id AND g.user_id=?1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1{joins} WHERE i.deleted={} AND {} AND (?2 IS NULL OR i.collection_id=?2) AND ({filter}) AND ({listening}) AND (?8=0 OR ({key},i.title_key,i.id)>(?3,?4,?5)){fts}{ids_filter} ORDER BY {key},i.title_key,i.id LIMIT ?6",
         i64::from(query.filter == BrowseFilter::Removed),
         if query.filter == BrowseFilter::Removed {
             "g.role>=1"
@@ -376,7 +386,7 @@ pub(crate) fn count(
     let QueryParts { sql, values, .. } =
         query_parts(db, user, query, Some((namespace, language)), None)?;
     let from = sql
-        .find(" FROM browse_items")
+        .find(" FROM items i")
         .ok_or_else(|| Error::Storage("browse query missing source".into()))?;
     let end = sql
         .rfind(" ORDER BY ")

@@ -1751,7 +1751,8 @@ impl Store {
         };
         let (ever_made, dismissed): (bool, bool) = db
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM private.recovery_batches WHERE user_id=?1), EXISTS(SELECT 1 FROM private.recovery_prompts WHERE user_id=?1)",
+                "SELECT EXISTS(SELECT 1 FROM private.recovery_batches WHERE user_id=?1),
+                        COALESCE((SELECT recovery_prompt_answered_at IS NOT NULL FROM private.users WHERE id=?1),0)",
                 [user.to_string()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -1768,8 +1769,8 @@ impl Store {
         let now = self.clock.now().timestamp();
         let db = lock(&self.db)?;
         db.execute(
-            "INSERT OR IGNORE INTO private.recovery_prompts(user_id,answered_at) VALUES(?,?)",
-            params![user.to_string(), now],
+            "UPDATE private.users SET recovery_prompt_answered_at=COALESCE(recovery_prompt_answered_at,?1) WHERE id=?2",
+            params![now, user.to_string()],
         )
         .map_err(storage)?;
         Ok(())

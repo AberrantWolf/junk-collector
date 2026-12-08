@@ -447,9 +447,6 @@ fn insert_import(tx: &rusqlite::Transaction<'_>, record: &ImportRecord) -> Resul
     if record.view.revision != 1 {
         return Err(Error::Invalid("a new Import starts at revision 1".into()));
     }
-    if let Some(item) = record.view.association.item_id {
-        tx.execute("INSERT OR IGNORE INTO private.item_import_generations(import_id,generation) SELECT ?1,COALESCE(json_extract(record,'$.lifecycle.generation'),0) FROM items WHERE id=?2",params![record.view.id.to_string(),item.to_string()]).map_err(storage)?;
-    }
     let files = stored_json(&record.view.files, 16 * 1024 * 1024, "files")?;
     let candidates = stored_json(&record.view.candidates, 1024 * 1024, "candidates")?;
     let limitations = stored_json(&record.view.limitations, 256 * 1024, "limitations")?;
@@ -470,6 +467,9 @@ fn insert_import(tx: &rusqlite::Transaction<'_>, record: &ImportRecord) -> Resul
             storage(error)
         }
     })?;
+    if let Some(item) = record.view.association.item_id {
+        tx.execute("UPDATE private.imports SET item_generation=(SELECT COALESCE(json_extract(record,'$.lifecycle.generation'),0) FROM items WHERE id=?2) WHERE id=?1 AND item_generation IS NULL",params![record.view.id.to_string(),item.to_string()]).map_err(storage)?;
+    }
     Ok(())
 }
 
@@ -1084,7 +1084,7 @@ impl ProvisionalImportPort for Store {
         let directories = {
             let db = self.read_db()?;
             let mut stmt = db.prepare(
-                "SELECT directory FROM private.retired_capture_stages ORDER BY directory LIMIT 128",
+                "SELECT id FROM private.pending_deletes WHERE kind='retired_stage' ORDER BY id LIMIT 128",
             ).map_err(storage)?;
             stmt.query_map([], |row| row.get::<_, String>(0))
                 .map_err(storage)?
@@ -1104,7 +1104,7 @@ impl ProvisionalImportPort for Store {
             sync_directory(&self.archive.join(".staging"))?;
             lock(&self.db)?
                 .execute(
-                    "DELETE FROM private.retired_capture_stages WHERE directory=?",
+                    "DELETE FROM private.pending_deletes WHERE kind='retired_stage' AND id=?",
                     [directory],
                 )
                 .map_err(storage)?;
@@ -1842,7 +1842,7 @@ impl Store {
             Self::cancel_preparation_batch_in_tx(tx, batch.parse().map_err(storage)?, user, now)?;
         }
         tx.execute("DELETE FROM private.scan_requests WHERE kind='import' AND owner IN (SELECT value FROM json_each(?))",[&ids]).map_err(storage)?;
-        tx.execute("UPDATE private.jobs SET state=CASE WHEN state='queued' THEN 'cancelled' ELSE 'cancel_requested' END,phase=CASE WHEN state='queued' THEN 'cancelled' ELSE phase END,cancellation_requested=1,updated_at=? WHERE user_id=? AND state IN ('queued','running') AND json_extract(request,'$.import_id') IN (SELECT value FROM json_each(?)) AND NOT EXISTS(SELECT 1 FROM private.scan_requests sr WHERE sr.job_id=jobs.id AND sr.kind='direct') AND (kind<>'music_derivative' OR (NOT EXISTS(SELECT 1 FROM private.derivative_direct_requests d WHERE d.job_id=jobs.id) AND NOT EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.jobs parent ON parent.id=m.batch_id WHERE m.job_id=jobs.id AND parent.cancellation_requested=0 AND parent.state<>'cancelled')))",params![now,user.to_string(),ids]).map_err(storage)?;
+        tx.execute("UPDATE private.jobs SET state=CASE WHEN state='queued' THEN 'cancelled' ELSE 'cancel_requested' END,phase=CASE WHEN state='queued' THEN 'cancelled' ELSE phase END,cancellation_requested=1,updated_at=? WHERE user_id=? AND state IN ('queued','running') AND json_extract(request,'$.import_id') IN (SELECT value FROM json_each(?)) AND NOT EXISTS(SELECT 1 FROM private.scan_requests sr WHERE sr.job_id=jobs.id AND sr.kind='direct') AND (kind<>'music_derivative' OR (direct_request=0 AND NOT EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.jobs parent ON parent.id=m.batch_id WHERE m.job_id=jobs.id AND parent.cancellation_requested=0 AND parent.state<>'cancelled')))",params![now,user.to_string(),ids]).map_err(storage)?;
         tx.execute("UPDATE private.guided_ingest_intents SET cancelled=1,settled=1 WHERE import_id IN (SELECT value FROM json_each(?))",[ids]).map_err(storage)?;
         Ok(())
     }
@@ -1850,7 +1850,7 @@ impl Store {
 
 impl Store {
     fn ensure_import_not_clearing(&self, id: ImportId) -> Result<()> {
-        let blocked:bool=self.read_db()?.query_row("SELECT EXISTS(SELECT 1 FROM private.work_history WHERE target='import:'||?1 AND (pending=1 OR archived=1)) OR EXISTS(SELECT 1 FROM private.imports p JOIN items i ON i.id=p.item_id WHERE p.id=?1 AND COALESCE(json_extract(i.record,'$.lifecycle.generation'),0)<>COALESCE((SELECT generation FROM private.item_import_generations g WHERE g.import_id=p.id),0))",[id.to_string()],|r|r.get(0)).map_err(storage)?;
+        let blocked:bool=self.read_db()?.query_row("SELECT EXISTS(SELECT 1 FROM private.work_history WHERE target='import:'||?1 AND (pending=1 OR archived=1)) OR EXISTS(SELECT 1 FROM private.imports p JOIN items i ON i.id=p.item_id WHERE p.id=?1 AND COALESCE(json_extract(i.record,'$.lifecycle.generation'),0)<>COALESCE(p.item_generation,0))",[id.to_string()],|r|r.get(0)).map_err(storage)?;
         if blocked {
             Err(Error::Conflict)
         } else {
@@ -2219,7 +2219,7 @@ impl Store {
             .map_err(storage)?;
         if let Some(Some(directory)) = directory {
             tx.execute(
-                "INSERT OR IGNORE INTO private.retired_capture_stages(directory) VALUES(?)",
+                "INSERT OR IGNORE INTO private.pending_deletes(kind,id,done,payload,updated_at) VALUES('retired_stage',?,0,'',0)",
                 [directory],
             )
             .map_err(storage)?;

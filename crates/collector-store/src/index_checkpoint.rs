@@ -3,7 +3,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 const FORMAT: u32 = 5;
-pub(crate) const CATALOG_SCHEMA: u32 = 20;
+pub(crate) const CATALOG_SCHEMA: u32 = 21;
 pub(crate) const TABLES: &[&str] = &[
     "collections",
     "collection_lists",
@@ -14,7 +14,6 @@ pub(crate) const TABLES: &[&str] = &[
     "evidence",
     "components",
     "legacy_payload_locators",
-    "browse_items",
     "music_credits",
     "music_search",
     "metadata_authorities",
@@ -40,8 +39,13 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
     ).map_err(storage)?;
     for table in TABLES {
         for operation in ["INSERT", "UPDATE", "DELETE"] {
+            let clause = if *table == "metadata_health" && operation == "UPDATE" {
+                "UPDATE OF item_id,collection_id,title_key,reasons,needs_attention,polish,setup,blocked,setup_system,details"
+            } else {
+                operation
+            };
             db.execute_batch(&format!(
-                "CREATE TRIGGER IF NOT EXISTS checkpoint_{table}_{operation} AFTER {operation} ON {table}
+                "CREATE TRIGGER IF NOT EXISTS checkpoint_{table}_{operation} AFTER {clause} ON {table}
                  BEGIN UPDATE catalog_index_state SET epoch=epoch+1 WHERE singleton=1; END;"
             )).map_err(storage)?;
         }

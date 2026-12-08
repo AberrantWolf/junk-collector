@@ -253,7 +253,7 @@ impl Store {
         if !recovery_report.unknown_staging.is_empty() {
             let mut statement = db.prepare(
                 "SELECT directory FROM private.import_publication_stages WHERE directory IS NOT NULL
-                 UNION SELECT directory FROM private.retired_capture_stages"
+                 UNION SELECT id FROM private.pending_deletes WHERE kind='retired_stage'"
             ).map_err(storage)?;
             let known = statement
                 .query_map([], |row| row.get::<_, String>(0))
@@ -735,7 +735,7 @@ impl Store {
         let mut db = lock(&self.db)?;
         let tx = db.transaction().map_err(storage)?;
         tx.execute_batch(
-            "DELETE FROM library_entry_attempts; DELETE FROM library_entry_basics; DELETE FROM library_entries; DELETE FROM library_entry_versions; DELETE FROM collection_lists; DELETE FROM metadata_language_display; DELETE FROM metadata_health; DELETE FROM album_group_members; DELETE FROM metadata_authorities; DELETE FROM metadata_candidates; DELETE FROM browse_items; DELETE FROM music_credits; DELETE FROM music_search; DELETE FROM collections; DELETE FROM items; DELETE FROM search; DELETE FROM evidence; DELETE FROM assets; DELETE FROM captures; DELETE FROM capture_representations; DELETE FROM components; DELETE FROM legacy_payload_locators;",
+            "DELETE FROM library_entry_attempts; DELETE FROM library_entry_basics; DELETE FROM library_entries; DELETE FROM library_entry_versions; DELETE FROM collection_lists; DELETE FROM metadata_language_display; DELETE FROM metadata_health; DELETE FROM album_group_members; DELETE FROM metadata_authorities; DELETE FROM metadata_candidates; DELETE FROM music_credits; DELETE FROM music_search; DELETE FROM collections; DELETE FROM items; DELETE FROM search; DELETE FROM evidence; DELETE FROM assets; DELETE FROM captures; DELETE FROM capture_representations; DELETE FROM components; DELETE FROM legacy_payload_locators;",
         )
         .map_err(storage)?;
         for (collection, path) in collections {

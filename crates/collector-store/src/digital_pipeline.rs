@@ -6,8 +6,7 @@ use sha2::{Digest as _, Sha256};
 use std::io::{Read, Seek, SeekFrom, Write};
 
 pub(crate) fn install(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS private.digital_checkpoints(job_id TEXT PRIMARY KEY,record TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS private.digital_children(parent TEXT NOT NULL,child TEXT NOT NULL,PRIMARY KEY(parent,child));
+    db.execute_batch("CREATE TABLE IF NOT EXISTS private.digital_children(parent TEXT NOT NULL,child TEXT NOT NULL,PRIMARY KEY(parent,child));
     CREATE INDEX IF NOT EXISTS private.digital_children_child ON digital_children(child,parent);
     CREATE TABLE IF NOT EXISTS private.digital_waits(parent TEXT NOT NULL,child TEXT NOT NULL,PRIMARY KEY(parent,child));
     CREATE TABLE IF NOT EXISTS private.audio_fingerprint_cache(key TEXT PRIMARY KEY,record TEXT NOT NULL,digest TEXT NOT NULL,used_at INTEGER NOT NULL);
@@ -37,7 +36,14 @@ impl Store {
     ) -> Result<Option<T>> {
         let raw: Option<String> = {
             let db = self.read_db()?;
-            db.query_row("SELECT c.record FROM private.digital_checkpoints c JOIN private.jobs j ON j.id=c.job_id WHERE j.id=? AND j.user_id=?",params![id.to_string(),user.to_string()],|r|r.get(0)).optional().map_err(storage)?
+            db.query_row(
+                "SELECT checkpoint FROM private.jobs WHERE id=? AND user_id=?",
+                params![id.to_string(), user.to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(storage)?
+            .flatten()
         };
         raw.as_deref().map(decode).transpose()
     }
@@ -75,7 +81,7 @@ impl Store {
             return Err(Error::JobCancelled);
         }
         tx.execute(
-            "INSERT OR REPLACE INTO private.digital_checkpoints VALUES(?,?)",
+            "UPDATE private.jobs SET checkpoint=?2 WHERE id=?1",
             params![claim.id.to_string(), raw],
         )
         .map_err(storage)?;
@@ -229,7 +235,7 @@ mod tests {
         lock(&store.db)
             .unwrap()
             .execute(
-                "INSERT INTO private.digital_checkpoints VALUES(?,?)",
+                "UPDATE private.jobs SET checkpoint=?2 WHERE id=?1",
                 params![job.to_string(), raw],
             )
             .unwrap();

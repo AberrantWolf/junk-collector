@@ -62,7 +62,7 @@ impl Store {
                           WHERE p.item_id=items.id AND p.phase NOT IN ('published','cancelled'))
                    OR EXISTS(SELECT 1 FROM private.jobs j
                           WHERE j.item_id=items.id AND j.state IN ('queued','running')
-                            AND NOT EXISTS(SELECT 1 FROM private.scan_requests r WHERE r.job_id=j.id) AND NOT EXISTS(SELECT 1 FROM private.derivative_direct_requests r WHERE r.job_id=j.id)))
+                            AND NOT EXISTS(SELECT 1 FROM private.scan_requests r WHERE r.job_id=j.id) AND j.direct_request=0))
                  ORDER BY id LIMIT 1000",
                 )
                 .map_err(storage)?;
@@ -143,7 +143,7 @@ impl Store {
                AND NOT EXISTS(SELECT 1 FROM private.imports p JOIN captures c ON c.id=p.capture_id
                               WHERE p.id=json_extract(private.jobs.request,'$.import_id')
                                 AND private.jobs.kind='import_publication')
-               AND NOT EXISTS(SELECT 1 FROM private.scan_requests r WHERE r.job_id=private.jobs.id) AND NOT EXISTS(SELECT 1 FROM private.derivative_direct_requests r WHERE r.job_id=private.jobs.id)",
+               AND NOT EXISTS(SELECT 1 FROM private.scan_requests r WHERE r.job_id=private.jobs.id) AND direct_request=0",
             params![now,id.to_string(),id.to_string(),id.to_string()],
         ).map_err(storage)?;
         tx.execute(
@@ -155,7 +155,7 @@ impl Store {
                AND NOT EXISTS(SELECT 1 FROM private.imports p JOIN captures c ON c.id=p.capture_id
                               WHERE p.id=json_extract(private.jobs.request,'$.import_id')
                                 AND private.jobs.kind='import_publication')
-               AND NOT EXISTS(SELECT 1 FROM private.scan_requests r WHERE r.job_id=private.jobs.id) AND NOT EXISTS(SELECT 1 FROM private.derivative_direct_requests r WHERE r.job_id=private.jobs.id)",
+               AND NOT EXISTS(SELECT 1 FROM private.scan_requests r WHERE r.job_id=private.jobs.id) AND direct_request=0",
             params![now,id.to_string(),id.to_string(),id.to_string()],
         ).map_err(storage)?;
         Ok(())
@@ -212,7 +212,7 @@ impl Store {
             ON CONFLICT(user_id,target) DO UPDATE SET archived=1,pending=0,action='dismiss',error=NULL",params![item.to_string(),current.to_string()]).map_err(storage)?;
         tx.execute("INSERT INTO private.work_history(user_id,target,archived,pending,action,error)
             SELECT user_id,'job:'||id,1,0,'dismiss',NULL FROM private.jobs WHERE item_id=?1
-              AND NOT EXISTS(SELECT 1 FROM private.scan_requests r WHERE r.job_id=private.jobs.id) AND NOT EXISTS(SELECT 1 FROM private.derivative_direct_requests r WHERE r.job_id=private.jobs.id)
+              AND NOT EXISTS(SELECT 1 FROM private.scan_requests r WHERE r.job_id=private.jobs.id) AND direct_request=0
             ON CONFLICT(user_id,target) DO UPDATE SET archived=1,pending=0,action='dismiss',error=NULL",[item.to_string()]).map_err(storage)?;
         Ok(())
     }
@@ -340,7 +340,7 @@ impl Store {
         let valid = match context.source {
             collector_app::ItemEffectSource::Command => true,
             collector_app::ItemEffectSource::Job { id, claim } => db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM private.jobs j WHERE j.id=?1 AND j.item_id=?2 AND j.collection_id=?3 AND j.state='running' AND j.cancellation_requested=0 AND j.claim_token=?4 AND COALESCE((SELECT generation FROM private.item_job_generations g WHERE g.job_id=j.id),0)=?5)",
+                "SELECT EXISTS(SELECT 1 FROM private.jobs j WHERE j.id=?1 AND j.item_id=?2 AND j.collection_id=?3 AND j.state='running' AND j.cancellation_requested=0 AND j.claim_token=?4 AND COALESCE(j.item_generation,0)=?5)",
                 params![id.to_string(),context.item_id.to_string(),collection.to_string(),claim.to_string(),context.generation], |row|row.get::<_,bool>(0)
             ).map_err(storage)?,
             collector_app::ItemEffectSource::GuidedImport(import) => db.query_row(
@@ -348,7 +348,7 @@ impl Store {
                  JOIN private.imports p ON p.id=g.import_id
                  WHERE g.import_id=?1 AND g.target_item_id=?2 AND g.cancelled=0
                  AND p.collection_id=?3 AND p.phase<>'cancelled'
-                 AND COALESCE((SELECT generation FROM private.item_import_generations v WHERE v.import_id=p.id),0)=?4)",
+                 AND COALESCE(p.item_generation,0)=?4)",
                 params![import.to_string(),context.item_id.to_string(),collection.to_string(),context.generation], |row|row.get::<_,bool>(0)
             ).map_err(storage)?,
             collector_app::ItemEffectSource::Snapshot(snapshot) => db.query_row(

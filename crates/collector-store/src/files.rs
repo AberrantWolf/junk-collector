@@ -200,21 +200,21 @@ impl Store {
         let mut db = lock(&self.db)?;
         let tx = db.transaction().map_err(storage)?;
         let now = Utc::now().timestamp();
-        tx.execute(
-            "INSERT INTO private.item_job_generations(job_id,generation)
-             SELECT ?1,COALESCE(json_extract(record,'$.lifecycle.generation'),0)
-             FROM items WHERE id=?2 AND NOT EXISTS(SELECT 1 FROM private.jobs WHERE id=?1)
-             ON CONFLICT(job_id) DO NOTHING",
-            params![job.id.to_string(), job.item_id.to_string()],
-        )
-        .map_err(storage)?;
+        let item_gen: Option<i64> = tx
+            .query_row(
+                "SELECT COALESCE(json_extract(record,'$.lifecycle.generation'),0) FROM items WHERE id=?1",
+                [job.item_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
         tx.execute(
             "INSERT INTO private.jobs(
               id,user_id,collection_id,item_id,kind,state,phase,
               completed_units,total_units,attempt,created_at,updated_at,
               error,limitation,request,result,worker_instance,lease_expires,
-              claim_token,cancellation_requested
-            ) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,NULL,?,NULL,NULL,NULL,NULL,0)
+              claim_token,cancellation_requested,item_generation
+            ) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,NULL,?,NULL,NULL,NULL,NULL,0,?)
             ON CONFLICT(id) DO UPDATE SET
               state=CASE WHEN jobs.claim_token IS NULL AND jobs.phase IN ('awaiting_source','staging') THEN excluded.state ELSE jobs.state END,
               phase=CASE WHEN jobs.claim_token IS NULL AND jobs.phase IN ('awaiting_source','staging') THEN excluded.phase ELSE jobs.phase END,
@@ -236,6 +236,7 @@ impl Store {
                 now,
                 job.error,
                 serde_json::to_string(upload).map_err(storage)?,
+                item_gen,
             ],
         )
         .map_err(storage)?;
@@ -418,7 +419,7 @@ impl Store {
         let obsolete: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM private.jobs j JOIN items i ON i.id=j.item_id
              WHERE j.id=? AND (i.deleted=1 OR COALESCE(json_extract(i.record,'$.lifecycle.generation'),0)
-             <>COALESCE((SELECT generation FROM private.item_job_generations g WHERE g.job_id=j.id),0)))",
+             <>COALESCE(j.item_generation,0)))",
             [id.to_string()], |row| row.get(0),
         ).map_err(storage)?;
         if obsolete {

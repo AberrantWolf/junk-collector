@@ -2868,13 +2868,7 @@ pub(crate) fn rows_mentioning(root: &std::path::Path, id: &str) -> Vec<String> {
         for table in tables {
             // The deletion's own records (kept so a retry can find
             // leftovers) and command receipts name the entry on purpose.
-            if [
-                "purged_items",
-                "purged_captures",
-                "command_receipts",
-                "command_outcomes",
-            ]
-            .contains(&table.as_str())
+            if ["pending_deletes", "command_receipts", "command_outcomes"].contains(&table.as_str())
             {
                 continue;
             }
@@ -4866,7 +4860,7 @@ pub(crate) fn deletion_saved(root: &tempfile::TempDir, item: ItemId) -> bool {
     rusqlite::Connection::open(root.path().join("state/private.sqlite"))
         .unwrap()
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM item_purge_runs WHERE item_id=?)",
+            "SELECT EXISTS(SELECT 1 FROM pending_deletes WHERE kind='item_run' AND id=?)",
             [item.to_string()],
             |row| row.get(0),
         )

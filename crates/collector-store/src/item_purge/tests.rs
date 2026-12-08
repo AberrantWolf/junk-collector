@@ -10,7 +10,7 @@ fn save_run(state: &Path, plan: &ItemPurgePlan, phase: Phase) {
     rusqlite::Connection::open(state.join("private.sqlite"))
         .unwrap()
         .execute(
-            "INSERT OR REPLACE INTO item_purge_runs(item_id,collection_id,phase,plan,updated_at) VALUES(?,?,?,?,0)",
+            "INSERT OR REPLACE INTO pending_deletes(kind,id,collection_id,item_id,phase,done,payload,updated_at) VALUES('item_run',?1,?2,?1,?3,0,json_object('plan',?4,'hidden',0,'failure',NULL),0)",
             params![
                 plan.item_id.to_string(),
                 plan.collection_id.to_string(),
@@ -26,7 +26,7 @@ fn saved_run(state: &Path, item: ItemId) -> Option<String> {
     rusqlite::Connection::open(state.join("private.sqlite"))
         .unwrap()
         .query_row(
-            "SELECT phase FROM item_purge_runs WHERE item_id=?",
+            "SELECT phase FROM pending_deletes WHERE kind='item_run' AND id=?",
             [item.to_string()],
             |row| row.get(0),
         )
@@ -238,7 +238,7 @@ fn startup_tolerates_upload_folders_whose_entry_is_gone() {
         lock(&store.db)
             .unwrap()
             .execute(
-                "INSERT INTO private.purged_items(item_id,collection_id,purged_at) VALUES(?,?,0)",
+                "INSERT INTO private.pending_deletes(kind,id,collection_id,item_id,done,payload,updated_at) VALUES('purged_item',?1,?2,?1,1,json_object('requested_by',NULL,'plan',NULL),0)",
                 params![purged.to_string(), CollectionId::new().to_string()],
             )
             .unwrap();
@@ -438,7 +438,7 @@ fn a_deletion_hands_staged_folders_on_and_leaves_no_rows_about_its_jobs() {
     let retired: bool = lock(&store.db)
         .unwrap()
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM private.retired_capture_stages WHERE directory='left-behind')",
+            "SELECT EXISTS(SELECT 1 FROM private.pending_deletes WHERE kind='retired_stage' AND id='left-behind')",
             [],
             |row| row.get(0),
         )
@@ -490,7 +490,7 @@ fn an_upload_folder_that_cannot_be_removed_does_not_stop_the_server() {
         lock(&store.db)
             .unwrap()
             .execute(
-                "INSERT INTO private.purged_items(item_id,collection_id,purged_at) VALUES(?,?,0)",
+                "INSERT INTO private.pending_deletes(kind,id,collection_id,item_id,done,payload,updated_at) VALUES('purged_item',?1,?2,?1,1,json_object('requested_by',NULL,'plan',NULL),0)",
                 params![purged.to_string(), CollectionId::new().to_string()],
             )
             .unwrap();
@@ -1311,7 +1311,7 @@ fn a_retry_after_the_deletion_finished_removes_what_it_left() {
         &lock(&store.db)
             .unwrap()
             .query_row(
-                "SELECT plan FROM private.purged_items WHERE item_id=?",
+                "SELECT json_extract(payload,'$.plan') FROM private.pending_deletes WHERE kind='purged_item' AND id=?",
                 [pair.right.to_string()],
                 |row| row.get::<_, String>(0),
             )
@@ -1409,7 +1409,7 @@ fn a_retry_of_an_old_deletion_with_no_saved_plan_looks_by_the_entry_alone() {
     lock(&store.db)
         .unwrap()
         .execute(
-            "UPDATE private.purged_items SET requested_by=NULL,plan=NULL WHERE item_id=?",
+            "UPDATE private.pending_deletes SET payload=json_object('requested_by',NULL,'plan',NULL) WHERE kind='purged_item' AND id=?",
             [&right],
         )
         .unwrap();
@@ -1475,12 +1475,13 @@ fn a_retry_after_the_deletion_finished_never_touches_another_entry() {
     {
         let db = lock(&store.db).unwrap();
         db.execute(
-            "UPDATE private.purged_items SET plan=json_insert(plan,
+            "UPDATE private.pending_deletes
+             SET payload=json_set(payload,'$.plan',json_insert(json_extract(payload,'$.plan'),
                '$.captures[#]',?2,
                '$.folders[#]',?3,
                '$.folders[#]',?4,
-               '$.assets[#]',?5)
-             WHERE item_id=?1",
+               '$.assets[#]',?5))
+             WHERE kind='purged_item' AND id=?1",
             params![
                 pair.right.to_string(),
                 capture,
@@ -1974,7 +1975,9 @@ fn a_deletion_saved_without_who_asked_can_be_finished_by_a_curator_only() {
     lock(&store.db)
         .unwrap()
         .execute(
-            "UPDATE private.item_purge_runs SET plan=json_remove(plan,'$.requested_by')",
+            "UPDATE private.pending_deletes
+             SET payload=json_set(payload,'$.plan',json_remove(json_extract(payload,'$.plan'),'$.requested_by'))
+             WHERE kind='item_run'",
             [],
         )
         .unwrap();
@@ -2134,14 +2137,6 @@ fn deleting_an_entry_removes_its_rows_everywhere_and_leaves_its_siblings() {
             &[&owner, &i],
         );
         run(
-            "INSERT INTO private.derivative_direct_requests(job_id) VALUES(?1)",
-            &[&job],
-        );
-        run(
-            "INSERT INTO private.digital_checkpoints(job_id,record) VALUES(?1,'{}')",
-            &[&job],
-        );
-        run(
             "INSERT INTO private.digital_children(parent,child) VALUES(?1,?2)",
             &[&job, &fresh()],
         );
@@ -2172,14 +2167,6 @@ fn deleting_an_entry_removes_its_rows_everywhere_and_leaves_its_siblings() {
         run(
             "INSERT INTO private.intake_members(intake_id,position,file_count,import_id,record) VALUES(?2,0,1,?1,'{}')",
             &[&import, &fresh()],
-        );
-        run(
-            "INSERT INTO private.item_import_generations(import_id,generation) VALUES(?1,0)",
-            &[&import],
-        );
-        run(
-            "INSERT OR IGNORE INTO private.item_job_generations(job_id,generation) VALUES(?1,0)",
-            &[&job],
         );
         run(
             "INSERT OR IGNORE INTO private.library_dirty(item_id) VALUES(?1)",
@@ -2282,7 +2269,7 @@ fn deleting_an_entry_removes_its_rows_everywhere_and_leaves_its_siblings() {
         .unwrap();
     // Entry deletion keeps stored answers (a retry is refused because the
     // id is never reused) and records the deleted id.
-    let kept = ["purged_items", "command_receipts", "command_outcomes"];
+    let kept = ["pending_deletes", "command_receipts", "command_outcomes"];
     for needle in &tied[&doomed.id] {
         let left = mentions(needle)
             .into_iter()
