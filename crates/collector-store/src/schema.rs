@@ -528,8 +528,6 @@ pub(crate) fn migrate_databases(db: &mut Connection) -> Result<()> {
             )
             .map_err(storage)?;
         }
-        tx.pragma_update(Some("private"), "user_version", PRIVATE_SCHEMA)
-            .map_err(storage)?;
         tx.commit().map_err(storage)?;
     }
     let cleanup_complete_column: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('import_cleanup','private') WHERE name='completed')", [], |row| row.get(0)).map_err(storage)?;

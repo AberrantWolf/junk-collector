@@ -2206,61 +2206,91 @@ pub(crate) fn project_authority_revision(
 }
 
 /// Remove unreferenced older versions of a `(provider, provider_record_id)`
-/// from `metadata_candidates` once a newer observation of that same release is
-/// current, keeping every identity referenced by the authority or current set.
+/// from `metadata_candidates`, keeping every identity referenced by the
+/// authority or current set, and at most the newest unpinned version when a
+/// `(provider, provider_record_id)` has no pinned version. This is idempotent
+/// so live projection and full archive rebuild produce the exact same set.
 fn prune_stale_metadata_candidates(
     tx: &rusqlite::Transaction<'_>,
     record: &MetadataAuthorityRecord,
 ) -> Result<()> {
     let mut pinned = std::collections::BTreeSet::new();
-    let mut current_records = std::collections::BTreeSet::new();
+    let mut pinned_records = std::collections::BTreeSet::new();
     for id in record
         .authority
         .selected_candidate
         .iter()
         .chain(record.authority.automatic_candidate.iter())
         .chain(record.display.as_ref().and_then(|d| d.candidate.as_ref()))
+        .chain(record.current_candidates.iter().flatten())
     {
         pinned.insert(serde_json::to_string(id).map_err(storage)?);
-    }
-    for id in record.current_candidates.iter().flatten() {
-        pinned.insert(serde_json::to_string(id).map_err(storage)?);
-        current_records.insert((id.provider.0.clone(), id.provider_record_id.clone()));
+        pinned_records.insert((id.provider.0.clone(), id.provider_record_id.clone()));
     }
     for candidate in record.observations.iter().flat_map(|obs| &obs.candidates) {
         pinned.insert(serde_json::to_string(&candidate.identity).map_err(storage)?);
-        current_records.insert((
+        pinned_records.insert((
             candidate.identity.provider.0.clone(),
             candidate.identity.provider_record_id.clone(),
         ));
     }
-    if current_records.is_empty() {
-        return Ok(());
-    }
     let mut statement = tx
         .prepare(
-            "SELECT candidate_key,record FROM metadata_candidates WHERE collection_id=? AND item_id=?",
+            "SELECT rowid,candidate_key,record FROM metadata_candidates WHERE collection_id=? AND item_id=?",
         )
         .map_err(storage)?;
     let rows = statement
         .query_map(
             params![record.collection_id.to_string(), record.item_id.to_string()],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
         )
         .map_err(storage)?
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(storage)?;
     drop(statement);
-    for (key, raw) in rows {
+    let mut unpinned_by_record: std::collections::BTreeMap<(String, String), Vec<_>> =
+        std::collections::BTreeMap::new();
+    for (rowid, key, raw) in rows {
         if pinned.contains(&key) {
             continue;
         }
-        if let Ok(candidate) = serde_json::from_str::<MetadataCandidateObservation>(&raw)
-            && current_records.contains(&(
+        if let Ok(candidate) = serde_json::from_str::<MetadataCandidateObservation>(&raw) {
+            let record_key = (
                 candidate.identity.provider.0,
                 candidate.identity.provider_record_id,
-            ))
-        {
+            );
+            if pinned_records.contains(&record_key) {
+                tx.execute(
+                    "DELETE FROM metadata_candidates WHERE item_id=? AND candidate_key=?",
+                    params![record.item_id.to_string(), key],
+                )
+                .map_err(storage)?;
+            } else {
+                unpinned_by_record.entry(record_key).or_default().push((
+                    rowid,
+                    candidate
+                        .identity
+                        .provider_record_version
+                        .unwrap_or_default(),
+                    key,
+                ));
+            }
+        }
+    }
+    for mut versions in unpinned_by_record.into_values() {
+        if versions.len() <= 1 {
+            continue;
+        }
+        versions.sort();
+        // Keep the single newest version (last after ascending sort); delete older ones.
+        versions.pop();
+        for (_, _, key) in versions {
             tx.execute(
                 "DELETE FROM metadata_candidates WHERE item_id=? AND candidate_key=?",
                 params![record.item_id.to_string(), key],
@@ -2281,13 +2311,19 @@ fn prune_stale_metadata_refreshes(
 ) -> Result<()> {
     let mut statement = tx
         .prepare(
-            "SELECT id,record FROM metadata_refreshes WHERE collection_id=? AND item_id=? ORDER BY json_extract(record,'$.observed_at') DESC, rowid DESC",
+            "SELECT rowid,id,record FROM metadata_refreshes WHERE collection_id=? AND item_id=?",
         )
         .map_err(storage)?;
-    let rows = statement
+    let mut rows = statement
         .query_map(
             params![collection_id.to_string(), item_id.to_string()],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
         )
         .map_err(storage)?
         .collect::<std::result::Result<Vec<_>, _>>()
@@ -2296,27 +2332,35 @@ fn prune_stale_metadata_refreshes(
     if rows.len() <= 1 {
         return Ok(());
     }
-    let mut keep = std::collections::BTreeSet::new();
-    let mut kept_musicbrainz = false;
-    for (index, (id, raw)) in rows.iter().enumerate() {
-        let has_mb = serde_json::from_str::<collector_core::MetadataRefreshObservation>(raw)
-            .ok()
-            .is_some_and(|obs| {
-                obs.candidates
+    let mut parsed: Vec<_> = rows
+        .drain(..)
+        .map(|(rowid, id, raw)| {
+            let obs = serde_json::from_str::<collector_core::MetadataRefreshObservation>(&raw).ok();
+            let observed_at = obs.as_ref().map(|o| o.observed_at);
+            let has_mb = obs.is_some_and(|o| {
+                o.candidates
                     .iter()
                     .any(|c| c.identity.provider.0 == "org.junk.providers.musicbrainz")
             });
+            (observed_at, rowid, id, has_mb)
+        })
+        .collect();
+    // Sort newest first using parsed chronological timestamps (not RFC3339 text order).
+    parsed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut keep = std::collections::BTreeSet::new();
+    let mut kept_musicbrainz = false;
+    for (index, (_, _, id, has_mb)) in parsed.iter().enumerate() {
         if index == 0 {
             keep.insert(id.as_str());
-            if has_mb {
+            if *has_mb {
                 kept_musicbrainz = true;
             }
-        } else if !kept_musicbrainz && has_mb {
+        } else if !kept_musicbrainz && *has_mb {
             keep.insert(id.as_str());
             kept_musicbrainz = true;
         }
     }
-    for (id, _) in &rows {
+    for (_, _, id, _) in &parsed {
         if !keep.contains(id.as_str()) {
             tx.execute("DELETE FROM metadata_refreshes WHERE id=?", [id])
                 .map_err(storage)?;

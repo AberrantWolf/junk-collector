@@ -1423,7 +1423,7 @@ const JOB_ROWS: &[&str] = &[
     "DELETE FROM private.processing_jobs WHERE job_id IN (SELECT id FROM temp.purge_jobs)",
     // A staged import folder in `archive/.staging` is handed to the retired
     // list, which removes it, rather than forgotten.
-    "INSERT OR IGNORE INTO private.pending_deletes(kind,id,done,payload,updated_at) SELECT 'retired_stage',directory,0,'',0 FROM private.import_publication_stages WHERE job_id IN (SELECT id FROM temp.purge_jobs) AND directory IS NOT NULL",
+    "INSERT OR IGNORE INTO private.pending_deletes(kind,id,done,payload,updated_at) SELECT 'retired_stage',directory,0,'{}',0 FROM private.import_publication_stages WHERE job_id IN (SELECT id FROM temp.purge_jobs) AND directory IS NOT NULL",
     "DELETE FROM private.import_publication_stages WHERE job_id IN (SELECT id FROM temp.purge_jobs)",
     "DELETE FROM private.digital_children WHERE parent IN (SELECT id FROM temp.purge_jobs) OR child IN (SELECT id FROM temp.purge_jobs)",
     "DELETE FROM private.digital_waits WHERE parent IN (SELECT id FROM temp.purge_jobs) OR child IN (SELECT id FROM temp.purge_jobs)",

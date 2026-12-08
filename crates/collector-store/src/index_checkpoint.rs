@@ -22,6 +22,7 @@ pub(crate) const TABLES: &[&str] = &[
     "metadata_language_display",
     "metadata_candidates",
     "metadata_refreshes",
+    "metadata_refresh_ids",
     "processing_observations",
     "snapshots",
     "conversion_recipes",

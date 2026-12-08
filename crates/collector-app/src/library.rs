@@ -242,7 +242,7 @@ impl CollectionService {
                     build.id,
                     entry.album_playback.as_ref(),
                 )?;
-                self.care.save_review_derived(
+                self.care.save_derived_review_reasons(
                     build.id,
                     &build.generation,
                     &derived.reasons,

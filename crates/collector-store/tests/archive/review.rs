@@ -4683,6 +4683,50 @@ fn split_item_captures_supports_clean_and_preserve_release_modes() {
 }
 
 #[test]
+fn split_item_captures_refuses_dropping_shared_physical_specimen() {
+    let (_root, store, actor, service, collection) = setup();
+    let (item, _discs) = cd_entry(&service, &store, &actor, collection.id, &[0, 1]);
+    let mut current = store.item(item).unwrap();
+    let specimen_id = SpecimenId::new();
+    current.specimens.push(Specimen {
+        id: specimen_id,
+        label: "Boxed CD set".into(),
+        condition: Condition::Good,
+        ownership: Ownership::Owned,
+        possession: Possession::Present,
+        acquisition: None,
+        components: vec![],
+        loans: vec![],
+        private_notes: None,
+    });
+    let expected = current.revision;
+    let saved = Catalog::save(store.as_ref(), current.clone(), expected).unwrap();
+    for mut capture in current.captures {
+        let rev = capture.revision;
+        capture.association.specimen_id = Some(specimen_id);
+        Catalog::save_capture(store.as_ref(), capture, rev).unwrap();
+    }
+    let cap2 = store.item(item).unwrap().captures[1].id;
+
+    let err = service
+        .split_item_captures(
+            &actor,
+            item,
+            collector_app::SplitItemCaptures {
+                expected_revision: saved.revision,
+                capture_ids: vec![cap2],
+                preserve_release: false,
+            },
+            &command(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Invalid(_)),
+        "expected Invalid when splitting a capture off a shared specimen, got {err:?}"
+    );
+}
+
+#[test]
 fn refreshing_same_release_prunes_stale_candidate_and_refresh_history() {
     let (root, store, actor, service, collection) = setup();
     let (item, discs) = cd_entry(&service, &store, &actor, collection.id, &[0, 1]);

@@ -124,8 +124,7 @@ export async function automaticAlbumGroupingJourney(
     await expect(
       page.getByRole('region', { name: 'Album tracks' }).locator('.music-track'),
     ).toHaveCount(4);
-  // The grouping's undo is on the album's Identity tab, with the album
-  // grouping section.
+  // Check the grouped album's Identity tab.
   const identity = page.getByRole('region', { name: 'Identity', exact: true });
   await page
     .getByRole('navigation', { name: `${album.title} sections` })

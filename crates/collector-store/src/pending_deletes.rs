@@ -158,7 +158,7 @@ pub(crate) fn install(db: &mut Connection) -> Result<()> {
     if private_table_exists(&tx, "retired_capture_stages")? {
         tx.execute_batch(
             "INSERT OR IGNORE INTO private.pending_deletes(kind,id,collection_id,item_id,phase,done,payload,updated_at)
-             SELECT 'retired_stage',directory,NULL,NULL,NULL,0,'',0
+             SELECT 'retired_stage',directory,NULL,NULL,NULL,0,'{}',0
                FROM private.retired_capture_stages;
              DROP TABLE private.retired_capture_stages;",
         )

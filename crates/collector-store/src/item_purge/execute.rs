@@ -1214,7 +1214,7 @@ pub(crate) fn entry_row_statements() -> Vec<String> {
         "DELETE FROM private.processing_jobs WHERE job_id IN (SELECT value FROM json_each(:jobs))".into(),
         // A staged import folder in `archive/.staging` is handed to the
         // retired list, which removes it, rather than forgotten.
-        "INSERT OR IGNORE INTO private.pending_deletes(kind,id,done,payload,updated_at) SELECT 'retired_stage',directory,0,'',0 FROM private.import_publication_stages WHERE job_id IN (SELECT value FROM json_each(:jobs)) AND directory IS NOT NULL".into(),
+        "INSERT OR IGNORE INTO private.pending_deletes(kind,id,done,payload,updated_at) SELECT 'retired_stage',directory,0,'{}',0 FROM private.import_publication_stages WHERE job_id IN (SELECT value FROM json_each(:jobs)) AND directory IS NOT NULL".into(),
         "DELETE FROM private.import_publication_stages WHERE job_id IN (SELECT value FROM json_each(:jobs))".into(),
         "DELETE FROM private.digital_children WHERE parent IN (SELECT value FROM json_each(:jobs)) OR child IN (SELECT value FROM json_each(:jobs))".into(),
         "DELETE FROM private.digital_waits WHERE parent IN (SELECT value FROM json_each(:jobs)) OR child IN (SELECT value FROM json_each(:jobs))".into(),

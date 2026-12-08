@@ -115,7 +115,7 @@ pub trait LibraryCarePort: Send + Sync {
     fn entry_import_working(&self, user: UserId, item: ItemId) -> Result<bool>;
     /// Save the reasons worked out after reading an entry's tracks for the
     /// entry's version `generation`; a newer version ignores them.
-    fn save_review_derived(
+    fn save_derived_review_reasons(
         &self,
         item: ItemId,
         generation: &str,

@@ -2219,7 +2219,7 @@ impl Store {
             .map_err(storage)?;
         if let Some(Some(directory)) = directory {
             tx.execute(
-                "INSERT OR IGNORE INTO private.pending_deletes(kind,id,done,payload,updated_at) VALUES('retired_stage',?,0,'',0)",
+                "INSERT OR IGNORE INTO private.pending_deletes(kind,id,done,payload,updated_at) VALUES('retired_stage',?,0,'{}',0)",
                 [directory],
             )
             .map_err(storage)?;

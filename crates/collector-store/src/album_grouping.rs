@@ -549,13 +549,22 @@ impl AlbumGroupingPort for Store {
                         .join("evidence")
                         .join(record.id.to_string())
                         .join("revisions");
-                    let latest = fs::read_dir(&rev_dir)
-                        .ok()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u64>().ok())
-                        .max()
-                        .unwrap_or(1);
+                    let latest = if rev_dir.try_exists().map_err(storage)? {
+                        let mut max_rev = 0u64;
+                        for entry in fs::read_dir(&rev_dir).map_err(storage)? {
+                            let entry = entry.map_err(storage)?;
+                            if let Some(num) = entry
+                                .file_name()
+                                .to_str()
+                                .and_then(|name| name.parse::<u64>().ok())
+                            {
+                                max_rev = max_rev.max(num);
+                            }
+                        }
+                        max_rev.max(1)
+                    } else {
+                        1
+                    };
                     let next_rev = latest.checked_add(1).ok_or(Error::Conflict)?;
                     let sha256 =
                         Digest::sha256(&serde_json::to_vec_pretty(&record).map_err(storage)?).hex;

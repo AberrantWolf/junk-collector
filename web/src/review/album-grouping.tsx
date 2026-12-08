@@ -614,8 +614,8 @@ export function Thumbnail({ item }: { item: Item }) {
 // Album grouping on the entry page's Identity tab, for types whose entries
 // can be combined into one (the registry's `albumGroups`): the entries the
 // server suggests are the same album, with Check the grouping (the same
-// screen Review and the Library use) and These are separate.
-// for a grouping this entry already is. With nothing to show it is absent.
+// screen Review and the Library use) and These are separate. With nothing to
+// show it is absent.
 // Reading the suggestions reads catalog records only, never file contents.
 export function EntryGrouping({
   userId,

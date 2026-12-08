@@ -1089,7 +1089,7 @@ impl CollectionService {
             updated_at: item.updated_at,
         };
         // Publish the edition choice the maintenance pass would make, so it has
-        // nothing to change afterwards and the group stays undoable.
+        // nothing to change afterwards.
         self.settle_music_metadata(item, &mut record, &candidates)?;
         record.validate()?;
         record.validate_display(&candidates)?;
@@ -1244,24 +1244,20 @@ impl CollectionService {
                     .flat_map(|specimen| specimen.components.iter().map(|c| c.id))
                     .collect();
                 for capture in &mut moved_captures {
-                    capture.association.item_id = Some(new_item_id);
                     if capture
                         .association
                         .specimen_id
                         .is_some_and(|sid| !moved_specimen_ids.contains(&sid))
+                        || capture
+                            .association
+                            .component_id
+                            .is_some_and(|cid| !moved_specimen_components.contains(&cid))
                     {
-                        capture.association.specimen_id = None;
-                        capture.association.component_id = None;
-                        capture.association.carrier_id = None;
+                        return Err(Error::Invalid(
+                            "cannot split a capture whose physical specimen stays on the original entry; detach it or split all captures on that specimen together".into(),
+                        ));
                     }
-                    if capture
-                        .association
-                        .component_id
-                        .is_some_and(|cid| !moved_specimen_components.contains(&cid))
-                    {
-                        capture.association.component_id = None;
-                        capture.association.carrier_id = None;
-                    }
+                    capture.association.item_id = Some(new_item_id);
                 }
                 let mut moved_assets = Vec::new();
                 let mut remaining_assets = Vec::new();
@@ -1485,6 +1481,60 @@ impl CollectionService {
                         new_record.validate()?;
                         new_record.validate_display(&copied_candidates)?;
                         new_metadata = Some(new_record);
+                    } else if let Some(overrides) = before_meta.authority.domain_overrides.as_ref()
+                        && overrides.module.0 == "org.junk.music"
+                        && overrides.schema_version == 1
+                        && let Ok(music_overrides) =
+                            overrides
+                                .payload
+                                .parse::<collector_modules::music::MusicMetadataOverrides>()
+                    {
+                        let moved_track_overrides: Vec<_> = music_overrides
+                            .track_overrides
+                            .into_iter()
+                            .filter(|t| moved_reps.contains(&t.source_representation_id))
+                            .collect();
+                        if !moved_track_overrides.is_empty() {
+                            let fresh_overrides = collector_modules::music::MusicMetadataOverrides {
+                                digital_source: None,
+                                track_overrides: moved_track_overrides,
+                                artist: None,
+                                disc_assignments: vec![],
+                                discogs_release_id: None,
+                                discogs_detached: false,
+                            };
+                            let fresh_auth = MetadataAuthority {
+                                domain_overrides: Some(ModuleData {
+                                    module: overrides.module.clone(),
+                                    schema_version: overrides.schema_version,
+                                    payload: RawJson::from_value(
+                                        serde_json::to_value(&fresh_overrides)
+                                            .map_err(|e| Error::Invalid(e.to_string()))?,
+                                    ),
+                                }),
+                                ..MetadataAuthority::default()
+                            };
+                            let mut new_record = MetadataAuthorityRecord {
+                                resolution_policy: crate::METADATA_RESOLUTION_POLICY,
+                                current_candidates: None,
+                                inventory: Some((&new_item).into()),
+                                collection_id: new_item.collection_id,
+                                item_id: new_item.id,
+                                revision: Revision(1),
+                                authority: fresh_auth,
+                                observations: vec![],
+                                display: None,
+                                updated_at: now,
+                            };
+                            new_record.display = Some(resolve_record_metadata(
+                                &new_item,
+                                &new_record,
+                                &[],
+                            )?);
+                            new_record.validate()?;
+                            new_record.validate_display(&[])?;
+                            new_metadata = Some(new_record);
+                        }
                     }
                 }
 

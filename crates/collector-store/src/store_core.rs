@@ -988,7 +988,10 @@ impl Store {
         let Some(latest) = newer_revision(&revisions_path, projected.unwrap_or(0))? else {
             return Ok(());
         };
-        let record = migration_v3::read_asset_revision(collection, collection_id, &latest)?;
+        let Some(record) = migration_v3::read_asset_revision(collection, collection_id, &latest)?
+        else {
+            return Ok(());
+        };
         if record.asset.id != id {
             return Err(Error::Storage(
                 "schema-3 Asset envelope identity mismatch".into(),

@@ -5202,7 +5202,10 @@ export interface components {
         ItemId: string;
         /** @description Archive-owned current workflow and capture selection. Historical captures stay addressable. */
         ItemLifecycle: {
-            /** @description An explicit group undo preserves the user's choice to keep entries apart. */
+            /**
+             * @description Set when captures are split out of an entry so automatic album grouping
+             *     respects the curator's choice to keep entries separate.
+             */
             automatic_grouping_disabled?: boolean;
             /** Format: int64 */
             automatic_metadata_through: number;
