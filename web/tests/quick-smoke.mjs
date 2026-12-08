@@ -73,6 +73,10 @@ try {
   await page.getByLabel('Username', { exact: true }).fill('owner');
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  const cargoToml = await readFile(new URL('../../Cargo.toml', import.meta.url), 'utf8');
+  const workspaceVersion = cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+  assert.ok(workspaceVersion, 'workspace version in Cargo.toml');
+  await expect(page.locator('.sidebar-version')).toHaveText(`v${workspaceVersion}`);
   await page.getByRole('button', { name: 'Create collection', exact: true }).click();
   const admin = page.getByRole('region', { name: 'Collections' });
   await admin.getByLabel('Collection name').fill('Smoke collection');
