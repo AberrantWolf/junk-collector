@@ -115,14 +115,20 @@ pub(crate) async fn index(State(state): State<AppState>, headers: HeaderMap) -> 
         None => false,
     };
     let html = include_str!("../../../web/dist/index.html");
-    let mut head_meta = format!(
-        "<head><meta name=\"collector-version\" content=\"{}\">",
-        env!("CARGO_PKG_VERSION")
-    );
-    if signed_in {
-        head_meta.push_str("<meta name=\"collector-session\" content=\"active\">");
-    }
-    let html = html.replacen("<head>", &head_meta, 1);
+    let html = if signed_in {
+        std::borrow::Cow::Owned(html.replacen(
+            "<head>",
+            concat!(
+                "<head><meta name=\"collector-session\" content=\"active\">",
+                "<meta name=\"collector-version\" content=\"",
+                env!("CARGO_PKG_VERSION"),
+                "\">"
+            ),
+            1,
+        ))
+    } else {
+        std::borrow::Cow::Borrowed(html)
+    };
     let mut response = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();
     // Only signed-in browser documents need the alternate playback origins.
     if signed_in {
