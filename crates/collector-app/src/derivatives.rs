@@ -535,6 +535,10 @@ pub struct MusicAlbumCoverage {
     pub release_title: Option<String>,
     pub media: Vec<MusicMediumCoverage>,
     pub sources: Vec<MusicDiscSourceCoverage>,
+    /// Whole-album ZIP export profiles ready across all tracks of the album's
+    /// canonical selection for this actor.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub album_export_profiles: Vec<ConversionProfile>,
 }
 
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
@@ -1129,6 +1133,17 @@ impl CollectionService {
         actor: &Principal,
         item_id: collector_core::ItemId,
     ) -> Result<MusicAlbumCoverage> {
+        let mut coverage = self.music_album_coverage_without_exports(actor, item_id)?;
+        let item = self.reader.item(item_id)?;
+        coverage.album_export_profiles = self.available_album_export_profiles(actor, &item)?;
+        Ok(coverage)
+    }
+
+    pub(crate) fn music_album_coverage_without_exports(
+        &self,
+        actor: &Principal,
+        item_id: collector_core::ItemId,
+    ) -> Result<MusicAlbumCoverage> {
         let item = self.reader.item(item_id)?;
         self.authorize(actor, item.collection_id, crate::Action::Browse)?;
         if item.deleted {
@@ -1260,6 +1275,7 @@ impl CollectionService {
                 })
                 .unwrap_or_default(),
             sources,
+            album_export_profiles: Vec::new(),
         })
     }
 

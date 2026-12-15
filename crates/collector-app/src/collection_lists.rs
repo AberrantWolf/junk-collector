@@ -317,7 +317,7 @@ impl CollectionService {
         } else {
             self.music_track_availability_for_item(actor.user_id, item)?
         };
-        let coverage = self.music_album_coverage(actor, item.id)?;
+        let coverage = self.music_album_coverage_without_exports(actor, item.id)?;
         // An original whose every track was explicitly left out of the album,
         // such as the copy not chosen when an album holds a physical and a
         // digital copy, is not part of whole-album playback. It stays playable

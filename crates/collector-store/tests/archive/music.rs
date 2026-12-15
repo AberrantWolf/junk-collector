@@ -5634,3 +5634,453 @@ fn metadata_save_stopped_at_each_step_then_saved_again_reopens() {
         }
     }
 }
+
+#[test]
+fn album_zip_reuses_well_tagged_flac_originals_upgrades_untagged_and_writes_no_disk_cache() {
+    use std::collections::BTreeMap;
+    let (root, store, actor, service, collection) = setup();
+    let fixture = include_bytes!("../fixtures/digital-audio/01.flac").as_slice();
+    let mut tagged_flac = Vec::new();
+    junk_libs_pcm::flac::repack(
+        &mut &fixture[..],
+        &mut tagged_flac,
+        &junk_libs_pcm::flac::ExportMetadata {
+            tags: BTreeMap::from([
+                ("TITLE".into(), "Well Tagged".into()),
+                ("ALBUM".into(), "Zip Test Album".into()),
+                ("ARTIST".into(), "Zip Artist".into()),
+                ("ALBUMARTIST".into(), "Zip Artist".into()),
+                ("TRACKNUMBER".into(), "1".into()),
+            ]),
+            picture: None,
+        },
+        &mut || Ok(()),
+    )
+    .unwrap();
+    let mut untagged_flac = Vec::new();
+    junk_libs_pcm::flac::repack(
+        &mut &fixture[..],
+        &mut untagged_flac,
+        &junk_libs_pcm::flac::ExportMetadata {
+            tags: BTreeMap::new(),
+            picture: None,
+        },
+        &mut || Ok(()),
+    )
+    .unwrap();
+
+    let detail = admit_digital_test_package(
+        &service,
+        &actor,
+        collection.id,
+        &["01 - Well Tagged.flac", "02 - Needs Tags.flac"],
+        &[&tagged_flac, &untagged_flac],
+    );
+    let item_id = detail.summary.target_item_id.unwrap();
+
+    // Server-side eligibility reports FLAC ready for the whole album.
+    let coverage = service.music_album_coverage(&actor, item_id).unwrap();
+    assert_eq!(
+        coverage.album_export_profiles,
+        vec![ConversionProfile::Flac]
+    );
+
+    let parse_zip = |zip_bytes: &[u8]| -> BTreeMap<String, Vec<u8>> {
+        let eocd = &zip_bytes[zip_bytes.len() - 22..];
+        assert_eq!(&eocd[0..4], b"PK\x05\x06");
+        let count = u16::from_le_bytes(eocd[10..12].try_into().unwrap()) as usize;
+        let mut cd_pos = u32::from_le_bytes(eocd[16..20].try_into().unwrap()) as usize;
+        let mut entries = BTreeMap::new();
+        for _ in 0..count {
+            assert_eq!(&zip_bytes[cd_pos..cd_pos + 4], b"PK\x01\x02");
+            let size = u32::from_le_bytes(zip_bytes[cd_pos + 20..cd_pos + 24].try_into().unwrap())
+                as usize;
+            let name_len =
+                u16::from_le_bytes(zip_bytes[cd_pos + 28..cd_pos + 30].try_into().unwrap())
+                    as usize;
+            let extra_len =
+                u16::from_le_bytes(zip_bytes[cd_pos + 30..cd_pos + 32].try_into().unwrap())
+                    as usize;
+            let comment_len =
+                u16::from_le_bytes(zip_bytes[cd_pos + 32..cd_pos + 34].try_into().unwrap())
+                    as usize;
+            let lfh_offset =
+                u32::from_le_bytes(zip_bytes[cd_pos + 42..cd_pos + 46].try_into().unwrap())
+                    as usize;
+            let name = std::str::from_utf8(&zip_bytes[cd_pos + 46..cd_pos + 46 + name_len])
+                .unwrap()
+                .to_owned();
+            let lfh_name_len = u16::from_le_bytes(
+                zip_bytes[lfh_offset + 26..lfh_offset + 28]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let lfh_extra_len = u16::from_le_bytes(
+                zip_bytes[lfh_offset + 28..lfh_offset + 30]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let data_start = lfh_offset + 30 + lfh_name_len + lfh_extra_len;
+            entries.insert(name, zip_bytes[data_start..data_start + size].to_vec());
+            cd_pos += 46 + name_len + extra_len + comment_len;
+        }
+        entries
+    };
+
+    // Before adding cover or overriding metadata: track 1's tags match the album
+    // metadata, so its original FLAC bytes are reused directly; track 2 is upgraded.
+    let plan = service
+        .prepare_music_album_zip(&actor, item_id, ConversionProfile::Flac, &mut || Ok(()))
+        .unwrap();
+    assert!(plan.download_name.ends_with(".zip"));
+    let mut zip_bytes = Vec::new();
+    service
+        .stream_music_album_zip(&actor, plan, &mut zip_bytes, &mut || Ok(()))
+        .unwrap();
+    let entries = parse_zip(&zip_bytes);
+    assert_eq!(entries.len(), 2, "expected 2 FLAC tracks");
+    let track1 = entries
+        .iter()
+        .find(|(k, _)| k.contains("/01 - "))
+        .map(|(_, v)| v)
+        .unwrap();
+    let track2 = entries
+        .iter()
+        .find(|(k, _)| k.contains("/02 - "))
+        .map(|(_, v)| v)
+        .unwrap();
+    assert_eq!(track1.as_slice(), tagged_flac.as_slice());
+    assert_ne!(track2.as_slice(), untagged_flac.as_slice());
+    let inspected2 = junk_libs_audio::inspect_file_audio(
+        junk_libs_audio::ByteSource::new(
+            std::io::Cursor::new(track2.clone()),
+            junk_libs_audio::MediaHint::new(None, Some("flac"), None),
+        ),
+        &mut || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(inspected2.tag("track_number"), Some("2"));
+    assert_eq!(inspected2.tag("album"), Some("Zip Test Album"));
+
+    // After adding cover art and overriding the album title, track 1 must also be
+    // repacked so the ZIP reflects the curator's edits and cover art.
+    let presented = service.item_presented(&actor, item_id).unwrap();
+    let cover_png = review_cover_image();
+    service
+        .publish_cover(
+            &actor,
+            item_id,
+            presented.revision,
+            &cover_png,
+            "Front cover".into(),
+            &command(),
+        )
+        .unwrap();
+    let authority =
+        ProcessingPort::metadata_authority(store.as_ref(), collection.id, item_id).unwrap();
+    service
+        .update_metadata_authority(
+            &actor,
+            item_id,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: authority.map_or(Revision(0), |record| record.revision),
+                change: MetadataAuthorityChange::SetFieldOverride {
+                    field: MetadataField::Title,
+                    value: "Renamed Album".into(),
+                    language: None,
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+
+    let updated_plan = service
+        .prepare_music_album_zip(&actor, item_id, ConversionProfile::Flac, &mut || Ok(()))
+        .unwrap();
+    assert_eq!(updated_plan.download_name, "Renamed Album.zip");
+    let mut updated_zip = Vec::new();
+    service
+        .stream_music_album_zip(&actor, updated_plan, &mut updated_zip, &mut || Ok(()))
+        .unwrap();
+    let updated_entries = parse_zip(&updated_zip);
+    assert_eq!(updated_entries.len(), 3, "expected cover + 2 FLAC tracks");
+    assert!(updated_entries.contains_key("Renamed Album/cover.png"));
+    let updated_track1 = updated_entries
+        .iter()
+        .find(|(k, _)| k.starts_with("Renamed Album/01 - "))
+        .map(|(_, v)| v)
+        .unwrap();
+    assert_ne!(updated_track1.as_slice(), tagged_flac.as_slice());
+    let inspected1 = junk_libs_audio::inspect_file_audio(
+        junk_libs_audio::ByteSource::new(
+            std::io::Cursor::new(updated_track1.clone()),
+            junk_libs_audio::MediaHint::new(None, Some("flac"), None),
+        ),
+        &mut || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(inspected1.tag("album"), Some("Renamed Album"));
+
+    // A mid-stream failure (e.g. item edited between prepare and stream) must
+    // abort without letting ZipWriter's Drop emit a valid EOCD footer.
+    let stale_plan = service
+        .prepare_music_album_zip(&actor, item_id, ConversionProfile::Flac, &mut || Ok(()))
+        .unwrap();
+    let authority =
+        ProcessingPort::metadata_authority(store.as_ref(), collection.id, item_id).unwrap();
+    service
+        .update_metadata_authority(
+            &actor,
+            item_id,
+            UpdateMetadataAuthorityCommand {
+                expected_revision: authority.map_or(Revision(0), |record| record.revision),
+                change: MetadataAuthorityChange::SetFieldOverride {
+                    field: MetadataField::Title,
+                    value: "Renamed Again".into(),
+                    language: None,
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+    let mut aborted_zip = Vec::new();
+    let err = service
+        .stream_music_album_zip(&actor, stale_plan, &mut aborted_zip, &mut || Ok(()))
+        .unwrap_err();
+    assert!(matches!(err, Error::Conflict));
+    assert!(
+        !aborted_zip.windows(4).any(|w| w == b"PK\x05\x06"),
+        "aborted album ZIP must not contain an EOCD footer"
+    );
+
+    // Verify no ZIP files were cached anywhere on disk.
+    fn has_zip(dir: &std::path::Path) -> bool {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in read.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if has_zip(&path) {
+                    return true;
+                }
+            } else if path.extension().and_then(|e| e.to_str()) == Some("zip") {
+                return true;
+            }
+        }
+        false
+    }
+    assert!(
+        !has_zip(root.path()),
+        "album ZIP must never be cached on disk"
+    );
+}
+
+#[test]
+fn album_zip_streams_tagged_opus_album_with_cover_and_reports_coverage() {
+    use std::collections::BTreeMap;
+    struct ValidOpusFixtureEncoder;
+    impl collector_app::AudioConversionPort for ValidOpusFixtureEncoder {
+        fn configured_availability(
+            &self,
+            profile: &ConversionProfile,
+        ) -> collector_app::EncoderAvailability {
+            match profile {
+                ConversionProfile::Opus { .. } => collector_app::EncoderAvailability::Available {
+                    encoder: "opusenc".into(),
+                    version: "opus-fixture 1".into(),
+                },
+                ConversionProfile::Flac => collector_app::EncoderAvailability::Unavailable {
+                    reason: "not needed".into(),
+                },
+            }
+        }
+        fn availability(&self, recipe: &ConversionRecipe) -> collector_app::EncoderAvailability {
+            match recipe.settings {
+                ConversionSettings::Opus { .. } => collector_app::EncoderAvailability::Available {
+                    encoder: "opusenc".into(),
+                    version: "opus-fixture 1".into(),
+                },
+                ConversionSettings::Flac { .. } => {
+                    collector_app::EncoderAvailability::Unavailable {
+                        reason: "not needed".into(),
+                    }
+                }
+            }
+        }
+        fn convert(
+            &self,
+            recipe: &ConversionRecipe,
+            _source: &mut dyn junk_libs_pcm::IntegerPcmReader,
+            scratch: &mut dyn collector_app::ConversionScratch,
+            _execution: &mut dyn collector_app::ProcessingExecutionContext,
+        ) -> Result<collector_app::ConversionValidation> {
+            fn ogg_crc(bytes: &[u8]) -> u32 {
+                let mut crc = 0u32;
+                for &b in bytes {
+                    crc ^= u32::from(b) << 24;
+                    for _ in 0..8 {
+                        crc = if crc & 0x8000_0000 != 0 {
+                            (crc << 1) ^ 0x04c1_1db7
+                        } else {
+                            crc << 1
+                        };
+                    }
+                }
+                crc
+            }
+            fn push_page(
+                out: &mut Vec<u8>,
+                header_type: u8,
+                granule: u64,
+                serial: u32,
+                seq: u32,
+                payload: &[u8],
+            ) {
+                let mut page = Vec::new();
+                page.extend_from_slice(b"OggS");
+                page.push(0);
+                page.push(header_type);
+                page.extend_from_slice(&granule.to_le_bytes());
+                page.extend_from_slice(&serial.to_le_bytes());
+                page.extend_from_slice(&seq.to_le_bytes());
+                page.extend_from_slice(&0u32.to_le_bytes());
+                page.push(1);
+                page.push(payload.len() as u8);
+                page.extend_from_slice(payload);
+                let crc = ogg_crc(&page);
+                page[22..26].copy_from_slice(&crc.to_le_bytes());
+                out.extend_from_slice(&page);
+            }
+            let serial = 0x4242_1234u32;
+            let mut opus = Vec::new();
+            let mut head = b"OpusHead".to_vec();
+            head.extend_from_slice(&[1, 2]);
+            head.extend_from_slice(&312u16.to_le_bytes());
+            head.extend_from_slice(&48000u32.to_le_bytes());
+            head.extend_from_slice(&0i16.to_le_bytes());
+            head.push(0);
+            push_page(&mut opus, 0x02, 0, serial, 0, &head);
+            let mut tags = b"OpusTags".to_vec();
+            tags.extend_from_slice(&4u32.to_le_bytes());
+            tags.extend_from_slice(b"test");
+            tags.extend_from_slice(&0u32.to_le_bytes());
+            push_page(&mut opus, 0x00, 0, serial, 1, &tags);
+            push_page(&mut opus, 0x04, 960, serial, 2, &[0xf8, 0xff, 0xfe]);
+
+            scratch.write_all(&opus).unwrap();
+            scratch.flush().unwrap();
+            Ok(collector_app::ConversionValidation {
+                media_type: "audio/ogg; codecs=opus".into(),
+                bytes: ByteLength(opus.len() as u64),
+                digest: Digest::sha256(&opus),
+                decoded_format: recipe.output_format.clone(),
+                decoded_frames: (recipe.tracks[0].length.0 * 160).div_ceil(147),
+                lossless_pcm_equal: false,
+                encoder_delay_frames: 312,
+                end_padding_frames: 0,
+            })
+        }
+    }
+
+    let (_root, store, actor, service, collection) = setup();
+    let service = service.with_audio_converter(Arc::new(ValidOpusFixtureEncoder));
+    let wav = include_bytes!("../fixtures/digital-audio/03.wav").as_slice();
+    let detail =
+        admit_digital_test_package(&service, &actor, collection.id, &["01 - Synth.wav"], &[wav]);
+    let item_id = detail.summary.target_item_id.unwrap();
+    let presented = service.item_presented(&actor, item_id).unwrap();
+    service
+        .publish_cover(
+            &actor,
+            item_id,
+            presented.revision,
+            &review_cover_image(),
+            "Cover".into(),
+            &command(),
+        )
+        .unwrap();
+    let capture = &store.item(item_id).unwrap().captures[0];
+    let profile = ConversionProfile::Opus { bitrate_kbps: 128 };
+    let job = service
+        .prepare_configured_music_track(
+            &actor,
+            item_id,
+            capture.id,
+            collector_app::PrepareMusicTrack {
+                source_representation_id: capture.representations[0].id,
+                profile: profile.clone(),
+            },
+            1,
+            &command(),
+        )
+        .unwrap();
+    provider_drain(&service);
+    assert_eq!(service.job(&actor, job).unwrap().state, JobState::Completed);
+
+    let coverage = service.music_album_coverage(&actor, item_id).unwrap();
+    assert!(coverage.album_export_profiles.contains(&profile));
+
+    let plan = service
+        .prepare_music_album_zip(&actor, item_id, profile, &mut || Ok(()))
+        .unwrap();
+    assert!(plan.download_name.ends_with(" (Opus 128k).zip"));
+    let mut zip_bytes = Vec::new();
+    service
+        .stream_music_album_zip(&actor, plan, &mut zip_bytes, &mut || Ok(()))
+        .unwrap();
+
+    let eocd = &zip_bytes[zip_bytes.len() - 22..];
+    assert_eq!(&eocd[0..4], b"PK\x05\x06");
+    let count = u16::from_le_bytes(eocd[10..12].try_into().unwrap()) as usize;
+    let mut cd_pos = u32::from_le_bytes(eocd[16..20].try_into().unwrap()) as usize;
+    assert_eq!(count, 2, "expected cover + 1 Opus track");
+    let mut entries = BTreeMap::new();
+    for _ in 0..count {
+        let size =
+            u32::from_le_bytes(zip_bytes[cd_pos + 20..cd_pos + 24].try_into().unwrap()) as usize;
+        let name_len =
+            u16::from_le_bytes(zip_bytes[cd_pos + 28..cd_pos + 30].try_into().unwrap()) as usize;
+        let extra_len =
+            u16::from_le_bytes(zip_bytes[cd_pos + 30..cd_pos + 32].try_into().unwrap()) as usize;
+        let comment_len =
+            u16::from_le_bytes(zip_bytes[cd_pos + 32..cd_pos + 34].try_into().unwrap()) as usize;
+        let lfh_offset =
+            u32::from_le_bytes(zip_bytes[cd_pos + 42..cd_pos + 46].try_into().unwrap()) as usize;
+        let name = std::str::from_utf8(&zip_bytes[cd_pos + 46..cd_pos + 46 + name_len])
+            .unwrap()
+            .to_owned();
+        let lfh_name_len = u16::from_le_bytes(
+            zip_bytes[lfh_offset + 26..lfh_offset + 28]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let lfh_extra_len = u16::from_le_bytes(
+            zip_bytes[lfh_offset + 28..lfh_offset + 30]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let data_start = lfh_offset + 30 + lfh_name_len + lfh_extra_len;
+        entries.insert(name, zip_bytes[data_start..data_start + size].to_vec());
+        cd_pos += 46 + name_len + extra_len + comment_len;
+    }
+    assert!(entries.keys().any(|k| k.ends_with("/cover.png")));
+    let opus_bytes = entries
+        .iter()
+        .find(|(k, _)| k.ends_with(".opus"))
+        .map(|(_, v)| v)
+        .unwrap();
+    assert_eq!(&opus_bytes[..4], b"OggS");
+    assert!(opus_bytes.windows(8).any(|w| w == b"OpusHead"));
+    assert!(opus_bytes.windows(8).any(|w| w == b"OpusTags"));
+    assert!(
+        opus_bytes
+            .windows(b"METADATA_BLOCK_PICTURE=".len())
+            .any(|w| w == b"METADATA_BLOCK_PICTURE=")
+    );
+    assert!(
+        opus_bytes
+            .windows(b"TRACKNUMBER=1".len())
+            .any(|w| w == b"TRACKNUMBER=1")
+    );
+}

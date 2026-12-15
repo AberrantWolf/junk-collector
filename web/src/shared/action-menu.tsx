@@ -40,7 +40,7 @@ export default function ActionMenu({
           menu.style.top = `${Math.max(8, Math.min(anchor.bottom + 4, innerHeight - menu.offsetHeight - 8))}px`;
         }}
         onClick={(event) => {
-          if ((event.target as HTMLElement).closest('button')) popup.current?.hidePopover();
+          if ((event.target as HTMLElement).closest('button, a')) popup.current?.hidePopover();
         }}
       >
         {children}

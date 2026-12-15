@@ -3933,6 +3933,85 @@ async fn music_derivative_http_availability_preparation_ranges_and_restart() {
     assert_eq!(next_export.status(), StatusCode::OK);
     drop(second_export);
     drop(next_export);
+    let album_zip_path = format!("/api/v1/items/{}/music-exports/album.zip", item.id);
+    let album_zip = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&album_zip_path)
+                .header("authorization", format!("Bearer {viewer_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(album_zip.status(), StatusCode::OK);
+    assert_eq!(album_zip.headers()["content-type"], "application/zip");
+    assert_eq!(album_zip.headers()["cache-control"], "private, no-store");
+    assert!(
+        album_zip.headers()["content-disposition"]
+            .to_str()
+            .unwrap()
+            .ends_with(".zip")
+    );
+    let zip_bytes = axum::body::to_bytes(album_zip.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(&zip_bytes[..4], b"PK\x03\x04");
+    assert_eq!(
+        &zip_bytes[zip_bytes.len() - 22..zip_bytes.len() - 18],
+        b"PK\x05\x06"
+    );
+    let eocd = &zip_bytes[zip_bytes.len() - 22..];
+    let cd_count = u16::from_le_bytes(eocd[10..12].try_into().unwrap());
+    let cd_offset = u32::from_le_bytes(eocd[16..20].try_into().unwrap()) as usize;
+    assert!(cd_count >= 1);
+    let cdh = &zip_bytes[cd_offset..];
+    assert_eq!(&cdh[..4], b"PK\x01\x02");
+    let entry_size = u32::from_le_bytes(cdh[20..24].try_into().unwrap()) as usize;
+    let name_len = u16::from_le_bytes(cdh[28..30].try_into().unwrap()) as usize;
+    let entry_name = std::str::from_utf8(&cdh[46..46 + name_len]).unwrap();
+    assert!(
+        entry_name.ends_with(".flac"),
+        "unexpected entry {entry_name}"
+    );
+    let lfh_offset = u32::from_le_bytes(cdh[42..46].try_into().unwrap()) as usize;
+    let lfh_name_len = u16::from_le_bytes(
+        zip_bytes[lfh_offset + 26..lfh_offset + 28]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    let lfh_extra_len = u16::from_le_bytes(
+        zip_bytes[lfh_offset + 28..lfh_offset + 30]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    let data_start = lfh_offset + 30 + lfh_name_len + lfh_extra_len;
+    let flac_entry = &zip_bytes[data_start..data_start + entry_size];
+    assert_eq!(&flac_entry[..4], b"fLaC");
+    assert_eq!(
+        &zip_bytes[data_start + entry_size..data_start + entry_size + 4],
+        b"PK\x07\x08"
+    );
+    let expected_album_tag = format!("ALBUM={}", item.title);
+    assert!(
+        flac_entry
+            .windows(expected_album_tag.len())
+            .any(|w| w == expected_album_tag.as_bytes()),
+        "expected Vorbis ALBUM tag in zipped FLAC"
+    );
+    let missing_opus_zip = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{album_zip_path}?opus_bitrate_kbps=128"))
+                .header("authorization", format!("Bearer {viewer_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_opus_zip.status(), StatusCode::SERVICE_UNAVAILABLE);
     let representation = available[0]["state"]["representation_id"].as_str().unwrap();
     let length = available[0]["state"]["length"].as_u64().unwrap();
     let digest = available[0]["state"]["digest"]["hex"].as_str().unwrap();

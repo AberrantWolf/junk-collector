@@ -7004,6 +7004,54 @@
         }
       }
     },
+    "/api/v1/items/{id}/music-exports/album.zip": {
+      "get": {
+        "operationId": "music_album_zip_export",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          },
+          {
+            "name": "opus_bitrate_kbps",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/zip": {}
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "503": {
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/items/{id}/music-exports/{source}/{track}": {
       "get": {
         "operationId": "music_flac_export",
@@ -21101,6 +21149,13 @@
           "sources"
         ],
         "properties": {
+          "album_export_profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConversionProfile"
+            },
+            "description": "Whole-album ZIP export profiles ready across all tracks of the album's\ncanonical selection for this actor."
+          },
           "media": {
             "type": "array",
             "items": {

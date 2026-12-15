@@ -149,6 +149,7 @@ pub(crate) fn client_api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(music_album_coverage))
         .routes(routes!(media))
         .routes(routes!(music_flac_export))
+        .routes(routes!(music_album_zip_export))
         .routes(routes!(music_stream))
 }
 

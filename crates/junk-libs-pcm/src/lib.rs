@@ -4,6 +4,7 @@ pub mod fingerprint;
 pub mod flac;
 pub mod metadata;
 pub mod opus_input;
+pub mod opus_tags;
 pub mod wav_output;
 use std::io::{self, Read, Seek, SeekFrom};
 

@@ -6237,7 +6237,8 @@ label.intake-select {
   color: var(--ink);
   box-shadow: 0 5px 20px var(--shadow);
 }
-.action-menu-popup button {
+.action-menu-popup button,
+.action-menu-popup a {
   display: block;
   width: 100%;
   padding: 9px 10px;
@@ -6245,8 +6246,12 @@ label.intake-select {
   font-size: 12px;
   border: 0;
   background: transparent;
+  color: inherit;
+  text-decoration: none;
+  box-sizing: border-box;
 }
-.action-menu-popup button:hover {
+.action-menu-popup button:hover,
+.action-menu-popup a:hover {
   background: var(--accent);
 }
 

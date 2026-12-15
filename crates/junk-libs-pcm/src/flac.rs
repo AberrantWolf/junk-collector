@@ -61,6 +61,47 @@ pub fn repack(
     };
     let mut signature = [0; 4];
     source.read_exact(&mut signature)?;
+    // Skip up to 4 valid leading ID3v2 tags (still hashed into input_digest)
+    // so ID3-prefixed FLAC originals upgrade cleanly into native FLAC streams.
+    let mut id3_skipped = 0usize;
+    let mut id3_bytes = 0usize;
+    while &signature[..3] == b"ID3" {
+        id3_skipped += 1;
+        if id3_skipped > 4 {
+            return Err(invalid("too many leading ID3v2 tags before FLAC stream"));
+        }
+        let mut rest = [0u8; 6];
+        source.read_exact(&mut rest)?;
+        let major = signature[3];
+        let minor = rest[0];
+        let flags = rest[1];
+        if major == 0xff || minor == 0xff || rest[2..6].iter().any(|&b| b >= 0x80) {
+            return Err(invalid("invalid ID3v2 header before FLAC stream"));
+        }
+        let body_size = (usize::from(rest[2]) << 21)
+            | (usize::from(rest[3]) << 14)
+            | (usize::from(rest[4]) << 7)
+            | usize::from(rest[5]);
+        let footer = if flags & 0x10 != 0 { 10 } else { 0 };
+        let skip = body_size
+            .checked_add(footer)
+            .ok_or_else(|| invalid("ID3v2 size overflow before FLAC stream"))?;
+        id3_bytes = id3_bytes
+            .checked_add(10 + skip)
+            .ok_or_else(|| invalid("ID3v2 size overflow before FLAC stream"))?;
+        if id3_bytes > 32 * 1024 * 1024 {
+            return Err(invalid("ID3v2 prefix before FLAC stream exceeds 32 MiB"));
+        }
+        let mut remaining = skip;
+        let mut discard = [0u8; 65536];
+        while remaining > 0 {
+            checkpoint()?;
+            let want = remaining.min(discard.len());
+            read_bounded(&mut source, &mut discard[..want], checkpoint)?;
+            remaining -= want;
+        }
+        source.read_exact(&mut signature)?;
+    }
     if &signature != b"fLaC" {
         return Err(invalid("FLAC export requires a native FLAC stream"));
     }
@@ -287,5 +328,37 @@ mod tests {
         .err()
         .unwrap();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn id3v2_prefixed_flac_repacks_to_native_flac_with_exact_input_digest() {
+        let original = include_bytes!("../../collector-store/tests/fixtures/digital-audio/01.flac");
+        let mut prefixed = Vec::new();
+        // Valid 10-byte ID3v2.3 header with 16-byte body
+        prefixed.extend_from_slice(b"ID3\x03\x00\x00\x00\x00\x00\x10");
+        prefixed.extend_from_slice(&[0u8; 16]);
+        prefixed.extend_from_slice(original);
+
+        let metadata = ExportMetadata {
+            tags: BTreeMap::from([("TITLE".into(), "Upgraded".into())]),
+            picture: None,
+        };
+        let mut output = Vec::new();
+        let result = repack(&mut &prefixed[..], &mut output, &metadata, &mut || Ok(())).unwrap();
+        assert_eq!(
+            result.input_digest.as_slice(),
+            Sha256::digest(&prefixed).as_slice()
+        );
+        assert_eq!(&output[..4], b"fLaC");
+        let inspected = junk_libs_audio::inspect_file_audio(
+            junk_libs_audio::ByteSource::new(
+                std::io::Cursor::new(output),
+                junk_libs_audio::MediaHint::new(None, Some("flac"), None),
+            ),
+            &mut || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(inspected.tag("title"), Some("Upgraded"));
+        assert_eq!(inspected.decoded_frames, Some(24000));
     }
 }

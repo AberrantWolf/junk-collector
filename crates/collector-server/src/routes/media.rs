@@ -347,18 +347,7 @@ pub(crate) async fn music_flac_export(
         Ok(resource)
     })
     .await?;
-    let filename = resource
-        .download_name
-        .as_bytes()
-        .iter()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-_.".contains(b) {
-                (*b as char).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect::<String>();
+    let filename = encode_content_disposition_filename(&resource.download_name);
     let mut response = file_response(resource, headers).await?;
     response.headers_mut().insert(
         header::CONTENT_DISPOSITION,
@@ -370,6 +359,165 @@ pub(crate) async fn music_flac_export(
         HeaderValue::from_static("private, no-store"),
     );
     Ok(response)
+}
+
+struct ChannelZipWriter {
+    tx: tokio::sync::mpsc::Sender<std::result::Result<axum::body::Bytes, std::io::Error>>,
+    handle: tokio::runtime::Handle,
+    buf: Vec<u8>,
+}
+
+const ALBUM_ZIP_SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl ChannelZipWriter {
+    fn new(
+        tx: tokio::sync::mpsc::Sender<std::result::Result<axum::body::Bytes, std::io::Error>>,
+        handle: tokio::runtime::Handle,
+    ) -> Self {
+        Self {
+            tx,
+            handle,
+            buf: Vec::with_capacity(64 * 1024),
+        }
+    }
+
+    fn send_bytes(&self, bytes: axum::body::Bytes) -> std::io::Result<()> {
+        match self.handle.block_on(tokio::time::timeout(
+            ALBUM_ZIP_SEND_TIMEOUT,
+            self.tx.send(Ok(bytes)),
+        )) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "client disconnected",
+            )),
+            Err(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "album download stalled",
+            )),
+        }
+    }
+
+    fn flush_chunk(&mut self) -> std::io::Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let chunk = std::mem::replace(&mut self.buf, Vec::with_capacity(64 * 1024));
+        self.send_bytes(axum::body::Bytes::from(chunk))
+    }
+}
+
+impl std::io::Write for ChannelZipWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        if self.buf.len() + bytes.len() >= 64 * 1024 {
+            self.flush_chunk()?;
+            if bytes.len() >= 64 * 1024 {
+                self.send_bytes(axum::body::Bytes::copy_from_slice(bytes))?;
+                return Ok(bytes.len());
+            }
+        }
+        self.buf.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flush_chunk()
+    }
+}
+
+fn encode_content_disposition_filename(name: &str) -> String {
+    name.as_bytes()
+        .iter()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.".contains(b) {
+                (*b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+#[utoipa::path(get,path="/api/v1/items/{id}/music-exports/album.zip",params(("id"=ItemId,Path),("opus_bitrate_kbps"=Option<u16>,Query)),responses((status=200,content_type="application/zip"),(status=400),(status=403),(status=404),(status=409),(status=503)))]
+pub(crate) async fn music_album_zip_export(
+    State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
+    Path(item): Path<ItemId>,
+    Query(profile_query): Query<PreparationProfileQuery>,
+) -> ApiResult<Response> {
+    if !state.direct_media
+        && !state
+            .service
+            .audio_connection_policy(state.remote_media_allowed)?
+            .remote_media_allowed
+    {
+        return Err(Error::Unavailable("Download requires a local connection".into()).into());
+    }
+    let profile =
+        collector_core::ConversionProfile::from_opus_bitrate(profile_query.opus_bitrate_kbps)?;
+    let slot = state
+        .music_export_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Error::Unavailable("Too many album downloads; try again shortly".into()))?;
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _cancel = CancelOnDrop(flag.clone());
+    let plan = blocking({
+        let service = state.service.clone();
+        let actor = actor.clone();
+        let flag = flag.clone();
+        move || {
+            service.prepare_music_album_zip(&actor, item, profile, &mut || {
+                if flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    Err(Error::JobCancelled)
+                } else {
+                    Ok(())
+                }
+            })
+        }
+    })
+    .await?;
+
+    let filename = encode_content_disposition_filename(&plan.download_name);
+    let (tx, rx) =
+        tokio::sync::mpsc::channel::<std::result::Result<axum::body::Bytes, std::io::Error>>(8);
+    let service = state.service.clone();
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let writer = ChannelZipWriter::new(tx.clone(), handle);
+        let result = service.stream_music_album_zip(&actor, plan, writer, &mut || {
+            if tx.is_closed() {
+                Err(Error::JobCancelled)
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(error) = result {
+            if !matches!(error, Error::JobCancelled) && !tx.is_closed() {
+                tracing::warn!(%item, %error, "album ZIP stream failed mid-download");
+            }
+            let _ = tx.blocking_send(Err(std::io::Error::other(error.to_string())));
+        }
+    });
+
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_str(&format!("attachment; filename*=UTF-8''{filename}"))
+                .map_err(|_| Error::Invalid("Invalid export filename".into()))?,
+        )
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .body(Body::from_stream(stream))
+        .map_err(|e| Error::Storage(e.to_string()).into())
 }
 
 #[utoipa::path(get, path = "/api/v1/items/{id}/music-tracks", params(("id" = ItemId, Path)), responses((status = 200, body = Vec<MusicTrackAvailability>), (status = 403), (status = 404)))]
@@ -389,9 +537,16 @@ pub(crate) async fn music_album_coverage(
     RequestPrincipal(actor): RequestPrincipal,
     Path(id): Path<ItemId>,
 ) -> ApiResult<Json<MusicAlbumCoverage>> {
-    Ok(Json(
-        blocking(move || state.service.music_album_coverage(&actor, id)).await?,
-    ))
+    let downloads_allowed = state.direct_media
+        || state
+            .service
+            .audio_connection_policy(state.remote_media_allowed)?
+            .remote_media_allowed;
+    let mut coverage = blocking(move || state.service.music_album_coverage(&actor, id)).await?;
+    if !downloads_allowed {
+        coverage.album_export_profiles.clear();
+    }
+    Ok(Json(coverage))
 }
 
 #[utoipa::path(post, path = "/api/v1/items/{item}/captures/{capture}/music-tracks/{track}/prepare", params(("item" = ItemId, Path), ("capture" = CaptureId, Path), ("track" = u16, Path), ("Idempotency-Key" = String, Header)), request_body = PrepareMusicTrack, responses((status = 202, body = serde_json::Value), (status = 400), (status = 403), (status = 404), (status = 409), (status = 503)))]
