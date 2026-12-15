@@ -1,5 +1,6 @@
 import React, { registerTypeComponents, type CollectionSettingsProps } from '../shared/runtime';
 import { LazyManagement } from '@collector/runtime';
+import DownloadAlbums from './download-albums';
 
 // Sections each collection type adds to Settings → This collection. Owned by
 // chunk S2. Each declares the role its server routes require, so a
@@ -24,6 +25,11 @@ registerTypeComponents('org.junk.music', {
       label: 'Import defaults',
       requires: 'manage',
       Component: ImportDefaults,
+    },
+    {
+      id: 'download-albums',
+      label: 'Download albums',
+      Component: DownloadAlbums,
     },
   ],
 });

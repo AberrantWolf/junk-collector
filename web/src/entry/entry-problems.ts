@@ -48,7 +48,7 @@ export function fixSettings(
   return (type.components.settings || []).map((value) => ({
     section: `${type.key}/${value.id}`,
     fixes: value.fixes || [],
-    allowed: allowed(value.requires),
+    allowed: !value.requires || allowed(value.requires),
   }));
 }
 

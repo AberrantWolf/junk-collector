@@ -802,12 +802,16 @@ export default function MusicTracks({
         )}
         {!editing && (
           <ActionMenu label="Album actions">
-            {(coverage?.album_export_profiles ?? []).map((profile) =>
-              profile.codec === 'flac' ? (
-                <a key="flac" href={`/api/v1/items/${item.id}/music-exports/album.zip`} download>
-                  Download album (FLAC .zip)
-                </a>
-              ) : (
+            {coverage?.album_zip_available && (
+              <a href={`/api/v1/items/${item.id}/music-exports/album.zip`} download>
+                {coverage.album_export_profiles?.some((p) => p.codec === 'flac')
+                  ? 'Download album (FLAC .zip)'
+                  : 'Download album (.zip)'}
+              </a>
+            )}
+            {(coverage?.album_export_profiles ?? [])
+              .filter((profile) => profile.codec === 'opus')
+              .map((profile) => (
                 <a
                   key={`opus-${profile.bitrate_kbps}`}
                   href={`/api/v1/items/${item.id}/music-exports/album.zip?opus_bitrate_kbps=${profile.bitrate_kbps}`}
@@ -815,8 +819,7 @@ export default function MusicTracks({
                 >
                   Download album (Opus {profile.bitrate_kbps}k .zip)
                 </a>
-              ),
-            )}
+              ))}
             {onAddToList && discs.length > 0 && (
               <button onClick={() => onAddToList()}>Add album to list</button>
             )}

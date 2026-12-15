@@ -3085,6 +3085,42 @@
         }
       }
     },
+    "/api/v1/collections/{collection}/music-exports": {
+      "get": {
+        "operationId": "music_collection_exports",
+        "parameters": [
+          {
+            "name": "collection",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MusicCollectionExportCatalog"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        }
+      }
+    },
     "/api/v1/collections/{collection}/music-search": {
       "get": {
         "operationId": "music_search",
@@ -21156,6 +21192,10 @@
             },
             "description": "Whole-album ZIP export profiles ready across all tracks of the album's\ncanonical selection for this actor."
           },
+          "album_zip_available": {
+            "type": "boolean",
+            "description": "Whether the default whole-album ZIP download (FLAC for raw/lossless\nsources, tagged originals for lossy sources) is ready for this actor."
+          },
           "media": {
             "type": "array",
             "items": {
@@ -21484,6 +21524,70 @@
           "digital_only",
           "other"
         ]
+      },
+      "MusicCollectionExportAlbum": {
+        "type": "object",
+        "description": "One exportable album in a collection's bulk album download list.",
+        "required": [
+          "item_id",
+          "title",
+          "subtitle",
+          "track_count",
+          "all_lossless"
+        ],
+        "properties": {
+          "all_lossless": {
+            "type": "boolean",
+            "description": "True when every track in the default ZIP exports as FLAC."
+          },
+          "item_id": {
+            "$ref": "#/components/schemas/ItemId"
+          },
+          "opus_bitrates": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Prepared Opus bitrates ready across all tracks of this album."
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "track_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "MusicCollectionExportCatalog": {
+        "type": "object",
+        "description": "Exportable albums in a music collection for sequential bulk download.",
+        "required": [
+          "downloads_allowed",
+          "albums",
+          "skipped_count"
+        ],
+        "properties": {
+          "albums": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MusicCollectionExportAlbum"
+            }
+          },
+          "downloads_allowed": {
+            "type": "boolean"
+          },
+          "skipped_count": {
+            "type": "integer",
+            "description": "Albums with attached files that were excluded (incomplete, needs review,\nor known-failed integrity/audio verification).",
+            "minimum": 0
+          }
+        }
       },
       "MusicCreditEntry": {
         "type": "object",

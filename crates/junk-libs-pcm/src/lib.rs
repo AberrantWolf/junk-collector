@@ -3,6 +3,7 @@
 pub mod fingerprint;
 pub mod flac;
 pub mod metadata;
+pub mod mp3_tags;
 pub mod opus_input;
 pub mod opus_tags;
 pub mod wav_output;

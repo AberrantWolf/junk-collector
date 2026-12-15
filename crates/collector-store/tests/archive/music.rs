@@ -5680,10 +5680,18 @@ fn album_zip_reuses_well_tagged_flac_originals_upgrades_untagged_and_writes_no_d
 
     // Server-side eligibility reports FLAC ready for the whole album.
     let coverage = service.music_album_coverage(&actor, item_id).unwrap();
+    assert!(coverage.album_zip_available);
     assert_eq!(
         coverage.album_export_profiles,
         vec![ConversionProfile::Flac]
     );
+    let catalog = service
+        .collection_music_exports(&actor, collection.id)
+        .unwrap();
+    assert_eq!(catalog.albums.len(), 1);
+    assert_eq!(catalog.albums[0].item_id, item_id);
+    assert!(catalog.albums[0].all_lossless);
+    assert_eq!(catalog.skipped_count, 0);
 
     let parse_zip = |zip_bytes: &[u8]| -> BTreeMap<String, Vec<u8>> {
         let eocd = &zip_bytes[zip_bytes.len() - 22..];
@@ -5729,13 +5737,24 @@ fn album_zip_reuses_well_tagged_flac_originals_upgrades_untagged_and_writes_no_d
 
     // Before adding cover or overriding metadata: track 1's tags match the album
     // metadata, so its original FLAC bytes are reused directly; track 2 is upgraded.
+    let mut no_live = |_pcm: Box<dyn junk_libs_pcm::IntegerPcmReader>,
+                       _frames: u64,
+                       _meta: &junk_libs_pcm::flac::ExportMetadata,
+                       _out: &mut dyn std::io::Write,
+                       _cp: &mut dyn FnMut() -> Result<()>|
+     -> Result<()> { unreachable!("live FLAC encoder not expected") };
     let plan = service
-        .prepare_music_album_zip(&actor, item_id, ConversionProfile::Flac, &mut || Ok(()))
+        .prepare_music_album_zip(
+            &actor,
+            item_id,
+            collector_app::AlbumExportFormat::Default,
+            &mut || Ok(()),
+        )
         .unwrap();
     assert!(plan.download_name.ends_with(".zip"));
     let mut zip_bytes = Vec::new();
     service
-        .stream_music_album_zip(&actor, plan, &mut zip_bytes, &mut || Ok(()))
+        .stream_music_album_zip(&actor, plan, &mut zip_bytes, &mut no_live, &mut || Ok(()))
         .unwrap();
     let entries = parse_zip(&zip_bytes);
     assert_eq!(entries.len(), 2, "expected 2 FLAC tracks");
@@ -5795,12 +5814,23 @@ fn album_zip_reuses_well_tagged_flac_originals_upgrades_untagged_and_writes_no_d
         .unwrap();
 
     let updated_plan = service
-        .prepare_music_album_zip(&actor, item_id, ConversionProfile::Flac, &mut || Ok(()))
+        .prepare_music_album_zip(
+            &actor,
+            item_id,
+            collector_app::AlbumExportFormat::Default,
+            &mut || Ok(()),
+        )
         .unwrap();
     assert_eq!(updated_plan.download_name, "Renamed Album.zip");
     let mut updated_zip = Vec::new();
     service
-        .stream_music_album_zip(&actor, updated_plan, &mut updated_zip, &mut || Ok(()))
+        .stream_music_album_zip(
+            &actor,
+            updated_plan,
+            &mut updated_zip,
+            &mut no_live,
+            &mut || Ok(()),
+        )
         .unwrap();
     let updated_entries = parse_zip(&updated_zip);
     assert_eq!(updated_entries.len(), 3, "expected cover + 2 FLAC tracks");
@@ -5824,7 +5854,12 @@ fn album_zip_reuses_well_tagged_flac_originals_upgrades_untagged_and_writes_no_d
     // A mid-stream failure (e.g. item edited between prepare and stream) must
     // abort without letting ZipWriter's Drop emit a valid EOCD footer.
     let stale_plan = service
-        .prepare_music_album_zip(&actor, item_id, ConversionProfile::Flac, &mut || Ok(()))
+        .prepare_music_album_zip(
+            &actor,
+            item_id,
+            collector_app::AlbumExportFormat::Default,
+            &mut || Ok(()),
+        )
         .unwrap();
     let authority =
         ProcessingPort::metadata_authority(store.as_ref(), collection.id, item_id).unwrap();
@@ -5845,7 +5880,13 @@ fn album_zip_reuses_well_tagged_flac_originals_upgrades_untagged_and_writes_no_d
         .unwrap();
     let mut aborted_zip = Vec::new();
     let err = service
-        .stream_music_album_zip(&actor, stale_plan, &mut aborted_zip, &mut || Ok(()))
+        .stream_music_album_zip(
+            &actor,
+            stale_plan,
+            &mut aborted_zip,
+            &mut no_live,
+            &mut || Ok(()),
+        )
         .unwrap_err();
     assert!(matches!(err, Error::Conflict));
     assert!(
@@ -6019,15 +6060,69 @@ fn album_zip_streams_tagged_opus_album_with_cover_and_reports_coverage() {
     assert_eq!(service.job(&actor, job).unwrap().state, JobState::Completed);
 
     let coverage = service.music_album_coverage(&actor, item_id).unwrap();
+    assert!(coverage.album_zip_available);
     assert!(coverage.album_export_profiles.contains(&profile));
 
+    // Also verify on-the-fly FLAC encoding works for the raw WAV album even
+    // without a pre-made FLAC derivative.
+    let flac_plan = service
+        .prepare_music_album_zip(
+            &actor,
+            item_id,
+            collector_app::AlbumExportFormat::Default,
+            &mut || Ok(()),
+        )
+        .unwrap();
+    let mut live_called = false;
+    let flac_fixture = include_bytes!("../fixtures/digital-audio/01.flac").as_slice();
+    let mut live_encoder = |_pcm: Box<dyn junk_libs_pcm::IntegerPcmReader>,
+                            frames: u64,
+                            metadata: &junk_libs_pcm::flac::ExportMetadata,
+                            out: &mut dyn std::io::Write,
+                            cp: &mut dyn FnMut() -> Result<()>|
+     -> Result<()> {
+        live_called = true;
+        assert!(frames > 0);
+        junk_libs_pcm::flac::repack(&mut &flac_fixture[..], out, metadata, &mut || {
+            cp().map_err(std::io::Error::other)
+        })
+        .map_err(|e| Error::Unavailable(e.to_string()))?;
+        Ok(())
+    };
+    let mut live_zip = Vec::new();
+    service
+        .stream_music_album_zip(
+            &actor,
+            flac_plan,
+            &mut live_zip,
+            &mut live_encoder,
+            &mut || Ok(()),
+        )
+        .unwrap();
+    assert!(
+        live_called,
+        "raw WAV album must invoke on-the-fly FLAC encoder"
+    );
+    assert!(live_zip.windows(4).any(|w| w == b"fLaC"));
+
     let plan = service
-        .prepare_music_album_zip(&actor, item_id, profile, &mut || Ok(()))
+        .prepare_music_album_zip(
+            &actor,
+            item_id,
+            collector_app::AlbumExportFormat::Opus { bitrate_kbps: 128 },
+            &mut || Ok(()),
+        )
         .unwrap();
     assert!(plan.download_name.ends_with(" (Opus 128k).zip"));
     let mut zip_bytes = Vec::new();
     service
-        .stream_music_album_zip(&actor, plan, &mut zip_bytes, &mut || Ok(()))
+        .stream_music_album_zip(
+            &actor,
+            plan,
+            &mut zip_bytes,
+            &mut |_pcm, _frames, _meta, _out, _cp| unreachable!(),
+            &mut || Ok(()),
+        )
         .unwrap();
 
     let eocd = &zip_bytes[zip_bytes.len() - 22..];
@@ -6083,4 +6178,81 @@ fn album_zip_streams_tagged_opus_album_with_cover_and_reports_coverage() {
             .windows(b"TRACKNUMBER=1".len())
             .any(|w| w == b"TRACKNUMBER=1")
     );
+}
+
+#[test]
+fn album_zip_tags_lossy_mp3_originals_and_blocks_failed_integrity_dumps() {
+    let (root, _store, actor, service, collection) = setup();
+    let mp3 = include_bytes!("../fixtures/digital-audio/02.mp3").as_slice();
+    let detail = admit_digital_test_package(
+        &service,
+        &actor,
+        collection.id,
+        &["01 - Lossy Track.mp3"],
+        &[mp3],
+    );
+    let item_id = detail.summary.target_item_id.unwrap();
+    let coverage = service.music_album_coverage(&actor, item_id).unwrap();
+    assert!(coverage.album_zip_available);
+    assert!(coverage.album_export_profiles.is_empty());
+
+    let catalog = service
+        .collection_music_exports(&actor, collection.id)
+        .unwrap();
+    assert_eq!(catalog.albums.len(), 1);
+    assert_eq!(catalog.albums[0].item_id, item_id);
+    assert!(!catalog.albums[0].all_lossless);
+    assert_eq!(catalog.skipped_count, 0);
+
+    let plan = service
+        .prepare_music_album_zip(
+            &actor,
+            item_id,
+            collector_app::AlbumExportFormat::Default,
+            &mut || Ok(()),
+        )
+        .unwrap();
+    let mut zip_bytes = Vec::new();
+    service
+        .stream_music_album_zip(
+            &actor,
+            plan,
+            &mut zip_bytes,
+            &mut |_pcm, _frames, _meta, _out, _cp| unreachable!(),
+            &mut || Ok(()),
+        )
+        .unwrap();
+    assert!(zip_bytes.windows(4).any(|w| w == b".mp3"));
+    assert!(zip_bytes.windows(6).any(|w| w == b"ID3\x03\x00\x00"));
+
+    // Corrupt the archived MP3 and run a real integrity check: the album must
+    // now be blocked from album ZIP export and counted as skipped.
+    let path = files_named(&root.path().join("archive"), "01 - Lossy Track.mp3")
+        .pop()
+        .unwrap();
+    std::fs::write(path, b"corrupted mp3 bytes").unwrap();
+    service
+        .verify_integrity(&actor, item_id, &command())
+        .unwrap();
+
+    let blocked_coverage = service.music_album_coverage(&actor, item_id).unwrap();
+    assert!(!blocked_coverage.album_zip_available);
+    assert!(blocked_coverage.album_export_profiles.is_empty());
+
+    let blocked_catalog = service
+        .collection_music_exports(&actor, collection.id)
+        .unwrap();
+    assert!(blocked_catalog.albums.is_empty());
+    assert_eq!(blocked_catalog.skipped_count, 1);
+
+    let err = service
+        .prepare_music_album_zip(
+            &actor,
+            item_id,
+            collector_app::AlbumExportFormat::Default,
+            &mut || Ok(()),
+        )
+        .err()
+        .unwrap();
+    assert!(matches!(err, Error::Unavailable(_)));
 }

@@ -3085,6 +3085,52 @@ div.collection-row {
   flex-wrap: wrap;
   margin-top: 6px;
 }
+.download-albums-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+.download-albums-controls label {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+.download-albums-actions,
+.download-albums-select-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.download-albums-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px dotted var(--line);
+  max-height: 420px;
+  overflow: auto;
+}
+.download-albums-list li {
+  border-bottom: 1px dotted var(--line);
+}
+.download-albums-list label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 4px;
+  cursor: pointer;
+}
+.download-album-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.download-albums-failures {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+}
 
 /* Entry page */
 .entry-page {

@@ -539,6 +539,10 @@ pub struct MusicAlbumCoverage {
     /// canonical selection for this actor.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub album_export_profiles: Vec<ConversionProfile>,
+    /// Whether the default whole-album ZIP download (FLAC for raw/lossless
+    /// sources, tagged originals for lossy sources) is ready for this actor.
+    #[serde(default)]
+    pub album_zip_available: bool,
 }
 
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
@@ -1135,7 +1139,9 @@ impl CollectionService {
     ) -> Result<MusicAlbumCoverage> {
         let mut coverage = self.music_album_coverage_without_exports(actor, item_id)?;
         let item = self.reader.item(item_id)?;
-        coverage.album_export_profiles = self.available_album_export_profiles(actor, &item)?;
+        let readiness = self.album_export_readiness(actor, &item, &coverage)?;
+        coverage.album_export_profiles = readiness.profiles;
+        coverage.album_zip_available = readiness.default_zip_available;
         Ok(coverage)
     }
 
@@ -1276,6 +1282,7 @@ impl CollectionService {
                 .unwrap_or_default(),
             sources,
             album_export_profiles: Vec::new(),
+            album_zip_available: false,
         })
     }
 

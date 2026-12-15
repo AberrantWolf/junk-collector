@@ -456,8 +456,8 @@ pub(crate) async fn music_album_zip_export(
     {
         return Err(Error::Unavailable("Download requires a local connection".into()).into());
     }
-    let profile =
-        collector_core::ConversionProfile::from_opus_bitrate(profile_query.opus_bitrate_kbps)?;
+    let format =
+        collector_app::AlbumExportFormat::from_opus_bitrate(profile_query.opus_bitrate_kbps)?;
     let slot = state
         .music_export_slots
         .clone()
@@ -470,7 +470,7 @@ pub(crate) async fn music_album_zip_export(
         let actor = actor.clone();
         let flag = flag.clone();
         move || {
-            service.prepare_music_album_zip(&actor, item, profile, &mut || {
+            service.prepare_music_album_zip(&actor, item, format, &mut || {
                 if flag.load(std::sync::atomic::Ordering::SeqCst) {
                     Err(Error::JobCancelled)
                 } else {
@@ -485,17 +485,28 @@ pub(crate) async fn music_album_zip_export(
     let (tx, rx) =
         tokio::sync::mpsc::channel::<std::result::Result<axum::body::Bytes, std::io::Error>>(8);
     let service = state.service.clone();
+    let ffmpeg = state.live_audio_ffmpeg.clone();
     let handle = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         let _slot = slot;
         let writer = ChannelZipWriter::new(tx.clone(), handle);
-        let result = service.stream_music_album_zip(&actor, plan, writer, &mut || {
-            if tx.is_closed() {
-                Err(Error::JobCancelled)
-            } else {
-                Ok(())
-            }
-        });
+        let result = service.stream_music_album_zip(
+            &actor,
+            plan,
+            writer,
+            &mut |pcm, frames, metadata, out, checkpoint| {
+                collector_providers::encode_pcm_to_tagged_flac(
+                    &ffmpeg, pcm, frames, metadata, out, checkpoint,
+                )
+            },
+            &mut || {
+                if tx.is_closed() {
+                    Err(Error::JobCancelled)
+                } else {
+                    Ok(())
+                }
+            },
+        );
         if let Err(error) = result {
             if !matches!(error, Error::JobCancelled) && !tx.is_closed() {
                 tracing::warn!(%item, %error, "album ZIP stream failed mid-download");
@@ -545,8 +556,26 @@ pub(crate) async fn music_album_coverage(
     let mut coverage = blocking(move || state.service.music_album_coverage(&actor, id)).await?;
     if !downloads_allowed {
         coverage.album_export_profiles.clear();
+        coverage.album_zip_available = false;
     }
     Ok(Json(coverage))
+}
+
+#[utoipa::path(get, path = "/api/v1/collections/{collection}/music-exports", params(("collection" = CollectionId, Path)), responses((status = 200, body = collector_app::MusicCollectionExportCatalog), (status = 400), (status = 403), (status = 404)))]
+pub(crate) async fn music_collection_exports(
+    State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
+    Path(collection): Path<CollectionId>,
+) -> ApiResult<Json<collector_app::MusicCollectionExportCatalog>> {
+    let downloads_allowed = state.direct_media
+        || state
+            .service
+            .audio_connection_policy(state.remote_media_allowed)?
+            .remote_media_allowed;
+    let mut catalog =
+        blocking(move || state.service.collection_music_exports(&actor, collection)).await?;
+    catalog.downloads_allowed = downloads_allowed;
+    Ok(Json(catalog))
 }
 
 #[utoipa::path(post, path = "/api/v1/items/{item}/captures/{capture}/music-tracks/{track}/prepare", params(("item" = ItemId, Path), ("capture" = CaptureId, Path), ("track" = u16, Path), ("Idempotency-Key" = String, Header)), request_body = PrepareMusicTrack, responses((status = 202, body = serde_json::Value), (status = 400), (status = 403), (status = 404), (status = 409), (status = 503)))]

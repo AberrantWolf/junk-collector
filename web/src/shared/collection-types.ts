@@ -56,7 +56,7 @@ export type SettingsRequirement = 'curate' | 'manage' | 'administer';
 export type CollectionSettingsSection = {
   id: string;
   label: string;
-  requires: SettingsRequirement;
+  requires?: SettingsRequirement;
   fixes?: S['ReviewAction'][];
   Component: React.ComponentType<CollectionSettingsProps>;
 };

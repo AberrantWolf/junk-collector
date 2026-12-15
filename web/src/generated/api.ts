@@ -966,6 +966,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/collections/{collection}/music-exports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["music_collection_exports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/collections/{collection}/music-search": {
         parameters: {
             query?: never;
@@ -6049,6 +6065,11 @@ export interface components {
              *     canonical selection for this actor.
              */
             album_export_profiles?: components["schemas"]["ConversionProfile"][];
+            /**
+             * @description Whether the default whole-album ZIP download (FLAC for raw/lossless
+             *     sources, tagged originals for lossy sources) is ready for this actor.
+             */
+            album_zip_available?: boolean;
             media: components["schemas"]["MusicMediumCoverage"][];
             release_id?: string | null;
             release_title?: string | null;
@@ -6134,6 +6155,27 @@ export interface components {
         };
         /** @enum {string} */
         MusicBrainzReleaseKind: "physical_cd" | "digital_only" | "other";
+        /** @description One exportable album in a collection's bulk album download list. */
+        MusicCollectionExportAlbum: {
+            /** @description True when every track in the default ZIP exports as FLAC. */
+            all_lossless: boolean;
+            item_id: components["schemas"]["ItemId"];
+            /** @description Prepared Opus bitrates ready across all tracks of this album. */
+            opus_bitrates?: number[];
+            subtitle: string;
+            title: string;
+            track_count: number;
+        };
+        /** @description Exportable albums in a music collection for sequential bulk download. */
+        MusicCollectionExportCatalog: {
+            albums: components["schemas"]["MusicCollectionExportAlbum"][];
+            downloads_allowed: boolean;
+            /**
+             * @description Albums with attached files that were excluded (incomplete, needs review,
+             *     or known-failed integrity/audio verification).
+             */
+            skipped_count: number;
+        };
         MusicCreditEntry: {
             album_artist: string;
             album_credit: boolean;
@@ -10844,6 +10886,49 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    music_collection_exports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                collection: components["schemas"]["CollectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MusicCollectionExportCatalog"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
