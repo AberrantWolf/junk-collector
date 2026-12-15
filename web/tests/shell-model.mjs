@@ -242,11 +242,15 @@ test('Settings sections by role, collection deletion checks, and header playback
     curator.includes('email') && curator.includes('storage'),
     'a curator gets the curating sections',
   );
-  assert.deepEqual(visible(collection(false, false)), [], 'a viewer gets no collection sections');
+  assert.deepEqual(
+    visible(collection(false, false)),
+    ['music/download-albums'],
+    'a viewer on a music collection sees only Download albums',
+  );
   assert.deepEqual(
     visible(collection(true, true), false),
-    [],
-    'without curation at this address, nothing in the collection group',
+    ['music/download-albums'],
+    'without curation at this address, only browsing-safe collection sections appear',
   );
   const games = {
     ...collection(true, true),
