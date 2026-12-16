@@ -235,6 +235,17 @@ test('Settings sections by role, collection deletion checks, and header playback
     owner.includes('music/import-defaults') && owner.includes('people'),
     'an owner sees Import defaults and People',
   );
+  const firstDownload = shell
+    .collectionSections(collection(false, false))
+    .find((s) => s.id === 'music/download-albums');
+  const secondDownload = shell
+    .collectionSections(collection(false, false))
+    .find((s) => s.id === 'music/download-albums');
+  assert.equal(
+    firstDownload?.Component,
+    secondDownload?.Component,
+    'type-provided settings sections keep a stable Component identity across renders',
+  );
   const curator = visible(collection(true, false));
   assert.ok(!curator.includes('music/import-defaults'), 'a curator is not offered Import defaults');
   assert.ok(!curator.includes('people'), 'a curator is not offered People');

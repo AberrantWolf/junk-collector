@@ -96,16 +96,27 @@ function Storage({ collection, onPage, onSessionExpired }: SectionContext) {
     />
   );
 }
-// A section a collection type adds, given the collection.
+// A section a collection type adds, given the collection. Cached per component
+// so parent re-renders (such as background status polls) keep the same React
+// component identity and never unmount an active section.
+const wrappedTypeSections = new WeakMap<
+  React.ComponentType<CollectionSettingsProps>,
+  React.ComponentType<SectionContext>
+>();
 function typeSection(Component: React.ComponentType<CollectionSettingsProps>) {
-  return ({ collection, onChanged, onSessionExpired }: SectionContext) => (
-    <Component
-      key={collection!.id}
-      collection={collection!}
-      onChanged={onChanged}
-      onSessionExpired={onSessionExpired}
-    />
-  );
+  let Wrapped = wrappedTypeSections.get(Component);
+  if (!Wrapped) {
+    Wrapped = ({ collection, onChanged, onSessionExpired }: SectionContext) => (
+      <Component
+        key={collection!.id}
+        collection={collection!}
+        onChanged={onChanged}
+        onSessionExpired={onSessionExpired}
+      />
+    );
+    wrappedTypeSections.set(Component, Wrapped);
+  }
+  return Wrapped;
 }
 
 // The sections of one collection, before checking the person's role. With

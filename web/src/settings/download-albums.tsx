@@ -19,11 +19,21 @@ type DirectoryHandle = {
   ): Promise<{
     createWritable(): Promise<WritableStream<Uint8Array>>;
   }>;
+  removeEntry?(name: string): Promise<void>;
 };
 
 type WindowWithDirectoryPicker = Window & {
   showDirectoryPicker?: (options?: { mode?: 'read' | 'readwrite' }) => Promise<DirectoryHandle>;
 };
+
+function sanitizeZipFilename(title: string, suffix = ''): string {
+  const plain =
+    title
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .trim()
+      .replace(/^\.+|\.+$/g, '') || 'Album';
+  return `${plain}${suffix}.zip`;
+}
 
 function filenameFromResponse(response: Response, fallbackTitle: string): string {
   const header = response.headers.get('content-disposition') || '';
@@ -35,8 +45,17 @@ function filenameFromResponse(response: Response, fallbackTitle: string): string
       // fall through
     }
   }
-  const plain = fallbackTitle.replace(/[\\/:*?"<>|]/g, '_').trim() || 'Album';
-  return `${plain}.zip`;
+  return sanitizeZipFilename(fallbackTitle);
+}
+
+function predictedFilename(album: Album, format: string): string {
+  if (format.startsWith('opus:')) {
+    const bitrate = Number(format.slice(5));
+    if (bitrate > 0 && album.opus_bitrates?.includes(bitrate)) {
+      return sanitizeZipFilename(album.title, ` (Opus ${bitrate}k)`);
+    }
+  }
+  return sanitizeZipFilename(album.title);
 }
 
 function albumDownloadUrl(album: Album, format: string): string {
@@ -49,6 +68,19 @@ function albumDownloadUrl(album: Album, format: string): string {
   return `/api/v1/items/${album.item_id}/music-exports/album.zip`;
 }
 
+function formatMiB(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+async function fileExistsInDirectory(dir: DirectoryHandle, name: string): Promise<boolean> {
+  try {
+    await dir.getFileHandle(name, { create: false });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export default function DownloadAlbums({ collection, onSessionExpired }: CollectionSettingsProps) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [loading, setLoading] = useState(true);
@@ -56,11 +88,15 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [format, setFormat] = useState('default');
+  const [skipExisting, setSkipExisting] = useState(true);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState('');
   const [completed, setCompleted] = useState(0);
   const [failed, setFailed] = useState<{ item_id: string; title: string; error: string }[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+  const lastDirHandleRef = useRef<DirectoryHandle | null>(null);
+  const onSessionExpiredRef = useRef(onSessionExpired);
+  onSessionExpiredRef.current = onSessionExpired;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -78,7 +114,7 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
       .catch((value) => {
         if (controller.signal.aborted) return;
         if (isApiRequestError(value) && value.status === 401) {
-          onSessionExpired();
+          onSessionExpiredRef.current();
           return;
         }
         setError(requestErrorMessage(value));
@@ -87,9 +123,18 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [collection.id, onSessionExpired]);
+  }, [collection.id]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  useEffect(() => {
+    if (!running) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [running]);
 
   const term = search.trim().toLowerCase();
   const visibleAlbums: Album[] = !catalog
@@ -112,10 +157,14 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
     typeof window !== 'undefined' &&
     typeof (window as WindowWithDirectoryPicker).showDirectoryPicker === 'function';
 
-  async function runDownload(albumsToDownload: Album[], toDirectory: boolean) {
+  async function runDownload(
+    albumsToDownload: Album[],
+    toDirectory: boolean,
+    reuseDirHandle?: DirectoryHandle | null,
+  ) {
     if (!albumsToDownload.length || running) return;
-    let dirHandle: DirectoryHandle | null = null;
-    if (toDirectory) {
+    let dirHandle: DirectoryHandle | null = reuseDirHandle ?? null;
+    if (toDirectory && !dirHandle) {
       const picker = (window as WindowWithDirectoryPicker).showDirectoryPicker;
       if (!picker) return;
       try {
@@ -126,6 +175,7 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
         return;
       }
     }
+    lastDirHandleRef.current = dirHandle;
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -135,20 +185,53 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
     setFailed([]);
 
     let done = 0;
+    let skippedExisting = 0;
     const failures: { item_id: string; title: string; error: string }[] = [];
     const usedNames = new Set<string>();
+
+    const deduplicateName = (raw: string) => {
+      let name = raw;
+      if (usedNames.has(name.toLowerCase())) {
+        const stem = name.replace(/\.zip$/i, '');
+        let n = 2;
+        while (usedNames.has(`${stem} (${n}).zip`.toLowerCase())) n++;
+        name = `${stem} (${n}).zip`;
+      }
+      usedNames.add(name.toLowerCase());
+      return name;
+    };
 
     for (let i = 0; i < albumsToDownload.length; i++) {
       if (controller.signal.aborted) break;
       const album = albumsToDownload[i];
+
+      if (dirHandle && skipExisting) {
+        const expectedName = predictedFilename(album, format);
+        if (!usedNames.has(expectedName.toLowerCase())) {
+          const exists = await fileExistsInDirectory(dirHandle, expectedName);
+          if (exists) {
+            usedNames.add(expectedName.toLowerCase());
+            skippedExisting++;
+            done++;
+            setCompleted(done);
+            setProgress(
+              `Skipped ${i + 1} of ${albumsToDownload.length}: ${album.title} (already in folder)`,
+            );
+            continue;
+          }
+        }
+      }
+
       setProgress(`Downloading ${i + 1} of ${albumsToDownload.length}: ${album.title}…`);
+      let activeFilename: string | null = null;
+      let activeWritable: WritableStream<Uint8Array> | null = null;
       try {
         const response = await fetch(albumDownloadUrl(album, format), {
           credentials: 'same-origin',
           signal: controller.signal,
         });
         if (response.status === 401) {
-          onSessionExpired();
+          onSessionExpiredRef.current();
           break;
         }
         if (!response.ok) {
@@ -162,21 +245,51 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
           throw new Error(message);
         }
 
-        let filename = filenameFromResponse(response, album.title);
-        if (usedNames.has(filename.toLowerCase())) {
-          const stem = filename.replace(/\.zip$/i, '');
-          let n = 2;
-          while (usedNames.has(`${stem} (${n}).zip`.toLowerCase())) n++;
-          filename = `${stem} (${n}).zip`;
-        }
-        usedNames.add(filename.toLowerCase());
+        const filename = deduplicateName(filenameFromResponse(response, album.title));
+        let bytesReceived = 0;
+        let lastReport = 0;
+        const reportBytes = () => {
+          const now = Date.now();
+          if (now - lastReport >= 150) {
+            lastReport = now;
+            setProgress(
+              `Downloading ${i + 1} of ${albumsToDownload.length}: ${album.title} (${formatMiB(bytesReceived)})…`,
+            );
+          }
+        };
 
         if (dirHandle && response.body) {
+          activeFilename = filename;
           const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
           const writable = await fileHandle.createWritable();
-          await response.body.pipeTo(writable, { signal: controller.signal });
+          activeWritable = writable;
+          const counter = new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, ctrl) {
+              bytesReceived += chunk.byteLength;
+              reportBytes();
+              ctrl.enqueue(chunk);
+            },
+          });
+          await response.body.pipeThrough(counter).pipeTo(writable, { signal: controller.signal });
+          activeWritable = null;
+          activeFilename = null;
         } else {
-          const blob = await response.blob();
+          const chunks: BlobPart[] = [];
+          if (response.body) {
+            const reader = response.body.getReader();
+            while (true) {
+              const { done: streamDone, value } = await reader.read();
+              if (streamDone) break;
+              if (value) {
+                chunks.push(value);
+                bytesReceived += value.byteLength;
+                reportBytes();
+              }
+            }
+          } else {
+            chunks.push(await response.blob());
+          }
+          const blob = new Blob(chunks, { type: 'application/zip' });
           const url = URL.createObjectURL(blob);
           const link = document.createElement('a');
           link.href = url;
@@ -189,6 +302,20 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
         done++;
         setCompleted(done);
       } catch (err) {
+        if (activeWritable) {
+          try {
+            await activeWritable.abort();
+          } catch {
+            // ignore cleanup errors
+          }
+        }
+        if (dirHandle && activeFilename && dirHandle.removeEntry) {
+          try {
+            await dirHandle.removeEntry(activeFilename);
+          } catch {
+            // ignore cleanup errors
+          }
+        }
         if (controller.signal.aborted) break;
         failures.push({
           item_id: album.item_id,
@@ -201,14 +328,15 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
 
     abortRef.current = null;
     setRunning(false);
+    const skippedNote = skippedExisting > 0 ? ` (${skippedExisting} already in folder)` : '';
     if (controller.signal.aborted) {
-      setProgress(`Stopped after ${done} of ${albumsToDownload.length} albums.`);
+      setProgress(`Stopped after ${done} of ${albumsToDownload.length} albums${skippedNote}.`);
     } else if (failures.length) {
       setProgress(
-        `Downloaded ${done} of ${albumsToDownload.length} albums (${failures.length} failed).`,
+        `Finished ${done} of ${albumsToDownload.length} albums${skippedNote} (${failures.length} failed).`,
       );
     } else {
-      setProgress(`Downloaded all ${done} ${done === 1 ? 'album' : 'albums'}.`);
+      setProgress(`Finished all ${done} ${done === 1 ? 'album' : 'albums'}${skippedNote}.`);
     }
   }
 
@@ -274,24 +402,26 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
                 </label>
               </div>
               <div className="download-albums-actions">
+                {canPickDirectory && (
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={running || !catalog.downloads_allowed || selectedAlbums.length === 0}
+                    onClick={() => void runDownload(selectedAlbums, true)}
+                  >
+                    Save {selectedAlbums.length} {selectedAlbums.length === 1 ? 'album' : 'albums'}{' '}
+                    to folder…
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="primary"
+                  className={canPickDirectory ? undefined : 'primary'}
                   disabled={running || !catalog.downloads_allowed || selectedAlbums.length === 0}
                   onClick={() => void runDownload(selectedAlbums, false)}
                 >
                   Download {selectedAlbums.length}{' '}
                   {selectedAlbums.length === 1 ? 'album' : 'albums'} in sequence
                 </button>
-                {canPickDirectory && (
-                  <button
-                    type="button"
-                    disabled={running || !catalog.downloads_allowed || selectedAlbums.length === 0}
-                    onClick={() => void runDownload(selectedAlbums, true)}
-                  >
-                    Save to folder…
-                  </button>
-                )}
                 {running && (
                   <button type="button" onClick={() => abortRef.current?.abort()}>
                     Stop
@@ -302,16 +432,31 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
                     type="button"
                     onClick={() => {
                       const failedIds = new Set(failed.map((f) => f.item_id));
-                      void runDownload(
-                        catalog.albums.filter((a) => failedIds.has(a.item_id)),
-                        false,
-                      );
+                      const toRetry = catalog.albums.filter((a) => failedIds.has(a.item_id));
+                      const reuseDir = lastDirHandleRef.current;
+                      void runDownload(toRetry, Boolean(reuseDir), reuseDir);
                     }}
                   >
                     Retry {failed.length} failed
                   </button>
                 )}
               </div>
+              {canPickDirectory ? (
+                <label className="download-albums-option">
+                  <input
+                    type="checkbox"
+                    checked={skipExisting}
+                    disabled={running}
+                    onChange={(e) => setSkipExisting(e.target.checked)}
+                  />
+                  Skip albums already saved in the chosen folder (for resuming)
+                </label>
+              ) : (
+                <p className="muted">
+                  Your browser may ask permission to download multiple files. Keep this tab open
+                  until the sequence finishes.
+                </p>
+              )}
               {progress && (
                 <p role="status" className="download-albums-status">
                   {progress}

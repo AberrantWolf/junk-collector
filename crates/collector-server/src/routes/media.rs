@@ -469,14 +469,31 @@ pub(crate) async fn music_album_zip_export(
         let service = state.service.clone();
         let actor = actor.clone();
         let flag = flag.clone();
+        let ffmpeg = state.live_audio_ffmpeg.clone();
         move || {
-            service.prepare_music_album_zip(&actor, item, format, &mut || {
+            let plan = service.prepare_music_album_zip(&actor, item, format, &mut || {
                 if flag.load(std::sync::atomic::Ordering::SeqCst) {
                     Err(Error::JobCancelled)
                 } else {
                     Ok(())
                 }
-            })
+            })?;
+            if plan.needs_live_flac() {
+                let ok = std::process::Command::new(&ffmpeg)
+                    .arg("-version")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !ok {
+                    return Err(Error::Unavailable(
+                        "FFmpeg is unavailable for on-the-fly FLAC export. Configure encoders.ffmpeg and restart."
+                            .into(),
+                    ));
+                }
+            }
+            Ok(plan)
         }
     })
     .await?;

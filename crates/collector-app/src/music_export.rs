@@ -120,6 +120,15 @@ pub struct AlbumZipPlan {
     pub download_name: String,
 }
 
+impl AlbumZipPlan {
+    /// Whether any track in this plan requires on-the-fly PCM → FLAC encoding.
+    pub fn needs_live_flac(&self) -> bool {
+        self.tracks
+            .iter()
+            .any(|t| matches!(t.mode, TrackExportMode::EncodeFlacLive { .. }))
+    }
+}
+
 fn sanitize_path_segment(value: &str, max_bytes: usize, fallback: &str) -> String {
     let cleaned = value
         .chars()
