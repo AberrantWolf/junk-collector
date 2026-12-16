@@ -6256,3 +6256,45 @@ fn album_zip_tags_lossy_mp3_originals_and_blocks_failed_integrity_dumps() {
         .unwrap();
     assert!(matches!(err, Error::Unavailable(_)));
 }
+
+#[test]
+fn collection_zip_streams_multiple_albums_without_disk_cache() {
+    let (_root, _store, actor, service, collection) = setup();
+    let flac = include_bytes!("../fixtures/digital-audio/01.flac").as_slice();
+    let mp3 = include_bytes!("../fixtures/digital-audio/02.mp3").as_slice();
+    let first = admit_digital_test_package(
+        &service,
+        &actor,
+        collection.id,
+        &["01 - First.flac"],
+        &[flac],
+    );
+    let second = admit_digital_test_package(
+        &service,
+        &actor,
+        collection.id,
+        &["01 - Second.mp3"],
+        &[mp3],
+    );
+    let id1 = first.summary.target_item_id.unwrap();
+    let id2 = second.summary.target_item_id.unwrap();
+
+    let plan = service
+        .prepare_music_collection_zip(&actor, collection.id, &[id1, id2], None, &mut || Ok(()))
+        .unwrap();
+    assert!(plan.download_name.ends_with(".zip"));
+    let mut zip_bytes = Vec::new();
+    service
+        .stream_music_collection_zip(
+            &actor,
+            plan,
+            &mut zip_bytes,
+            &mut |_pcm, _frames, _meta, _out, _cp| unreachable!(),
+            &mut || Ok(()),
+        )
+        .unwrap();
+    assert_eq!(&zip_bytes[..4], b"PK\x03\x04");
+    assert!(zip_bytes.windows(5).any(|w| w == b".flac"));
+    assert!(zip_bytes.windows(4).any(|w| w == b".mp3"));
+    assert!(zip_bytes.windows(4).any(|w| w == b"PK\x05\x06"));
+}

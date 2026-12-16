@@ -152,19 +152,22 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
   const opusBitrates = [...opusBitrateSet].sort((a, b) => a - b);
 
   const selectedAlbums: Album[] = (catalog?.albums ?? []).filter((a) => selected.has(a.item_id));
+  const allSelected = !!catalog && selectedAlbums.length === catalog.albums.length;
+  const selectedOpusBitrate = format.startsWith('opus:') ? format.slice(5) : '';
 
   const canPickDirectory =
     typeof window !== 'undefined' &&
     typeof (window as WindowWithDirectoryPicker).showDirectoryPicker === 'function';
 
-  async function runDownload(
+  // Stream per-album ZIPs directly to a chosen folder via File System Access API
+  // (zero browser RAM buffering; never uses fetch -> Blob).
+  async function runSaveToFolder(
     albumsToDownload: Album[],
-    toDirectory: boolean,
     reuseDirHandle?: DirectoryHandle | null,
   ) {
     if (!albumsToDownload.length || running) return;
     let dirHandle: DirectoryHandle | null = reuseDirHandle ?? null;
-    if (toDirectory && !dirHandle) {
+    if (!dirHandle) {
       const picker = (window as WindowWithDirectoryPicker).showDirectoryPicker;
       if (!picker) return;
       try {
@@ -205,7 +208,7 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
       if (controller.signal.aborted) break;
       const album = albumsToDownload[i];
 
-      if (dirHandle && skipExisting) {
+      if (skipExisting) {
         const expectedName = predictedFilename(album, format);
         if (!usedNames.has(expectedName.toLowerCase())) {
           const exists = await fileExistsInDirectory(dirHandle, expectedName);
@@ -244,6 +247,7 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
           }
           throw new Error(message);
         }
+        if (!response.body) throw new Error('Streaming response body unavailable');
 
         const filename = deduplicateName(filenameFromResponse(response, album.title));
         let bytesReceived = 0;
@@ -258,47 +262,20 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
           }
         };
 
-        if (dirHandle && response.body) {
-          activeFilename = filename;
-          const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
-          const writable = await fileHandle.createWritable();
-          activeWritable = writable;
-          const counter = new TransformStream<Uint8Array, Uint8Array>({
-            transform(chunk, ctrl) {
-              bytesReceived += chunk.byteLength;
-              reportBytes();
-              ctrl.enqueue(chunk);
-            },
-          });
-          await response.body.pipeThrough(counter).pipeTo(writable, { signal: controller.signal });
-          activeWritable = null;
-          activeFilename = null;
-        } else {
-          const chunks: BlobPart[] = [];
-          if (response.body) {
-            const reader = response.body.getReader();
-            while (true) {
-              const { done: streamDone, value } = await reader.read();
-              if (streamDone) break;
-              if (value) {
-                chunks.push(value);
-                bytesReceived += value.byteLength;
-                reportBytes();
-              }
-            }
-          } else {
-            chunks.push(await response.blob());
-          }
-          const blob = new Blob(chunks, { type: 'application/zip' });
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = filename;
-          document.body.appendChild(link);
-          link.click();
-          link.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 10_000);
-        }
+        activeFilename = filename;
+        const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
+        const writable = await fileHandle.createWritable();
+        activeWritable = writable;
+        const counter = new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, ctrl) {
+            bytesReceived += chunk.byteLength;
+            reportBytes();
+            ctrl.enqueue(chunk);
+          },
+        });
+        await response.body.pipeThrough(counter).pipeTo(writable, { signal: controller.signal });
+        activeWritable = null;
+        activeFilename = null;
         done++;
         setCompleted(done);
       } catch (err) {
@@ -309,7 +286,7 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
             // ignore cleanup errors
           }
         }
-        if (dirHandle && activeFilename && dirHandle.removeEntry) {
+        if (activeFilename && dirHandle.removeEntry) {
           try {
             await dirHandle.removeEntry(activeFilename);
           } catch {
@@ -343,8 +320,9 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
   return (
     <section className="embedded-panel download-albums" data-unsaved={running ? 'true' : undefined}>
       <p className="muted">
-        Download albums as ZIP archives one at a time, without caching ZIPs on the server. Raw CD
-        rips and WAVs encode to tagged FLAC on the fly; lossy originals download as tagged copies.
+        Stream selected albums straight to disk without caching ZIPs on the server or buffering them
+        in browser memory. Raw CD rips and WAVs encode to tagged FLAC on the fly; lossy originals
+        download as tagged copies.
       </p>
       {loading && <p role="status">Checking collection…</p>}
       {error && (
@@ -402,46 +380,53 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
                 </label>
               </div>
               <div className="download-albums-actions">
+                <form
+                  method="POST"
+                  action={`/api/v1/collections/${collection.id}/music-exports/albums.zip`}
+                >
+                  <input
+                    type="hidden"
+                    name="item_ids"
+                    value={allSelected ? '' : selectedAlbums.map((a) => a.item_id).join(',')}
+                  />
+                  <input type="hidden" name="opus_bitrate_kbps" value={selectedOpusBitrate} />
+                  <button
+                    type="submit"
+                    className="primary"
+                    disabled={running || !catalog.downloads_allowed || selectedAlbums.length === 0}
+                  >
+                    Download {selectedAlbums.length}{' '}
+                    {selectedAlbums.length === 1 ? 'album' : 'albums'} (.zip)
+                  </button>
+                </form>
                 {canPickDirectory && (
                   <button
                     type="button"
-                    className="primary"
                     disabled={running || !catalog.downloads_allowed || selectedAlbums.length === 0}
-                    onClick={() => void runDownload(selectedAlbums, true)}
+                    onClick={() => void runSaveToFolder(selectedAlbums)}
                   >
-                    Save {selectedAlbums.length} {selectedAlbums.length === 1 ? 'album' : 'albums'}{' '}
-                    to folder…
+                    Save separate ZIPs to folder…
                   </button>
                 )}
-                <button
-                  type="button"
-                  className={canPickDirectory ? undefined : 'primary'}
-                  disabled={running || !catalog.downloads_allowed || selectedAlbums.length === 0}
-                  onClick={() => void runDownload(selectedAlbums, false)}
-                >
-                  Download {selectedAlbums.length}{' '}
-                  {selectedAlbums.length === 1 ? 'album' : 'albums'} in sequence
-                </button>
                 {running && (
                   <button type="button" onClick={() => abortRef.current?.abort()}>
                     Stop
                   </button>
                 )}
-                {!running && failed.length > 0 && (
+                {!running && failed.length > 0 && lastDirHandleRef.current && (
                   <button
                     type="button"
                     onClick={() => {
                       const failedIds = new Set(failed.map((f) => f.item_id));
                       const toRetry = catalog.albums.filter((a) => failedIds.has(a.item_id));
-                      const reuseDir = lastDirHandleRef.current;
-                      void runDownload(toRetry, Boolean(reuseDir), reuseDir);
+                      void runSaveToFolder(toRetry, lastDirHandleRef.current);
                     }}
                   >
                     Retry {failed.length} failed
                   </button>
                 )}
               </div>
-              {canPickDirectory ? (
+              {canPickDirectory && (
                 <label className="download-albums-option">
                   <input
                     type="checkbox"
@@ -451,11 +436,6 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
                   />
                   Skip albums already saved in the chosen folder (for resuming)
                 </label>
-              ) : (
-                <p className="muted">
-                  Your browser may ask permission to download multiple files. Keep this tab open
-                  until the sequence finishes.
-                </p>
               )}
               {progress && (
                 <p role="status" className="download-albums-status">

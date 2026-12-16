@@ -127,6 +127,36 @@ impl AlbumZipPlan {
             .iter()
             .any(|t| matches!(t.mode, TrackExportMode::EncodeFlacLive { .. }))
     }
+
+    fn rewrite_root_dir(&mut self, old_root: &str, new_root: &str) {
+        let old_prefix = format!("{old_root}/");
+        let new_prefix = format!("{new_root}/");
+        if let Some((path, _, _)) = &mut self.cover_entry
+            && let Some(rest) = path.strip_prefix(&old_prefix)
+        {
+            *path = format!("{new_prefix}{rest}");
+        }
+        for track in &mut self.tracks {
+            if let Some(rest) = track.entry_path.strip_prefix(&old_prefix) {
+                track.entry_path = format!("{new_prefix}{rest}");
+            }
+        }
+    }
+}
+
+/// Authorized, pre-validated plan for streaming multiple albums from one
+/// collection as a single ZIP archive with zero disk caching and zero browser
+/// memory buffering.
+pub struct CollectionZipPlan {
+    albums: Vec<AlbumZipPlan>,
+    pub download_name: String,
+}
+
+impl CollectionZipPlan {
+    /// Whether any album in this plan requires on-the-fly PCM → FLAC encoding.
+    pub fn needs_live_flac(&self) -> bool {
+        self.albums.iter().any(AlbumZipPlan::needs_live_flac)
+    }
 }
 
 fn sanitize_path_segment(value: &str, max_bytes: usize, fallback: &str) -> String {
@@ -1299,6 +1329,294 @@ impl CollectionService {
         if let Err(error) = write_result {
             // Suppress ZipWriter's Drop finalizer so a failed export never writes
             // a valid central directory footer over corrupt or partial data.
+            aborted.store(true, Ordering::SeqCst);
+            drop(zip);
+            return Err(error);
+        }
+
+        let mut writer = zip
+            .finish()
+            .map_err(|e| Error::Unavailable(e.to_string()))?;
+        writer
+            .flush()
+            .map_err(|e| Error::Unavailable(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Pre-validate a multi-album collection ZIP export. When `item_ids` is
+    /// empty, exports all ready albums in the collection. Writes nothing to disk.
+    pub fn prepare_music_collection_zip(
+        &self,
+        actor: &Principal,
+        collection_id: CollectionId,
+        item_ids: &[ItemId],
+        preferred_opus_bitrate_kbps: Option<u16>,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<CollectionZipPlan> {
+        checkpoint()?;
+        self.authorize(actor, collection_id, Action::Browse)?;
+        let collection = self.reader.collection(collection_id)?;
+        if !matches!(
+            &collection.binding,
+            CollectionBinding::Assigned { module } if module.0 == "org.junk.music"
+        ) {
+            return Err(Error::Invalid(
+                "Album downloads are only available for music collections".into(),
+            ));
+        }
+        let opus_format = AlbumExportFormat::from_opus_bitrate(preferred_opus_bitrate_kbps)?;
+
+        let catalog = self.collection_music_exports(actor, collection_id)?;
+        let requested: BTreeSet<ItemId> = item_ids.iter().copied().collect();
+        let chosen: Vec<MusicCollectionExportAlbum> = if requested.is_empty() {
+            catalog.albums
+        } else {
+            catalog
+                .albums
+                .into_iter()
+                .filter(|a| requested.contains(&a.item_id))
+                .collect()
+        };
+        if chosen.is_empty() {
+            return Err(Error::Unavailable(
+                "No selected albums are ready to download".into(),
+            ));
+        }
+
+        let mut albums = Vec::with_capacity(chosen.len());
+        let mut used_dirs = BTreeSet::new();
+        for entry in chosen {
+            checkpoint()?;
+            let format = match opus_format {
+                AlbumExportFormat::Opus { bitrate_kbps }
+                    if entry.opus_bitrates.contains(&bitrate_kbps) =>
+                {
+                    AlbumExportFormat::Opus { bitrate_kbps }
+                }
+                _ => AlbumExportFormat::Default,
+            };
+            let mut plan =
+                self.prepare_music_album_zip(actor, entry.item_id, format, checkpoint)?;
+            let base_dir = sanitize_path_segment(&plan.title, 120, "Album");
+            let mut unique_dir = base_dir.clone();
+            if !used_dirs.insert(unique_dir.to_lowercase()) {
+                for n in 2usize.. {
+                    let candidate = format!("{base_dir} ({n})");
+                    if used_dirs.insert(candidate.to_lowercase()) {
+                        unique_dir = candidate;
+                        break;
+                    }
+                }
+            }
+            if unique_dir != base_dir {
+                plan.rewrite_root_dir(&base_dir, &unique_dir);
+            }
+            albums.push(plan);
+        }
+
+        let collection_name = sanitize_path_segment(&collection.name, 120, "Collection");
+        let download_name = match opus_format {
+            AlbumExportFormat::Default => format!("{collection_name}.zip"),
+            AlbumExportFormat::Opus { bitrate_kbps } => {
+                format!("{collection_name} (Opus {bitrate_kbps}k).zip")
+            }
+        };
+        Ok(CollectionZipPlan {
+            albums,
+            download_name,
+        })
+    }
+
+    /// Stream multiple albums from a collection directly into one ZIP archive
+    /// with zero disk caching and constant memory.
+    pub fn stream_music_collection_zip<W: Write>(
+        &self,
+        actor: &Principal,
+        plan: CollectionZipPlan,
+        output: W,
+        encode_live_flac: &mut LiveFlacEncodeFn<'_>,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        struct AbortableWriter<W> {
+            inner: W,
+            aborted: Arc<AtomicBool>,
+        }
+        impl<W: Write> Write for AbortableWriter<W> {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if self.aborted.load(Ordering::SeqCst) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "collection export aborted",
+                    ));
+                }
+                self.inner.write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                if self.aborted.load(Ordering::SeqCst) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "collection export aborted",
+                    ));
+                }
+                self.inner.flush()
+            }
+        }
+
+        let aborted = Arc::new(AtomicBool::new(false));
+        let mut zip = ZipWriter::new_stream(AbortableWriter {
+            inner: output,
+            aborted: aborted.clone(),
+        });
+        let base_options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Stored)
+            .unix_permissions(0o644);
+
+        let write_result = (|| -> Result<()> {
+            for album in &plan.albums {
+                checkpoint()?;
+                if let Some((ref cover_path, _, ref bytes)) = album.cover_entry {
+                    zip.start_file(cover_path, base_options)
+                        .map_err(|e| Error::Unavailable(e.to_string()))?;
+                    for chunk in bytes.chunks(65536) {
+                        checkpoint()?;
+                        zip.write_all(chunk)
+                            .map_err(|e| Error::Unavailable(e.to_string()))?;
+                    }
+                }
+                let picture = album
+                    .cover_entry
+                    .as_ref()
+                    .map(|(_, mime, bytes)| (mime.clone(), bytes.clone()));
+
+                for track in &album.tracks {
+                    checkpoint()?;
+                    let options = base_options.large_file(track.large_file);
+                    match track.mode {
+                        TrackExportMode::EncodeFlacLive {
+                            source_representation_id,
+                            track_position,
+                        } => {
+                            let (input, access) = self.music_stream(
+                                actor,
+                                album.item_id,
+                                source_representation_id,
+                                MusicStreamRequest {
+                                    coordinate: StreamCoordinate::Track(track_position),
+                                    codec: StreamCodec::Flac,
+                                    start_ms: 0,
+                                },
+                                &|| Ok(()),
+                            )?;
+                            self.recheck_stream(actor, access)?;
+                            zip.start_file(&track.entry_path, options)
+                                .map_err(|e| Error::Unavailable(e.to_string()))?;
+                            let metadata = junk_libs_pcm::flac::ExportMetadata {
+                                tags: track.tags.clone(),
+                                picture: picture.clone(),
+                            };
+                            match input {
+                                StreamInput::Pcm(pcm, frames) => {
+                                    encode_live_flac(pcm, frames, &metadata, &mut zip, checkpoint)?;
+                                }
+                                StreamInput::Saved(mut saved) => {
+                                    let result = junk_libs_pcm::flac::repack(
+                                        saved.reader.as_mut(),
+                                        &mut zip,
+                                        &metadata,
+                                        &mut || checkpoint().map_err(std::io::Error::other),
+                                    )
+                                    .map_err(|e| Error::Unavailable(e.to_string()))?;
+                                    if saved.digest.algorithm != HashAlgorithm::Sha256
+                                        || hex::encode(result.input_digest) != saved.digest.hex
+                                    {
+                                        return Err(Error::PreparedMediaInvalid);
+                                    }
+                                }
+                                StreamInput::File(..) => {
+                                    return Err(Error::Unavailable(
+                                        "Expected lossless PCM source for live FLAC export".into(),
+                                    ));
+                                }
+                            }
+                        }
+                        mode => {
+                            let (representation_id, file_index) =
+                                track.representation_id.ok_or(Error::Conflict)?;
+                            let mut original = self.representation(
+                                actor,
+                                album.item_id,
+                                representation_id,
+                                file_index,
+                            )?;
+                            zip.start_file(&track.entry_path, options)
+                                .map_err(|e| Error::Unavailable(e.to_string()))?;
+                            let metadata = junk_libs_pcm::flac::ExportMetadata {
+                                tags: track.tags.clone(),
+                                picture: picture.clone(),
+                            };
+                            match mode {
+                                TrackExportMode::OriginalBytes => copy_verified_stream(
+                                    original.reader.as_mut(),
+                                    &mut zip,
+                                    &original.digest,
+                                    checkpoint,
+                                )?,
+                                TrackExportMode::RepackFlac => {
+                                    let result = junk_libs_pcm::flac::repack(
+                                        original.reader.as_mut(),
+                                        &mut zip,
+                                        &metadata,
+                                        &mut || checkpoint().map_err(std::io::Error::other),
+                                    )
+                                    .map_err(|e| Error::Unavailable(e.to_string()))?;
+                                    if original.digest.algorithm != HashAlgorithm::Sha256
+                                        || hex::encode(result.input_digest) != original.digest.hex
+                                    {
+                                        return Err(Error::PreparedMediaInvalid);
+                                    }
+                                }
+                                TrackExportMode::RepackMp3 => {
+                                    let result = junk_libs_pcm::mp3_tags::repack(
+                                        original.reader.as_mut(),
+                                        &mut zip,
+                                        &metadata,
+                                        &mut || checkpoint().map_err(std::io::Error::other),
+                                    )
+                                    .map_err(|e| Error::Unavailable(e.to_string()))?;
+                                    if original.digest.algorithm != HashAlgorithm::Sha256
+                                        || hex::encode(result.input_digest) != original.digest.hex
+                                    {
+                                        return Err(Error::PreparedMediaInvalid);
+                                    }
+                                }
+                                TrackExportMode::RepackOpus => {
+                                    let result = junk_libs_pcm::opus_tags::repack(
+                                        original.reader.as_mut(),
+                                        &mut zip,
+                                        &metadata,
+                                        &mut || checkpoint().map_err(std::io::Error::other),
+                                    )
+                                    .map_err(|e| Error::Unavailable(e.to_string()))?;
+                                    if original.digest.algorithm != HashAlgorithm::Sha256
+                                        || hex::encode(result.input_digest) != original.digest.hex
+                                    {
+                                        return Err(Error::PreparedMediaInvalid);
+                                    }
+                                }
+                                TrackExportMode::EncodeFlacLive { .. } => unreachable!(),
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })();
+
+        if let Err(error) = write_result {
             aborted.store(true, Ordering::SeqCst);
             drop(zip);
             return Err(error);

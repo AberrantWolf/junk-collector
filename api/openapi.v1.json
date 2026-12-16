@@ -3121,6 +3121,52 @@
         }
       }
     },
+    "/api/v1/collections/{collection}/music-exports/albums.zip": {
+      "post": {
+        "operationId": "music_collection_zip_export",
+        "parameters": [
+          {
+            "name": "collection",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CollectionId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionZipForm"
+              }
+            }
+          },
+          "required": true,
+          "x-body-limit-bytes": 2097152
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/zip": {}
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "503": {
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/collections/{collection}/music-search": {
       "get": {
         "operationId": "music_search",
@@ -14332,6 +14378,19 @@
           "batch",
           "task"
         ]
+      },
+      "CollectionZipForm": {
+        "type": "object",
+        "properties": {
+          "item_ids": {
+            "type": "string",
+            "description": "Optional comma-separated ItemIds to include; omit or leave empty for all ready albums."
+          },
+          "opus_bitrate_kbps": {
+            "type": "string",
+            "description": "Optional Opus bitrate (kbps) to prefer where prepared."
+          }
+        }
       },
       "CompleteEnrollment": {
         "type": "object",

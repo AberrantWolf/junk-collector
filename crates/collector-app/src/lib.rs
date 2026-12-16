@@ -23,8 +23,8 @@ pub use file_music::{
     UpdateDigitalPurchase, file_music_search_projection, import_preservation_format,
 };
 pub use music_export::{
-    AlbumExportFormat, AlbumZipPlan, LiveFlacEncodeFn, MusicCollectionExportAlbum,
-    MusicCollectionExportCatalog,
+    AlbumExportFormat, AlbumZipPlan, CollectionZipPlan, LiveFlacEncodeFn,
+    MusicCollectionExportAlbum, MusicCollectionExportCatalog,
 };
 pub use music_stream::*;
 mod documents;

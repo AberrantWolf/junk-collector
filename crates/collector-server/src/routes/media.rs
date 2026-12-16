@@ -595,6 +595,147 @@ pub(crate) async fn music_collection_exports(
     Ok(Json(catalog))
 }
 
+#[derive(Deserialize, utoipa::ToSchema)]
+pub(crate) struct CollectionZipForm {
+    /// Optional comma-separated ItemIds to include; omit or leave empty for all ready albums.
+    #[serde(default)]
+    item_ids: String,
+    /// Optional Opus bitrate (kbps) to prefer where prepared.
+    #[serde(default)]
+    opus_bitrate_kbps: String,
+}
+
+#[utoipa::path(post, path = "/api/v1/collections/{collection}/music-exports/albums.zip", params(("collection" = CollectionId, Path)), request_body(content = CollectionZipForm, content_type = "application/x-www-form-urlencoded"), responses((status = 200, content_type = "application/zip"), (status = 400), (status = 403), (status = 404), (status = 503)))]
+pub(crate) async fn music_collection_zip_export(
+    State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
+    Path(collection): Path<CollectionId>,
+    axum::extract::Form(form): axum::extract::Form<CollectionZipForm>,
+) -> ApiResult<Response> {
+    if !state.direct_media
+        && !state
+            .service
+            .audio_connection_policy(state.remote_media_allowed)?
+            .remote_media_allowed
+    {
+        return Err(Error::Unavailable("Download requires a local connection".into()).into());
+    }
+    let item_ids: Vec<ItemId> = form
+        .item_ids
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            s.parse::<ItemId>()
+                .map_err(|_| Error::Invalid("Invalid item ID in album selection".into()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let opus_bitrate_kbps = if form.opus_bitrate_kbps.trim().is_empty() {
+        None
+    } else {
+        Some(
+            form.opus_bitrate_kbps
+                .trim()
+                .parse::<u16>()
+                .map_err(|_| Error::Invalid("Invalid Opus bitrate".into()))?,
+        )
+    };
+    let slot = state
+        .music_export_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Error::Unavailable("Too many album downloads; try again shortly".into()))?;
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _cancel = CancelOnDrop(flag.clone());
+    let plan = blocking({
+        let service = state.service.clone();
+        let actor = actor.clone();
+        let flag = flag.clone();
+        let ffmpeg = state.live_audio_ffmpeg.clone();
+        move || {
+            let plan = service.prepare_music_collection_zip(
+                &actor,
+                collection,
+                &item_ids,
+                opus_bitrate_kbps,
+                &mut || {
+                    if flag.load(std::sync::atomic::Ordering::SeqCst) {
+                        Err(Error::JobCancelled)
+                    } else {
+                        Ok(())
+                    }
+                },
+            )?;
+            if plan.needs_live_flac() {
+                let ok = std::process::Command::new(&ffmpeg)
+                    .arg("-version")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !ok {
+                    return Err(Error::Unavailable(
+                        "FFmpeg is unavailable for on-the-fly FLAC export. Configure encoders.ffmpeg and restart."
+                            .into(),
+                    ));
+                }
+            }
+            Ok(plan)
+        }
+    })
+    .await?;
+
+    let filename = encode_content_disposition_filename(&plan.download_name);
+    let (tx, rx) =
+        tokio::sync::mpsc::channel::<std::result::Result<axum::body::Bytes, std::io::Error>>(8);
+    let service = state.service.clone();
+    let ffmpeg = state.live_audio_ffmpeg.clone();
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let writer = ChannelZipWriter::new(tx.clone(), handle);
+        let result = service.stream_music_collection_zip(
+            &actor,
+            plan,
+            writer,
+            &mut |pcm, frames, metadata, out, checkpoint| {
+                collector_providers::encode_pcm_to_tagged_flac(
+                    &ffmpeg, pcm, frames, metadata, out, checkpoint,
+                )
+            },
+            &mut || {
+                if tx.is_closed() {
+                    Err(Error::JobCancelled)
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        if let Err(error) = result {
+            if !matches!(error, Error::JobCancelled) && !tx.is_closed() {
+                tracing::warn!(%collection, %error, "collection ZIP stream failed mid-download");
+            }
+            let _ = tx.blocking_send(Err(std::io::Error::other(error.to_string())));
+        }
+    });
+
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_str(&format!("attachment; filename*=UTF-8''{filename}"))
+                .map_err(|_| Error::Invalid("Invalid export filename".into()))?,
+        )
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .body(Body::from_stream(stream))
+        .map_err(|e| Error::Storage(e.to_string()).into())
+}
+
 #[utoipa::path(post, path = "/api/v1/items/{item}/captures/{capture}/music-tracks/{track}/prepare", params(("item" = ItemId, Path), ("capture" = CaptureId, Path), ("track" = u16, Path), ("Idempotency-Key" = String, Header)), request_body = PrepareMusicTrack, responses((status = 202, body = serde_json::Value), (status = 400), (status = 403), (status = 404), (status = 409), (status = 503)))]
 pub(crate) async fn prepare_music_track(
     State(state): State<AppState>,
