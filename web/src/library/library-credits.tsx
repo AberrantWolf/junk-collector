@@ -8,6 +8,11 @@ import React, {
   startMusicTracks,
   playNextMusicTracks,
   addMusicTracks,
+  useMusicQueue,
+  useMusicPlayback,
+  pauseMusicPlayback,
+  resumeMusicPlayback,
+  matchesQueuedTrack,
   queuedMessage,
   queueTooLong,
 } from '../shared/runtime';
@@ -89,6 +94,11 @@ export default function LibraryCredits({
   const [includeSameName, setIncludeSameName] = useState(true);
   const [expandedRowKey, setExpandedRowKey] = useState('');
   const [note, setNote] = useState<{ error: boolean; text: string }>();
+  const queue = useMusicQueue();
+  const playback = useMusicPlayback();
+  const currentTrack = playback.trackId
+    ? queue.tracks.find((track) => track.id === playback.trackId)
+    : undefined;
   const loadMoreController = useRef<AbortController | null>(null);
   const entriesMoreController = useRef<AbortController | null>(null);
 
@@ -294,17 +304,54 @@ export default function LibraryCredits({
             {entry.tracks.length > 0 && (
               <ul className="credit-track-list striped-rows">
                 {entry.tracks.map((hit) => {
+                  const first = hit.sources[0];
                   const playable = playableTrack(hit.sources);
+                  const variants =
+                    currentTrack && currentTrack.sourceId === undefined
+                      ? hit.sources.flatMap((variant) =>
+                          variant.state.status === 'available'
+                            ? [
+                                {
+                                  representationId: variant.state.representation_id,
+                                  fileIndex: variant.state.file_index,
+                                },
+                              ]
+                            : [],
+                        )
+                      : undefined;
+                  const isCurrent =
+                    !!first &&
+                    matchesQueuedTrack(currentTrack, {
+                      itemId: entry.item_id,
+                      sourceId: first.source_representation_id,
+                      sourcePosition: first.track_position,
+                      variants,
+                    });
+                  const isPlaying = isCurrent && playback.status === 'playing';
+                  const isPaused = isCurrent && playback.status === 'paused';
                   return (
-                    <li key={`${hit.disc_position}:${hit.track_position}`}>
+                    <li
+                      key={`${hit.disc_position}:${hit.track_position}`}
+                      className={isCurrent ? 'current' : undefined}
+                      aria-current={isCurrent ? 'true' : undefined}
+                    >
                       <button
                         type="button"
-                        className="track-play"
-                        disabled={!playable}
-                        onClick={() => playTrack(entry, hit, 'play')}
-                        aria-label={`Play ${hit.title}`}
+                        className={`track-play${isPlaying ? ' playing' : ''}`}
+                        disabled={!playable && !isPlaying}
+                        onClick={() => {
+                          if (isPlaying) {
+                            pauseMusicPlayback();
+                            setNote(undefined);
+                          } else if (isPaused && resumeMusicPlayback()) {
+                            setNote(undefined);
+                          } else {
+                            playTrack(entry, hit, 'play');
+                          }
+                        }}
+                        aria-label={isPlaying ? `Pause ${hit.title}` : `Play ${hit.title}`}
                       >
-                        Play
+                        {isPlaying ? 'Pause' : 'Play'}
                       </button>
                       <span className="credit-track-title">
                         {hit.disc_position > 1 ? `${hit.disc_position}.` : ''}

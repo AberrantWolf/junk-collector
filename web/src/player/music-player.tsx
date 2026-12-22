@@ -17,6 +17,9 @@ import {
   clearMusicQueue,
   musicTrackUrl,
   streamTrackUrl,
+  setMusicPlaybackState,
+  registerMusicPlaybackController,
+  type PlaybackStatus,
   type QueuedTrack,
 } from './music-queue';
 import {
@@ -47,6 +50,29 @@ function DockIcon({ name }: { name: keyof typeof dockIcons }) {
     <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d={dockIcons[name]} />
     </svg>
+  );
+}
+
+function QueueArtwork({ collectionId, artwork }: { collectionId: string; artwork?: string }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [artwork]);
+  if (artwork && !failed) {
+    return (
+      <img
+        className="queue-art"
+        loading="lazy"
+        src={`/api/v1/collections/${collectionId}/assets/${artwork}/thumbnail`}
+        alt=""
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  return (
+    <span className="queue-art queue-art-empty" aria-hidden="true">
+      ♪
+    </span>
   );
 }
 
@@ -527,6 +553,35 @@ export default function MusicPlayer({ onSessionExpired }: MediaSurfaceProps) {
     next: index >= 0 && index < queue.tracks.length - 1 ? () => move(1) : undefined,
   });
   const pauseAction = state === 'Now playing' || state === 'Loading';
+  const playbackStatus: PlaybackStatus =
+    !current || state === 'Ready' || state === 'Queue finished'
+      ? 'idle'
+      : pauseAction
+        ? 'playing'
+        : 'paused';
+  const playbackControls = useRef({ pause: () => {}, resume: () => {} });
+  playbackControls.current = {
+    pause,
+    resume: () => {
+      if (current) void play(current);
+    },
+  };
+  useEffect(() => {
+    registerMusicPlaybackController({
+      pause: () => playbackControls.current.pause(),
+      resume: () => playbackControls.current.resume(),
+    });
+    return () => {
+      registerMusicPlaybackController(null);
+      setMusicPlaybackState({ trackId: null, status: 'idle' });
+    };
+  }, []);
+  useEffect(() => {
+    setMusicPlaybackState({
+      trackId: playbackStatus === 'idle' ? null : (current?.id ?? null),
+      status: playbackStatus,
+    });
+  }, [current?.id, playbackStatus]);
   const audioElement = (
     <audio
       ref={bindAudio}
@@ -657,51 +712,103 @@ export default function MusicPlayer({ onSessionExpired }: MediaSurfaceProps) {
                   <p>Add tracks from an album in the Library.</p>
                 ) : (
                   <ol>
-                    {queue.tracks.map((track, i) => (
-                      <li
-                        key={track.id}
-                        aria-current={track.id === queue.current ? 'true' : undefined}
-                      >
-                        <button className="queue-track" onClick={() => void play(track)}>
-                          <strong>
-                            {track.position}. {track.title}
-                          </strong>
-                          <small>{track.album}</small>
-                        </button>
-                        <div className="queue-actions">
+                    {queue.tracks.map((track, i) => {
+                      const meta = [track.artist, track.album].filter(Boolean).join(' · ');
+                      return (
+                        <li
+                          key={track.id}
+                          aria-current={track.id === queue.current ? 'true' : undefined}
+                        >
                           <button
-                            aria-label={`Move ${track.title} up`}
-                            disabled={i === 0}
-                            onClick={() => reorderMusicTrack(track.id, -1)}
+                            type="button"
+                            className="queue-track"
+                            onClick={() => void play(track)}
                           >
-                            ↑
+                            <QueueArtwork
+                              collectionId={track.collectionId}
+                              artwork={track.artwork}
+                            />
+                            <span className="queue-track-text">
+                              <strong title={track.title}>
+                                {track.position}. {track.title}
+                              </strong>
+                              {meta && <small title={meta}>{meta}</small>}
+                            </span>
                           </button>
-                          <button
-                            aria-label={`Move ${track.title} down`}
-                            disabled={i === queue.tracks.length - 1}
-                            onClick={() => reorderMusicTrack(track.id, 1)}
-                          >
-                            ↓
-                          </button>
-                          <button
-                            aria-label={`Remove ${track.title} from queue`}
-                            onClick={() => {
-                              removeMusicTrack(track.id);
-                              requestAnimationFrame(() => {
-                                const buttons =
-                                  dock.current?.querySelectorAll<HTMLButtonElement>('.queue-track');
-                                (
-                                  buttons?.[Math.min(i, (buttons?.length || 1) - 1)] ||
-                                  queueButton.current
-                                )?.focus();
-                              });
-                            }}
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      </li>
-                    ))}
+                          <div className="queue-actions">
+                            <button
+                              type="button"
+                              data-queue-move="up"
+                              aria-label={`Move ${track.title} up`}
+                              title="Move up"
+                              disabled={i === 0}
+                              onClick={() => {
+                                const next = i - 1;
+                                reorderMusicTrack(track.id, -1);
+                                if (next === 0) {
+                                  requestAnimationFrame(() => {
+                                    const row =
+                                      dock.current?.querySelectorAll('.music-queue li')[0];
+                                    (
+                                      row?.querySelector<HTMLButtonElement>(
+                                        'button[data-queue-move="down"]:not(:disabled)',
+                                      ) || row?.querySelector<HTMLButtonElement>('.queue-track')
+                                    )?.focus();
+                                  });
+                                }
+                              }}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              data-queue-move="down"
+                              aria-label={`Move ${track.title} down`}
+                              title="Move down"
+                              disabled={i === queue.tracks.length - 1}
+                              onClick={() => {
+                                const next = i + 1;
+                                const last = queue.tracks.length - 1;
+                                reorderMusicTrack(track.id, 1);
+                                if (next === last) {
+                                  requestAnimationFrame(() => {
+                                    const row =
+                                      dock.current?.querySelectorAll('.music-queue li')[next];
+                                    (
+                                      row?.querySelector<HTMLButtonElement>(
+                                        'button[data-queue-move="up"]:not(:disabled)',
+                                      ) || row?.querySelector<HTMLButtonElement>('.queue-track')
+                                    )?.focus();
+                                  });
+                                }
+                              }}
+                            >
+                              ↓
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Remove ${track.title} from queue`}
+                              title="Remove from queue"
+                              onClick={() => {
+                                removeMusicTrack(track.id);
+                                requestAnimationFrame(() => {
+                                  const buttons =
+                                    dock.current?.querySelectorAll<HTMLButtonElement>(
+                                      '.queue-track',
+                                    );
+                                  (
+                                    buttons?.[Math.min(i, (buttons?.length || 1) - 1)] ||
+                                    queueButton.current
+                                  )?.focus();
+                                });
+                              }}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ol>
                 )}
               </section>

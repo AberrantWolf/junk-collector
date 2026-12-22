@@ -197,14 +197,18 @@ async function performRequest<T>(
 
 export {
   useMusicQueue,
+  useMusicPlayback,
   addMusicTracks,
   playNextMusicTracks,
   startMusicTracks,
+  pauseMusicPlayback,
+  resumeMusicPlayback,
+  matchesQueuedTrack,
   audioMediaType,
   queuedMessage,
   queueTooLong,
 } from '../player/music-queue';
-export type { QueuedTrack } from '../player/music-queue';
+export type { QueuedTrack, MusicPlaybackState, PlaybackStatus } from '../player/music-queue';
 
 export { OperationScope } from './operation-scope';
 // Browser uploads that outlive the page that started them.

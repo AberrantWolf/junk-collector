@@ -200,52 +200,115 @@
   position: absolute;
   bottom: 100%;
   right: 16px;
-  width: min(600px, calc(100vw - 32px));
+  width: min(560px, calc(100vw - 32px));
   max-height: 55vh;
   overflow: auto;
   background: var(--surface-warm);
   border: 1px solid var(--line);
+  border-radius: 6px 6px 0 0;
   box-shadow: 0 -4px 16px var(--shadow);
-  padding: 16px;
+  padding: 10px 12px;
 }
 .music-queue header {
   display: flex;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   align-items: center;
+  padding-bottom: 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+.music-queue header button {
+  padding: 4px 10px;
+  font-size: 0.78rem;
 }
 .music-queue h3 {
   margin: 0;
+  font-size: 0.95rem;
 }
 .music-queue ol {
-  padding-left: 24px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 .music-queue li {
-  padding: 8px 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
   border-bottom: 1px solid var(--line);
 }
+.music-queue li:nth-child(even) {
+  background: var(--row-stripe, color-mix(in srgb, var(--surface-warm) 75%, var(--accent)));
+}
+.music-queue li:last-child {
+  border-bottom: 0;
+}
 .music-queue li[aria-current="true"] {
+  background: var(--success-surface);
   border-left: 3px solid var(--success-line);
-  padding-left: 8px;
+  padding-left: 3px;
 }
 .queue-track {
-  display: grid;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 2px 4px;
   text-align: left;
   border: 0;
-  width: 100%;
-  gap: 4px;
+  border-radius: 4px;
+  background: transparent;
 }
-.queue-track small {
+.queue-art {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 3px;
+  object-fit: cover;
+  background: var(--artwork-background);
+}
+.queue-art-empty {
+  display: grid;
+  place-items: center;
+  color: var(--artwork-ink);
+  font-size: 0.9rem;
+}
+.queue-track-text {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+  line-height: 1.25;
+}
+.queue-track-text strong,
+.queue-track-text small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.queue-track-text strong {
+  font-size: 0.84rem;
+}
+.queue-track-text small {
+  font-size: 0.74rem;
   color: var(--muted);
 }
 .queue-actions {
   display: flex;
-  justify-content: flex-end;
-  gap: 8px;
+  align-items: center;
+  flex: none;
+  gap: 3px;
 }
 .queue-actions button {
-  padding: 8px 12px;
-  min-height: 40px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font-size: 0.85rem;
+  line-height: 1;
 }
 @media (max-width: 700px) {
   .music-dock {
@@ -267,6 +330,15 @@
     right: 8px;
     width: calc(100vw - 16px);
     max-height: 50vh;
+  }
+}
+@media (max-width: 700px), (pointer: coarse) {
+  .queue-actions {
+    gap: 5px;
+  }
+  .queue-actions button {
+    width: 34px;
+    height: 34px;
   }
 }
 

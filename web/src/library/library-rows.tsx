@@ -10,6 +10,10 @@ import React, {
   playNextMusicTracks,
   startMusicTracks,
   useMusicQueue,
+  useMusicPlayback,
+  pauseMusicPlayback,
+  resumeMusicPlayback,
+  matchesQueuedTrack,
   queuedMessage,
   queueTooLong,
 } from '../shared/runtime';
@@ -343,14 +347,23 @@ function RowMessage({
     </>
   );
 }
-// Clears "Playing …" once the queue's current track is no longer this row's.
-// Only a row showing that message watches the queue.
+// Clears "Playing …" once the queue's current track is no longer this row's,
+// or once playback stops/pauses after starting.
+// Only a row showing that message watches the queue and playback state.
 function PlayingWatch({ row, onGone }: { row: string; onGone: () => void }) {
   const queue = useMusicQueue();
+  const playback = useMusicPlayback();
+  const sawPlaying = useRef(false);
   const current = queue.tracks.find((track) => track.id === queue.current);
   useEffect(() => {
-    if (current?.itemId !== row) onGone();
-  }, [current?.itemId, row]);
+    if (playback.status === 'playing' && current?.itemId === row) {
+      sawPlaying.current = true;
+      return;
+    }
+    if (current?.itemId !== row || (sawPlaying.current && playback.status !== 'playing')) {
+      onGone();
+    }
+  }, [current?.itemId, playback.status, row]);
   return null;
 }
 
@@ -366,7 +379,7 @@ function RowTracks({
 }: {
   id: string;
   row: LibraryRow;
-  onMessage: (message: Message) => void;
+  onMessage: (message: Message | undefined) => void;
   onOpen: () => void;
   onAddTrackToList?: (source: string, track: number) => void;
   onSessionExpired: () => void;
@@ -456,6 +469,11 @@ function RowTracks({
   );
   const left = tracks?.rows.some((value) => value.album_selection === 'excluded');
   const choose = tracks?.rows.some((value) => value.album_selection === 'needs_review');
+  const queue = useMusicQueue();
+  const playback = useMusicPlayback();
+  const currentTrack = playback.trackId
+    ? queue.tracks.find((track) => track.id === playback.trackId)
+    : undefined;
   const source = queueSource(row);
   function act(kind: 'play' | 'next' | 'queue', group: Availability[]) {
     const playable = playableTrack(group);
@@ -524,21 +542,61 @@ function RowTracks({
                 const number = first.display_position ?? first.track_position;
                 const name = `${number}. ${first.title}`;
                 const length = minutes(first);
+                const variants =
+                  currentTrack && currentTrack.sourceId === undefined
+                    ? group.flatMap((variant) =>
+                        variant.state.status === 'available'
+                          ? [
+                              {
+                                representationId: variant.state.representation_id,
+                                fileIndex: variant.state.file_index,
+                              },
+                            ]
+                          : [],
+                      )
+                    : undefined;
+                const isCurrent = matchesQueuedTrack(currentTrack, {
+                  itemId: row.id,
+                  sourceId: first.source_representation_id,
+                  sourcePosition: first.track_position,
+                  variants,
+                });
+                const isPlaying = isCurrent && playback.status === 'playing';
+                const isPaused = isCurrent && playback.status === 'paused';
                 return (
-                  <li className="row-track" key={trackKey(first)}>
+                  <li
+                    className={`row-track${isCurrent ? ' current' : ''}${isPlaying ? ' playing' : ''}`}
+                    key={trackKey(first)}
+                    aria-current={isCurrent ? 'true' : undefined}
+                  >
                     <button
                       type="button"
-                      className="row-track-play"
-                      disabled={!playable}
-                      aria-label={`Play ${name}`}
+                      className={`row-track-play${isPlaying ? ' playing' : ''}`}
+                      disabled={!playable && !isPlaying}
+                      aria-label={isPlaying ? `Pause ${name}` : `Play ${name}`}
                       title={
-                        playable
-                          ? 'Play now (replaces your queue)'
-                          : 'Can’t play in this browser. Open the entry to download it.'
+                        isPlaying
+                          ? 'Pause'
+                          : isPaused
+                            ? 'Resume'
+                            : playable
+                              ? 'Play now (replaces your queue)'
+                              : 'Can’t play in this browser. Open the entry to download it.'
                       }
-                      onClick={() => act('play', group)}
+                      onClick={() => {
+                        if (isPlaying) {
+                          pauseMusicPlayback();
+                          setMessage(undefined);
+                        } else if (isPaused && resumeMusicPlayback()) {
+                          return;
+                        } else {
+                          act('play', group);
+                        }
+                      }}
                     >
-                      <span aria-hidden="true">▶</span>
+                      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path d={isPlaying ? 'M7 5h4v14H7z M14 5h4v14h-4z' : 'M8 5v14l12-7z'} />
+                      </svg>
                     </button>
                     <span className="row-track-title">
                       <span className="row-track-number">{number}</span> {first.title}

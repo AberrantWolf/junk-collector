@@ -49,10 +49,17 @@ export function queuedMessage(
   };
 }
 type Queue = { tracks: QueuedTrack[]; current: string | null; playRequest?: string };
+export type PlaybackStatus = 'idle' | 'playing' | 'paused';
+export type MusicPlaybackState = { trackId: string | null; status: PlaybackStatus };
+type PlaybackController = { pause: () => void; resume: () => void };
 const empty: Queue = { tracks: [], current: null };
+const idlePlayback: MusicPlaybackState = { trackId: null, status: 'idle' };
 let owner: string | undefined;
 let state: Queue = empty;
+let playbackState: MusicPlaybackState = idlePlayback;
+let playbackController: PlaybackController | null = null;
 const listeners = new Set<() => void>();
+const playbackListeners = new Set<() => void>();
 const storageKey = () => `collector.music-queue.v1.${owner}`;
 const uuid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f-]{36}$/i.test(v);
 function valid(v: QueuedTrack) {
@@ -96,10 +103,62 @@ function publish(next: Queue, persist = true) {
     }
   for (const listener of listeners) listener();
 }
+function notifyPlayback() {
+  for (const listener of playbackListeners) listener();
+}
+export function setMusicPlaybackState(next: MusicPlaybackState) {
+  if (playbackState.trackId === next.trackId && playbackState.status === next.status) return;
+  playbackState = next;
+  notifyPlayback();
+}
+export function useMusicPlayback() {
+  return useSyncExternalStore(
+    (listener) => {
+      playbackListeners.add(listener);
+      return () => {
+        playbackListeners.delete(listener);
+      };
+    },
+    () => playbackState,
+  );
+}
+export function registerMusicPlaybackController(controller: PlaybackController | null) {
+  playbackController = controller;
+}
+export function pauseMusicPlayback() {
+  if (!playbackController) return false;
+  playbackController.pause();
+  return true;
+}
+export function resumeMusicPlayback() {
+  if (!playbackController) return false;
+  playbackController.resume();
+  return true;
+}
+export function matchesQueuedTrack(
+  track: QueuedTrack | undefined,
+  target: {
+    itemId: string;
+    sourceId: string;
+    sourcePosition: number;
+    variants?: ReadonlyArray<{ representationId: string; fileIndex: number }>;
+  },
+): boolean {
+  if (!track || track.itemId !== target.itemId) return false;
+  if (track.sourceId !== undefined && track.sourcePosition !== undefined) {
+    return track.sourceId === target.sourceId && track.sourcePosition === target.sourcePosition;
+  }
+  return (
+    target.variants?.some(
+      (v) => v.representationId === track.representationId && v.fileIndex === track.fileIndex,
+    ) ?? false
+  );
+}
 export function setMusicQueueUser(user?: string) {
   setPlaybackPreferenceUser(user);
   if (owner === user) return;
   owner = user;
+  setMusicPlaybackState(idlePlayback);
   let next = empty;
   if (user)
     try {
@@ -192,6 +251,7 @@ export function reorderMusicTrack(id: string, delta: number) {
   publish({ ...state, tracks });
 }
 export function clearMusicQueue() {
+  setMusicPlaybackState(idlePlayback);
   publish(empty);
 }
 export function musicTrackUrl(track: QueuedTrack) {

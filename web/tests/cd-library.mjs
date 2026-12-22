@@ -358,6 +358,18 @@ try {
   assert.equal(wav.headers()['content-type'], 'audio/wav');
   assert.equal(wav.headers()['accept-ranges'], 'bytes');
   await expect.poll(() => audio.evaluate((a) => !a.paused && a.currentTime > 0.1)).toBe(true);
+  // Active track in the expanded Music library view can pause and resume playback.
+  const pauseTrackButton = album
+    .getByRole('region', { name: /^Tracks of / })
+    .locator('.row-track')
+    .first()
+    .locator('.row-track-play');
+  await expect(pauseTrackButton).toHaveAttribute('aria-label', /^Pause /);
+  await pauseTrackButton.click();
+  await expect.poll(() => audio.evaluate((a) => a.paused)).toBe(true);
+  await expect(pauseTrackButton).toHaveAttribute('aria-label', /^Play /);
+  await pauseTrackButton.click();
+  await expect.poll(() => audio.evaluate((a) => !a.paused)).toBe(true);
   assert.deepEqual(errors, []);
   console.log(
     'CD library UI passed: saved collection defaults, preserved uninspected original without acquisition, one-click library batch, automatic structure/response/audio confirmation, the CD verified and its row found after a reload, no excluded rows or empty result pages across 104 skipped entries, mobile format settings, and real Original WAV, Opus and FLAC playback from the raw CD, and live seek.',

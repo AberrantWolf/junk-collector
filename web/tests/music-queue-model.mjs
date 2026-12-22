@@ -163,4 +163,103 @@ test('personal queue isolation, ordering, storage limits and sign-out', async ()
   console.log(
     'Queue messages passed: a full queue is an error, partial adds say how many, and the limit is the constant.',
   );
+
+  // Track matching and ephemeral playback state/control.
+  const itemA = randomUUID();
+  const itemB = randomUUID();
+  const source1 = randomUUID();
+  const source2 = randomUUID();
+  const preparedRep = randomUUID();
+  const sourcedTrack = {
+    id: randomUUID(),
+    itemId: itemA,
+    collectionId: randomUUID(),
+    album: 'Album A',
+    artist: 'Artist A',
+    title: 'Track 1',
+    position: 1,
+    representationId: preparedRep,
+    fileIndex: 0,
+    mediaType: 'audio/flac',
+    sourceId: source1,
+    sourcePosition: 1,
+  };
+  assert.equal(
+    model.matchesQueuedTrack(sourcedTrack, { itemId: itemA, sourceId: source1, sourcePosition: 1 }),
+    true,
+    'sourced track did not match its own disc/position',
+  );
+  assert.equal(
+    model.matchesQueuedTrack(sourcedTrack, { itemId: itemA, sourceId: source2, sourcePosition: 1 }),
+    false,
+    'sourced track matched a different disc with the same track number',
+  );
+  assert.equal(
+    model.matchesQueuedTrack(sourcedTrack, { itemId: itemA, sourceId: source1, sourcePosition: 2 }),
+    false,
+    'sourced track matched a different track number',
+  );
+  assert.equal(
+    model.matchesQueuedTrack(sourcedTrack, { itemId: itemB, sourceId: source1, sourcePosition: 1 }),
+    false,
+    'sourced track matched a different item',
+  );
+  const directFileTrack = {
+    id: randomUUID(),
+    itemId: itemA,
+    collectionId: randomUUID(),
+    album: 'Album A',
+    title: '01.flac',
+    position: 1,
+    representationId: source1,
+    fileIndex: 2,
+    mediaType: 'audio/flac',
+  };
+  assert.equal(
+    model.matchesQueuedTrack(directFileTrack, {
+      itemId: itemA,
+      sourceId: source1,
+      sourcePosition: 1,
+      variants: [{ representationId: source1, fileIndex: 2 }],
+    }),
+    true,
+    'direct-file track did not match by representation and file index',
+  );
+  assert.equal(
+    model.matchesQueuedTrack(directFileTrack, {
+      itemId: itemA,
+      sourceId: source1,
+      sourcePosition: 1,
+      variants: [{ representationId: source1, fileIndex: 0 }],
+    }),
+    false,
+    'direct-file track matched the wrong file index',
+  );
+
+  let pausedCalls = 0;
+  let resumedCalls = 0;
+  assert.equal(model.pauseMusicPlayback(), false);
+  assert.equal(model.resumeMusicPlayback(), false);
+  model.registerMusicPlaybackController({
+    pause: () => pausedCalls++,
+    resume: () => resumedCalls++,
+  });
+  assert.equal(model.pauseMusicPlayback(), true);
+  assert.equal(model.resumeMusicPlayback(), true);
+  assert.equal(pausedCalls, 1);
+  assert.equal(resumedCalls, 1);
+  model.setMusicQueueUser('dave');
+  model.addMusicTracks([first]);
+  const storedBefore = values.get(key('dave'));
+  model.setMusicPlaybackState({ trackId: sourcedTrack.id, status: 'playing' });
+  assert.equal(
+    values.get(key('dave')),
+    storedBefore,
+    'ephemeral playback status must not be persisted to localStorage',
+  );
+  model.registerMusicPlaybackController(null);
+  model.clearMusicQueue();
+  console.log(
+    'Playback state and track matching passed: disc/position and file fallback match cleanly, controller toggles without persisting playback status.',
+  );
 });

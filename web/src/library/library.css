@@ -78,6 +78,16 @@ div.collection-row {
 .row-track:first-child {
   border-top: 0;
 }
+.row-track.current {
+  background: var(--success-surface);
+  border-left: 3px solid var(--success-line);
+  margin-inline: -6px;
+  padding: 3px 6px 3px 3px;
+  border-radius: 3px;
+}
+.row-track.current .row-track-title {
+  font-weight: 600;
+}
 .row-track-play {
   flex: none;
   width: 30px;
@@ -88,6 +98,14 @@ div.collection-row {
   display: grid;
   place-items: center;
   font-size: 11px;
+}
+.row-track-play svg {
+  width: 14px;
+  height: 14px;
+}
+.row-track-play.playing {
+  background: var(--accent);
+  border-color: var(--success-line);
 }
 .row-track-title {
   flex: 1;
@@ -260,6 +278,18 @@ div.collection-row {
   align-items: center;
   gap: 0.5rem;
   padding: 0.35rem 0.4rem;
+}
+.credit-track-list li.current {
+  background: var(--success-surface);
+  border-left: 3px solid var(--success-line);
+  padding-left: calc(0.4rem - 3px);
+}
+.credit-track-list li.current .credit-track-title {
+  font-weight: 600;
+}
+.credit-track-list .track-play.playing {
+  background: var(--accent);
+  border-color: var(--success-line);
 }
 .credit-track-title {
   margin-right: auto;

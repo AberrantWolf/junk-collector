@@ -81,7 +81,7 @@ export function queueTrack(item: QueueSource, row: Availability) {
     itemId: item.id,
     collectionId: item.collection_id,
     album: item.title,
-    artist: item.subtitle || undefined,
+    artist: row.artist || item.subtitle || undefined,
     title: row.title,
     position: row.display_position ?? row.track_position,
     representationId: saved?.representation_id || row.source_representation_id,

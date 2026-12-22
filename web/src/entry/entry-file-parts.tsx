@@ -104,6 +104,7 @@ export function AddFileToQueue({
         itemId: item.id,
         collectionId: item.collection_id,
         album: item.title,
+        artist: item.subtitle || undefined,
         title: file.name,
         position: file.index + 1,
         representationId: representation.id,
