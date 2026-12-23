@@ -4,6 +4,7 @@ collector.toml
 collector.toml.*.bak
 target
 web/node_modules
+web/dist
 web/test-results
 deploy/container/.env
 deploy/container/.env.*

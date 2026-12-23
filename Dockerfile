@@ -1,3 +1,11 @@
+FROM node:24-bookworm-slim AS web
+WORKDIR /build/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/build.mjs web/build-guard.mjs web/index.html web/tsconfig.json ./
+COPY web/src ./src
+RUN npm run build
+
 FROM rust:1-slim-bookworm AS chef
 RUN apt-get update && apt-get install -y --no-install-recommends cmake pkg-config libssl-dev git ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN cargo install cargo-chef --locked
@@ -15,7 +23,7 @@ COPY --from=planner /build/recipe.json recipe.json
 RUN cargo chef cook --release --locked --recipe-path recipe.json -p collector-server -p collector-media
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-COPY web/dist ./web/dist
+COPY --from=web /build/web/dist ./web/dist
 RUN cargo build --locked --release -p collector-server -p collector-media
 
 # Optional lean target. The default release image below contains both executables

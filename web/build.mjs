@@ -1,6 +1,8 @@
 import { build } from 'esbuild';
-import { readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { sharedRuntimeGuard } from './build-guard.mjs';
+await mkdir('dist', { recursive: true });
+await copyFile('index.html', 'dist/index.html');
 await build({
   entryPoints: ['src/shell/app.tsx'],
   bundle: true,

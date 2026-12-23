@@ -231,6 +231,7 @@ export async function bulkLibraryJourney(page, { scratch, hasFlac, startProvider
       livePlayer.locator('audio').evaluate((audio) => !audio.paused && audio.currentTime > 0),
     )
     .toBe(true);
+  await livePlayer.getByRole('button', { name: 'Pause', exact: true }).click();
   if (hasFlac) {
     // Extra formats are reached from Settings → Storage.
     const storage = await settingsSection(page, 'Storage');
@@ -339,9 +340,10 @@ export async function bulkLibraryJourney(page, { scratch, hasFlac, startProvider
     }, availability[1].state.representation_id);
     await directPlayer.getByRole('button', { name: 'Pause', exact: true }).click();
     await directPlayer.locator('audio').evaluate((audio) => (audio.loop = false));
+    // Playing a different track from the expanded library row replaces the queue.
     await album
       .locator('.row-track')
-      .last()
+      .first()
       .getByRole('button', { name: /^Play \d+\. / })
       .click();
     await page.waitForFunction(() => {

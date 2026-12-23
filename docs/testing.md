@@ -7,20 +7,21 @@ request. Run the relevant ones locally before pushing:
 
 ```sh
 python3 scripts/check_architecture.py                       # crate layering, doc links, shell type-ids
-python3 scripts/api_contract.py                             # OpenAPI + generated TypeScript contract
 python3 -B -m unittest discover -s scripts -p 'test_*.py'   # helper script tests
+npm --prefix web ci
+npm --prefix web run format:check                           # Biome formatting
+npm --prefix web run lint                                   # Biome lint
+npm --prefix web run check                                  # TypeScript
+npm --prefix web run test:models                            # screen rules in plain Node, no browser
+npm --prefix web run build                                  # build embedded web assets (generated, not committed)
+python3 scripts/api_contract.py                             # OpenAPI + generated TypeScript contract
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-npm --prefix web ci
-npm --prefix web run format:check                           # Biome formatting
-npm --prefix web run check                                  # TypeScript
-npm --prefix web run test:models                            # screen rules in plain Node, no browser
-npm --prefix web run build && git diff --exit-code -- web/dist
 ```
 
-The server embeds `web/dist`, so commit the rebuilt assets with any web change and
-rebuild the server binary afterwards.
+`web/dist/` is generated and not tracked in Git. Always run `npm --prefix web run build`
+before `cargo build -p collector-server` (and after any web source change).
 
 ## Model tests
 
@@ -80,6 +81,7 @@ too where you run those.
 
 ```sh
 npm --prefix web exec -- playwright install chromium chrome
+npm --prefix web run build
 cargo build --locked -p collector-server -p collector-media
 
 npm --prefix web run test:smoke          # short end-to-end check against a real server

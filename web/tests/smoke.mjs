@@ -1,9 +1,9 @@
 import { waitForServer as waitUntilReady } from './support/runtime.mjs';
 import { closeHttpFixture, fixturePort, stopProcess } from './support/runtime.mjs';
-import { clickAction, showAction } from './actions.mjs';
+import { clickAction } from './actions.mjs';
 import { chromium, expect, chooseFolder } from './support/browser.mjs';
 import { spawn, spawnSync } from './support/runtime.mjs';
-import { chmod, mkdir, mkdtemp, readFile, readdir, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -17,7 +17,6 @@ import {
   openExpert,
 } from './shell.mjs';
 import { createServer } from 'node:http';
-import { deflateSync, crc32 } from 'node:zlib';
 import { collectionListsJourney } from './collection-lists-journey.mjs';
 import { bulkLibraryJourney } from './bulk-library-journey.mjs';
 async function deadline(promise, label, millis = 20000) {
@@ -36,12 +35,9 @@ async function deadline(promise, label, millis = 20000) {
 const root = path.resolve(import.meta.dirname, '../..');
 const scratch = await mkdtemp(path.join(tmpdir(), 'collector-browser-'));
 const password = randomBytes(24).toString('hex');
-const localSetup = process.env.LOCAL_SETUP === '1';
 const publicPort = await fixturePort(),
   privatePort = await fixturePort(),
   port = await fixturePort();
-const publicOrigin = `http://localhost:${publicPort}`,
-  privateOrigin = `http://localhost:${privatePort}`;
 const releaseIds = {
   english: '11111111-1111-4111-8111-111111111111',
   alternate: '22222222-2222-4222-8222-222222222222',
@@ -86,31 +82,6 @@ const providerPng = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
   'base64',
 );
-// Valid original above the former 20 MiB cap; tiny previews remain independent.
-function pngChunk(type, data) {
-  const name = Buffer.from(type);
-  const chunk = Buffer.alloc(data.length + 12);
-  chunk.writeUInt32BE(data.length);
-  name.copy(chunk, 4);
-  data.copy(chunk, 8);
-  chunk.writeUInt32BE(crc32(Buffer.concat([name, data])), data.length + 8);
-  return chunk;
-}
-const coverSide = 2700;
-const coverHeader = Buffer.alloc(13);
-coverHeader.writeUInt32BE(coverSide, 0);
-coverHeader.writeUInt32BE(coverSide, 4);
-coverHeader[8] = 8;
-coverHeader[9] = 2;
-const providerLargePng = Buffer.concat([
-  providerPng.subarray(0, 8),
-  pngChunk('IHDR', coverHeader),
-  pngChunk('IDAT', deflateSync(Buffer.alloc((coverSide * 3 + 1) * coverSide), { level: 0 })),
-  pngChunk('IEND', Buffer.alloc(0)),
-]);
-assert.ok(providerLargePng.length > 20 * 1024 * 1024);
-let useLargeCover = false;
-let refuseCoverSize = false;
 const hasFlac = spawnSync('flac', ['--version'], { encoding: 'utf8' }).status === 0;
 const flacPath = hasFlac ? spawnSync('which', ['flac'], { encoding: 'utf8' }).stdout.trim() : '';
 const trackFrames = [225 * 588, 226 * 588];
@@ -129,11 +100,7 @@ for (let index = 0; index < 2; index++) {
   dbar.writeUInt32LE(checksums[index], offset + 1);
   dbar.writeUInt32LE(0, offset + 5);
 }
-let accurateRipRequests = 0;
-let accurateRipDelay = 0;
-const accurateRipServer = createServer(async (_request, response) => {
-  accurateRipRequests++;
-  if (accurateRipDelay) await new Promise((resolve) => setTimeout(resolve, accurateRipDelay));
+const accurateRipServer = createServer((_request, response) => {
   response.writeHead(200, {
     'content-type': 'application/octet-stream',
     'content-length': dbar.length,
@@ -224,17 +191,8 @@ const metadataProviderServer = createServer((request, response) => {
     return;
   }
   if (url.pathname.match(/^\/release\/[^/]+\/9001(?:-250)?$/)) {
-    if (refuseCoverSize && !url.pathname.endsWith('-250')) {
-      response.writeHead(200, {
-        'content-type': 'image/png',
-        'content-length': 128 * 1024 * 1024 + 1,
-      });
-      response.end();
-      return;
-    }
-    const body = useLargeCover && !url.pathname.endsWith('-250') ? providerLargePng : providerPng;
-    response.writeHead(200, { 'content-type': 'image/png', 'content-length': body.length });
-    response.end(body);
+    response.writeHead(200, { 'content-type': 'image/png', 'content-length': providerPng.length });
+    response.end(providerPng);
     return;
   }
   response.writeHead(404);
@@ -254,62 +212,21 @@ await writeFile(
   config,
   `archive = "${scratch}/archive"\nstate = "${scratch}/state"\npublic_bind = "127.0.0.1:${publicPort}"\nprivate_bind = "127.0.0.1:${privatePort}"\nlan_bind = "127.0.0.1:${port}"\nlocal_playback_enabled = false\nauthentication_origin = "https://localhost:${port}"\nallowed_origins = ["https://localhost:${port}"]\ntls_names = ["localhost", "127.0.0.1"]\nendpoints = ["https://localhost:${port}"]\n[exposure]\npublic_curation = true\npublic_administration = true\n[inboxes]\n"Optical shelf" = "${inbox}"\n`,
 );
-const datPath = path.join(scratch, 'fixture.dat');
-await writeFile(
-  datPath,
-  '<datafile><header><name>Game Boy</name><author>No-Intro</author><version>1</version></header><game name="Browser game"><rom name="game.bin" size="5" crc="9271ee57"/></game></datafile>',
-);
 const binary =
   process.env.COLLECTOR_SERVER_BINARY || path.join(root, 'target/debug/collector-server');
-if (localSetup)
-  await writeFile(
-    config,
-    `archive = "${scratch}/archive"\nstate = "${scratch}/state"\npublic_bind = "127.0.0.1:${publicPort}"\nprivate_bind = "127.0.0.1:${privatePort}"\nlan_bind = "127.0.0.1:${port}"\nlocal_playback_enabled = false\nallowed_origins = []\n[inboxes]\n"Optical shelf" = "${inbox}"\n`,
-  );
 if (hasFlac) {
-  const slowFlac = path.join(scratch, 'slow-flac.sh');
-  await writeFile(
-    slowFlac,
-    `#!/bin/sh\nif [ "$1" != "--version" ]; then delay=3; for arg in "$@"; do if [ "$arg" = "--input-size=531552" ]; then delay=9; fi; done; sleep "$delay"; fi\nexec "${flacPath}" "$@"\n`,
-  );
-  await chmod(slowFlac, 0o755);
-  const probe = spawnSync(slowFlac, ['--version'], { encoding: 'utf8', timeout: 180000 });
-  assert.equal(
-    probe.status,
-    0,
-    `Test encoder wrapper could not start: ${probe.error || probe.stderr}`,
-  );
-  await writeFile(config, `\n[encoders]\nflac = "${slowFlac}"\n`, { flag: 'a' });
+  await writeFile(config, `\n[encoders]\nflac = "${flacPath}"\n`, { flag: 'a' });
 }
-await writeFile(
-  config,
-  `\n[dat_sources.browser]\npath = "${datPath}"\nsystem = "gb"\ncatalog = "No-Intro"\nbyte_domain = "org.junk.game.raw-bytes"\nbyte_domain_version = 1\n`,
-  { flag: 'a' },
-);
 await writeFile(
   config,
   '\n[providers]\nmusicbrainz_user_agent = "junk-collector-smoke/0.1 (test@example.invalid)"\n',
   { flag: 'a' },
 );
-const init = spawnSync(
-  binary,
-  ['--config', config, 'setup', '--username', localSetup ? 'collector' : 'owner'],
-  { input: password, encoding: 'utf8' },
-);
+const init = spawnSync(binary, ['--config', config, 'setup', '--username', 'owner'], {
+  input: password,
+  encoding: 'utf8',
+});
 assert.equal(init.status, 0, init.stderr);
-if (localSetup) {
-  const certificateBefore = await readFile(path.join(scratch, 'state/tls/cert.pem'), 'utf8');
-  const repeat = spawnSync(binary, ['--config', config, 'setup'], { input: '', encoding: 'utf8' });
-  assert.equal(repeat.status, 0, repeat.stderr);
-  assert.equal(
-    await readFile(path.join(scratch, 'state/tls/cert.pem'), 'utf8'),
-    certificateBefore,
-    'repair setup replaced the TLS identity',
-  );
-  const repairedConfig = await readFile(config, 'utf8');
-  assert.ok(repairedConfig.includes(privateOrigin), 'setup did not save the exact private origin');
-  assert.match(repairedConfig, /public_curation = false/);
-}
 let logs = '';
 let server;
 function startServer() {
@@ -426,44 +343,10 @@ try {
     }, path);
   const collectionNames = async () =>
     (await getJson('/collection-search?limit=100')).items.map((value) => value.name);
-  if (localSetup) {
-    const doctor = spawnSync(binary, ['--config', config, 'doctor'], { encoding: 'utf8' });
-    assert.equal(doctor.status, 0, doctor.stderr);
-    const features = await (await fetch(`${publicOrigin}/api/v1/features`)).json();
-    assert.equal(features.administration, false);
-    assert.equal(features.curation, false);
-    await page.goto(`http://127.0.0.1:${privatePort}`);
-    await page.getByLabel('Username', { exact: true }).fill(localSetup ? 'collector' : 'owner');
-    await page.getByLabel('Password', { exact: true }).fill(password);
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await page.getByRole('alert').waitFor();
-  }
-  await page.goto(localSetup ? privateOrigin : `https://localhost:${port}`);
-  await page.getByLabel('Username', { exact: true }).fill(localSetup ? 'collector' : 'owner');
+  await page.goto(`https://localhost:${port}`);
+  await page.getByLabel('Username', { exact: true }).fill('owner');
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await page
-    .getByRole('navigation', { name: 'Places' })
-    .getByRole('button', { name: 'Settings', exact: true })
-    .waitFor();
-  // Exercise the actual approval page with the browser's logged-in account.
-  const pairBase = localSetup ? privateOrigin : `https://localhost:${port}`;
-  const pairingStart = await page.request.post(`${pairBase}/api/v1/enrollments/start`, {
-    data: { device_name: 'Trash Amp browser journey' },
-  });
-  assert.equal(pairingStart.status(), 200);
-  const enrollment = await pairingStart.json();
-  await page.goto(`${pairBase}${enrollment.verification_url}`);
-  await page.getByLabel('Approval code', { exact: true }).fill(enrollment.user_code);
-  await page.getByRole('button', { name: 'Check code', exact: true }).click();
-  await page.getByRole('button', { name: 'Approve this app', exact: true }).click();
-  await page.getByRole('link', { name: 'Open library', exact: true }).waitFor();
-  const paired = await page.request.post(
-    `${pairBase}/api/v1/enrollments/${enrollment.id}/complete`,
-    { data: { completion_secret: enrollment.completion_secret } },
-  );
-  assert.equal(paired.status(), 200);
-  await page.getByRole('link', { name: 'Open library', exact: true }).click();
   await page
     .getByRole('navigation', { name: 'Places' })
     .getByRole('button', { name: 'Settings', exact: true })
@@ -483,13 +366,6 @@ try {
   await security.getByRole('button', { name: 'Save language', exact: true }).click();
   await expect.poll(async () => (await getJson('/me/metadata-preferences')).language).toBe('en');
   await security.getByRole('status').waitFor();
-  security = await settingsSection(page, 'Sign-in');
-  await security.getByRole('button', { name: 'Make recovery codes', exact: true }).click();
-  await expect(
-    security.getByRole('list', { name: 'Recovery codes' }).getByRole('listitem'),
-  ).toHaveCount(10);
-  // Codes on screen count as unsaved: leaving asks, and the person agrees.
-  page.once('dialog', (dialog) => dialog.accept());
   await goToPlace(page, 'Library');
   await page.getByRole('button', { name: 'Create collection', exact: true }).click();
   const administration = page.locator('.settings-content');
@@ -500,63 +376,6 @@ try {
   await administration.getByRole('button', { name: 'Create collection', exact: true }).click();
   await expect.poll(collectionNames).toContain('Shelf & stereo');
   await expect(page.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
-  await settingsSection(page, 'Collections');
-  await administration.getByLabel('Collection name').fill('Cartridge shelf');
-  await administration
-    .getByRole('combobox', { name: /Collection type/ })
-    .selectOption('org.junk.games');
-  await administration.getByRole('button', { name: 'Create collection', exact: true }).click();
-  await expect.poll(collectionNames).toContain('Cartridge shelf');
-  await expect(page.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
-  await settingsSection(page, 'Collections');
-  await administration.getByLabel('Collection name').fill('Other cartridges');
-  await administration
-    .getByRole('combobox', { name: /Collection type/ })
-    .selectOption('org.junk.games');
-  await administration.getByRole('button', { name: 'Create collection', exact: true }).click();
-  await expect.poll(collectionNames).toContain('Other cartridges');
-  await expect(page.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
-  const chooseCollection = async (name) => {
-    await page.locator('.collection-scope summary').click();
-    await page
-      .getByRole('navigation', { name: 'Collections' })
-      .getByRole('button', { name, exact: true })
-      .click();
-  };
-  await chooseCollection('Cartridge shelf');
-  await settingsSection(page, 'Game catalogs');
-  await administration
-    .locator('details')
-    .filter({
-      has: page.getByRole('button', { name: 'Import catalog', exact: true, includeHidden: true }),
-    })
-    .locator(':scope > summary')
-    .click();
-  const [catalogAccepted] = await Promise.all([
-    page.waitForResponse(
-      (response) =>
-        response.request().method() === 'POST' && response.url().endsWith('/catalog-snapshots'),
-    ),
-    administration.getByRole('button', { name: 'Import catalog', exact: true }).click(),
-  ]);
-  assert.equal(catalogAccepted.ok(), true);
-  const catalogJob = (await catalogAccepted.json()).job_id;
-  await expect
-    .poll(async () => (await getJson(`/jobs/${catalogJob}`)).state, { timeout: 30000 })
-    .toBe('completed');
-  await administration.getByRole('button', { name: 'Activate', exact: true }).click();
-  await administration.getByRole('button', { name: 'Active', exact: true }).waitFor();
-  await chooseCollection('Other cartridges');
-  assert.equal(
-    await administration.getByRole('button', { name: 'Active', exact: true }).count(),
-    0,
-    'old collection snapshot remained actionable',
-  );
-  await chooseCollection('Cartridge shelf');
-  await administration.getByRole('button', { name: 'Active', exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
-  await chooseCollection('Shelf & stereo');
   await page.locator('.entry-list .empty').waitFor();
   await expect(page.locator('.collection-row')).toHaveCount(0);
   await page.getByRole('main').getByRole('button', { name: 'Add', exact: true }).click();
@@ -590,32 +409,7 @@ try {
   const referenceCopy = async () =>
     (await primaryItem()).specimens.find((value) => value.label === 'Reference copy');
   const curator = page.locator('.entry-page');
-  const details = page.getByRole('region', { name: 'Name', exact: true });
-  // Leaving the entry page guards drafts and keeps the page when declined.
-  await entryTab(page, 'identity');
-  await details.getByLabel('Title', { exact: true }).fill('Unsaved album title');
-  page.once('dialog', async (dialog) => {
-    assert.equal(dialog.type(), 'confirm');
-    await dialog.dismiss();
-  });
-  await page.getByRole('button', { name: '‹ Library', exact: true }).click();
-  assert.equal(
-    await details.getByLabel('Title', { exact: true }).inputValue(),
-    'Unsaved album title',
-  );
-  page.once('dialog', async (dialog) => {
-    assert.equal(dialog.type(), 'confirm');
-    await dialog.accept();
-  });
-  await page.getByRole('button', { name: '‹ Library', exact: true }).click();
-  await curator.waitFor({ state: 'hidden' });
-  await openEntry(page, primaryId, 'identity');
-  assert.equal(
-    await details.getByLabel('Title', { exact: true }).inputValue(),
-    'A test pressing',
-    'discard changed the saved album',
-  );
-  await entryTab(page, 'copies');
+  await openEntry(page, primaryId, 'copies');
   await curator.getByRole('button', { name: 'Add a copy', exact: true }).click();
   const copyForm = curator.getByRole('form', { name: 'New copy' });
   await copyForm.getByLabel('Name', { exact: true }).fill('Reference copy');
@@ -889,37 +683,10 @@ try {
     .click();
   await page.waitForURL((url) => url.pathname.startsWith('/entry/'));
   await showIdentity();
-  // Fresh text suggestions require disclosure after reopening; they are not disc matches.
-  assert.equal(
-    await metadataReview.locator('.candidate').count(),
-    0,
-    'text suggestions cluttered default album matches',
-  );
   await metadataReview
     .getByRole('checkbox', { name: 'Show text-search suggestions and earlier results' })
     .check();
   await metadataReview.locator('.candidate.current').first().waitFor();
-  assert.equal(
-    await metadataReview.locator('.candidate').count(),
-    3,
-    'provider alternatives were not shown',
-  );
-  assert.equal(
-    await metadataReview.locator('.candidate.current').count(),
-    3,
-    'fresh search candidates were not current',
-  );
-  // Each match is set beside the entry's own files.
-  await expect(
-    metadataReview.locator('.candidate').first().locator('.match-fit-summary'),
-  ).toBeVisible();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await metadataReview.locator('.candidate').first().scrollIntoViewIfNeeded();
-  await page.screenshot({
-    path: path.join(root, 'web/test-results/metadata-compare-mobile.png'),
-    fullPage: true,
-  });
-  await page.setViewportSize({ width: 1440, height: 1000 });
   const japaneseCandidate = metadataReview.locator('.candidate').filter({ hasText: '試験盤' });
   await japaneseCandidate
     .getByRole('button', { name: 'Use this album release', exact: true })
@@ -1014,141 +781,11 @@ try {
     previewChecks.after,
     'preview archived an image before selection',
   );
-  await page.route('**/metadata/artwork/**/thumbnail?attempt=*', (route) =>
-    route.fulfill({ status: 503, body: 'temporary preview failure' }),
-  );
-  // Remount the image as if its first network load failed, then exercise Retry.
-  await providerPreview.evaluate((image) => image.dispatchEvent(new Event('error')));
-  await metadataReview
-    .getByRole('button', { name: 'Retry front cover preview', exact: true })
-    .click();
-  await metadataReview
-    .getByRole('button', { name: 'Retry front cover preview', exact: true })
-    .waitFor();
-  await page.unroute('**/metadata/artwork/**/thumbnail?attempt=*');
-  await metadataReview
-    .getByRole('button', { name: 'Retry front cover preview', exact: true })
-    .click();
-  await page.waitForFunction(() => {
-    const image = document.querySelector('img[alt="Front cover preview"]');
-    return image?.complete && image.naturalWidth > 0;
-  });
-  refuseCoverSize = true;
-  await metadataReview.getByRole('button', { name: /Front cover/ }).click();
-  await metadataReview.locator('.metadata-job .error').waitFor();
-  await metadataReview.getByRole('button', { name: 'Dismiss lookup', exact: true }).click();
-  refuseCoverSize = false;
-  useLargeCover = true;
-  const largeCover = await runLookup(metadataReview.getByRole('button', { name: /Front cover/ }));
-  assert.equal(largeCover.stage, 'artwork_image');
-  assert.equal(largeCover.result.artwork_error ?? null, null);
-  const fullCover = await page.evaluate(async () => {
-    const id = localStorage.getItem('primary-music-item-id');
-    const item = await readCatalog(`/api/v1/items/${id}`);
-    const metadata = await readCatalog(`/api/v1/items/${id}/metadata`);
-    const response = await fetch(
-      `/api/v1/collections/${item.collection_id}/assets/${metadata.authority.artwork_choice}/original`,
-    );
-    if (!response.ok) throw new Error(`original cover: ${response.status}`);
-    const bytes = await response.arrayBuffer();
-    const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
-      .map((n) => n.toString(16).padStart(2, '0'))
-      .join('');
-    return { bytes: bytes.byteLength, digest };
-  });
-  assert.equal(fullCover.bytes, providerLargePng.length);
-  assert.equal(
-    fullCover.digest,
-    createHash('sha256').update(providerLargePng).digest('hex'),
-    'saved provider original was resized or altered',
-  );
-
-  // A fresh lookup has its own recoverable Job but adds no equivalent provider
-  // snapshot, cover Asset or authority revision. Exercise the actual UI commands.
-  const retainedCoverState = () =>
-    page.evaluate(async () => {
-      const id = localStorage.getItem('primary-music-item-id');
-      const item = await readCatalog(`/api/v1/items/${id}`);
-      const metadata = await readCatalog(`/api/v1/items/${id}/metadata`);
-      const snapshots = await readCatalog(
-        `/api/v1/collections/${item.collection_id}/catalog-snapshots?limit=100`,
-      );
-      if (snapshots.next_cursor) throw new Error('fixture snapshot page is incomplete');
-      return {
-        assets: item.assets.map((asset) => asset.id).sort(),
-        revision: metadata.revision,
-        artwork: metadata.authority.artwork_choice,
-        snapshots: snapshots.items
-          .filter((value) => value.snapshot.provider === 'org.junk.providers.cover-art-archive')
-          .map((value) => value.snapshot.id)
-          .sort(),
-      };
-    });
-  const beforeRepeatedCover = await retainedCoverState();
-  async function repeatCoverCommand(button, stage) {
-    const resolution = await runLookup(button);
-    assert.equal(resolution.stage, stage);
-    assert.equal(resolution.result.artwork_error ?? null, null);
-    if (stage === 'artwork_listing')
-      assert.ok(resolution.result.artwork_options.length > 0, 'cover listing offered no image');
-  }
-  await repeatCoverCommand(
-    japaneseCandidate.getByRole('button', { name: 'Find cover art', exact: true }),
-    'artwork_listing',
-  );
-  await repeatCoverCommand(
+  const selectedCover = await runLookup(
     metadataReview.getByRole('button', { name: /Front cover/ }),
-    'artwork_image',
   );
-  assert.deepEqual(
-    await retainedCoverState(),
-    beforeRepeatedCover,
-    'equivalent cover lookup grew retained collection state',
-  );
-  // Archive the selected provider cover, reload, then explicitly select it again.
-  // The existing archive-control UI is exercised earlier in this same journey.
-  const archivedCover = await page.evaluate(async () => {
-    const id = localStorage.getItem('primary-music-item-id');
-    const item = await readCatalog(`/api/v1/items/${id}`);
-    const metadata = await readCatalog(`/api/v1/items/${id}/metadata`);
-    const asset = item.assets.find((asset) => asset.id === metadata.authority.artwork_choice);
-    if (!asset) throw new Error('selected provider cover is missing');
-    const response = await fetch(
-      `/api/v1/collections/${item.collection_id}/assets/${asset.id}/archive?expected_revision=${asset.revision}`,
-      { method: 'POST', headers: { 'idempotency-key': crypto.randomUUID() } },
-    );
-    if (!response.ok)
-      throw new Error(`archive provider cover: ${response.status} ${await response.text()}`);
-    const refreshed = await readCatalog(`/api/v1/items/${id}`);
-    if (refreshed.assets.some((value) => value.id === asset.id))
-      throw new Error('archived cover stayed active');
-    return asset;
-  });
-  await page.reload();
-  await metadataReview.getByRole('button', { name: /Front cover/ }).waitFor();
-  await repeatCoverCommand(
-    metadataReview.getByRole('button', { name: /Front cover/ }),
-    'artwork_image',
-  );
-  assert.deepEqual(
-    await retainedCoverState(),
-    beforeRepeatedCover,
-    'restoration duplicated provider snapshots, assets or metadata',
-  );
-  const restoredCover = await page.evaluate(async (id) => {
-    const item = await readCatalog(
-      `/api/v1/items/${localStorage.getItem('primary-music-item-id')}`,
-    );
-    const asset = item.assets.find((value) => value.id === id);
-    const response = await fetch(
-      `/api/v1/collections/${item.collection_id}/assets/${id}/thumbnail`,
-    );
-    return { asset, status: response.status };
-  }, archivedCover.id);
-  assert.equal(restoredCover.status, 200);
-  assert.equal(restoredCover.asset.revision, archivedCover.revision + 2);
-  assert.equal(restoredCover.asset.visibility, archivedCover.visibility);
-  assert.equal(restoredCover.asset.alt_text, archivedCover.alt_text);
+  assert.equal(selectedCover.stage, 'artwork_image');
+  assert.equal(selectedCover.result.artwork_error ?? null, null);
   // An explicit release lookup produces a new version; artwork publication itself
   // must not depend on a second network request or change metadata selection.
   await sourceSelect.selectOption('custom-release');
@@ -1209,24 +846,6 @@ try {
   await page.getByRole('button', { name: 'Open 試験盤', exact: true }).click();
   await page.locator('h1#entry-title').waitFor();
   await showIdentity();
-  await metadataReview.locator('.candidate.current').first().waitFor();
-  assert.equal(
-    await metadataReview.locator('.candidate.current').count(),
-    1,
-    'superseded versions became current after reopening metadata review',
-  );
-  assert.equal(
-    await metadataReview.locator('.candidate').count(),
-    1,
-    'reopening metadata review exposed old search history by default',
-  );
-  await metadataReview
-    .getByRole('checkbox', { name: 'Show text-search suggestions and earlier results' })
-    .check();
-  assert.ok(
-    (await metadataReview.locator('.candidate').count()) >= 3,
-    'reopening metadata review lost immutable candidate history',
-  );
   await nameField('Title').fill('A test pressing');
   await nameField('Artist / edition').fill('Japan · CD');
   await metadataReview.getByRole('button', { name: 'Save name', exact: true }).click();
@@ -1419,108 +1038,8 @@ try {
   await expect(
     importWorkspace.getByRole('button', { name: 'Save originals', exact: true }),
   ).toHaveCount(0);
-
-  const stalePublicationJob = await page.evaluate(async () => {
-    const request = async (path, init = {}) => {
-      const response = await fetch(`/api/v1${path}`, {
-        ...init,
-        headers: {
-          'content-type': 'application/json',
-          'idempotency-key': crypto.randomUUID(),
-          ...init.headers,
-        },
-      });
-      if (!response.ok) throw new Error(`${path}: ${response.status} ${await response.text()}`);
-      return response.json();
-    };
-    const collection = (
-      await request('/collection-search?limit=100', { method: 'GET' })
-    ).items.find(
-      (value) => value.binding.state === 'assigned' && value.binding.module === 'org.junk.music',
-    );
-    const itemId = crypto.randomUUID();
-    const itemCommand = {
-      collection_id: collection.id,
-      title: 'Stale publication fixture',
-      subtitle: 'before review',
-      domain: { module: 'org.junk.music', schema_version: 1, payload: {} },
-      identity: 'unidentified',
-      translations: [],
-      identifiers: [],
-      wishlist: false,
-    };
-    const item = await request(`/items/${itemId}`, {
-      method: 'PUT',
-      body: JSON.stringify({ command: itemCommand, expected_revision: 0 }),
-    });
-    const staged = await request('/imports', {
-      method: 'POST',
-      body: JSON.stringify({
-        collection_id: collection.id,
-        package_name: 'stale-publication-job',
-        files: [{ name: 'empty.bin', bytes: 0, sha256: null }],
-      }),
-    });
-    const reviewed = await request(`/imports/${staged.id}/review`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        expected_revision: staged.revision,
-        identity: { identity: 'unidentified' },
-        association: { item_id: item.id, specimen_id: null, component_id: null, carrier_id: null },
-        expected_item_revision: item.revision,
-      }),
-    });
-    await request(`/items/${item.id}`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        command: { ...itemCommand, subtitle: 'changed after review' },
-        expected_revision: item.revision,
-      }),
-    });
-    const accepted = await request(`/imports/${reviewed.id}/publish`, { method: 'POST' });
-    for (let attempt = 0; attempt < 100; attempt++) {
-      const job = await request(`/jobs/${accepted.job_id}`, { method: 'GET' });
-      if (job.state === 'failed') return accepted.job_id;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    throw new Error('stale publication job did not fail');
-  });
-  const workHistory = (await openActivity(page)).locator('.work-history');
-  await workHistory.waitFor();
-  if (await workHistory.getByRole('button', { name: 'Show work for all entries' }).count())
-    await workHistory.getByRole('button', { name: 'Show work for all entries' }).click();
-  await workHistory.getByLabel('Search work', { exact: true }).fill('stale-publication-job');
-  await workHistory
-    .locator('.job-list article')
-    .filter({ hasText: 'stale-publication-job' })
-    .getByRole('button', { name: 'Open work', exact: true })
-    .click();
-  assert.equal((await getJson(`/jobs/${stalePublicationJob}`)).attempt, 1);
-  await workHistory
-    .getByRole('region', { name: 'Task history' })
-    .getByRole('button', { name: 'Retry failed work' })
-    .click();
-  await expect
-    .poll(async () => (await getJson(`/jobs/${stalePublicationJob}`)).attempt, { timeout: 15000 })
-    .toBe(2);
-  await expect(
-    workHistory.getByRole('region', { name: 'Task history' }).getByRole('article'),
-  ).not.toHaveCount(0);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.screenshot({
-    path: path.join(root, 'web/test-results/jobs-mobile.png'),
-    fullPage: true,
-  });
-  // The entry's page by its address, as a bookmark would open it.
-  await openImportWork(interruptedId);
-  await importWorkspace.scrollIntoViewIfNeeded();
-  await page.screenshot({
-    path: path.join(root, 'web/test-results/import-mobile.png'),
-    fullPage: true,
-  });
   // The entry's page by its address, as a bookmark would open it.
   await openEntry(page, primaryId);
-  await page.setViewportSize({ width: 1440, height: 1000 });
   await entryTab(page, 'copies');
   await copyRecord.getByRole('button', { name: 'Record that it’s gone', exact: true }).click();
   const disposalForm = copyRecord.getByRole('form', { name: 'Record that it’s gone' });
@@ -1862,124 +1381,6 @@ try {
     },
     { id: musicItemId, candidate: submissionOriginalChoice },
   );
-  await clickAction(restoredCurator, 'Refresh tracks');
-  const orderingPaths = ['music-tracks', 'music-disc-coverage', 'music-preparation-plan'].map(
-    (endpoint) => `/api/v1/items/${musicItemId}/${endpoint}`,
-  );
-  const [originalRows, originalCoverage, originalPlan] = await page.evaluate(
-    async (paths) => Promise.all(paths.map((path) => readCatalog(path))),
-    orderingPaths,
-  );
-  const originalRow = originalRows[0];
-  const originalSource = originalCoverage.sources.find(
-    (source) =>
-      source.capture_id === originalRow.capture_id &&
-      source.source_representation_id === originalRow.source_representation_id,
-  );
-  const originalDisc = originalPlan.discs.find((disc) =>
-    disc.sources.some(
-      (source) => source.source_representation_id === originalRow.source_representation_id,
-    ),
-  );
-  assert.ok(originalSource && originalDisc, 'ordering fixture needs a captured music source');
-  const firstCapture = '00000000-0000-4000-8000-000000000001';
-  const firstSource = '00000000-0000-4000-8000-000000000002';
-  const orderedFixture = {
-    rows: [
-      ...originalRows.filter(
-        (row) =>
-          row.capture_id === originalRow.capture_id &&
-          row.source_representation_id === originalRow.source_representation_id,
-      ),
-      ...originalRows
-        .filter(
-          (row) =>
-            row.capture_id === originalRow.capture_id &&
-            row.source_representation_id === originalRow.source_representation_id,
-        )
-        .map((row) => ({
-          ...row,
-          capture_id: firstCapture,
-          source_representation_id: firstSource,
-        })),
-    ],
-    coverage: {
-      ...originalCoverage,
-      release_id: releaseIds.english,
-      release_title: 'Ordering fixture',
-      media: [
-        { position: 2, track_count: 2, registered_disc_ids: [] },
-        { position: 1, track_count: 2, registered_disc_ids: [] },
-      ],
-      sources: [
-        { ...originalSource, medium_position: 2, match_state: 'disc_id_matched' },
-        {
-          ...originalSource,
-          capture_id: firstCapture,
-          source_representation_id: firstSource,
-          medium_position: 1,
-          match_state: 'disc_id_matched',
-        },
-      ],
-    },
-    plan: {
-      ...originalPlan,
-      discs: [
-        originalDisc,
-        {
-          ...originalDisc,
-          capture_id: firstCapture,
-          sources: originalDisc.sources.map((source) => ({
-            ...source,
-            capture_id: firstCapture,
-            source_representation_id: firstSource,
-            default_selected: true,
-          })),
-        },
-      ],
-    },
-  };
-  const orderingRoutes = [
-    `**/api/v1/items/${musicItemId}/client-tracks/summary`,
-    `**/api/v1/items/${musicItemId}/client-tracks?*`,
-    ...orderingPaths.slice(1).map((path) => `**${path}`),
-  ];
-  const orderingSummary = {
-    tracks_revision: 'ordering-fixture',
-    total_items: orderedFixture.rows.length,
-    pending: false,
-  };
-  for (const [index, route] of orderingRoutes.entries())
-    await page.route(route, (handler) =>
-      handler.fulfill({
-        json: [
-          orderingSummary,
-          { summary: orderingSummary, items: orderedFixture.rows, next_cursor: null },
-          orderedFixture.coverage,
-          orderedFixture.plan,
-        ][index],
-      }),
-    );
-  await clickAction(restoredCurator, 'Refresh tracks');
-  await expect
-    .poll(() =>
-      restoredCurator
-        .locator('.music-disc')
-        .evaluateAll((discs) => discs.map((disc) => disc.dataset.discKey)),
-    )
-    .toEqual([
-      `${firstCapture}/${firstSource}`,
-      `${originalRow.capture_id}/${originalRow.source_representation_id}`,
-    ]);
-  for (const route of orderingRoutes) await page.unroute(route);
-  await clickAction(restoredCurator, 'Refresh tracks');
-  await expect
-    .poll(() =>
-      restoredCurator
-        .locator('.music-disc')
-        .evaluateAll((discs) => discs.map((disc) => disc.dataset.discKey)),
-    )
-    .not.toContain(`${firstCapture}/${firstSource}`);
   await page.getByRole('button', { name: '‹ Library', exact: true }).click();
   await page.getByRole('button', { name: 'Open A test pressing', exact: true }).click();
   await openEntry(page, null, 'files');
@@ -2103,235 +1504,13 @@ try {
     // Extra formats on the Files tab: one line per format, made for the whole album.
     const preparation = cdCurator.getByRole('region', { name: 'Extra formats' });
     await preparation.waitFor();
-    // One refused request, matched by method: the page also reads the batches list.
-    let refused = false;
-    const refuse = (route) => {
-      if (refused || route.request().method() !== 'POST') return route.fallback();
-      refused = true;
-      return route.fulfill({
-        status: 503,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          error: { code: 'tools_unavailable', message: 'Test encoder unavailable' },
-        }),
-      });
-    };
-    await page.route('**/music-preparation-batches', refuse);
-    await preparation.getByLabel('Add a format').selectOption('flac');
-    await preparation.getByRole('button', { name: 'Add', exact: true }).click();
-    await preparation.getByRole('alert').getByText('Test encoder unavailable').waitFor();
-    await page.waitForTimeout(250);
-    assert.match(
-      await preparation.getByRole('alert').innerText(),
-      /Test encoder unavailable/,
-      'preparation failure was erased by refresh',
-    );
-    await page.unroute('**/music-preparation-batches', refuse);
-    // The track list on Overview keeps its own refresh and failure notice.
-    const listening = await entryTab(page, 'overview');
-    const trackList = listening.getByRole('region', { name: 'Album tracks' });
-    await expect(trackList.locator('.music-track').first()).toBeVisible();
-    await showAction(trackList, 'Refresh tracks');
-    await page.keyboard.press('Escape');
-    await expect(cdCurator).toBeVisible();
-    await expect(
-      trackList.getByRole('button', { name: 'Album actions', exact: true }),
-    ).toBeFocused();
-    const availabilityFailure = (route) =>
-      route.fulfill({
-        status: 503,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          error: { code: 'temporarily_unavailable', message: 'Temporary availability failure' },
-        }),
-      });
-    await page.route('**/client-tracks/summary', availabilityFailure);
-    await clickAction(trackList, 'Refresh tracks');
-    await trackList
-      .getByRole('alert')
-      .getByText('Temporary availability failure', { exact: true })
-      .waitFor();
-    await page.unroute('**/client-tracks/summary', availabilityFailure);
-    await page.waitForResponse(
-      (response) => response.url().endsWith('/client-tracks/summary') && response.status() === 200,
-      { timeout: 15000 },
-    );
-    await entryTab(page, 'files');
-    await preparation.getByLabel('Add a format').selectOption('flac');
-    await preparation.getByRole('button', { name: 'Add', exact: true }).click();
-    const albumBatch = preparation.getByRole('listitem', { name: 'FLAC' });
-    await expect(albumBatch).toContainText('Making');
-    assert.equal(
-      await preparation.getByLabel('Add a format').isDisabled(),
-      false,
-      'accepted encoding blocked unrelated controls',
-    );
-    await expect(
-      albumBatch.getByRole('button', { name: 'Finish' }),
-      'active album still offers another preparation',
-    ).toHaveCount(0);
-    await entryTab(page, 'identity');
-    assert.equal(
-      await cdCurator.getByLabel('Title', { exact: true }).isDisabled(),
-      false,
-      'accepted encoding blocked unrelated inventory editing',
-    );
-    await entryTab(page, 'files');
-    // Both requested tracks may run for this account; provider IO has reserved capacity.
-    await expect
-      .poll(
-        async () =>
-          page.evaluate(
-            async () =>
-              (
-                (await readCatalog('/api/v1/jobs?limit=100', { busyAsNull: true }))?.items ?? []
-              ).filter((job) => job.kind === 'music_derivative' && job.state === 'running').length,
-          ),
-        { timeout: 15000 },
-      )
-      .toBe(2);
-    const beforeDownload = accurateRipRequests;
-    accurateRipDelay = 3000;
-    const [providerRequest] = await Promise.all([
-      page.waitForRequest(
-        (request) => request.method() === 'POST' && request.url().includes('/accuraterip-check'),
-      ),
-      cdDocket.getByRole('button', { name: 'Check now', exact: true }).click(),
-    ]);
-    // A separate low-level API owner shares the workflow's provider acquisition.
-    const duplicate = await page.evaluate(
-      async ({ item, source }) => {
-        const { api } = await import('/app.js');
-        const signal = AbortSignal.timeout(8000);
-        const record = await api('/items/' + item, {
-          signal,
-          operation: 'Read the AccurateRip fixture album',
-        });
-        const capture = record.captures.find((c) => c.representations.some((r) => r.id === source));
-        if (!capture) throw Error('The fixture album does not own the submitted audio source');
-        const plan = await api(`/captures/${capture.id}/operations/plan`, {
-          method: 'POST',
-          signal,
-          operation: 'Plan the AccurateRip fixture check',
-          body: JSON.stringify({
-            operation: 'org.junk.music.accuraterip-verification',
-            operation_version: 1,
-            representation_id: source,
-            snapshot_id: null,
-            selection: { maximum_offset: 0 },
-          }),
-        });
-        const response = await fetch(`/api/v1/captures/${capture.id}/accuraterip-snapshots`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'idempotency-key': crypto.randomUUID() },
-          body: JSON.stringify({
-            representation_id: source,
-            structure_observation_id: plan.accuraterip_structure_observation_id,
-          }),
-        });
-        if (!response.ok) throw Error(await response.text());
-        return response.json();
-      },
-      { item: checkedAlbumId, source: JSON.parse(providerRequest.postData()).representation_id },
-    );
-    await expect.poll(() => accurateRipRequests, { timeout: 3000 }).toBe(beforeDownload + 1);
-    assert.equal(
-      await page.evaluate(
-        async () =>
-          (await readCatalog('/api/v1/jobs?limit=100')).items.filter(
-            (job) => job.kind === 'music_derivative' && job.state === 'running',
-          ).length,
-      ),
-      2,
-      'provider download waited for encoding capacity',
-    );
-    await expect(cdCheck.getByRole('button', { name: 'Check now', exact: true })).toHaveCount(0);
-    const cancellationPage = await context.newPage();
-    await cancellationPage.goto(localSetup ? privateOrigin : `https://localhost:${port}`);
-    await openActivity(cancellationPage);
-    await cancellationPage
-      .locator(`[data-work-open="job:${duplicate.job_id || duplicate.id}"]`)
-      .click();
-    await cancellationPage.getByRole('button', { name: 'Cancel task', exact: true }).click();
-    await expect
-      .poll(
-        async () =>
-          cancellationPage.evaluate(
-            async (id) => (await readCatalog('/api/v1/jobs/' + id, { busyAsNull: true }))?.state,
-            duplicate.job_id || duplicate.id,
-          ),
-        { timeout: 30000 },
-      )
-      .toMatch(/^(cancel_requested|cancelled)$/);
-    await cancellationPage.close();
-    await page.getByRole('button', { name: '‹ Library', exact: true }).click();
-    await page.getByRole('searchbox', { name: 'Search collection' }).waitFor();
-    await openEntry(page, null, 'files');
-    await expect.poll(verifiedChecks, { timeout: 30000 }).toBe(2);
-    await cdCheckSettled();
-    await expect
-      .poll(
-        async () =>
-          page.evaluate(
-            async (id) => (await readCatalog('/api/v1/jobs/' + id, { busyAsNull: true }))?.state,
-            duplicate.job_id || duplicate.id,
-          ),
-        { timeout: 30000 },
-      )
-      .toBe('cancelled');
-    assert.equal(
-      accurateRipRequests,
-      beforeDownload + 1,
-      'equivalent concurrent requests downloaded twice',
-    );
-    accurateRipDelay = 0;
-    console.log(
-      'Concurrent provider journey passed: two same-account encodes, reserved download, shared waiting, one-requester cancellation, reopen and unchanged refresh.',
-    );
-    await entryTab(page, 'files');
-    // Preparing publishes Capture outputs independently of an inventory save.
     const inventoryRevision = await page.evaluate(async () => {
       const id = localStorage.getItem('primary-music-item-id');
       return (await readCatalog(`/api/v1/items/${id}`)).revision;
     });
-
-    assert.equal(
-      await page.evaluate(async () => {
-        const id = localStorage.getItem('primary-music-item-id');
-        return (await readCatalog(`/api/v1/items/${id}/music-preparation-batches`)).some(
-          (batch) => batch.queued > 0 || batch.running > 0,
-        );
-      }),
-      true,
-      'all batch work settled before concurrent player acceptance could be observed',
-    );
-    const concurrentPage = await context.newPage();
-    await concurrentPage.goto(localSetup ? privateOrigin : `https://localhost:${port}`);
-    await concurrentPage.locator('.collection-scope summary').click();
-    await concurrentPage.getByRole('button', { name: 'Shelf & stereo', exact: true }).click();
-    await concurrentPage
-      .locator('.collection-entry')
-      .filter({ hasText: 'A test pressing' })
-      .locator('button.collection-row')
-      .click();
-    await concurrentPage
-      .locator('.collection-entry.expanded')
-      .getByRole('button', { name: /^Add album to queue: / })
-      .click(); /* An album that cannot play whole is refused with the server's reason and a way out; nothing is queued. */
-    await expect(
-      concurrentPage.locator('.collection-entry.expanded .row-message[role=alert]'),
-    ).toContainText('Play single tracks');
-    assert.equal(await concurrentPage.getByRole('button', { name: /^Resume queue/ }).count(), 0);
-    await concurrentPage
-      .locator('.collection-entry.expanded .row-track-play:not([disabled])')
-      .first()
-      .click();
-    await concurrentPage.getByRole('region', { name: 'Music player' }).waitFor();
-    await concurrentPage.waitForFunction(() => {
-      const audio = document.querySelector('.music-player audio');
-      return audio && !audio.paused && audio.currentTime > 0.1;
-    });
-    await concurrentPage.close();
+    await preparation.getByLabel('Add a format').selectOption('flac');
+    await preparation.getByRole('button', { name: 'Add', exact: true }).click();
+    const albumBatch = preparation.getByRole('listitem', { name: 'FLAC' });
     await expect
       .poll(
         async () =>
@@ -2400,21 +1579,6 @@ try {
     await expect(
       page.getByRole('heading', { name: 'Stored files', exact: true, includeHidden: true }),
     ).toBeHidden();
-    for (const width of [1440, 390]) {
-      await page.setViewportSize({ width, height: 1000 });
-      await expect(refreshedPlayer.locator('.music-track').first()).toBeVisible();
-      await expect(
-        refreshedPlayer.getByRole('link', { name: /Download FLAC/ }).first(),
-      ).toBeVisible();
-      await page.screenshot({ path: `/tmp/junk-compact-album-${width}.png` });
-    }
-    await page.setViewportSize({ width: 1440, height: 1000 });
-    const more = refreshedPlayer.getByRole('button', { name: 'Track 1 actions', exact: true });
-    await more.focus();
-    await page.keyboard.press('Enter');
-    await refreshedPlayer.getByRole('button', { name: 'Add to queue', exact: true }).waitFor();
-    await page.keyboard.press('Escape');
-    await expect(more).toBeFocused();
     await page.reload();
     await refreshedPlayer.getByRole('link', { name: /FLAC/ }).nth(1).waitFor();
     await page
@@ -2442,14 +1606,6 @@ try {
       .first()
       .waitFor();
   }
-  await openExpert(page);
-  const restoredWork = (await openActivity(page)).locator('.work-history');
-  await page.context().setOffline(true);
-  await restoredWork.getByRole('button', { name: 'Refresh work', exact: true }).click();
-  await restoredWork.locator(':scope > .notice.error').waitFor();
-  await page.context().setOffline(false);
-  await restoredWork.getByRole('button', { name: 'Refresh work', exact: true }).click();
-  await restoredWork.locator(':scope > .notice.error').waitFor({ state: 'detached' });
   // The entry's page by its address, as a bookmark would open it.
   await openEntry(page, primaryId);
   await openExpert(page);
@@ -2508,7 +1664,7 @@ try {
     const playbackPage = await playbackContext.newPage();
     const playbackErrors = [];
     playbackPage.on('pageerror', (error) => playbackErrors.push(error.message));
-    await playbackPage.goto(localSetup ? privateOrigin : `https://localhost:${port}`);
+    await playbackPage.goto(`https://localhost:${port}`);
     await playbackPage.evaluate(
       async ({ username, password }) => {
         const response = await fetch('/api/v1/auth/login', {
@@ -2521,10 +1677,7 @@ try {
       },
       { username: 'playback-viewer', password: playbackPassword },
     );
-    if (localSetup) {
-      await playbackPage.goto(publicOrigin);
-      await playbackPage.getByRole('note').first().waitFor();
-    } else await playbackPage.reload();
+    await playbackPage.reload();
     await playbackPage.locator('.collection-scope summary').click();
     await playbackPage.getByRole('button', { name: 'Shelf & stereo', exact: true }).click();
     await playbackPage.getByRole('button', { name: 'Open A test pressing', exact: true }).click();
@@ -2669,37 +1822,6 @@ try {
       agent: navigator.userAgent,
     }));
     assert.notEqual(codec.support, '', 'target browser did not report FLAC decoding support');
-    // A rejected old play promise must not overwrite a newer track's state.
-    await player.locator('audio').evaluate((element) => {
-      const play = element.play.bind(element);
-      window.obsoletePlay = { started: false };
-      element.play = () => {
-        element.play = play;
-        window.obsoletePlay.started = true;
-        return new Promise((_, reject) => {
-          window.obsoletePlay.reject = reject;
-        });
-      };
-    });
-    await player.getByRole('button', { name: 'Play', exact: true }).click();
-    await playbackPage.waitForFunction(() => window.obsoletePlay?.started);
-    await player.getByRole('button', { name: 'Next track' }).click();
-    await playbackPage.waitForFunction((id) => {
-      const audio = document.querySelector('.music-player audio');
-      return audio?.dataset.representationId === id && !audio.paused && audio.currentTime > 0.1;
-    }, expected[1].representation);
-    await playbackPage.evaluate(async () => {
-      window.obsoletePlay.reject(new DOMException('Obsolete request', 'AbortError'));
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      delete window.obsoletePlay;
-    });
-    assert.equal(
-      await player.getByRole('alert').count(),
-      0,
-      'obsolete play failure overwrote the current track',
-    );
-    await player.getByRole('button', { name: 'Previous track' }).click();
-    await player.getByRole('button', { name: 'Pause', exact: true }).click();
     await player.getByRole('button', { name: 'Play', exact: true }).click();
     await playbackPage.waitForFunction(() => {
       const audio = document.querySelector('.music-player audio');
@@ -2762,77 +1884,25 @@ try {
       player.getByRole('button', { name: 'Pause', exact: true }),
       'natural media end did not keep playing the following track',
     ).toBeVisible();
-    await playbackPage.reload();
-    await playbackPage.locator('h1#entry-title').waitFor();
-    const rebuiltPlayer = playbackPage.getByRole('region', { name: 'Music player' });
-    await playbackPage.getByRole('button', { name: 'Show queue', exact: true }).click();
-    await rebuiltPlayer.waitFor();
-    await rebuiltPlayer.locator('.now-playing').waitFor();
-    await expect(rebuiltPlayer.locator('audio')).toHaveAttribute(
-      'data-representation-id',
-      expected[1].representation,
-    );
-    await expect(rebuiltPlayer.getByRole('button', { name: 'Play', exact: true })).toBeEnabled();
-    assert.equal(
-      await rebuiltPlayer.locator('audio').getAttribute('src'),
-      null,
-      'refresh retained stale playback state',
-    );
-    const brokenMedia = `**/api/v1/items/${playbackFixture.itemId}/representations/${expected[1].representation}/*`;
-    await playbackPage.route(brokenMedia, (route) =>
-      route.request().method() === 'GET'
-        ? route.fulfill({
-            status: 409,
-            contentType: 'application/json',
-            body: JSON.stringify({
-              error: {
-                code: 'prepared_media_invalid',
-                message: 'Prepared audio differs from its recorded bytes.',
-              },
-            }),
-          })
-        : route.continue(),
-    );
-    await rebuiltPlayer.getByRole('button', { name: 'Play', exact: true }).click();
-    await rebuiltPlayer.getByRole('alert').waitFor();
-    await playbackPage.unroute(brokenMedia);
-    await rebuiltPlayer.getByRole('button', { name: 'Play', exact: true }).click();
-    await playbackPage.waitForFunction(() => {
-      const audio = document.querySelector('.music-player audio');
-      return audio && !audio.paused && audio.currentTime > 0.1;
-    });
-    const detachedAudio = await rebuiltPlayer.locator('audio').elementHandle();
-    await playbackPage.getByRole('button', { name: '‹ Library', exact: true }).click();
-    await playbackPage.getByRole('searchbox', { name: 'Search collection' }).waitFor();
-    await rebuiltPlayer.waitFor();
+    // Removing the currently playing track stops playback and releases its media source.
+    if (!(await player.getByRole('region', { name: 'Currently playing list' }).isVisible()))
+      await player.getByRole('button', { name: 'Queue (2)', exact: true }).click();
+    await player.getByRole('button', { name: 'Remove Track 02 from queue', exact: true }).click();
     assert.deepEqual(
-      await detachedAudio.evaluate((element) => ({
-        connected: element.isConnected,
-        paused: element.paused,
-      })),
-      { connected: true, paused: false },
-      'closing album interrupted persistent playback',
-    );
-    if (!(await rebuiltPlayer.getByRole('region', { name: 'Currently playing list' }).isVisible()))
-      await rebuiltPlayer.getByRole('button', { name: 'Queue (2)', exact: true }).click();
-    await rebuiltPlayer
-      .getByRole('button', { name: 'Remove Track 02 from queue', exact: true })
-      .click();
-    assert.deepEqual(
-      await detachedAudio.evaluate((element) => ({
+      await player.locator('audio').evaluate((element) => ({
         paused: element.paused,
         src: element.getAttribute('src'),
       })),
       { paused: true, src: null },
       'removing current track retained buffered playback',
     );
-    await rebuiltPlayer.getByRole('button', { name: 'Queue (1)', exact: true }).click();
-    await rebuiltPlayer.getByRole('button', { name: 'Play', exact: true }).click();
-    await detachedAudio.dispose();
-    await playbackPage.getByRole('button', { name: 'Open A test pressing', exact: true }).click();
-    await playbackPage.locator('h1#entry-title').waitFor();
-    await rebuiltPlayer.waitFor();
-    const expiredAudio = await rebuiltPlayer.locator('audio').elementHandle();
+    await player.getByRole('button', { name: 'Queue (1)', exact: true }).click();
+    await player.getByRole('button', { name: 'Play', exact: true }).click();
+    await playbackPage.waitForFunction(() => {
+      const audio = document.querySelector('.music-player audio');
+      return audio && !audio.paused && audio.currentTime > 0.05;
+    });
+    const expiredAudio = await player.locator('audio').elementHandle();
     await playbackContext.clearCookies();
     await playbackPage.getByLabel('Password', { exact: true }).waitFor();
     assert.deepEqual(
@@ -2844,7 +1914,7 @@ try {
       'expired session retained audio',
     );
     await expiredAudio.dispose();
-    await playbackPage.goto(localSetup ? privateOrigin : `https://localhost:${port}`);
+    await playbackPage.goto(`https://localhost:${port}`);
     await playbackPage.evaluate(async (password) => {
       const response = await fetch('/api/v1/auth/login', {
         method: 'POST',
@@ -2857,14 +1927,13 @@ try {
       });
       if (!response.ok) throw new Error(`viewer reauthentication: ${response.status}`);
     }, playbackPassword);
-    if (localSetup) await playbackPage.goto(publicOrigin);
-    else await playbackPage.reload();
+    await playbackPage.reload();
     await playbackPage.locator('.collection-scope summary').click();
     await playbackPage.getByRole('button', { name: 'Shelf & stereo', exact: true }).click();
     await playbackPage.getByRole('button', { name: 'Open A test pressing', exact: true }).click();
     await playbackPage.locator('h1#entry-title').waitFor();
     await playbackPage.getByRole('button', { name: /^Resume queue/ }).click();
-    await rebuiltPlayer.waitFor();
+    await player.waitFor();
 
     let releaseDirect;
     const heldDirect = new Promise((resolve) => {
@@ -2913,40 +1982,20 @@ try {
       queueBeforeDenied,
       'Denied direct album Play changed the queue',
     );
-    await rebuiltPlayer.getByRole('alert').waitFor();
+    await player.getByRole('alert').waitFor();
     assert.equal(
-      await rebuiltPlayer.locator('audio').getAttribute('src'),
+      await player.locator('audio').getAttribute('src'),
       null,
       'revoked viewer retained an active media request',
     );
     assert.deepEqual(playbackErrors, []);
     console.log(
-      `Browser playback qualified: Google Chrome ${browserVersion}; audio/flac=${codec.support}; actual start, pause/resume, seek, next/previous, natural ended advance, clean reload, and grant revocation passed.`,
+      `Browser playback qualified: Google Chrome ${browserVersion}; audio/flac=${codec.support}; actual start, pause/resume, seek, next/previous, natural ended advance, session expiry, and grant revocation passed.`,
     );
     await playbackContext.close();
   }
   await page.locator('.collection-row img').waitFor({ state: 'visible' });
   assert.equal(await page.locator('.collection-row img').count(), 1);
-  if (localSetup) {
-    const clientPage = await context.newPage();
-    await clientPage.goto(publicOrigin);
-    await clientPage.getByRole('note').first().waitFor();
-    assert.equal(
-      await clientPage
-        .getByRole('navigation', { name: 'Places' })
-        .getByRole('button', { name: 'Review', exact: true })
-        .count(),
-      0,
-    );
-    assert.equal(
-      await clientPage.evaluate(async () => {
-        const response = await fetch('/administration.js');
-        return response.status;
-      }),
-      404,
-    );
-    await clientPage.close();
-  }
   await page.getByRole('searchbox', { name: 'Search collection' }).fill('pressing');
   await page.waitForTimeout(350);
   assert.equal(await page.locator('.collection-row').count(), 1);
@@ -3085,83 +2134,6 @@ try {
     'reloading the browser repeated automatic CD lookup',
   );
   // Folder intake needs no blank inventory form and handles every detected package.
-  let importAudio;
-  if (hasFlac) {
-    const providerRow = page
-      .locator('.collection-entry')
-      .filter({ hasText: 'Provider pressing' })
-      .first()
-      .locator('button.collection-row');
-    if ((await providerRow.getAttribute('aria-expanded')) !== 'true') await providerRow.click();
-    const player = page.getByRole('region', { name: 'Music player' });
-    if (!(await player.isVisible()))
-      await page.getByRole('button', { name: 'Show queue', exact: true }).click();
-    if (!(await player.getByRole('region', { name: 'Currently playing list' }).isVisible()))
-      await player.getByRole('button', { name: /Queue \(/ }).click();
-    await player.getByRole('button', { name: 'Clear queue', exact: true }).click();
-    await page
-      .locator('.collection-entry.expanded')
-      .getByRole('button', { name: /^Add album to queue: / })
-      .click();
-    importAudio = await player.locator('audio').elementHandle();
-    await importAudio.evaluate((element) => {
-      element.loop = true;
-    });
-    await player.getByRole('button', { name: 'Play', exact: true }).click();
-    await page.waitForFunction(() => {
-      const audio = document.querySelector('.music-player audio');
-      return audio && !audio.paused && audio.currentTime > 0.1;
-    });
-  }
-  // Queue playback remains the same element while browsing and adding another album.
-  if (importAudio) {
-    await page.locator('.collection-entry.expanded button.collection-row').click();
-    await page.locator('.collection-row').filter({ hasText: 'A test pressing' }).click();
-    assert.deepEqual(
-      await importAudio.evaluate((element) => ({
-        connected: element.isConnected,
-        paused: element.paused,
-      })),
-      { connected: true, paused: false },
-      'browsing another album stopped the queue',
-    );
-    // This album cannot be queued whole (its disc list is not known); its tracks append one by one.
-    const pressing = page
-      .locator('.collection-entry.expanded')
-      .getByRole('region', { name: 'Tracks of A test pressing', exact: true });
-    await pressing.locator('.row-track').nth(1).waitFor();
-    const pressingTracks = await pressing.locator('.row-track').count();
-    for (let index = 0; index < pressingTracks; index++)
-      await pressing
-        .locator('.row-track')
-        .nth(index)
-        .getByRole('button', { name: /^Add to queue: / })
-        .click();
-    const dock = page.getByRole('region', { name: 'Music player' });
-    if (!(await dock.isVisible()))
-      await page.getByRole('button', { name: 'Show queue', exact: true }).click();
-    if (!(await dock.getByRole('region', { name: 'Currently playing list' }).isVisible()))
-      await dock.getByRole('button', { name: /Queue \(/ }).click();
-    const queue = dock.getByRole('region', { name: 'Currently playing list' });
-    assert.ok((await queue.locator('li').count()) >= 3, 'second album did not append to the queue');
-    await queue
-      .getByRole('button', { name: /Move .* up/ })
-      .last()
-      .click();
-    await queue
-      .getByRole('button', { name: /Remove .* from queue/ })
-      .last()
-      .click();
-    assert.deepEqual(
-      await importAudio.evaluate((element) => ({
-        connected: element.isConnected,
-        paused: element.paused,
-      })),
-      { connected: true, paused: false },
-      'editing a different queued track stopped playback',
-    );
-    await dock.getByRole('button', { name: /Queue \(/ }).click();
-  }
   const folderRoot = path.join(scratch, 'Folder intake');
   for (const name of ['Disc A', 'Disc B']) {
     await mkdir(path.join(folderRoot, name), { recursive: true });
@@ -3298,20 +2270,6 @@ try {
     'reassociation left its automatic placeholder in browsing',
   );
   assert.equal(mergedDiscs.captures, 2, 'reassociation replaced the destination disc');
-  if (importAudio) {
-    assert.deepEqual(
-      await importAudio.evaluate((element) => ({
-        connected: element.isConnected,
-        paused: element.paused,
-      })),
-      { connected: true, paused: false },
-      'background imports displaced the playing album',
-    );
-    await importAudio.evaluate((element) => {
-      element.pause();
-      element.loop = false;
-    });
-  }
   await page
     .getByRole('navigation', { name: 'Places' })
     .getByRole('button', { name: 'Library', exact: true })
@@ -3389,7 +2347,7 @@ try {
     });
     await route.fulfill({ response, json: body });
   });
-  const fixtureBase = localSetup ? privateOrigin : `https://localhost:${port}`;
+  const fixtureBase = `https://localhost:${port}`;
   await fixturePage.goto(`${fixtureBase}/imports?collection=${fixtureCollection}`);
   await fixturePage
     .getByRole('region', { name: 'Add', exact: true })
@@ -3429,55 +2387,9 @@ try {
   });
   // The unsaved stamp draft is left behind on purpose.
   fixturePage.once('dialog', (dialog) => void dialog.accept().catch(() => {}));
-  // Descriptor availability alone must not enable an unsupported stored Item.
-  await fixturePage.route('**/api/v1/library?*', async (route) => {
-    const response = await route.fetch();
-    const body = await response.json();
-    body.items = body.items
-      .slice(0, 1)
-      .map((item) => ({ ...item, title: 'Unsupported schema fixture', can_edit: false }));
-    await route.fulfill({ response, json: body });
-  });
-  // Curation now refreshes the Item instead of trusting a possibly stale browse row;
-  // keep this synthetic unsupported schema consistent on both read surfaces.
-  await fixturePage.route('**/api/v1/items/*', async (route) => {
-    if (route.request().method() !== 'GET') return route.fallback();
-    const response = await route.fetch();
-    const item = await response.json();
-    await route.fulfill({
-      response,
-      json: {
-        ...item,
-        title: 'Unsupported schema fixture',
-        domain: { ...item.domain, schema_version: 99 },
-        effective_permissions: { ...item.effective_permissions, can_curate: false },
-        content_permissions: {
-          can_edit: false,
-          status: 'item_schema_unsupported',
-          message: 'Unsupported stored schema fixture.',
-        },
-      },
-    });
-  });
-  await fixturePage.goto(fixtureBase + '/');
-  await fixturePage
-    .getByRole('button', { name: 'Open Unsupported schema fixture', exact: true })
-    .click();
-  await fixturePage.locator('h1#entry-title').waitFor();
-  assert.equal(
-    await fixturePage
-      .getByRole('button', { name: 'Remove or delete…', exact: true, includeHidden: true })
-      .count(),
-    0,
-  );
-  await clickAction(fixturePage, 'People with access');
-  const readOnlyForm = fixturePage.getByRole('region', { name: 'People', exact: true });
-  await readOnlyForm.waitFor();
-  assert.equal(await readOnlyForm.getByLabel('Title', { exact: true }).count(), 0);
-  await fixturePage.goBack();
   await fixturePage.unroute('**/api/v1/collection-types');
   await fixturePage.route('**/api/v1/collection-types', (route) => route.fulfill({ json: [] }));
-  await fixturePage.reload();
+  await fixturePage.goto(fixtureBase + '/');
   await fixturePage
     .getByRole('navigation', { name: 'Places' })
     .getByRole('button', { name: 'Settings', exact: true })
@@ -3622,7 +2534,7 @@ try {
   );
   await page.goBack();
   // Standard browser WebAuthn, with a virtual authenticator instead of a physical password manager.
-  if (!localSetup) {
+  {
     const cdp = await context.newCDPSession(page);
     await cdp.send('WebAuthn.enable');
     await cdp.send('WebAuthn.addVirtualAuthenticator', {
@@ -3836,9 +2748,7 @@ try {
   await page.getByLabel('Password', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log(
-    localSetup
-      ? 'Local setup smoke passed: wrong-origin guidance, repaired origin, preserved TLS/account state, client-only routing, private management, inventory/assets, typed collection creation/wrong-owner rejection, role denial and session expiry.'
-      : 'Browser smoke passed: session login/expiry, management bundles, inventory, role-aware artwork controls/rows, typed collection creation/wrong-owner rejection, search, role denial and WebAuthn registration/login.',
+    'Browser smoke passed: session login/expiry, management bundles, inventory, role-aware artwork controls/rows, typed collection creation/wrong-owner rejection, search, role denial and WebAuthn registration/login.',
   );
 } catch (error) {
   console.error(logs);

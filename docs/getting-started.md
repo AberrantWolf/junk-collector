@@ -8,14 +8,14 @@ You need:
 
 - the Rust toolchain pinned in `rust-toolchain.toml`, a C/C++ toolchain, CMake and
   pkg-config (plus OpenSSL headers on Linux);
-- network access on the first build, to fetch Cargo dependencies including the
+- Node.js 24+ (to build the embedded web UI into `web/dist/`, which is not committed);
+- network access on the first build, to fetch Cargo and npm dependencies including the
   `junk-libs` Git revision pinned in `Cargo.toml`;
 - optionally `flac` (FLAC extra formats), `opusenc` (Opus extra formats) and `ffmpeg`
   (live playback conversion).
 
-Built web assets are committed, so Node.js 22+ is only needed to rebuild the web UI.
-
 ```sh
+npm --prefix web ci && npm --prefix web run build
 cargo build --locked --release -p collector-server
 ./target/release/collector-server setup
 ./target/release/collector-server doctor
