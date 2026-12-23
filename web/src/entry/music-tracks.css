@@ -108,8 +108,8 @@
 }
 .dock-main {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(240px, 1.8fr) auto auto;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 1.8fr) auto auto auto;
+  gap: 10px;
   align-items: center;
   max-width: 1600px;
   margin: auto;
@@ -175,6 +175,7 @@
   padding: 0;
 }
 .transport button,
+.dock-close,
 .queue-toggle,
 .dock-bitrate summary,
 .dock-bitrate-panel button {
@@ -315,8 +316,8 @@
     padding-inline: 8px;
   }
   .dock-main {
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    gap: 2px 6px;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    gap: 2px 4px;
   }
   .dock-playback {
     grid-column: 1 / -1;
@@ -325,6 +326,15 @@
   .dock-track img {
     width: 30px;
     height: 30px;
+  }
+  .dock-format select {
+    max-width: 6.5rem;
+  }
+  .dock-close,
+  .queue-toggle,
+  .dock-bitrate summary {
+    width: 34px;
+    height: 34px;
   }
   .music-queue {
     right: 8px;
@@ -699,7 +709,6 @@
   outline-offset: 2px;
 }
 .dock-close {
-  min-width: 2.25rem;
   font-size: 1.25rem;
   line-height: 1;
 }
