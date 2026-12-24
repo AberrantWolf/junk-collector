@@ -48,6 +48,13 @@ export type CollectionChoices = {
   onMore: () => void;
 };
 
+function appVersion(): string {
+  if (typeof document === 'undefined') return '';
+  return (
+    document.querySelector('meta[name="collector-version"]')?.getAttribute('content')?.trim() || ''
+  );
+}
+
 export default function Sidebar({
   place,
   curate,
@@ -77,6 +84,7 @@ export default function Sidebar({
 }) {
   const picker = useRef<HTMLDetailsElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
+  const version = appVersion();
   const { collections, selected, selectedId } = choices;
   // Escape closes the collection picker, then the phone menu. Clicking
   // outside the picker closes it.
@@ -246,6 +254,7 @@ export default function Sidebar({
             Sign out
           </button>
         </nav>
+        {version && <p className="sidebar-version">{`v${version}`}</p>}
       </div>
     </aside>
   );

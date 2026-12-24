@@ -118,7 +118,12 @@ pub(crate) async fn index(State(state): State<AppState>, headers: HeaderMap) -> 
     let html = if signed_in {
         std::borrow::Cow::Owned(html.replacen(
             "<head>",
-            "<head><meta name=\"collector-session\" content=\"active\">",
+            concat!(
+                "<head><meta name=\"collector-session\" content=\"active\">",
+                "<meta name=\"collector-version\" content=\"",
+                env!("CARGO_PKG_VERSION"),
+                "\">"
+            ),
             1,
         ))
     } else {
