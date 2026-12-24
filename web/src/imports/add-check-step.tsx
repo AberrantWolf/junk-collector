@@ -413,7 +413,7 @@ function attachTo(state: ImportsState, pos: number, item: Item | null) {
           destination: 'existing',
           item_id: item.id,
           expected_revision: item.revision,
-          copy_key: digitalPackage(entry) ? 'Digital purchase' : '',
+          copy_key: state.musicCollection && digitalPackage(entry) ? 'Digital purchase' : '',
         },
         destinationItem: item,
       };

@@ -2352,7 +2352,7 @@ fn the_startup_pass_gives_every_existing_entry_its_reasons() {
     let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
     private
         .execute(
-            "DELETE FROM settings WHERE key LIKE 'metadata_health_reasons_v5%'",
+            "DELETE FROM settings WHERE key LIKE 'metadata_health_reasons_v6%'",
             [],
         )
         .unwrap();
@@ -2361,7 +2361,7 @@ fn the_startup_pass_gives_every_existing_entry_its_reasons() {
     ids.sort();
     private
         .execute(
-            "INSERT INTO settings(key,value) VALUES('metadata_health_reasons_v5_after',?)",
+            "INSERT INTO settings(key,value) VALUES('metadata_health_reasons_v6_after',?)",
             [ids[0].to_string()],
         )
         .unwrap();
@@ -2381,7 +2381,7 @@ fn the_startup_pass_gives_every_existing_entry_its_reasons() {
     let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
     private
         .execute(
-            "DELETE FROM settings WHERE key LIKE 'metadata_health_reasons_v5%'",
+            "DELETE FROM settings WHERE key LIKE 'metadata_health_reasons_v6%'",
             [],
         )
         .unwrap();
@@ -3389,6 +3389,22 @@ fn game_identity_follows_the_catalog_and_its_reasons_clear() {
     assert_eq!(reason.level, collector_app::ReviewLevel::Setup);
     assert_eq!(ways(&reason), [collector_modules::games::GAME_CATALOGS]);
     assert!(reason.sentence.contains("Game Gear"), "{}", reason.sentence);
+    assert_views_agree(&service, &actor, collection.id, game_gear);
+    // A full reindex must preserve capture-derived game identification health
+    // and setup_system grouping.
+    _store.reindex().unwrap();
+    let after_reindex = reason_on(
+        &service,
+        &actor,
+        game_gear,
+        collector_modules::games::NO_CATALOG,
+    )
+    .expect("waits after reindex");
+    assert!(
+        after_reindex.sentence.contains("Game Gear"),
+        "{}",
+        after_reindex.sentence
+    );
     assert_views_agree(&service, &actor, collection.id, game_gear);
     // The entry itself names the system its files point to, as a
     // detection: no catalog confirmed it, so `platform` stays unset.

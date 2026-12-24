@@ -1004,7 +1004,8 @@ impl CollectionService {
         authority
             .domain_overrides
             .filter(|data| {
-                data.module == item.domain.module
+                data.module.0 == "org.junk.music"
+                    && data.module == item.domain.module
                     && data.schema_version == 1
                     && item.domain.schema_version == 1
             })

@@ -5302,7 +5302,7 @@ fn typed_names_over_the_files_own_tags_do_not_ask() {
     let private = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
     private
         .execute(
-            "DELETE FROM settings WHERE key LIKE 'metadata_health_reasons_v5%'",
+            "DELETE FROM settings WHERE key LIKE 'metadata_health_reasons_v6%'",
             [],
         )
         .unwrap();

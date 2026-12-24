@@ -759,7 +759,7 @@ db.commit()
   await receipts.getByLabel('Receipts to show', { exact: true }).selectOption('pending');
   const cancel = receipts.locator('article').filter({ hasText: 'cancelled' });
   await cancel.getByRole('button', { name: 'Record purchase', exact: true }).click();
-  await cancel.getByLabel('Find an existing entry').fill('The Legend of Zelda');
+  await cancel.getByLabel('Find an existing game').fill('The Legend of Zelda');
   await cancel.getByRole('button', { name: 'The Legend of Zelda', exact: true }).click();
   await cancel.getByLabel('Order action').selectOption('a'.repeat(64));
   await expect(

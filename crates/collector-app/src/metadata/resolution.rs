@@ -157,7 +157,11 @@ pub(super) fn validate_music_disc_assignment_change(
     candidates: &[MetadataCandidateObservation],
     previous: &[collector_modules::music::MusicDiscAssignment],
 ) -> Result<()> {
-    let Some(overrides) = &authority.domain_overrides else {
+    let Some(overrides) = authority
+        .domain_overrides
+        .as_ref()
+        .filter(|data| data.module.0 == "org.junk.music")
+    else {
         return Ok(());
     };
     let overrides: collector_modules::music::MusicMetadataOverrides = overrides.payload.parse()?;
@@ -662,7 +666,11 @@ pub(crate) fn resolve_metadata_fields_with_policy(
                 && data
                     .payload
                     .parse::<collector_modules::games::GameMetadataOverrides>()
-                    .is_ok_and(|value| value.automatic_platform && value.platform.is_none());
+                    .is_ok_and(|value| {
+                        value.automatic_platform
+                            && value.platform.is_none()
+                            && value.track_overrides.is_empty()
+                    });
             let discogs_only_music = data.module.0 == "org.junk.music"
                 && data.schema_version == 1
                 && data

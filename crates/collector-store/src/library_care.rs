@@ -2007,8 +2007,8 @@ pub(crate) fn last_refresh_no_match(
 /// with each step, so an interrupted pass resumes there.
 /// Reads catalog and private rows only, never file contents.
 pub(crate) fn refresh_review_reasons(db: &Connection) -> Result<()> {
-    const DONE: &str = "metadata_health_reasons_v5";
-    const AFTER: &str = "metadata_health_reasons_v5_after";
+    const DONE: &str = "metadata_health_reasons_v6";
+    const AFTER: &str = "metadata_health_reasons_v6_after";
     let done: bool = db
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM private.settings WHERE key=?)",

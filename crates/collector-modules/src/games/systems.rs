@@ -104,7 +104,7 @@ pub fn standard_game_systems() -> Vec<StandardGameSystem> {
 pub fn extension_system(name: &str) -> Option<String> {
     let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
     let id = match extension.as_str() {
-        "nes" | "fds" => "nes",
+        "nes" => "nes",
         "n64" | "z64" | "v64" => "n64",
         "sfc" | "smc" | "fig" | "swc" => "snes",
         "pce" => "pce",

@@ -99,10 +99,26 @@ pub fn discover(names: &[PackageFileName], cartridge_files: bool) -> Vec<Discove
             .enumerate()
             .filter(|(i, _)| !assigned.contains(i))
         {
-            if name.rsplit('.').next().is_some_and(|ext| {
+            if name.rsplit_once('.').is_some_and(|(_, ext)| {
                 matches!(
                     ext,
-                    "nes" | "n64" | "z64" | "v64" | "sfc" | "smc" | "pce" | "iso"
+                    "nes"
+                        | "n64"
+                        | "z64"
+                        | "v64"
+                        | "sfc"
+                        | "smc"
+                        | "fig"
+                        | "swc"
+                        | "pce"
+                        | "gen"
+                        | "smd"
+                        | "gb"
+                        | "gbc"
+                        | "gba"
+                        | "sms"
+                        | "gg"
+                        | "iso"
                 )
             }) {
                 packages.push(DiscoveredImportPackage {
@@ -177,5 +193,29 @@ mod tests {
         assert_eq!(discover(&names, false)[0].file_indices, vec![0, 1, 2, 3]);
         let missing = [PackageFileName::new("Folder/disc.toc").unwrap()];
         assert_eq!(discover(&missing, false)[0].file_indices, vec![0]);
+    }
+    #[test]
+    fn cartridge_discovery_covers_supported_extensions_and_ignores_extensionless_names() {
+        let names = [
+            "Roms/nes",
+            "Roms/a.gb",
+            "Roms/b.gbc",
+            "Roms/c.gba",
+            "Roms/d.gen",
+            "Roms/e.smd",
+            "Roms/f.sms",
+            "Roms/g.gg",
+            "Roms/h.fig",
+            "Roms/i.swc",
+        ]
+        .map(|name| PackageFileName::new(name).unwrap());
+        let found = discover(&names, true);
+        assert_eq!(
+            found
+                .iter()
+                .map(|p| p.file_indices.clone())
+                .collect::<Vec<_>>(),
+            (1..names.len()).map(|i| vec![i]).collect::<Vec<_>>()
+        );
     }
 }

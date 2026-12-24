@@ -61,16 +61,43 @@ pub fn identify_game(
             .map_err(|e| ModuleError::FailedOperation(e.to_string()))?;
         if let Ok(text) = std::str::from_utf8(&prefix) {
             let lines = text.lines().map(str::trim).collect::<Vec<_>>();
-            if lines.iter().any(|line| {
-                line.split_whitespace()
-                    .next()
-                    .is_some_and(|v| v.eq_ignore_ascii_case("FILE"))
-            }) && lines.iter().any(|line| {
-                line.split_whitespace()
-                    .next()
-                    .is_some_and(|v| v.eq_ignore_ascii_case("TRACK"))
-            }) && cue.replace(index).is_some()
-            {
+            let has_cue_file = lines.iter().any(|line| {
+                let mut parts = line.split_whitespace();
+                let Some(kw) = parts.next() else {
+                    return false;
+                };
+                if !kw.eq_ignore_ascii_case("FILE") {
+                    return false;
+                }
+                let Some(file_type) = parts.last() else {
+                    return false;
+                };
+                matches!(
+                    file_type.to_ascii_uppercase().as_str(),
+                    "BINARY" | "MOTOROLA" | "AIFF" | "WAVE" | "MP3"
+                )
+            });
+            let is_cue_track_mode =
+                |mode: &str| junk_libs_disc::cue::checked_sector_size_for_mode(mode).is_ok();
+            let has_cue_track = lines.iter().any(|line| {
+                let mut parts = line.split_whitespace();
+                let Some(kw) = parts.next() else {
+                    return false;
+                };
+                if !kw.eq_ignore_ascii_case("TRACK") {
+                    return false;
+                }
+                match (parts.next(), parts.next()) {
+                    (Some(num), Some(mode)) => {
+                        (1..=2).contains(&num.len())
+                            && num.bytes().all(|b| b.is_ascii_digit())
+                            && is_cue_track_mode(mode)
+                    }
+                    (Some(mode), None) => is_cue_track_mode(mode),
+                    _ => false,
+                }
+            });
+            if has_cue_file && has_cue_track && cue.replace(index).is_some() {
                 result.status = GameDetectionStatus::Ambiguous;
                 result
                     .limitations

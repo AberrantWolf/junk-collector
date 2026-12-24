@@ -838,7 +838,11 @@ impl CollectionService {
         let eligibility =
             self.content_write_eligibility_for_user(claim.user_id, intake.session.collection_id)?;
         self.validate_frozen_binding(&eligibility, &intake.binding)?;
-        let suggested_titles = self.intake_suggested_titles(claim)?;
+        let suggested_titles = if eligibility.owner.0 == "org.junk.music" {
+            self.intake_suggested_titles(claim)?
+        } else {
+            BTreeMap::new()
+        };
         loop {
             if self
                 .jobs

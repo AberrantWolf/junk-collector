@@ -127,7 +127,7 @@ export default function DestinationChooser({
               setRows([]);
               setCursor(null);
             }}
-            placeholder="Title, artist or edition"
+            placeholder="Title or details"
           />
           {loading && !visibleRows.length && <p role="status">Searching entries…</p>}
           {error && (

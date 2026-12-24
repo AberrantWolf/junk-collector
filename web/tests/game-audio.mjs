@@ -157,6 +157,23 @@ try {
   await expect(
     editor.locator('.music-track[data-track-position="2"] .track-title strong'),
   ).toHaveAttribute('title', 'Game theme');
+  // Saving System on Identity (and resetting it) must preserve soundtrack track_overrides.
+  await openEntry(page, item, 'identity');
+  const systemRegion = page.getByRole('region', { name: 'System', exact: true });
+  await systemRegion.getByRole('combobox').selectOption('Sega - Saturn');
+  await systemRegion.getByRole('button', { name: 'Save system', exact: true }).click();
+  await expect(
+    systemRegion.getByRole('button', { name: 'Save system', exact: true }),
+  ).toBeDisabled();
+  await systemRegion.getByRole('combobox').selectOption({ index: 0 });
+  await systemRegion.getByRole('button', { name: 'Save system', exact: true }).click();
+  await expect(
+    systemRegion.getByRole('button', { name: 'Save system', exact: true }),
+  ).toBeDisabled();
+  await openEntry(page, item, 'overview');
+  await expect(
+    editor.locator('.music-track[data-track-position="2"] .track-title strong'),
+  ).toHaveAttribute('title', 'Game theme');
   // Per-track on-demand FLAC export works for game soundtrack disc tracks.
   const flacLinks = tracks.locator('a.track-format.ready[href*="/music-exports/"]');
   await expect(flacLinks).toHaveCount(trackCount);

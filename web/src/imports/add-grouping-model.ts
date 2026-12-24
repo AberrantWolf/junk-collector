@@ -101,8 +101,8 @@ function dissolveSingles(packages: Package[]) {
 // A copy holds the discs that were bought together. A download and a CD rip
 // are different copies, so each keeps its own label unless the person
 // changes it.
-export const defaultCopyLabel = (entry: Package) =>
-  digitalPackage(entry) ? 'Digital purchase' : 'Copy 1';
+export const defaultCopyLabel = (entry: Package, musicCollection = true) =>
+  musicCollection && digitalPackage(entry) ? 'Digital purchase' : 'Copy 1';
 
 // Groups the folders at `positions` as one album under `key`. Folders already
 // in a group are moved (a title already given is kept); other folders
@@ -119,6 +119,7 @@ export function groupFolders(
   positions: readonly number[],
   fallbackKey: string,
   title: string | null = null,
+  musicCollection = true,
 ): Package[] {
   const chosen = new Set(positions.filter((pos) => packages[pos] && !packages[pos].skipped));
   if (chosen.size < 2) return [...packages];
@@ -152,7 +153,7 @@ export function groupFolders(
       entry.destination.destination === 'album_group' &&
       entry.destination.copy_key.trim()
         ? entry.destination.copy_key
-        : defaultCopyLabel(entry);
+        : defaultCopyLabel(entry, musicCollection);
     const { destinationItem: _, ...rest } = entry;
     return {
       ...rest,

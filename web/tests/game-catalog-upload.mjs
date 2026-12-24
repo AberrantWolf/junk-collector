@@ -286,12 +286,15 @@ try {
     'From the match',
   );
   await expect(review.getByRole('button', { name: 'Identify game', exact: true })).toBeVisible();
-  // A game entry offers game identification, not music release or track controls.
+  // A game entry offers game identification, not music release, Discogs, or track controls.
   assert.equal(
     await review.getByRole('button', { name: 'Use this album release', exact: true }).count(),
     0,
   );
   assert.equal(await page.getByRole('region', { name: 'Album tracks' }).count(), 0);
+  assert.equal(await page.getByText('Supplemental Discogs credits').count(), 0);
+  // Only MetadataReview renders a System combobox on Identity (no duplicate from DetailsForm).
+  assert.equal(await page.getByRole('combobox', { name: 'System', exact: true }).count(), 1);
   await title.fill('My manual edition');
   await review.getByRole('button', { name: 'Save name', exact: true }).click();
   await expect.poll(async () => (await read(`/items/${item.id}`)).title).toBe('My manual edition');
@@ -322,6 +325,14 @@ try {
   await expect
     .poll(async () => (await read(`/items/${item.id}`)).effective_metadata.resolution)
     .toBe('automatic');
+
+  // Maintenance on a games collection must not show MusicBrainz/Discogs music controls.
+  await page.goto(`${origin}/settings/maintenance?collection=${collection.id}`);
+  await expect(page.getByRole('heading', { name: 'Maintenance' })).toBeVisible();
+  assert.equal(await page.getByRole('region', { name: 'MusicBrainz coverage' }).count(), 0);
+  assert.equal(await page.getByText('Matched on MusicBrainz').count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Refresh MusicBrainz metadata' }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Fetch Discogs credits' }).count(), 0);
 
   await page.goto(`${origin}/?collection=${collection.id}&search=Final%20Fantasy`);
   await expect(

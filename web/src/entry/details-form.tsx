@@ -100,8 +100,10 @@ export default function DetailsForm({
     ? item.content_permissions.can_edit
     : !!collection?.content_permissions.can_edit;
   // Structured fields (music's track list) are edited on their own tab.
+  // On Identity (nameShown), game System is edited in MetadataReview's System section.
   const repeatsName = (field: DomainField) =>
     (nameShown && field.kind.type === 'structured') ||
+    (nameShown && module === 'org.junk.games' && field.key === 'platform') ||
     (nameShown &&
       !scalarValues(item)[field.key] &&
       !!descriptor &&

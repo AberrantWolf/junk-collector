@@ -1,4 +1,10 @@
-import React, { useEffect, useState, api, requestErrorMessage } from '@collector/runtime';
+import React, {
+  useEffect,
+  useState,
+  api,
+  collectionType,
+  requestErrorMessage,
+} from '@collector/runtime';
 import type { components } from '../generated/api';
 
 type S = components['schemas'];
@@ -154,13 +160,17 @@ export function ReviewTocSummary({ item }: { item: Item }) {
                   {source.recorded_disc_id && (
                     <small>
                       Disc ID:{' '}
-                      <a
-                        href={`https://musicbrainz.org/cdtoc/${encodeURIComponent(source.recorded_disc_id)}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        {source.recorded_disc_id}
-                      </a>
+                      {collectionType(item.domain.module).key === 'music' ? (
+                        <a
+                          href={`https://musicbrainz.org/cdtoc/${encodeURIComponent(source.recorded_disc_id)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {source.recorded_disc_id}
+                        </a>
+                      ) : (
+                        source.recorded_disc_id
+                      )}
                     </small>
                   )}
                 </div>

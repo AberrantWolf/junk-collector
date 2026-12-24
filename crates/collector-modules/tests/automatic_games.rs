@@ -424,3 +424,179 @@ fn game_audio_rejects_truncated_cue_sources_and_tolerates_odd_sheets() {
         assert!(inspect_cue(cue, 2352).is_ok(), "{cue}");
     }
 }
+
+#[test]
+fn rip_log_beside_cue_is_not_mistaken_for_a_second_cue_sheet() {
+    // Also exercises single-digit TRACK numbers accepted by junk-libs-disc.
+    let cue = concat!(
+        "FILE \"Track 1.bin\" BINARY\n  TRACK 1 MODE2/2352\n    INDEX 01 00:00:00\n",
+        "FILE \"Track 2.bin\" BINARY\n  TRACK 2 AUDIO\n    INDEX 01 00:00:00\n"
+    );
+    // Uses bare FILE and TRACK tokens (which triggered the old permissive sniffer)
+    // without valid CUE FILE-type / TRACK-mode syntax.
+    let log = "FILE Track 1.bin\nTRACK 01\n";
+    let mut host = Host::new(vec![
+        ("disc.cue", cue.as_bytes().to_vec()),
+        ("Track 1.bin", vec![0x11; 2352 * 5]),
+        ("Track 2.bin", vec![0x22; 2352 * 5]),
+        ("rip.log", log.as_bytes().to_vec()),
+    ]);
+    host.catalog(
+        "PSX",
+        "org.junk.game.cd.raw-2352-track",
+        "Final Fantasy Tactics (USA)",
+        &[
+            (11760, "af0d31602a52d6aad0307169663b3fcc40e73700"),
+            (11760, "b5a2695a6fc0522134554642ad267363f0a1b297"),
+        ],
+    );
+    assert_recognized(&host);
+
+    // Also accept single-track unnumbered CDRWin raw mode (`TRACK MODE2_RAW`) without a second
+    // track line masking detection.
+    let unnumbered_cue = "FILE \"Track 1.bin\" BINARY\n  TRACK MODE2_RAW\n    INDEX 01 00:00:00\n";
+    let mut host_unnumbered = Host::new(vec![
+        ("disc.cue", unnumbered_cue.as_bytes().to_vec()),
+        ("Track 1.bin", vec![0x11; 2352 * 5]),
+    ]);
+    host_unnumbered.catalog(
+        "PSX",
+        "org.junk.game.cd.raw-2352-track",
+        "Final Fantasy Tactics (USA)",
+        &[(11760, "af0d31602a52d6aad0307169663b3fcc40e73700")],
+    );
+    assert_recognized(&host_unnumbered);
+}
+
+#[test]
+fn many_partial_redump_track_matches_do_not_abort_before_complete_match() {
+    let cue = concat!(
+        "FILE \"Track 1.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n",
+        "FILE \"Track 2.bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n"
+    );
+    let mut host = Host::new(vec![
+        ("disc.cue", cue.as_bytes().to_vec()),
+        ("Track 1.bin", vec![0x11; 2352 * 5]),
+        ("Track 2.bin", vec![0x22; 2352 * 5]),
+    ]);
+    let track1_sha1 = "af0d31602a52d6aad0307169663b3fcc40e73700";
+    let track2_sha1 = "b5a2695a6fc0522134554642ad267363f0a1b297";
+    let mut rows = (0..150)
+        .map(|i| {
+            RawJson::from_value(serde_json::json!({
+                "record_id": format!("partial-{i}"),
+                "label": format!("Other Game {i} (USA)"),
+                "files": [
+                    {"name": format!("Other {i} (Track 1).bin"), "bytes": 11760, "sha1": format!("{i:040x}")},
+                    {"name": format!("Other {i} (Track 2).bin"), "bytes": 11760, "sha1": track2_sha1},
+                ],
+            }))
+        })
+        .collect::<Vec<_>>();
+    rows.push(RawJson::from_value(serde_json::json!({
+        "record_id": "complete-match",
+        "label": "Final Fantasy Tactics (USA)",
+        "files": [
+            {"name": "Final Fantasy Tactics (Track 1).bin", "bytes": 11760, "sha1": track1_sha1},
+            {"name": "Final Fantasy Tactics (Track 2).bin", "bytes": 11760, "sha1": track2_sha1},
+        ],
+    })));
+    let id = SnapshotId::new();
+    let digest = Digest::sha256(b"psx-many-partials");
+    host.catalogs.insert(
+        id,
+        CatalogSnapshotInput {
+            id,
+            provider: ModuleId("org.junk.providers.local-dat".into()),
+            digest,
+            observation: RawJson::from_value(serde_json::json!({
+                "schema_version": 1,
+                "system": "PSX",
+                "catalog": "Redump",
+                "version": "20261010",
+                "byte_domain": "org.junk.game.cd.raw-2352-track",
+                "byte_domain_version": 1,
+                "game_count": rows.len(),
+            })),
+            entries: rows,
+        },
+    );
+    assert_recognized(&host);
+}
+
+#[test]
+fn stronger_late_partial_match_beats_earlier_weak_partial_matches() {
+    let cue = concat!(
+        "FILE \"Track 1.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n",
+        "FILE \"Track 2.bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n",
+        "FILE \"Track 3.bin\" BINARY\n  TRACK 03 AUDIO\n    INDEX 01 00:00:00\n"
+    );
+    let mut host = Host::new(vec![
+        ("disc.cue", cue.as_bytes().to_vec()),
+        ("Track 1.bin", vec![0x11; 2352 * 5]),
+        ("Track 2.bin", vec![0x22; 2352 * 5]),
+        ("Track 3.bin", vec![0x33; 2352 * 5]),
+    ]);
+    let track1_sha1 = "af0d31602a52d6aad0307169663b3fcc40e73700";
+    let track2_sha1 = "b5a2695a6fc0522134554642ad267363f0a1b297";
+    let mut rows = (0..150)
+        .map(|i| {
+            RawJson::from_value(serde_json::json!({
+                "record_id": format!("weak-{i}"),
+                "label": format!("Weak Match {i} (USA)"),
+                "files": [
+                    {"name": format!("Weak {i} (Track 1).bin"), "bytes": 11760, "sha1": format!("{i:040x}")},
+                    {"name": format!("Weak {i} (Track 2).bin"), "bytes": 11760, "sha1": track2_sha1},
+                ],
+            }))
+        })
+        .collect::<Vec<_>>();
+    rows.push(RawJson::from_value(serde_json::json!({
+        "record_id": "stronger-partial",
+        "label": "Stronger Partial (USA)",
+        "files": [
+            {"name": "Stronger (Track 1).bin", "bytes": 11760, "sha1": track1_sha1},
+            {"name": "Stronger (Track 2).bin", "bytes": 11760, "sha1": track2_sha1},
+            {"name": "Stronger (Track 3).bin", "bytes": 11760, "sha1": "0000000000000000000000000000000000000001"},
+        ],
+    })));
+    let id = SnapshotId::new();
+    host.catalogs.insert(
+        id,
+        CatalogSnapshotInput {
+            id,
+            provider: ModuleId("org.junk.providers.local-dat".into()),
+            digest: Digest::sha256(b"psx-stronger-partial"),
+            observation: RawJson::from_value(serde_json::json!({
+                "schema_version": 1,
+                "system": "PSX",
+                "catalog": "Redump",
+                "version": "20261010",
+                "byte_domain": "org.junk.game.cd.raw-2352-track",
+                "byte_domain_version": 1,
+                "game_count": rows.len(),
+            })),
+            entries: rows,
+        },
+    );
+    let result = host.identify();
+    assert!(matches!(result.status, GameDetectionStatus::Unrecognized));
+    let CatalogMatchResult::PartialIdentification {
+        candidates,
+        matched_files,
+        ..
+    } = &result.catalogs[0].catalog
+    else {
+        panic!(
+            "expected partial identification, got {:?}",
+            result.catalogs[0]
+        );
+    };
+    assert_eq!(*matched_files, 2);
+    assert!(
+        candidates
+            .iter()
+            .any(|c| c.provider_record_id == "stronger-partial"),
+        "stronger partial candidate should be retained"
+    );
+}

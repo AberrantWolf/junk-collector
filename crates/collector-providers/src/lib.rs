@@ -264,23 +264,7 @@ impl StreamingProviderPort for LocalDatProvider {
         }
         let (header, entries) =
             normalized_dat(&source, dat, &mut || execution.cancellation_requested())?;
-        let mut index_bytes = 0_usize;
-        for entry in &entries {
-            if execution.cancellation_requested()? {
-                return Err(Error::JobCancelled);
-            }
-            let bytes = serde_json::to_vec(entry)
-                .map_err(|error| Error::Invalid(error.to_string()))?
-                .len();
-            index_bytes = index_bytes.saturating_add(bytes);
-            if bytes > collector_core::MAX_CATALOG_ENTRY_BYTES
-                || index_bytes > collector_core::MAX_CATALOG_INDEX_BYTES
-            {
-                return Err(Error::Invalid(
-                    "parsed catalog index exceeds its resource bound".into(),
-                ));
-            }
-        }
+        check_catalog_index_bounds(&entries, &mut || execution.cancellation_requested())?;
         file.seek(SeekFrom::Start(0)).map_err(provider_io)?;
         Ok(ProviderStreamResponse {
             media_type: "application/vnd.logiqx.dat".into(),
@@ -488,10 +472,41 @@ fn safe_text(value: &str, field: &str) -> Result<()> {
 
 fn safe_optional_text(value: &str, field: &str) -> Result<()> {
     if value.is_empty() {
-        Ok(())
-    } else {
-        safe_text(value, field)
+        return Ok(());
     }
+    if value.trim().is_empty()
+        || value.len() > MAX_TEXT_BYTES
+        || value
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(Error::Invalid(format!("invalid {field}")));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_catalog_index_bounds(
+    entries: &[DatCatalogEntryObservation],
+    cancelled: &mut impl FnMut() -> Result<bool>,
+) -> Result<()> {
+    let mut index_bytes = 0_usize;
+    for entry in entries {
+        if cancelled()? {
+            return Err(Error::JobCancelled);
+        }
+        let bytes = serde_json::to_vec(entry)
+            .map_err(|error| Error::Invalid(error.to_string()))?
+            .len();
+        index_bytes = index_bytes.saturating_add(bytes);
+        if bytes > collector_core::MAX_CATALOG_ENTRY_BYTES
+            || index_bytes > collector_core::MAX_CATALOG_INDEX_BYTES
+        {
+            return Err(Error::Invalid(
+                "parsed catalog index exceeds its resource bound".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn normalized_optional_hash(value: Option<String>, digits: usize) -> Result<Option<String>> {

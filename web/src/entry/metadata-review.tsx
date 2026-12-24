@@ -1241,21 +1241,32 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
           <div className="button-row">
             <button
               disabled={busy || !can || systemDraft === savedSystem}
-              onClick={() =>
+              onClick={() => {
+                const previous = review.authority.domain_overrides;
+                const payload =
+                  previous?.module === item.domain.module &&
+                  previous.payload &&
+                  typeof previous.payload === 'object' &&
+                  !Array.isArray(previous.payload)
+                    ? previous.payload
+                    : {};
                 void update(
                   {
                     change: 'set_domain_overrides',
                     overrides: {
                       module: item.domain.module,
-                      schema_version: review.domain_schema_version ?? item.domain.schema_version,
+                      schema_version:
+                        review.domain_schema_version ??
+                        previous?.schema_version ??
+                        item.domain.schema_version,
                       payload: systemDraft
-                        ? { platform: systemDraft, automatic_platform: false }
-                        : { automatic_platform: true, platform: null },
+                        ? { ...payload, platform: systemDraft, automatic_platform: false }
+                        : { ...payload, automatic_platform: true, platform: null },
                     },
                   },
                   'System saved.',
-                )
-              }
+                );
+              }}
             >
               Save system
             </button>
@@ -1278,8 +1289,9 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
         ) : review.authority.detached ? (
           <div className="metadata-source">
             <p>
-              Match detached. Manual details stay as you saved them, and you can search for a new
-              match below at any time.
+              Match detached. Manual details stay as you saved them, and you can{' '}
+              {tools.onlineSearch ? 'search for a new match' : 'identify it again'} below at any
+              time.
             </p>
             <button
               type="button"
@@ -1431,7 +1443,9 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
                   setCandidateSearch('');
                   setCandidateLimit(25);
                 }}
-                placeholder="Title, artist or record ID"
+                placeholder={
+                  tools.onlineSearch ? 'Title, artist or record ID' : 'Title, system or record ID'
+                }
               />
             )}
             {candidateQuery && !matchingOthers.length && (
@@ -1445,92 +1459,94 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
             )}
           </div>
         )}
-        {item.supports_listening && (
-          <section className="metadata-source" aria-labelledby="identity-discogs-heading">
-            <h5 id="identity-discogs-heading">Supplemental Discogs credits</h5>
-            <p className="muted">
-              Add release-level and track-level credits, labels, and dates from Discogs alongside
-              MusicBrainz. Cover art and disc layout remain controlled by MusicBrainz.
-            </p>
-            {discogsProvider?.availability === 'unconfigured' && (
-              <p className="notice">
-                Discogs is not configured. Add <code>providers.musicbrainz_user_agent</code> or{' '}
-                <code>providers.discogs_token</code> in the server configuration and restart.
+        {tools.onlineSearch &&
+          discogsProvider &&
+          discogsProvider.availability !== 'inapplicable' && (
+            <section className="metadata-source" aria-labelledby="identity-discogs-heading">
+              <h5 id="identity-discogs-heading">Supplemental Discogs credits</h5>
+              <p className="muted">
+                Add release-level and track-level credits, labels, and dates from Discogs alongside
+                MusicBrainz. Cover art and disc layout remain controlled by MusicBrainz.
               </p>
-            )}
-            {item.music_details?.discogs_release_id && (
+              {discogsProvider?.availability === 'unconfigured' && (
+                <p className="notice">
+                  Discogs is not configured. Add <code>providers.musicbrainz_user_agent</code> or{' '}
+                  <code>providers.discogs_token</code> in the server configuration and restart.
+                </p>
+              )}
+              {item.music_details?.discogs_release_id && (
+                <div className="button-row">
+                  <a
+                    className="button-link"
+                    href={`https://www.discogs.com/release/${item.music_details.discogs_release_id}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Open on Discogs ↗
+                  </a>
+                  <button
+                    type="button"
+                    disabled={busy || !!pending || !discogsProvider?.can_acquire}
+                    onClick={() =>
+                      void acquire(
+                        {
+                          source: 'discogs_release',
+                          release_id: item.music_details!.discogs_release_id!,
+                          refresh: true,
+                          explicit_link: false,
+                        },
+                        { stage: 'metadata' },
+                      )
+                    }
+                  >
+                    {item.music_details.discogs_fetched
+                      ? 'Refresh Discogs credits'
+                      : 'Fetch Discogs credits'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || !!pending || !can}
+                    onClick={() =>
+                      void update({ change: 'clear_discogs_link' }, 'Discogs match detached.')
+                    }
+                  >
+                    Detach Discogs
+                  </button>
+                </div>
+              )}
               <div className="button-row">
-                <a
-                  className="button-link"
-                  href={`https://www.discogs.com/release/${item.music_details.discogs_release_id}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Open on Discogs ↗
-                </a>
+                <label>
+                  Discogs release URL or ID
+                  <input
+                    type="text"
+                    value={discogsDraft}
+                    placeholder="https://www.discogs.com/release/…"
+                    disabled={busy || !!pending || !discogsProvider?.can_acquire}
+                    onChange={(event) => setDiscogsDraft(event.target.value)}
+                  />
+                </label>
                 <button
                   type="button"
-                  disabled={busy || !!pending || !discogsProvider?.can_acquire}
+                  disabled={
+                    busy || !!pending || !discogsProvider?.can_acquire || !discogsDraft.trim()
+                  }
                   onClick={() =>
                     void acquire(
                       {
                         source: 'discogs_release',
-                        release_id: item.music_details!.discogs_release_id!,
+                        release_id: discogsDraft.trim(),
                         refresh: true,
-                        explicit_link: false,
+                        explicit_link: true,
                       },
                       { stage: 'metadata' },
                     )
                   }
                 >
-                  {item.music_details.discogs_fetched
-                    ? 'Refresh Discogs credits'
-                    : 'Fetch Discogs credits'}
-                </button>
-                <button
-                  type="button"
-                  disabled={busy || !!pending || !can}
-                  onClick={() =>
-                    void update({ change: 'clear_discogs_link' }, 'Discogs match detached.')
-                  }
-                >
-                  Detach Discogs
+                  Link &amp; fetch
                 </button>
               </div>
-            )}
-            <div className="button-row">
-              <label>
-                Discogs release URL or ID
-                <input
-                  type="text"
-                  value={discogsDraft}
-                  placeholder="https://www.discogs.com/release/…"
-                  disabled={busy || !!pending || !discogsProvider?.can_acquire}
-                  onChange={(event) => setDiscogsDraft(event.target.value)}
-                />
-              </label>
-              <button
-                type="button"
-                disabled={
-                  busy || !!pending || !discogsProvider?.can_acquire || !discogsDraft.trim()
-                }
-                onClick={() =>
-                  void acquire(
-                    {
-                      source: 'discogs_release',
-                      release_id: discogsDraft.trim(),
-                      refresh: true,
-                      explicit_link: true,
-                    },
-                    { stage: 'metadata' },
-                  )
-                }
-              >
-                Link &amp; fetch
-              </button>
-            </div>
-          </section>
-        )}
+            </section>
+          )}
         {!!review.catalog_sources.length && (
           <div className="metadata-source">
             <h5>Game catalog matches</h5>
@@ -1580,7 +1596,13 @@ export default function MetadataReview({ userId, item, onChanged, onSessionExpir
                     disabled={busy}
                     onClick={() =>
                       void request<{ job_id: string }>(`/jobs/${job.id}/retry`, { method: 'POST' })
-                        .then((result) => setGameJobs([result.job_id]))
+                        .then((result) => {
+                          sessionStorage.setItem(
+                            `collector.game-identification.${userId}.${item.id}`,
+                            JSON.stringify([result.job_id]),
+                          );
+                          setGameJobs([result.job_id]);
+                        })
                         .catch(report)
                     }
                   >

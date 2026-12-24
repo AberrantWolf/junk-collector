@@ -182,7 +182,11 @@ export default function ReviewEntryPanel({
               }}
             />
           </section>
-          <p className="muted">Tracks, copies, files and attachments are on the entry page.</p>
+          <p className="muted">
+            {item.supports_listening
+              ? 'Tracks, copies, files and attachments are on the entry page.'
+              : 'Copies, files and attachments are on the entry page.'}
+          </p>
         </div>
       )}
     </>

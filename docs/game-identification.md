@@ -15,9 +15,12 @@ No system string or normalization profile has to be entered. A game imported wit
 an active catalog keeps its originals and reports that no catalog match was
 attempted; that is not a failed verification. **Review** lists these games as
 waiting for a game catalog, grouped by system, since each system is a separate
-catalog download. A header that names its system (iNES, N64, Mega Drive, GBA)
-settles the group; a raw CD track could be PlayStation, Saturn or Sega CD, so
-those wait on any of the three. Game collections do not show the music-only import controls.
+catalog download. A header that names its system (iNES, N64, Mega Drive, GBA) settles the group,
+and when no header names a system, a system-specific cartridge extension (such as
+`.sfc` or `.gb`) also settles the group for the catalog notice (without ever
+establishing a format or game identity); a raw CD track could be PlayStation,
+Saturn or Sega CD, so those wait on any of the three. Game collections do not
+show the music-only import controls.
 
 Review reasons for games, from the latest identification:
 
@@ -26,7 +29,7 @@ Review reasons for games, from the latest identification:
 | Several CUE sheets, or several files and no main file | Choose the main file (blocks everything else) |
 | A file's format check stopped (malformed or unsupported) | Format not supported |
 | Hashed, but no active catalog covers those bytes | Waiting for a game catalog |
-| A catalog covers them but nothing matched | No match found |
+| A catalog covers them but nothing matched | No catalog match |
 | Several complete catalog identities | Several catalog entries match |
 | Only a partial or CRC32-only match | Only a partial catalog match |
 
@@ -60,8 +63,9 @@ automatic title or system.
   and nested archives are rejected.
 - Uploading requires server administration plus write access to the Games
   collection. The route only exists on management listeners.
-- An accepted upload survives browser closure and restart; Settings → This
-  collection → Game catalogs resumes showing its progress. Repeating the same upload returns the same job; different
+- An accepted upload survives browser closure and restart; within the same browser
+  tab session, Settings → This collection → Game catalogs resumes showing its
+  progress. Repeating the same upload returns the same job; different
   bytes under the same request conflict.
 - Malformed input fails the job and saves no catalog.
 
@@ -82,11 +86,13 @@ catalogs changed meanwhile. Browsing, previews and polling never hash originals.
 
 ## Metadata authority
 
-Title, edition details and system each have **Automatic / Manual** controls.
-Automatic shows the detected value and its source. Manual requires editing and
-**Save**; **Use detected value** clears the override. Untouched import labels stay
-provisional, deliberate edits survive refresh, and resets are always explicit.
-Accepted values appear immediately in detail, browse and search.
+On an entry's **Identity** tab, **Name** (title and edition details) has **Save
+name** and **Use the match’s name** (or **Use the name it was added with** when
+no match is active) to clear manual overrides. **System** has a dropdown that
+defaults to the detected system (`Detected: …`) and **Save system**; choosing
+the detected option again clears the manual override. Untouched import labels
+stay provisional, deliberate edits survive refresh, and resets are always
+explicit. Accepted values appear immediately in detail, browse and search.
 
 The decoding and matching code lives in the shared `junk-libs-dat` and
 `junk-libs-game-formats` crates; the Games module decides eligibility and

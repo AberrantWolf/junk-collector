@@ -294,6 +294,12 @@ impl CollectionService {
             )),
             BulkLibraryKind::Metadata => {
                 if item.domain.module.0 == "org.junk.games" {
+                    if !matches!(command.metadata_mode, MetadataBatchMode::Lookup) {
+                        return Err(Error::Invalid(
+                            "This metadata refresh mode is only supported for music collections"
+                                .into(),
+                        ));
+                    }
                     return self.freeze_existing_dat_metadata(actor.user_id, item, child);
                 }
                 let review = self.metadata_review(actor, item.id)?;

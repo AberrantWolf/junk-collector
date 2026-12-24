@@ -263,7 +263,11 @@ impl CollectionService {
             self.report_processing_phase(claim, "identifying_existing_games")?;
             let ids = self.jobs.game_scan_page(claim, cursor)?;
             for id in &ids {
-                let item = self.reader.item(*id)?;
+                let item = match self.reader.item(*id) {
+                    Ok(item) if !item.deleted => item,
+                    Ok(_) | Err(Error::NotFound) => continue,
+                    Err(error) => return Err(error),
+                };
                 for representation in item
                     .captures
                     .iter()
@@ -385,28 +389,37 @@ impl CollectionService {
             },
             snapshots: &frozen.snapshots,
         };
-        let result: GameIdentification =
-            identify_game(&host, host.base.access, &frozen.snapshots).map_err(Error::from)?;
-        self.report_processing_phase(claim, "rechecking_source")?;
-        if self.fingerprint_inventory_checked(&inventory, &mut || check().map(|_| ()))?
-            != frozen.processing.source_fingerprint
-        {
-            return Err(Error::Conflict);
-        }
-        let item = check()?;
-        let payload = RawJson::from_value(
-            serde_json::to_value(&result).map_err(|e| Error::Invalid(e.to_string()))?,
-        );
-        match self
+        let (item, result, payload) = match self
             .processing
             .processing_record(frozen.processing.observation_id)
         {
             Ok(existing) => {
-                if existing.observation.typed_result.payload != payload {
+                let item = check()?;
+                if existing.observation.collection_id != item.collection_id
+                    || existing.observation.operation != frozen.processing.operation
+                    || existing.observation.source_fingerprint
+                        != frozen.processing.source_fingerprint
+                {
                     return Err(Error::Conflict);
                 }
+                let payload = existing.observation.typed_result.payload;
+                let result: GameIdentification = payload.parse()?;
+                (item, result, payload)
             }
             Err(Error::NotFound) => {
+                let result: GameIdentification =
+                    identify_game(&host, host.base.access, &frozen.snapshots)
+                        .map_err(Error::from)?;
+                self.report_processing_phase(claim, "rechecking_source")?;
+                if self.fingerprint_inventory_checked(&inventory, &mut || check().map(|_| ()))?
+                    != frozen.processing.source_fingerprint
+                {
+                    return Err(Error::Conflict);
+                }
+                let item = check()?;
+                let payload = RawJson::from_value(
+                    serde_json::to_value(&result).map_err(|e| Error::Invalid(e.to_string()))?,
+                );
                 self.processing.publish_processing_record(
                     claim,
                     PortableProcessingRecord {
@@ -438,9 +451,10 @@ impl CollectionService {
                         },
                     },
                 )?;
+                (item, result, payload)
             }
             Err(error) => return Err(error),
-        }
+        };
         check()?;
         if !self.processing.metadata_refresh_observed(
             item.collection_id,

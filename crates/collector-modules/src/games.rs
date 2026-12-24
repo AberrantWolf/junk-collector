@@ -489,18 +489,21 @@ fn match_dat_catalog<'a>(
     let header: DatSnapshotObservation = snapshot.parse().map_err(|error| {
         ModuleError::Invalid(format!("invalid DAT snapshot observation: {error}"))
     })?;
-    let safe_header_text = |value: &str, maximum: usize, allow_empty: bool| {
-        (allow_empty || !value.trim().is_empty())
-            && value.len() <= maximum
-            && !value.chars().any(char::is_control)
-    };
+    let safe_header_text =
+        |value: &str, maximum: usize, allow_empty: bool, allow_whitespace: bool| {
+            (allow_empty || !value.trim().is_empty())
+                && value.len() <= maximum
+                && !value.chars().any(|c| {
+                    c.is_control() && !(allow_whitespace && matches!(c, '\n' | '\r' | '\t'))
+                })
+        };
     if header.schema_version != 1
-        || !safe_header_text(&header.system, 120, false)
-        || !safe_header_text(&header.catalog, 255, false)
-        || !safe_header_text(&header.document_name, 4096, true)
-        || !safe_header_text(&header.description, 4096, true)
-        || !safe_header_text(&header.version, 4096, false)
-        || !safe_header_text(&header.byte_domain, 120, false)
+        || !safe_header_text(&header.system, 120, false, false)
+        || !safe_header_text(&header.catalog, 255, false, false)
+        || !safe_header_text(&header.document_name, 4096, true, false)
+        || !safe_header_text(&header.description, 4096, true, true)
+        || !safe_header_text(&header.version, 4096, false, false)
+        || !safe_header_text(&header.byte_domain, 120, false, false)
         || header.byte_domain_version == 0
         || header.game_count == 0
         || units.is_empty()
@@ -615,11 +618,20 @@ fn match_dat_catalog<'a>(
         };
         if ordered {
             complete.push(candidate);
-        } else {
-            partial.push(candidate);
-        }
-        if complete.len() > 128 || partial.len() > 128 {
-            return Err(ModuleError::Invalid("too many DAT match candidates".into()));
+            if complete.len() > 128 {
+                return Err(ModuleError::Invalid("too many DAT match candidates".into()));
+            }
+        } else if complete.is_empty() {
+            if partial.len() < 128 {
+                partial.push(candidate);
+            } else if let Some((weakest_idx, weakest)) = partial
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, existing)| existing.matched_units.len())
+                && candidate.matched_units.len() > weakest.matched_units.len()
+            {
+                partial[weakest_idx] = candidate;
+            }
         }
     }
     if seen != header.game_count {
@@ -1475,6 +1487,7 @@ fn hash_raw_inventory(
 ) -> ModuleResult<GameProcessingResult> {
     let mut files = Vec::with_capacity(inventory.files.len());
     for (index, _) in inventory.files.iter().enumerate() {
+        host.checkpoint()?;
         let GameProcessingResult::Hashes { files: mut result } =
             hash_inventory_file(host, access, inventory, index, GameHashProfile::Raw)?
         else {
@@ -1503,7 +1516,10 @@ fn hash_inventory_cue(
     reader
         .read_to_string(&mut text)
         .map_err(|error| ModuleError::FailedOperation(error.to_string()))?;
-    hash_cue_package(&text, cue.id, inventory, |id| host.package_file(access, id))
+    hash_cue_package(&text, cue.id, inventory, |id| {
+        host.checkpoint()?;
+        host.package_file(access, id)
+    })
 }
 
 fn analyze_selection(

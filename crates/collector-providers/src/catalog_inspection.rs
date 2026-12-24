@@ -23,7 +23,9 @@ impl CatalogUploadInspectionPort for StandardCatalogInspector {
             let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
                 .map_err(|e| Error::Invalid(format!("Invalid ZIP: {e}")))?;
             if archive.len() > member_limit as usize {
-                return Err(Error::Invalid("ZIP exceeds 128 members".into()));
+                return Err(Error::Invalid(format!(
+                    "ZIP exceeds {member_limit} members"
+                )));
             }
             result.member_count = archive.len() as u32;
             let mut expanded = 0u64;
@@ -77,14 +79,13 @@ impl CatalogUploadInspectionPort for StandardCatalogInspector {
                 {
                     return Err(Error::Invalid("Nested archives are unsupported".into()));
                 }
-                let is_document = data
+                let trimmed = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data);
+                let is_document = trimmed
                     .iter()
                     .copied()
                     .find(|c| !c.is_ascii_whitespace())
-                    .is_some_and(|c| c == b'<' || c == 0xef)
-                    || data
-                        .strip_prefix(b"\xef\xbb\xbf")
-                        .unwrap_or(&data)
+                    .is_some_and(|c| c == b'<')
+                    || trimmed
                         .iter()
                         .copied()
                         .skip_while(u8::is_ascii_whitespace)
@@ -148,7 +149,11 @@ fn inspect_dat(name: &str, bytes: &[u8], uploads: &dyn UploadedCatalogPort) -> C
                         byte_domain: metadata.byte_domain.clone(),
                         byte_domain_version: 1,
                     };
-                    if crate::normalized_dat(&source, dat.clone(), &mut || Ok(false)).is_ok()
+                    if crate::normalized_dat(&source, dat.clone(), &mut || Ok(false))
+                        .and_then(|(_, entries)| {
+                            crate::check_catalog_index_bounds(&entries, &mut || Ok(false))
+                        })
+                        .is_ok()
                         && let Ok(digest) = uploads.stage_uploaded_catalog(bytes)
                     {
                         corrections.push(UploadedDatCatalog {
@@ -173,7 +178,10 @@ fn inspect_dat(name: &str, bytes: &[u8], uploads: &dyn UploadedCatalogPort) -> C
                     byte_domain_version: 1,
                 };
                 match crate::normalized_dat(&source, dat, &mut || Ok(false))
-                    .and_then(|_| uploads.stage_uploaded_catalog(bytes))
+                    .and_then(|(_, entries)| {
+                        crate::check_catalog_index_bounds(&entries, &mut || Ok(false))
+                    })
+                    .and_then(|()| uploads.stage_uploaded_catalog(bytes))
                 {
                     Ok(digest) => Some(UploadedDatCatalog {
                         metadata,

@@ -1459,7 +1459,9 @@ impl CollectionService {
                     .active_snapshot(collection_id, &snapshot.provider)?
                     == Some(snapshot.id)
             };
-            let inactive_reason = if game_catalog_slot(&snapshot)?.is_none() {
+            let inactive_reason = if snapshot.provider.0 == "org.junk.providers.local-dat"
+                && game_catalog_slot(&snapshot)?.is_none()
+            {
                 Some("Historical system, convention or byte variant is unsupported; retained inactive".into())
             } else {
                 None

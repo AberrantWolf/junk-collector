@@ -4,6 +4,7 @@ import React, {
   useRef,
   useState,
   api,
+  collectionTypeOf,
   isApiRequestError,
   requestErrorMessage,
 } from '@collector/runtime';
@@ -50,7 +51,7 @@ export default function CollectionMaintenance({
   collection: Collection;
   onSessionExpired: () => void;
 }) {
-  const isMusic = collection.supports_listening;
+  const isMusic = collectionTypeOf(collection).key === 'music';
   const [status, setStatus] = useState<FreshnessFilter>(isMusic ? 'missing_details' : 'all');
   const [search, setSearch] = useState('');
   const [summary, setSummary] = useState<CoverageSummary>();
@@ -82,11 +83,11 @@ export default function CollectionMaintenance({
 
   // Reset status filter when switching between music and non-music collections.
   useEffect(() => {
-    setStatus(collection.supports_listening ? 'missing_details' : 'all');
+    setStatus(isMusic ? 'missing_details' : 'all');
     setSearch('');
     setBatchId(undefined);
     setActionError('');
-  }, [collection.id, collection.supports_listening]);
+  }, [collection.id, isMusic]);
 
   // Clear selection whenever the collection or active filter changes.
   useEffect(() => {

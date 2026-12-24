@@ -928,15 +928,6 @@ impl Store {
         let path = relative(&self.archive, &item_path)?;
         let mut db = lock(&self.db)?;
         let tx = db.transaction().map_err(storage)?;
-        project(
-            &tx,
-            &RevisionRecord {
-                item,
-                evidence: vec![],
-                legacy: None,
-            },
-            &path,
-        )?;
         for record in &behind {
             project_capture(&tx, &record.capture)?;
             if let Some(locator) = &record.legacy_root {
@@ -952,6 +943,15 @@ impl Store {
             }
             tracing::info!(capture = %record.capture.id, "caught up a Capture revision published before a failure");
         }
+        project(
+            &tx,
+            &RevisionRecord {
+                item,
+                evidence: vec![],
+                legacy: None,
+            },
+            &path,
+        )?;
         checkpoint.apply(&tx)?;
         tx.commit().map_err(storage)?;
         tracing::info!(item = %id, "caught up an entry revision published before a failure");
@@ -1344,7 +1344,6 @@ impl Store {
         }
         let mut db = lock(&self.db)?;
         let tx = db.transaction().map_err(storage)?;
-        project(&tx, &record, &relative(&self.archive, &item_path)?)?;
         for asset in asset_records {
             tx.execute(
                 "INSERT INTO assets(id,collection_id,revision,record,deleted) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET collection_id=excluded.collection_id,revision=excluded.revision,record=excluded.record,deleted=excluded.deleted",
@@ -1355,6 +1354,7 @@ impl Store {
         for capture in &capture_rows {
             project_capture(&tx, capture)?;
         }
+        project(&tx, &record, &relative(&self.archive, &item_path)?)?;
         tx.commit().map_err(storage)?;
         item.captures = capture_rows;
         drop(db);

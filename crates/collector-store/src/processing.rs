@@ -1767,7 +1767,8 @@ pub(crate) fn project_effective_metadata_search(
             |row| row.get(0),
         )
         .map_err(storage)?;
-    let item: collector_core::Item = serde_json::from_str(&raw).map_err(storage)?;
+    let mut item: collector_core::Item = serde_json::from_str(&raw).map_err(storage)?;
+    crate::hydrate_captures(tx, &mut item)?;
     let mut statement = tx.prepare("SELECT record FROM metadata_candidates WHERE collection_id=? AND item_id=? ORDER BY candidate_key LIMIT 4097").map_err(storage)?;
     let rows = statement
         .query_map(

@@ -236,7 +236,11 @@ export function CopyLabelField({
   position: number;
 }) {
   const { setPackages, reviewLocked } = state;
-  if (entry.destination.destination === 'separate' || digitalPackage(entry)) return null;
+  if (
+    entry.destination.destination === 'separate' ||
+    (state.musicCollection && digitalPackage(entry))
+  )
+    return null;
   return (
     <label>
       Copy label

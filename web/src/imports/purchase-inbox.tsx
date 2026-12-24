@@ -9,6 +9,7 @@ import React, {
 } from '@collector/runtime';
 import type { components } from '../generated/api';
 import { receiptPurchase, type ReceiptFiles } from './add-sources-model';
+import { SearchInput } from '../shared/search-input';
 import { purchaseStatusLabel } from '../shared/presentation-labels';
 type Suggestion = components['schemas']['PurchaseSuggestion'];
 type Purchase = components['schemas']['PurchaseOrder'];
@@ -499,10 +500,13 @@ function Review({
           </select>
         </label>
         <h3>Record it on</h3>
-        <label>
-          Find an existing entry
-          <input value={search} maxLength={256} onChange={(e) => setSearch(e.target.value)} />
-        </label>
+        <SearchInput
+          label={`Find an existing ${noun}`}
+          value={search}
+          maxLength={256}
+          onChange={(e) => setSearch(e.target.value)}
+          onClear={() => setSearch('')}
+        />
         <div className="purchase-matches">
           {rows.map((row) => (
             <button

@@ -160,3 +160,24 @@ fn conflicting_document_systems_require_a_constrained_explicit_choice() {
                 || u.metadata.system == "Sega - Saturn")
     );
 }
+
+#[test]
+fn multiline_dat_description_and_bom_readme_in_zip_are_handled_cleanly() {
+    let multiline_dat = String::from_utf8(dat("GB", "No-Intro")).unwrap().replace(
+        "<author>",
+        "<description>Line one\n\tLine two</description><author>",
+    );
+    let archive = zip(&[
+        ("gb.dat", multiline_dat.into_bytes()),
+        (
+            "README.txt",
+            b"\xef\xbb\xbfReadme notes for this pack\n".to_vec(),
+        ),
+    ]);
+    let preview = StandardCatalogInspector
+        .inspect_upload(&archive, &Staging::default(), 512 * 1024 * 1024, 128)
+        .unwrap();
+    assert_eq!(preview.entries.len(), 1);
+    assert!(preview.entries[0].upload.is_some());
+    assert_eq!(preview.ignored, vec!["README.txt"]);
+}

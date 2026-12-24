@@ -470,6 +470,7 @@ function useImportsPage({
                 item_id: attachTarget.id,
                 expected_revision: attachTarget.revision,
                 copy_key:
+                  musicCollection &&
                   plan.files.some((f) => audioFormat(f.name)) &&
                   !plan.files.some((f) => /\.(cue|toc)$/i.test(f.name))
                     ? 'Digital purchase'
@@ -526,6 +527,7 @@ function useImportsPage({
         open.members.map((member) => member.index),
         group.key,
         group.title,
+        musicCollection,
       ),
     );
     // Folders that join a group lose their ticks, so a tick hidden inside the
@@ -551,7 +553,9 @@ function useImportsPage({
     );
   }
   function groupTicked(positions: number[]) {
-    setPackages((current) => groupFolders(current, positions, crypto.randomUUID()));
+    setPackages((current) =>
+      groupFolders(current, positions, crypto.randomUUID(), null, musicCollection),
+    );
     setTicked(new Set());
   }
   function ungroupFolders(key: string) {

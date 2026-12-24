@@ -947,7 +947,7 @@ export default function Review({
                     />
                   ) : (
                     <span className="care-cover-empty" aria-hidden="true">
-                      ♪
+                      ◇
                     </span>
                   )}
                   <span className="row-text">

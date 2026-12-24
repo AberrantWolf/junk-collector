@@ -119,13 +119,20 @@ impl Store {
                         completed_units,total_units,attempt,created_at,updated_at,
                         error,limitation,result
                  FROM private.jobs
-                 WHERE user_id=? AND json_extract(request,'$.import_id')=?
+                 WHERE user_id=?
+                   AND (
+                     json_extract(request,'$.import_id')=?
+                     OR id IN (
+                       SELECT job_id FROM private.scan_requests
+                       WHERE kind='import' AND owner=?
+                     )
+                   )
                  ORDER BY created_at,id LIMIT 256",
             )
             .map_err(storage)?;
         let rows = statement
             .query_map(
-                params![user.to_string(), import.to_string()],
+                params![user.to_string(), import.to_string(), import.to_string()],
                 read_job_record,
             )
             .map_err(storage)?;
