@@ -824,6 +824,7 @@ pub(crate) async fn music_album_zip_export(
         );
         drop(external_fg);
         drop(slot);
+        drop(state_stream);
         if let Err(error) = result {
             if !matches!(error, Error::JobCancelled) && !tx.is_closed() {
                 tracing::warn!(%item, %error, "album ZIP stream failed mid-download");
@@ -1043,6 +1044,7 @@ pub(crate) async fn music_collection_zip_export(
         );
         drop(external_fg);
         drop(slot);
+        drop(state_stream);
         if let Err(error) = result {
             if !matches!(error, Error::JobCancelled) && !tx.is_closed() {
                 tracing::warn!(%collection, %error, "collection ZIP stream failed mid-download");

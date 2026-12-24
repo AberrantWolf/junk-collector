@@ -4977,6 +4977,12 @@ async fn music_stream_http_availability_exports_ranges_and_restart() {
     drop(app);
     drop(service);
     drop(state);
+    // Wait briefly for any in-flight response/cache-pin background tasks to release their Arc<Store>
+    // before reopening the exclusive private.sqlite lock.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while Arc::strong_count(&store) > 1 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     drop(store);
     let reopened =
         Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
