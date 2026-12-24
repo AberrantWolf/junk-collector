@@ -336,9 +336,13 @@ export default function MusicTracks({
           timer = setTimeout(load, 1500);
           return;
         }
-        const cacheRevision = routes
-          ? `${summary.tracks_revision}:${routes.remote_media_allowed ? '1' : '0'}`
+        const directAllowed = routes
+          ? routes.direct_media_allowed || routes.remote_media_allowed
           : undefined;
+        const cacheRevision =
+          directAllowed !== undefined
+            ? `${summary.tracks_revision}:${directAllowed ? '1' : '0'}`
+            : undefined;
         let next =
           cacheRevision && trackCache.current?.revision === cacheRevision
             ? trackCache.current.rows
@@ -371,7 +375,7 @@ export default function MusicTracks({
         if (controller.signal.aborted) return;
         setRows(next);
         setCoverage((current) => retainUnchanged(current, nextCoverage));
-        if (routes) setDirectDownloadsAllowed(routes.remote_media_allowed);
+        if (directAllowed !== undefined) setDirectDownloadsAllowed(directAllowed);
         setLoading(false);
         const outputs = JSON.stringify(
           next

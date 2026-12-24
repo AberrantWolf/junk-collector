@@ -18366,6 +18366,10 @@
           "remote_media_allowed"
         ],
         "properties": {
+          "direct_media_allowed": {
+            "type": "boolean",
+            "description": "True when this listener serves direct audio streaming and downloads\n(always true on private/LAN listeners, or when `remote_media_allowed` is true)."
+          },
           "endpoints": {
             "type": "array",
             "items": {

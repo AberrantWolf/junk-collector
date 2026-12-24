@@ -508,5 +508,5 @@ export function remotePlaybackActive(path: string) {
 }
 
 export function normalPlaybackAvailable() {
-  return descriptor?.remote_media_allowed === true;
+  return descriptor?.direct_media_allowed === true || descriptor?.remote_media_allowed === true;
 }

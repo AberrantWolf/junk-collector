@@ -8,6 +8,10 @@ pub struct LocalPlaybackDescriptor {
     pub server_id: ServerId,
     pub endpoints: Vec<LocalPlaybackEndpoint>,
     pub remote_media_allowed: bool,
+    /// True when this listener serves direct audio streaming and downloads
+    /// (always true on private/LAN listeners, or when `remote_media_allowed` is true).
+    #[serde(default)]
+    pub direct_media_allowed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_media: Option<RemoteMediaEndpoint>,
 }

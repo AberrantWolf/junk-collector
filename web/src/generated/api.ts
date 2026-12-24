@@ -5327,6 +5327,11 @@ export interface components {
         LoanId: string;
         /** @description Authenticated control-plane advertisement; each endpoint has the same server identity. */
         LocalPlaybackDescriptor: {
+            /**
+             * @description True when this listener serves direct audio streaming and downloads
+             *     (always true on private/LAN listeners, or when `remote_media_allowed` is true).
+             */
+            direct_media_allowed?: boolean;
             endpoints: components["schemas"]["LocalPlaybackEndpoint"][];
             remote_media?: components["schemas"]["RemoteMediaEndpoint"] | null;
             remote_media_allowed: boolean;

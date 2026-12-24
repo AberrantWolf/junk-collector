@@ -8469,8 +8469,9 @@ async fn remote_media_disabled_policy_respects_private_listener_and_masks_list_e
     private_state.direct_media = true;
     private_state.remote_media_allowed = false;
 
-    // 1. `/api/v1/playback/routes` must allow normal playback on the private listener
-    // and disallow it on the public listener.
+    // 1. `/api/v1/playback/routes` must keep `remote_media_allowed` matching the saved
+    // operator policy (so native/QUIC clients honor it) while setting `direct_media_allowed`
+    // to true on private/LAN listeners and false on public listeners.
     let pub_routes: serde_json::Value = serde_json::from_slice(
         &axum::body::to_bytes(
             router(public_state.clone())
@@ -8491,6 +8492,7 @@ async fn remote_media_disabled_policy_respects_private_listener_and_masks_list_e
     )
     .unwrap();
     assert_eq!(pub_routes["remote_media_allowed"], false);
+    assert_eq!(pub_routes["direct_media_allowed"], false);
 
     let priv_routes: serde_json::Value = serde_json::from_slice(
         &axum::body::to_bytes(
@@ -8511,7 +8513,8 @@ async fn remote_media_disabled_policy_respects_private_listener_and_masks_list_e
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(priv_routes["remote_media_allowed"], true);
+    assert_eq!(priv_routes["remote_media_allowed"], false);
+    assert_eq!(priv_routes["direct_media_allowed"], true);
 
     // 2. Public listener masks `can_export_flac` on `/music-tracks`, `/client-tracks`,
     // and `/collections/{collection}/lists/{list}`, while private listener keeps it true.

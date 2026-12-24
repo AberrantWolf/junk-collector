@@ -175,6 +175,7 @@ fn make_identity(
             server_id: id,
             endpoints,
             remote_media_allowed: false,
+            direct_media_allowed: false,
             remote_media: None,
         },
     ))
@@ -313,24 +314,21 @@ pub(crate) async fn routes(
     State(state): State<AppState>,
     _: crate::RequestPrincipal,
 ) -> ApiResult<Json<LocalPlaybackDescriptor>> {
-    let allowed = if state.direct_media {
-        true
-    } else {
-        let state_policy = state.clone();
-        crate::blocking(move || {
-            Ok(state_policy
-                .service
-                .audio_connection_policy(state_policy.remote_media_allowed)?
-                .remote_media_allowed)
-        })
-        .await?
-    };
+    let state_policy = state.clone();
+    let allowed = crate::blocking(move || {
+        Ok(state_policy
+            .service
+            .audio_connection_policy(state_policy.remote_media_allowed)?
+            .remote_media_allowed)
+    })
+    .await?;
     // A normal signed-in connection needs no private network probe or media grant.
     if allowed {
         return Ok(Json(LocalPlaybackDescriptor {
             server_id: state.pairing.server_id,
             endpoints: vec![],
             remote_media_allowed: true,
+            direct_media_allowed: true,
             remote_media: None,
         }));
     }
@@ -342,8 +340,10 @@ pub(crate) async fn routes(
             server_id: state.pairing.server_id,
             endpoints: vec![],
             remote_media_allowed: false,
+            direct_media_allowed: state.direct_media,
             remote_media: None,
         });
+    descriptor.direct_media_allowed = state.direct_media;
     descriptor.remote_media =
         state
             .remote_media
@@ -912,6 +912,7 @@ mod tests {
                 server_id: ServerId::new(),
                 endpoints: vec![],
                 remote_media_allowed: false,
+                direct_media_allowed: false,
                 remote_media: None,
             }),
             readers: Mutex::new(HashMap::new()),
