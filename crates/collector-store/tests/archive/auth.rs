@@ -5,14 +5,14 @@ use collector_app::{
     CollectionTypeAdministrationService, CollectionTypePort, CommandContext, ComponentDetails,
     ContentPort, CorrectLoanCommand, CreateAssetCommand, CreateCollectionCommand,
     CreateImportCommand, CredentialKind, DisposeSpecimenCommand, FrozenAcquisitionJob,
-    FrozenJobInput, FrozenPreparationMember, IdempotencyPort, ImportCandidate,
-    ImportCatalogSnapshotCommand, ImportDeclaredFile, ImportIdentityDecision, ImportPhase,
-    ImportPort, ImportRecord, ImportReviewDecision, ImportSourceKind, ImportSourceSummary,
-    ImportView, IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
-    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand, PrepareMusicAlbum,
-    PrepareMusicTrack, ProcessingExecutionContext, ProcessingPort, ProcessingQuery,
-    ProviderArtworkLink, ProviderPort, ProviderRequest, ProviderResponse, ProviderStreamResponse,
-    ProvisionalImportPort, PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
+    FrozenJobInput, IdempotencyPort, ImportCandidate, ImportCatalogSnapshotCommand,
+    ImportDeclaredFile, ImportIdentityDecision, ImportPhase, ImportPort, ImportRecord,
+    ImportReviewDecision, ImportSourceKind, ImportSourceSummary, ImportView,
+    IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
+    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand,
+    ProcessingExecutionContext, ProcessingPort, ProcessingQuery, ProviderArtworkLink, ProviderPort,
+    ProviderRequest, ProviderResponse, ProviderStreamResponse, ProvisionalImportPort,
+    PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
     RefreshProviderMetadataCommand, ReturnLoanCommand, ReturnedPossession, ReviewImportCommand,
     SaveItemCommand, SnapshotPort, SnapshotQuery, SnapshotRecord, SpecimenDetails,
     StartIngestCommand, StartLoanCommand, StartProcessingCommand, StreamingProviderPort,
@@ -1463,8 +1463,6 @@ fn guided_optional_provider_failure_preserves_master_and_manual_title_authority(
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::Automatic,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -1657,8 +1655,6 @@ fn guided_automatic_enrichment_applies_provider_title_and_front_art_without_manu
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::Automatic,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -3014,180 +3010,6 @@ fn historical_domain_authority_rebuilds_without_rewriting_original_records() {
 }
 
 #[test]
-fn album_requests_from_another_curator_keep_job_details_private_and_respect_role_changes() {
-    let (_root, store, actor, service, collection) = setup();
-    let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
-    let imported = derivative_import(&service, &actor, collection.id);
-    let mut capture = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-    let revision = capture.revision;
-    capture.association.item_id = Some(saved.id);
-    Catalog::save_capture(store.as_ref(), capture, revision).unwrap();
-    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-    let request = PrepareMusicAlbum {
-        profile: collector_core::ConversionProfile::Flac,
-        source_representation_ids: vec![imported.representation_id],
-    };
-    let owner_batch = service
-        .prepare_music_album(&actor, saved.id, request.clone(), &command())
-        .unwrap();
-    service.run_next_job("owner-admission").unwrap();
-    for _ in 1..collector_app::MAX_ACTIVE_MUSIC_PREPARATION_BATCHES {
-        service
-            .prepare_music_album(&actor, saved.id, request.clone(), &command())
-            .unwrap();
-    }
-    assert!(matches!(
-        service.prepare_music_album(&actor, saved.id, request.clone(), &command()),
-        Err(Error::Unavailable(_))
-    ));
-    service
-        .cancel_music_preparation_batch(&actor, owner_batch.batch_id, &command())
-        .unwrap();
-    service
-        .prepare_music_album(&actor, saved.id, request.clone(), &command())
-        .unwrap();
-    let oldest_live = service
-        .music_preparation_batches(&actor, saved.id)
-        .unwrap()
-        .into_iter()
-        .filter(|batch| !batch.cancelled_by_user)
-        .min_by_key(|batch| (batch.created_at, batch.batch_id))
-        .unwrap()
-        .batch_id;
-    let mut rolling = service.music_preparation_batches(&actor, saved.id).unwrap()[0].batch_id;
-    for _ in 0..52 {
-        service
-            .cancel_music_preparation_batch(&actor, rolling, &command())
-            .unwrap();
-        rolling = service
-            .prepare_music_album(&actor, saved.id, request.clone(), &command())
-            .unwrap()
-            .batch_id;
-    }
-    let history = service.music_preparation_batches(&actor, saved.id).unwrap();
-    assert_eq!(history.len(), 50);
-    assert!(
-        history.iter().any(|batch| batch.batch_id == oldest_live),
-        "cancelled shared history displaced unfinished work"
-    );
-    let user = store
-        .create_user("other-curator", "a long other password", false)
-        .unwrap();
-    store.grant(collection.id, user, Role::Curator).unwrap();
-    let curator = Principal {
-        user_id: user,
-        administrator: false,
-        device_id: None,
-    };
-    let other_batch = service
-        .prepare_music_album(&curator, saved.id, request, &command())
-        .unwrap();
-    assert_ne!(owner_batch.members[0].job_id, other_batch.members[0].job_id);
-    assert!(matches!(
-        service.music_preparation_batch(&curator, owner_batch.batch_id),
-        Err(Error::NotFound)
-    ));
-    assert_eq!(
-        service
-            .music_preparation_batches(&curator, saved.id)
-            .unwrap()
-            .len(),
-        1
-    );
-    AccessPort::set_grant(
-        store.as_ref(),
-        UserId::new(),
-        collection.id,
-        user,
-        Revision(1),
-        Some(Role::Viewer),
-    )
-    .unwrap();
-    let view = service
-        .music_preparation_batch(&curator, other_batch.batch_id)
-        .unwrap();
-    assert!(!view.can_cancel && !view.can_retry);
-    assert!(matches!(
-        service.cancel_music_preparation_batch(&curator, other_batch.batch_id, &command()),
-        Err(Error::Forbidden)
-    ));
-}
-
-#[test]
-fn derivative_failed_validation_cancellation_and_revoked_authority_cannot_publish() {
-    for mode in ["validation", "cancel", "revoke", "source"] {
-        let (_root, store, actor, service, collection) = setup();
-        let imported = derivative_import(&service, &actor, collection.id);
-        let encoder = Arc::new(DerivativeFixtureEncoder::new());
-        let service = service.with_audio_converter(encoder.clone());
-        let job = service
-            .prepare_music_derivative(
-                &actor,
-                imported.capture_id,
-                derivative_command(&imported, 1),
-                &command(),
-            )
-            .unwrap();
-        match mode {
-            "validation" => encoder.broken.store(true, Ordering::SeqCst),
-            "cancel" => {
-                let store = store.clone();
-                let user = actor.user_id;
-                *encoder.after_encode.lock().unwrap() = Some(Box::new(move || {
-                    store.request_job_cancellation(job, user).unwrap()
-                }));
-            }
-            "revoke" => {
-                let other = store
-                    .create_user("other-owner", "a long test password", false)
-                    .unwrap();
-                Catalog::grant(store.as_ref(), collection.id, other, Role::Owner).unwrap();
-                let store = store.clone();
-                let user = actor.user_id;
-                *encoder.after_encode.lock().unwrap() = Some(Box::new(move || {
-                    Catalog::grant(store.as_ref(), collection.id, user, Role::Viewer).unwrap()
-                }));
-            }
-            "source" => {
-                let store = store.clone();
-                *encoder.after_encode.lock().unwrap() = Some(Box::new(move || {
-                    let mut capture =
-                        Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-                    let rev = capture.revision;
-                    capture.representations[0].files[1].digest =
-                        Digest::sha256(b"changed source record");
-                    Catalog::save_capture(store.as_ref(), capture, rev).unwrap();
-                }));
-            }
-            _ => unreachable!(),
-        }
-        service.run_next_job("derivative-denial").unwrap();
-        assert_eq!(
-            Catalog::capture(store.as_ref(), imported.capture_id)
-                .unwrap()
-                .representations
-                .len(),
-            1,
-            "{mode}"
-        );
-        assert_eq!(
-            service.job(&actor, job).unwrap().state,
-            if mode == "cancel" {
-                JobState::Cancelled
-            } else {
-                JobState::Failed
-            }
-        );
-        if mode == "validation" {
-            encoder.broken.store(false, Ordering::SeqCst);
-            service.retry_job(&actor, job, &command()).unwrap();
-            service.run_next_job("derivative-retry").unwrap();
-            assert_eq!(service.job(&actor, job).unwrap().state, JobState::Completed);
-        }
-    }
-}
-
-#[test]
 fn folder_discovery_is_authorized_disjoint_and_validates_paths() {
     let (_root, _store, actor, service, collection) = setup();
     let input = collector_app::DiscoverIngestCommand {
@@ -3667,8 +3489,6 @@ fn clean_reimport_reuses_validated_originals_preserves_authority_and_survives_re
         plan,
         analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
         enrichment: IngestEnrichmentPolicy::None,
-        prepare_music: false,
-        audio_preparation: None,
         destination: Some(collector_app::IngestDestination {
             item_id: original.id,
             expected_revision: original.revision,
@@ -3889,9 +3709,6 @@ fn intake_group_rejects_mixed_automatic_and_manual_title_authority_before_admiss
                 expected_files: 2,
                 automatic_metadata: true,
                 analysis: Default::default(),
-                prepare_music: false,
-                audio_preparation: None,
-                reviewed_opus_import: None,
             },
             &command(),
         )

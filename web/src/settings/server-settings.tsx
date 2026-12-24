@@ -144,13 +144,11 @@ export function Performance({ onSessionExpired, onSection }: ServerSectionProps)
   const { settings, error, retry } = useServerSettings(onSessionExpired);
   return (
     <div className="server-settings">
+      <AudioCacheSettings onSessionExpired={onSessionExpired} onSection={onSection} />
       <WorkerSettings onSessionExpired={onSessionExpired} file={settings?.file.jobs} />
-      <section aria-label="Audio encoders">
-        <h3>Audio encoders</h3>
-        <p>
-          FLAC makes lossless extra formats. Opus makes smaller, lossy ones. FFmpeg converts audio
-          while it plays.
-        </p>
+      <section aria-label="Audio encoder">
+        <h3>Audio encoder</h3>
+        <p>FFmpeg converts audio for playback and downloads.</p>
         {settings ? (
           <>
             <ul className="server-facts">
@@ -197,8 +195,8 @@ export function Backups({ onSessionExpired, onSection }: ServerSectionProps) {
         <h3>Make a backup</h3>
         <p>
           Backups run from the command line on the server computer, with the server stopped. A
-          backup holds the archive, the state folder and the server file. It does not hold server
-          folders, game catalog files or encoders.
+          backup holds the archive, the state folder and the server file. It does not hold the
+          conversion cache, server folders, game catalog files or encoders.
         </p>
         <pre className="server-command">{`collector-server --config "${settings.file.path || '/path/to/collector.toml'}" backup --destination /path/to/new-backup\ncollector-server validate-backup --backup /path/to/new-backup`}</pre>
         <p className="muted">
@@ -335,6 +333,15 @@ export function ServerFile({ onSessionExpired }: ServerSectionProps) {
             'Separate audio address',
             file.remote_media_address ? <code>{file.remote_media_address}</code> : 'Not set',
           ],
+          [
+            'Conversion cache folder',
+            file.audio_cache.path ? <code>{file.audio_cache.path}</code> : 'Default (in state)',
+          ],
+          [
+            'Conversion cache limit at start',
+            file.audio_cache.max_bytes === 0 ? 'Off (0)' : formatBytes(file.audio_cache.max_bytes),
+          ],
+          ['Tracks ahead at start', String(file.audio_cache.tracks_ahead)],
           ...file.encoders.map(
             (encoder) =>
               [`${toolName(encoder.tool)} encoder`, encoderState(encoder)] as [
@@ -346,7 +353,7 @@ export function ServerFile({ onSessionExpired }: ServerSectionProps) {
       />
       <p className="muted">
         Network and certificate → Audio connection can change the first audio setting without a
-        restart.
+        restart; Performance can change the conversion cache limit and tracks ahead.
       </p>
       <FileGroup
         title="Background workers"
@@ -415,6 +422,320 @@ function FileGroup({ title, rows }: { title: string; rows: [string, React.ReactN
           </React.Fragment>
         ))}
       </dl>
+    </section>
+  );
+}
+
+const MiB = 1024 * 1024;
+const GiB = 1024 * 1024 * 1024;
+type CacheUnit = 'MiB' | 'GiB';
+
+function formatBytes(value: number) {
+  return value < 1024
+    ? `${value} B`
+    : value < MiB
+      ? `${(value / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 })} KiB`
+      : value < GiB
+        ? `${(value / MiB).toLocaleString(undefined, { maximumFractionDigits: 1 })} MiB`
+        : `${(value / GiB).toLocaleString(undefined, { maximumFractionDigits: 2 })} GiB`;
+}
+
+function splitCacheLimit(maxBytes: number): { amount: string; unit: CacheUnit } {
+  if (maxBytes === 0) return { amount: '0', unit: 'GiB' };
+  if (maxBytes >= GiB && maxBytes % GiB === 0)
+    return { amount: String(maxBytes / GiB), unit: 'GiB' };
+  if (maxBytes >= MiB && maxBytes % MiB === 0)
+    return { amount: String(maxBytes / MiB), unit: 'MiB' };
+  if (maxBytes >= GiB) return { amount: String(Number((maxBytes / GiB).toFixed(2))), unit: 'GiB' };
+  return { amount: String(Math.max(1, Math.round(maxBytes / MiB))), unit: 'MiB' };
+}
+
+function parseCacheLimitBytes(amount: string, unit: CacheUnit): number | null {
+  const trimmed = amount.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  const computed = Math.round(parsed * (unit === 'GiB' ? GiB : MiB));
+  if (!Number.isSafeInteger(computed) || computed < 0) return null;
+  return computed;
+}
+
+function AudioCacheSettings({
+  onSessionExpired,
+  onSection,
+}: {
+  onSessionExpired: () => void;
+  onSection: (section: string) => void;
+}) {
+  const [value, setValue] = useState<S['AudioCacheAdminView']>(),
+    [limitAmount, setLimitAmount] = useState('5'),
+    [limitUnit, setLimitUnit] = useState<CacheUnit>('GiB'),
+    [limitEdited, setLimitEdited] = useState(false),
+    [tracksAhead, setTracksAhead] = useState(2),
+    [busy, setBusy] = useState(false),
+    [confirmClear, setConfirmClear] = useState(false),
+    [notice, setNotice] = useState(''),
+    [error, setError] = useState(''),
+    [tick, setTick] = useState(0);
+  const lifecycle = useRef(new AbortController()),
+    saveReceipt = useRef<{ body: string; key: string } | undefined>(undefined),
+    clearReceipt = useRef<string | undefined>(undefined);
+
+  function applyView(v: S['AudioCacheAdminView']) {
+    setValue(v);
+    const split = splitCacheLimit(v.max_bytes);
+    setLimitAmount(split.amount);
+    setLimitUnit(split.unit);
+    setLimitEdited(false);
+    setTracksAhead(v.tracks_ahead);
+  }
+
+  function fail(e: unknown) {
+    setError(requestErrorMessage(e));
+    if (isApiRequestError(e) && e.code === 'unauthenticated') onSessionExpired();
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    lifecycle.current = controller;
+    setValue(undefined);
+    setError('');
+    setConfirmClear(false);
+    clearReceipt.current = undefined;
+    void api<S['AudioCacheAdminView']>('/admin/audio-cache', { signal: controller.signal })
+      .then((v) => {
+        if (!controller.signal.aborted) applyView(v);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) fail(e);
+      });
+    return () => controller.abort();
+  }, [tick]);
+
+  const plannedMaxBytes = !value
+    ? null
+    : limitEdited
+      ? parseCacheLimitBytes(limitAmount, limitUnit)
+      : value.max_bytes;
+  const unsaved =
+    !!value && (plannedMaxBytes !== value.max_bytes || tracksAhead !== value.tracks_ahead);
+
+  async function save() {
+    if (!value) return;
+    if (plannedMaxBytes === null) {
+      setError('Enter a valid non-negative cache size limit.');
+      return;
+    }
+    const signal = lifecycle.current.signal;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    setConfirmClear(false);
+    const body = JSON.stringify({
+      expected_revision: value.revision,
+      max_bytes: plannedMaxBytes,
+      tracks_ahead: tracksAhead,
+    });
+    if (saveReceipt.current?.body !== body)
+      saveReceipt.current = { body, key: crypto.randomUUID() };
+    try {
+      const updated = await api<S['AudioCacheAdminView']>('/admin/audio-cache', {
+        signal,
+        method: 'PUT',
+        headers: { 'Idempotency-Key': saveReceipt.current.key },
+        body,
+      });
+      if (!signal.aborted) {
+        applyView(updated);
+        saveReceipt.current = undefined;
+        setNotice(
+          updated.max_bytes === 0
+            ? 'Conversion cache turned off and cleared.'
+            : 'Conversion cache settings saved.',
+        );
+      }
+    } catch (e) {
+      if (!signal.aborted) fail(e);
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+
+  async function clearCache() {
+    if (!value) return;
+    const signal = lifecycle.current.signal;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    clearReceipt.current ??= crypto.randomUUID();
+    try {
+      const updated = await api<S['AudioCacheAdminView']>('/admin/audio-cache/clear', {
+        signal,
+        method: 'POST',
+        headers: { 'Idempotency-Key': clearReceipt.current },
+      });
+      if (!signal.aborted) {
+        // Keep form inputs and the loaded settings revision intact so clearing
+        // never discards unsaved edits or masks a concurrent settings update.
+        setValue((prev) =>
+          prev
+            ? {
+                ...prev,
+                used_bytes: updated.used_bytes,
+                file_count: updated.file_count,
+                active_conversions: updated.active_conversions,
+              }
+            : updated,
+        );
+        clearReceipt.current = undefined;
+        setConfirmClear(false);
+        setNotice('Conversion cache emptied.');
+      }
+    } catch (e) {
+      if (!signal.aborted) fail(e);
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+
+  return (
+    <section aria-label="Conversion cache">
+      <h3>Conversion cache</h3>
+      <p>
+        Tracks converted for playback or downloads are kept in a size-limited cache so repeat plays
+        and downloads start right away. The oldest unused tracks are removed automatically when the
+        cache fills up. Backups skip this folder.
+      </p>
+      {appliesNow}
+      {value && (
+        <dl className="settings-facts">
+          <dt>Status</dt>
+          <dd>{value.max_bytes === 0 ? 'Off' : 'On'}</dd>
+          <dt>Space used</dt>
+          <dd>
+            {value.max_bytes > 0
+              ? `${formatBytes(value.used_bytes)} of ${formatBytes(value.max_bytes)}`
+              : formatBytes(value.used_bytes)}
+          </dd>
+          <dt>Cached tracks</dt>
+          <dd>
+            {value.file_count}
+            {value.active_conversions > 0 ? ` (${value.active_conversions} converting now)` : ''}
+          </dd>
+          <dt>Cache folder</dt>
+          <dd>
+            <code>{value.path}</code>
+          </dd>
+        </dl>
+      )}
+      <form
+        data-unsaved={unsaved}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <fieldset disabled={!value || busy}>
+          <div className="form-grid">
+            <label>
+              Cache size limit
+              <input
+                type="number"
+                required
+                min="0"
+                step="any"
+                value={limitAmount}
+                onChange={(e) => {
+                  setLimitAmount(e.target.value);
+                  setLimitEdited(true);
+                }}
+              />
+            </label>
+            <label>
+              Size unit
+              <select
+                value={limitUnit}
+                onChange={(e) => {
+                  setLimitUnit(e.target.value as CacheUnit);
+                  setLimitEdited(true);
+                }}
+              >
+                <option value="MiB">MiB</option>
+                <option value="GiB">GiB</option>
+              </select>
+            </label>
+            <label>
+              Tracks ahead
+              <input
+                type="number"
+                required
+                min="0"
+                max="20"
+                step="1"
+                value={tracksAhead}
+                onChange={(e) => setTracksAhead(Number(e.target.value))}
+              />
+            </label>
+          </div>
+          <p className="muted">
+            Set the size limit to 0 to turn caching off (tracks still play and download using
+            temporary files deleted right away). Tracks ahead prepares upcoming queue tracks in the
+            background while listening (0 turns pre-conversion off).
+            {value &&
+              ` Server file defaults: ${value.defaults.max_bytes === 0 ? 'Off (0)' : formatBytes(value.defaults.max_bytes)}, ${value.defaults.tracks_ahead} ahead.`}
+          </p>
+          <div className="row-actions">
+            <button>Save cache settings</button>
+            {!confirmClear && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearReceipt.current = undefined;
+                  setNotice('');
+                  setError('');
+                  setConfirmClear(true);
+                }}
+              >
+                Empty cache
+              </button>
+            )}
+          </div>
+        </fieldset>
+      </form>
+      {confirmClear && (
+        <div
+          role="region"
+          aria-label="Confirm empty conversion cache"
+          className="account-confirm account-confirm-danger"
+        >
+          <p>
+            Empty the conversion cache? Cached tracks will be converted again next time they are
+            played or downloaded.
+          </p>
+          <div className="row-actions">
+            <button type="button" disabled={busy} onClick={() => void clearCache()}>
+              Confirm empty cache
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                clearReceipt.current = undefined;
+                setConfirmClear(false);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      <NeedsRestart what="The cache folder and its defaults" onSection={onSection} />
+      {notice && <p role="status">{notice}</p>}
+      {error && (
+        <p className="notice error" role="alert">
+          {error} <button onClick={() => setTick((v) => v + 1)}>Reload cache settings</button>
+        </p>
+      )}
     </section>
   );
 }

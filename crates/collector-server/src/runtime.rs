@@ -32,7 +32,12 @@ pub struct AppState {
     pub(crate) artwork_preview_slots: Arc<tokio::sync::Semaphore>,
     pub(crate) catalog_upload_slots: Arc<tokio::sync::Semaphore>,
     pub(crate) music_export_slots: Arc<tokio::sync::Semaphore>,
+    pub(crate) audio_prepare_slots: Arc<tokio::sync::Semaphore>,
     pub(crate) live_audio_slots: Arc<music_stream::LiveSlots>,
+    pub audio_cache: Arc<collector_providers::audio_cache::AudioCacheCoordinator>,
+    pub audio_prefetch: Arc<collector_providers::audio_cache::AudioPrefetchWorker>,
+    pub(crate) audio_cache_admin_lock: Arc<std::sync::Mutex<()>>,
+    pub audio_cache_defaults: collector_app::AudioCachePolicy,
     pub live_audio_ffmpeg: std::path::PathBuf,
 }
 impl AppState {
@@ -41,11 +46,49 @@ impl AppState {
     }
 
     pub fn new_with_registry(store: Arc<Store>, pairing: Pairing, modules: Arc<Registry>) -> Self {
+        let cache_dir = store
+            .state_dir()
+            .join(collector_app::DEFAULT_AUDIO_CACHE_DIR);
+        Self::try_new_with_audio_cache(
+            store,
+            pairing,
+            modules,
+            &cache_dir,
+            collector_app::AudioCachePolicy::default(),
+        )
+        .expect("initialize default audio conversion cache")
+    }
+
+    /// Construct `AppState` opening the conversion cache once at the validated
+    /// `cache_dir` with `audio_cache_defaults`, avoiding premature eviction or
+    /// creating unused directories inside `state/`.
+    pub fn try_new_with_audio_cache(
+        store: Arc<Store>,
+        pairing: Pairing,
+        modules: Arc<Registry>,
+        cache_dir: &std::path::Path,
+        audio_cache_defaults: collector_app::AudioCachePolicy,
+    ) -> collector_core::Result<Self> {
         let service = CollectionService::new(store.clone(), modules)
             .with_catalog_uploads(store.clone())
             .with_backup_history(store.clone())
             .with_purchase_inbox(store.clone());
-        Self {
+        let effective = service.audio_cache_policy(audio_cache_defaults)?;
+        let cache_store = collector_providers::audio_cache::AudioCacheStore::open(
+            cache_dir,
+            effective.max_bytes,
+        )?;
+        let audio_cache = Arc::new(
+            collector_providers::audio_cache::AudioCacheCoordinator::new(
+                cache_store,
+                collector_providers::audio_cache::CoordinatorLimits::default(),
+            ),
+        );
+        let audio_prefetch = Arc::new(collector_providers::audio_cache::AudioPrefetchWorker::new(
+            (*audio_cache).clone(),
+        ));
+        audio_prefetch.set_enabled(effective.policy().effective_tracks_ahead() > 0);
+        Ok(Self {
             store,
             service,
             exposure: Exposure::default(),
@@ -65,10 +108,61 @@ impl AppState {
             artwork_preview_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             catalog_upload_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             music_export_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            audio_prepare_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             live_audio_slots: Arc::default(),
+            audio_cache,
+            audio_prefetch,
+            audio_cache_admin_lock: Arc::new(std::sync::Mutex::new(())),
+            audio_cache_defaults,
             live_audio_ffmpeg: "ffmpeg".into(),
             passkeys: passkeys::Configuration::Disabled(passkeys::UnavailableReason::NotConfigured),
+        })
+    }
+
+    /// Run startup upgrade migration moving any legacy server-made saved extra
+    /// formats from archive captures into `self.audio_cache`, settling leftover
+    /// preparation jobs/batches/intents, and enforcing the cache size limit.
+    pub fn migrate_saved_derivatives_on_startup(
+        &self,
+    ) -> collector_core::Result<collector_store::DerivativeMigrationReport> {
+        let cache_store = self.audio_cache.store();
+        let max_bytes = cache_store.max_bytes()?;
+        let report = self.store.migrate_saved_derivatives(max_bytes, |entry| {
+            let (key, media_type) = match self.service.migrated_derivative_cache_key(
+                entry.collection_id,
+                entry.source_representation_id,
+                &entry.recipe,
+                &entry.profile,
+            ) {
+                Ok(Some(pair)) => pair,
+                Ok(None) => return collector_store::DerivativeImportOutcome::DiscardedStale,
+                Err(err) => {
+                    return collector_store::DerivativeImportOutcome::SkippedWithWarning(
+                        err.to_string(),
+                    );
+                }
+            };
+            match cache_store.contains(&key) {
+                Ok(true) => return collector_store::DerivativeImportOutcome::AlreadyCached,
+                Ok(false) => {}
+                Err(err) => {
+                    return collector_store::DerivativeImportOutcome::SkippedWithWarning(
+                        err.to_string(),
+                    );
+                }
+            }
+            match cache_store.import_file(&key, &entry.payload_path, media_type, entry.last_used_ns)
+            {
+                Ok(_) => collector_store::DerivativeImportOutcome::Imported,
+                Err(err) => {
+                    collector_store::DerivativeImportOutcome::SkippedWithWarning(err.to_string())
+                }
+            }
+        })?;
+        if report.files_migrated > 0 {
+            cache_store.enforce_limit()?;
         }
+        Ok(report)
     }
 }
 

@@ -79,14 +79,9 @@ pub struct IntakeSession {
     pub preserved: u32,
     pub needs_attention: u32,
     pub automatic_metadata: bool,
-    /// Save originals only skips analysis, lookups and audio preparation.
+    /// Save originals only skips analysis and lookups.
     #[serde(default)]
     pub analysis: IngestAnalysisPolicy,
-    pub prepare_music: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub audio_preparation: Option<ImportAudioPreparation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opus_import: Option<OpusImportDefault>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -100,13 +95,6 @@ pub struct CreateIntake {
     pub automatic_metadata: bool,
     #[serde(default)]
     pub analysis: IngestAnalysisPolicy,
-    #[serde(default)]
-    pub prepare_music: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub audio_preparation: Option<ImportAudioPreparation>,
-    /// The collection default displayed in the submitted import review.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewed_opus_import: Option<OpusImportDefault>,
 }
 fn automatic_metadata_default() -> bool {
     true
@@ -180,10 +168,6 @@ pub struct IntakeDiscoveryPage {
     pub discovery: IntakeDiscovery,
     pub packages: Page<IngestPlanPackage>,
     pub unassigned_files: Page<String>,
-    /// Why no folder can get a FLAC copy on this server (no FLAC encoder),
-    /// as on an import plan.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flac_unavailable: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -370,18 +354,10 @@ impl CollectionService {
         after: Option<u32>,
         unassigned_after: Option<u32>,
     ) -> Result<IntakeDiscoveryPage> {
-        let mut page =
+        let page =
             self.intake_port
                 .intake_discovery_page(actor.user_id, id, after, unassigned_after)?;
         self.authorize(actor, page.discovery.collection_id, Action::Curate)?;
-        page.flac_unavailable = match self
-            .reader
-            .collection(page.discovery.collection_id)?
-            .binding
-        {
-            CollectionBinding::Assigned { module } => self.flac_unavailable(&module),
-            _ => None,
-        };
         Ok(page)
     }
     pub fn create_intake(
@@ -400,35 +376,6 @@ impl CollectionService {
                 ));
             }
             let eligibility = self.content_write_eligibility(actor, command.collection_id)?;
-            if command.prepare_music && command.audio_preparation.is_some() {
-                return Err(Error::Invalid("Choose one extra format option.".into()));
-            }
-            let profile = command
-                .audio_preparation
-                .map(ImportAudioPreparation::profile)
-                .transpose()?
-                .flatten();
-            let music = eligibility.owner.0 == "org.junk.music";
-            if !music && (command.prepare_music || profile.is_some()) {
-                return Err(Error::Invalid(
-                    "Extra formats on import apply to music collections.".into(),
-                ));
-            }
-            let opus_import =
-                if music && !command.prepare_music && command.audio_preparation.is_none() {
-                    let reviewed = match command.reviewed_opus_import {
-                        Some(reviewed) => reviewed,
-                        None => self.care.cd_settings(command.collection_id)?.opus_import,
-                    };
-                    reviewed.validate()?;
-                    Some(reviewed)
-                } else if command.reviewed_opus_import.is_some() {
-                    return Err(Error::Invalid(
-                        "Choose one extra format option for a music collection.".into(),
-                    ));
-                } else {
-                    None
-                };
             let now = self.authentication.now();
             effects.create_intake(PrivateIntake {
                 user_id: actor.user_id,
@@ -448,9 +395,6 @@ impl CollectionService {
                     needs_attention: 0,
                     automatic_metadata: command.automatic_metadata,
                     analysis: command.analysis,
-                    prepare_music: command.prepare_music,
-                    audio_preparation: command.audio_preparation,
-                    opus_import,
                     created_at: now,
                     updated_at: now,
                 },
@@ -932,8 +876,6 @@ impl CollectionService {
                         collection_id: intake.session.collection_id,
                         token: member.plan_token,
                         packages: vec![package],
-                        opus_import: None,
-                        flac_unavailable: None,
                     },
                     analysis: intake.session.analysis,
                     enrichment: if intake.session.automatic_metadata
@@ -942,30 +884,6 @@ impl CollectionService {
                         IngestEnrichmentPolicy::Automatic
                     } else {
                         IngestEnrichmentPolicy::None
-                    },
-                    prepare_music: intake.session.prepare_music
-                        && intake.session.analysis == IngestAnalysisPolicy::Automatic
-                        && member.plan.preparation_available,
-                    audio_preparation: if intake.session.analysis
-                        == IngestAnalysisPolicy::PreserveOnly
-                    {
-                        Some(ImportAudioPreparation::None)
-                    } else if intake.session.prepare_music && member.plan.preparation_available {
-                        None
-                    } else {
-                        Some(match intake.session.audio_preparation {
-                            Some(ImportAudioPreparation::Flac)
-                                if !member.plan.preparation_available =>
-                            {
-                                ImportAudioPreparation::None
-                            }
-                            Some(choice) => choice,
-                            None => intake
-                                .session
-                                .opus_import
-                                .unwrap_or_default()
-                                .for_package(&member.plan),
-                        })
                     },
                     destination,
                 };

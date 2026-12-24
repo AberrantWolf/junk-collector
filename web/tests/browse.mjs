@@ -159,7 +159,6 @@ try {
           plan,
           analysis: 'automatic',
           enrichment: 'none',
-          prepare_music: false,
           purchase: null,
           clean_reimport: null,
           destination: { item_id: item, expected_revision: current.revision },
@@ -801,7 +800,6 @@ while True:
           plan,
           analysis: 'preserve_only',
           enrichment: 'none',
-          prepare_music: false,
           destination: { item_id: item, expected_revision: current.revision },
         });
         return accepted.imports[0].import_id;

@@ -120,15 +120,8 @@ export function activityImportStep(
 }
 
 // The ways out a step card offers, in order: only what the server says the
-// step allows. Retrying runs it again; skipping is offered for a failed step
-// the server counts as optional (making extra formats), and removes what it
-// made. The browser never decides on its own that a step can be skipped.
-export type StepWayOut = 'retry' | 'skip';
-export function stepWaysOut(
-  step: Pick<S['IngestStepView'], 'retryable' | 'skippable'>,
-): StepWayOut[] {
-  return [
-    ...(step.retryable ? ['retry' as const] : []),
-    ...(step.skippable ? ['skip' as const] : []),
-  ];
+// step allows.
+export type StepWayOut = 'retry';
+export function stepWaysOut(step: Pick<S['IngestStepView'], 'retryable'>): StepWayOut[] {
+  return step.retryable ? ['retry'] : [];
 }

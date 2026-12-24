@@ -173,7 +173,7 @@ test('file lengths, sources, names, covers, match facts, and identity tools', ()
         source_representation_id: 'cd',
         track_position: 1,
         frame_count: 441000,
-        profile: { codec: 'flac' },
+        is_disc_track: true,
         audio_format: null,
       },
     ];
@@ -187,14 +187,7 @@ test('file lengths, sources, names, covers, match facts, and identity tools', ()
         source_representation_id: 'c',
         track_position: 1,
         frame_count: 441000,
-        profile: { codec: 'opus' },
-        audio_format: { sample_rate: 48000, channels: 2, codec: 'opus' },
-      },
-      {
-        source_representation_id: 'c',
-        track_position: 1,
-        frame_count: 441000,
-        profile: null,
+        is_disc_track: false,
         audio_format: { sample_rate: 44100, channels: 2, codec: 'flac' },
       },
     ]);

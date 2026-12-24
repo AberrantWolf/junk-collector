@@ -34,15 +34,13 @@ pub(crate) use collector_app::{
     EnrollmentView, GrantView, ImportCatalogSnapshotCommand, ImportSourceKind, ImportSourceSummary,
     ImportView, IngestDetail, IngestDiscardResult, IngestPlan, IngestSummary, JobView,
     MediaResource, MetadataArtworkOption, MetadataCareQuery, MetadataPreferences,
-    MetadataResolutionView, MetadataReviewView, MusicAlbumCoverage, MusicAlbumPreparationPlan,
-    MusicPreparationBatchView, MusicTrackAvailability, NativeDeviceView, PasskeyView,
-    PlanIngestCommand, PrepareMusicAlbum, PrepareMusicTrack, PresentedAsset, PresentedCollection,
+    MetadataResolutionView, MetadataReviewView, MusicAlbumCoverage, MusicTrackAvailability,
+    NativeDeviceView, PasskeyView, PlanIngestCommand, PresentedAsset, PresentedCollection,
     PresentedEvidence, PresentedItem, ProcessingSummary, PublishProviderArtworkCommand,
     RecoveryCodesStatus, ResolveMetadataCommand, RetryIngestCommand, ReturnLoanCommand,
-    ReviewImportCommand, SaveItemCommand, SaveItemEditCommand, SessionView, SkipIngestStepCommand,
-    SpecimenDetails, StartIngestCommand, StartLoanCommand, StartProcessingCommand,
-    UndoDisposalCommand, UpdateAssetCommand, UpdateMetadataAuthorityCommand,
-    UpdateMetadataPreferences,
+    ReviewImportCommand, SaveItemCommand, SaveItemEditCommand, SessionView, SpecimenDetails,
+    StartIngestCommand, StartLoanCommand, StartProcessingCommand, UndoDisposalCommand,
+    UpdateAssetCommand, UpdateMetadataAuthorityCommand, UpdateMetadataPreferences,
 };
 pub(crate) use collector_app::{
     WorkEntry, WorkHistoryCommand, WorkJobView, WorkJobsQuery, WorkQuery, WorkTarget,
@@ -52,7 +50,9 @@ pub(crate) use collector_core::*;
 pub(crate) use collector_modules::{ModuleDescriptor, Registry};
 pub(crate) use collector_store::{Store, Upload, UploadFile};
 pub(crate) use email_purchases::*;
-pub(crate) use music_stream::{__path_music_stream, music_stream};
+pub(crate) use music_stream::{
+    __path_music_stream, __path_prepare_music_tracks, music_stream, prepare_music_tracks,
+};
 pub(crate) use serde::Deserialize;
 pub(crate) use std::{
     collections::{HashMap, VecDeque},
@@ -70,8 +70,8 @@ pub(crate) use utoipa_axum::{
 pub use crate::http_auth::ApiError;
 pub use crate::rate_limit::{RateLimitClock, RateLimits};
 pub use crate::routes::admin::{
-    BackupReminderFileSetting, EncoderSetting, EncoderState, InboxSetting, ListenerAccess,
-    ListenerSetting, ServerFileSettings,
+    AudioCacheFileSetting, BackupReminderFileSetting, EncoderSetting, EncoderState, InboxSetting,
+    ListenerAccess, ListenerSetting, ServerFileSettings,
 };
 pub use crate::routes::auth::{FeaturesResponse, IdentityResponse};
 pub use crate::routes::media::parse_range;

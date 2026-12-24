@@ -96,8 +96,6 @@ export function problemFix(
     case 'edit_tracks':
     case 'number_discs':
       return context.tracks ? { kind: 'tracks' } : undefined;
-    case 'extra_formats':
-      return { kind: 'place', tab: 'files', section: 'entry-extra-formats' };
     // Checking the saved files against their hashes is one request.
     case 'verify_files':
       return { kind: 'verify' };

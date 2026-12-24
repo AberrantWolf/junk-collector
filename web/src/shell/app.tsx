@@ -102,7 +102,6 @@ const pageTitles: Record<Exclude<BrowseLocation['page'], 'entry'>, string> = {
   lists: 'Lists',
   imports: 'Add',
   metadata: 'Review',
-  preparation: 'Extra formats',
   activity: 'Activity',
   settings: 'Settings',
 };
@@ -110,7 +109,6 @@ const pageTitles: Record<Exclude<BrowseLocation['page'], 'entry'>, string> = {
 const curatorPages: Partial<Record<BrowseLocation['page'], string>> = {
   imports: 'Adding to a collection',
   metadata: 'Review',
-  preparation: 'Making extra formats',
   activity: 'Activity',
 };
 
@@ -706,10 +704,7 @@ function App() {
   const reviewQueue = canCurate && route.from === 'review' ? route.queue : '';
   const canAdminister = !!features?.administration && actor.administrator;
   // Only pages whose content the box filters get a search box.
-  const searchable =
-    route.page === 'metadata' ||
-    route.page === 'preparation' ||
-    (route.page === 'lists' && !route.list);
+  const searchable = route.page === 'metadata' || (route.page === 'lists' && !route.list);
   const libraryType = selectedCollection ? collectionTypeOf(selectedCollection) : undefined;
   // The entry page's menu acts on the entry it has loaded.
   const entryActions = (item: Item): EntryActions => ({
@@ -898,32 +893,7 @@ function App() {
             canEdit={!!features?.curation && !!selectedCollection?.effective_permissions.can_curate}
             onSelect={(list) => navigate({ list, item: '' })}
             onEntry={(item) => openEntry(item)}
-            onPrepare={(item) => navigate({ page: 'preparation', item, list: '' })}
             onSessionExpired={expired}
-          />
-        );
-      case 'preparation':
-        return (
-          <LazyManagement
-            key="library-preparation"
-            name="library-preparation"
-            loadingLabel="Opening extra formats…"
-            props={{
-              restore: navigation.restore,
-              navigationRevision: navigation.revision,
-              userId: actor!.user_id,
-              pages: navigation.pages,
-              onMore: () => navigation.setPages(navigation.pages + 1),
-              collection,
-              search,
-              attention: route.attention,
-              preset: route.preparationPreset,
-              itemId: route.item,
-              batchId: route.batch,
-              onQuery: navigate,
-              onChanged: () => setRefresh((v) => v + 1),
-              onSessionExpired: expired,
-            }}
           />
         );
       case 'activity':
@@ -938,28 +908,24 @@ function App() {
               itemId: route.item,
               batchId: route.batch,
               onQuery: navigate,
-              onTask: (
-                target: string,
-                item: string,
-                itemCollection: string,
-                preparationPreset?: BrowseLocation['preparationPreset'],
-              ) =>
-                (target === 'review' || target === 'metadata') && item
-                  ? openEntry(item, 'identity', itemCollection)
-                  : target === 'review' || target === 'metadata'
-                    ? navigate({
-                        page: 'metadata',
-                        item: '',
-                        batch: '',
-                        collection: itemCollection,
-                      })
-                    : navigate({
-                        page: target as BrowseLocation['page'],
-                        item,
-                        collection: itemCollection,
-                        batch: '',
-                        ...(preparationPreset ? { preparationPreset } : {}),
-                      }),
+              onTask: (target: string, item: string, itemCollection: string) =>
+                target === 'files' && item
+                  ? openEntry(item, 'files', itemCollection)
+                  : (target === 'review' || target === 'metadata') && item
+                    ? openEntry(item, 'identity', itemCollection)
+                    : target === 'review' || target === 'metadata'
+                      ? navigate({
+                          page: 'metadata',
+                          item: '',
+                          batch: '',
+                          collection: itemCollection,
+                        })
+                      : navigate({
+                          page: target as BrowseLocation['page'],
+                          item,
+                          collection: itemCollection,
+                          batch: '',
+                        }),
               onChanged: () => setRefresh((v) => v + 1),
               onSessionExpired: expired,
             }}
@@ -1169,7 +1135,7 @@ function App() {
         {selectedCollection?.content_permissions.message && route.page !== 'entry' && (
           <ContentNotice collection={selectedCollection} />
         )}
-        {(route.page === 'activity' || route.page === 'preparation') && settingsReturn}
+        {route.page === 'activity' && settingsReturn}
         {searchable && !refused && (
           <div className="toolbar">
             <div className="search">

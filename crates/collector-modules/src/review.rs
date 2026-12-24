@@ -145,7 +145,6 @@ pub mod reasons {
     pub const LOOKUP_FAILED: R = R::new("lookup_failed");
     pub const MANUAL_CONFLICT: R = R::new("manual_conflict");
     pub const GROUPING_PROPOSAL: R = R::new("grouping_proposal");
-    pub const PARTIAL_SAVED_FORMAT: R = R::new("partial_saved_format");
     pub const IMPORT_FAILED: R = R::new("import_failed");
     pub const IMPORT_WAITING: R = R::new("import_waiting");
     pub const UPLOAD_INTERRUPTED: R = R::new("upload_interrupted");
@@ -168,7 +167,6 @@ pub const SHARED_REASONS: &[ReviewReason] = &[
     reasons::LOOKUP_FAILED,
     reasons::MANUAL_CONFLICT,
     reasons::GROUPING_PROPOSAL,
-    reasons::PARTIAL_SAVED_FORMAT,
     reasons::IMPORT_FAILED,
     reasons::IMPORT_WAITING,
     reasons::UPLOAD_INTERRUPTED,
@@ -220,8 +218,6 @@ pub mod actions {
     /// Check the saved files against their recorded hashes again (the
     /// entry's integrity verification).
     pub const VERIFY_FILES: A = A::new("verify_files");
-    /// Open the entry's extra formats.
-    pub const EXTRA_FORMATS: A = A::new("extra_formats");
     /// Show the import named by `import_id`.
     pub const OPEN_IMPORT: A = A::new("open_import");
 }
@@ -245,7 +241,6 @@ pub const SHARED_ACTIONS: &[ReviewAction] = &[
     actions::EDIT_TRACKS,
     actions::CHECK_AGAIN,
     actions::VERIFY_FILES,
-    actions::EXTRA_FORMATS,
     actions::OPEN_IMPORT,
 ];
 
@@ -545,15 +540,6 @@ pub fn shared(reason: ReviewReason, singular: &str, facts: &ReasonFacts<'_>) -> 
             vec![
                 way(GROUP_ALBUM, "Group into one"),
                 way(KEEP_SEPARATE, "These are separate"),
-            ],
-        ),
-        reasons::PARTIAL_SAVED_FORMAT => text(
-            Decision,
-            "An extra format is only partly made",
-            "An extra format covers only some tracks. The rest play from the original files.",
-            vec![
-                way(EXTRA_FORMATS, "Open extra formats"),
-                way(ACCEPT_AS_IS, "Keep what was made"),
             ],
         ),
         reasons::DISCS_NEED_NUMBERS => text(

@@ -2,7 +2,6 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
-import { settingsSection, openActivity } from './shell.mjs';
 import { expect, chooseFolder } from './support/browser.mjs';
 
 // Opens a Library row's track list, leaving it open if it already is.
@@ -35,7 +34,6 @@ export async function bulkLibraryJourney(page, { scratch, hasFlac, startProvider
   await chooseFolder(page, imports.getByLabel('Choose folders', { exact: true }), folder);
   await imports.getByRole('button', { name: 'Start import', exact: true }).waitFor();
   assert.equal(await imports.getByLabel('Look up metadata').isChecked(), true);
-  assert.equal(await imports.getByLabel('Also save as').inputValue(), 'default');
   assert.equal(
     await imports.locator('.check-folder').count(),
     2,
@@ -233,67 +231,7 @@ export async function bulkLibraryJourney(page, { scratch, hasFlac, startProvider
     .toBe(true);
   await livePlayer.getByRole('button', { name: 'Pause', exact: true }).click();
   if (hasFlac) {
-    // Extra formats are reached from Settings → Storage.
-    const storage = await settingsSection(page, 'Storage');
-    await storage.getByRole('button', { name: 'Open extra formats', exact: true }).click();
-    await page
-      .getByRole('region', { name: 'Extra formats', exact: true })
-      .getByRole('button', { name: 'Add a format…', exact: true })
-      .click();
-    const preparation = page.getByRole('region', { name: 'Make extra formats' });
-    const row = preparation.locator(`[data-item-id="${destinationId}"]`).locator('..');
-    await row.getByRole('checkbox').check();
-    await preparation.getByRole('button', { name: 'Make FLAC extra formats', exact: true }).click();
-    const batch = page.getByRole('region', { name: 'Work on several albums' });
-    await batch.waitFor();
-    await expect.poll(() => new URL(page.url()).searchParams.get('batch')).toBeTruthy();
-    const batchId = new URL(page.url()).searchParams.get('batch');
-    const batchSummary = () =>
-      page.evaluate(async (id) => {
-        const s = await readCatalog('/api/v1/bulk-library/' + id);
-        return {
-          selected: s.selected,
-          tracks: s.tracks,
-          succeeded: s.succeeded,
-          failed: s.failed,
-          pending: s.pending,
-        };
-      }, batchId);
-    await expect.poll(async () => (await batchSummary()).tracks).toBe(2);
-    assert.equal((await batchSummary()).selected, 1);
-    const listedBatches = page.waitForResponse(
-      (r) => new URL(r.url()).pathname === '/api/v1/bulk-library' && r.request().method() === 'GET',
-    );
-    await openActivity(page);
-    // Batch rows are listed first, in the server's order; open the row for this batch.
-    const batchIndex = (await (await listedBatches).json()).items.findIndex(
-      (listed) => listed.id === batchId,
-    );
-    assert.ok(batchIndex >= 0);
-    await page
-      .getByRole('region', { name: 'Activity', exact: true })
-      .locator('button.collection-row')
-      .nth(batchIndex)
-      .click();
-    assert.equal(new URL(page.url()).searchParams.get('batch'), batchId);
-    await batch.waitFor();
-    await expect
-      .poll(
-        async () => {
-          const s = await batchSummary();
-          return [s.succeeded, s.failed, s.pending];
-        },
-        { timeout: 60000 },
-      )
-      .toEqual([1, 0, 0]);
-    await batch.getByRole('button', { name: 'Open extra formats' }).click();
-    await expect(
-      page
-        .getByRole('region', { name: 'Album extra formats' })
-        .getByRole('listitem', { name: 'FLAC' }),
-    ).toContainText(/(\d+) of \1 tracks?/);
-    await nav.getByRole('button', { name: 'Library', exact: true }).click();
-    await expandRow(page, 'Bulk resolved album');
+    // On-demand playback plays discs in numeric disc order, supports seek/next, and persists across navigation.
     const album = page
       .locator('.collection-entry.expanded')
       .getByRole('region', { name: 'Tracks of Bulk resolved album', exact: true });
@@ -325,19 +263,23 @@ export async function bulkLibraryJourney(page, { scratch, hasFlac, startProvider
     );
     assert.deepEqual(
       directQueue.tracks.map((track) => track.representationId),
-      availability.map((track) => track.state.representation_id),
+      availability.map((track) => track.source_representation_id),
       'Album Play did not follow server disc order',
     );
     const directPlayer = page.getByRole('region', { name: 'Music player' });
-    await directPlayer.getByRole('slider').fill('1');
+    const slider = directPlayer.getByRole('slider');
+    await slider.fill('1');
     await expect
-      .poll(() => directPlayer.locator('audio').evaluate((audio) => audio.currentTime))
-      .toBeGreaterThan(0.9);
+      .poll(async () => {
+        const playing = await directPlayer.locator('audio').evaluate((audio) => !audio.paused);
+        return playing ? Number(await slider.inputValue()) : 0;
+      })
+      .toBeGreaterThan(1.05);
     await directPlayer.getByRole('button', { name: 'Next track', exact: true }).click();
     await page.waitForFunction((expected) => {
       const audio = document.querySelector('.music-player audio');
       return audio && !audio.paused && audio.dataset.representationId === expected;
-    }, availability[1].state.representation_id);
+    }, availability[1].source_representation_id);
     await directPlayer.getByRole('button', { name: 'Pause', exact: true }).click();
     await directPlayer.locator('audio').evaluate((audio) => (audio.loop = false));
     // Playing a different track from the expanded library row replaces the queue.
@@ -381,7 +323,7 @@ export async function bulkLibraryJourney(page, { scratch, hasFlac, startProvider
         );
       }
       return false;
-    }, availability[1].state.representation_id);
+    }, availability[1].source_representation_id);
     await expect.poll(async () => (await savedQueue()).tracks.length).toBe(1);
     await directPlayer.getByRole('button', { name: 'Pause', exact: true }).click();
     await directPlayer.locator('audio').evaluate((audio) => (audio.loop = false));

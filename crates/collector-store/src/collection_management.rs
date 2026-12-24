@@ -2613,62 +2613,6 @@ mod tests {
             &[&running],
         );
 
-        // Making extra formats for an album: one row for the batch with its
-        // running steps, cancelled through the batch's own cancel.
-        let batch = w.job("music_derivative_batch", "queued", false);
-        let step = w.job("music_derivative", "queued", false);
-        w.sql(
-            "INSERT INTO private.preparation_members(batch_id,job_id) VALUES(?1,?2)",
-            &[&batch, &step],
-        );
-        let (capture, source) = (CaptureId::new(), RepresentationId::new());
-        let frozen = collector_app::FrozenJobInput::DerivativeBatch(
-            collector_app::FrozenDerivativeBatchJob {
-                batch_id: batch.parse().unwrap(),
-                user_id: w.other,
-                collection_id: w.collection,
-                collection_binding: CollectionBinding::Assigned {
-                    module: ModuleId("org.junk.music".into()),
-                },
-                item_id: w.item,
-                profile: ConversionProfile::Flac,
-                members: vec![collector_app::FrozenPreparationMember::Ineligible {
-                    member_id: collector_app::preparation_member_id(
-                        batch.parse().unwrap(),
-                        capture,
-                        source,
-                        1,
-                    ),
-                    capture_id: capture,
-                    source_representation_id: source,
-                    track_position: 1,
-                    title: "Track".into(),
-                    reason: "fixture".into(),
-                }],
-                created_at: Utc::now(),
-            },
-        );
-        w.sql(
-            "INSERT INTO private.processing_jobs(job_id,frozen_input) VALUES(?1,?2)",
-            &[&batch, &serde_json::to_string(&frozen).unwrap()],
-        );
-        let listed = w.blockers();
-        assert_eq!(listed.len(), 1, "{listed:#?}");
-        assert_eq!(listed[0].id, batch);
-        assert!(
-            listed[0].description.contains("1 step"),
-            "{}",
-            listed[0].description
-        );
-        w.cancel(Task, &batch, &context()).unwrap();
-        // The batch cancel leaves the phase; a plain job cancel would have
-        // set it to "cancelled".
-        assert_eq!(w.state(&batch), ("cancelled".into(), "working".into()));
-        w.sql(
-            "UPDATE private.jobs SET state='cancelled' WHERE id=?1",
-            &[&step],
-        );
-
         // A step of a parent with its own children list: listed under it.
         let parent = w.job("digital_batch", "queued", false);
         let child = w.job("digital_album_matching", "queued", false);
@@ -2897,7 +2841,6 @@ mod tests {
         let record = collector_app::PrivateBulkLibrary {
             user_id: w.other,
             summary: collector_app::BulkLibrarySummary {
-                profile: ConversionProfile::Flac,
                 id: batch,
                 kind: collector_app::BulkLibraryKind::Metadata,
                 metadata_mode: collector_app::MetadataBatchMode::Lookup,
@@ -2911,7 +2854,6 @@ mod tests {
                 pending: 1,
                 source_bytes: ByteLength(0),
                 collection_ids: vec![],
-                plans_during_admission: false,
                 can_start: false,
                 can_cancel: true,
                 can_retry: false,
@@ -2935,7 +2877,6 @@ mod tests {
             },
             item: None,
             input: None,
-            preparation: None,
         };
         let batch_id = batch.to_string();
         w.sql(
@@ -2977,56 +2918,6 @@ mod tests {
         assert_eq!(shown.blocking_work, Some(1));
         w.cancel(Batch, &batch_id, &context()).unwrap();
         assert_eq!(w.state(&member_job).0, "cancelled");
-    }
-
-    #[test]
-    fn a_leftover_step_of_a_stopped_extra_formats_batch_is_cancelled_through_it() {
-        use collector_app::CollectionWorkKind::Task;
-        let w = work_fixture();
-        let batch = w.job("music_derivative_batch", "failed", false);
-        let step = w.job("music_derivative", "queued", false);
-        w.sql(
-            "INSERT INTO private.preparation_members(batch_id,job_id) VALUES(?1,?2)",
-            &[&batch, &step],
-        );
-        let (capture, source) = (CaptureId::new(), RepresentationId::new());
-        let frozen = collector_app::FrozenJobInput::DerivativeBatch(
-            collector_app::FrozenDerivativeBatchJob {
-                batch_id: batch.parse().unwrap(),
-                user_id: w.other,
-                collection_id: w.collection,
-                collection_binding: CollectionBinding::Assigned {
-                    module: ModuleId("org.junk.music".into()),
-                },
-                item_id: w.item,
-                profile: ConversionProfile::Flac,
-                members: vec![collector_app::FrozenPreparationMember::Ineligible {
-                    member_id: collector_app::preparation_member_id(
-                        batch.parse().unwrap(),
-                        capture,
-                        source,
-                        1,
-                    ),
-                    capture_id: capture,
-                    source_representation_id: source,
-                    track_position: 1,
-                    title: "Track".into(),
-                    reason: "fixture".into(),
-                }],
-                created_at: Utc::now(),
-            },
-        );
-        w.sql(
-            "INSERT INTO private.processing_jobs(job_id,frozen_input) VALUES(?1,?2)",
-            &[&batch, &serde_json::to_string(&frozen).unwrap()],
-        );
-        let listed = w.blockers();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].id, step);
-        assert!(listed[0].can_cancel);
-        w.cancel(Task, &step, &context()).unwrap();
-        assert_eq!(w.state(&step).0, "cancelled");
-        assert!(w.blockers().is_empty());
     }
 
     #[test]

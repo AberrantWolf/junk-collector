@@ -27,7 +27,6 @@ const lazyEntries = {
   'collection-access': 'src/settings/collection-access.tsx',
   'library-metadata': 'src/review/library-metadata.tsx',
   'library-imports': 'src/imports/library-imports.tsx',
-  'library-preparation': 'src/library/library-preparation.tsx',
   'library-activity': 'src/library/library-activity.tsx',
   'purchase-inbox': 'src/imports/purchase-inbox.tsx',
 };

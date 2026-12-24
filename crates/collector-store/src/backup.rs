@@ -107,8 +107,15 @@ impl Store {
             directories: vec![],
             private_digest,
         };
-        for (prefix, source) in [("archive", &self.archive), ("state", &self.state)] {
-            let (paths, directories) = scan_tree(source, prefix)?;
+        for (prefix, source, excluded) in [
+            ("archive", &self.archive, None),
+            (
+                "state",
+                &self.state,
+                Some(collector_app::DEFAULT_AUDIO_CACHE_DIR),
+            ),
+        ] {
+            let (paths, directories) = scan_tree_excluding(source, prefix, excluded)?;
             for directory in directories {
                 create_private_dir(&destination.join(&directory))?;
                 inventory.directories.push(directory);
@@ -242,6 +249,13 @@ pub(crate) fn copy_file(
     Ok((ByteLength(length), digest))
 }
 pub(crate) fn scan_tree(root: &Path, prefix: &str) -> Result<(BTreeSet<String>, Vec<String>)> {
+    scan_tree_excluding(root, prefix, None)
+}
+pub(crate) fn scan_tree_excluding(
+    root: &Path,
+    prefix: &str,
+    excluded_top_dir: Option<&str>,
+) -> Result<(BTreeSet<String>, Vec<String>)> {
     if !fs::symlink_metadata(root)
         .map_err(storage)?
         .file_type()
@@ -261,6 +275,12 @@ pub(crate) fn scan_tree(root: &Path, prefix: &str) -> Result<(BTreeSet<String>, 
             let kind = entry.file_type().map_err(storage)?;
             let name = entry.file_name();
             let name = name.to_str().ok_or(Error::Conflict)?;
+            if relative == prefix
+                && kind.is_dir()
+                && excluded_top_dir.is_some_and(|excluded| name == excluded)
+            {
+                continue;
+            }
             let path = format!("{relative}/{name}");
             metadata_bytes = metadata_bytes
                 .saturating_add(path.len())
@@ -726,7 +746,14 @@ pub(crate) fn verify_backup_roots(store: &Store, backup: &Path) -> Result<()> {
         }
     }
     let (mut current, _) = scan_tree(&store.archive, "archive")?;
-    current.extend(scan_tree(&store.state, "state")?.0);
+    current.extend(
+        scan_tree_excluding(
+            &store.state,
+            "state",
+            Some(collector_app::DEFAULT_AUDIO_CACHE_DIR),
+        )?
+        .0,
+    );
     let expected = inventory
         .files
         .iter()
@@ -1064,5 +1091,42 @@ mod tests {
             fs::write(backup.join("complete.sha256"), Digest::sha256(&data).hex).unwrap();
             assert!(validate_backup(&backup).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn backup_skips_audio_cache_directory_inside_state() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = root.path().join("archive");
+        let state = root.path().join("state");
+        let store = Store::open(&archive, &state).unwrap();
+        let cache_dir = state.join(collector_app::DEFAULT_AUDIO_CACHE_DIR);
+        fs::create_dir_all(cache_dir.join("entries")).unwrap();
+        fs::write(cache_dir.join("index.sqlite"), b"cache index").unwrap();
+        fs::write(cache_dir.join("entries/track.bin"), b"cached audio bytes").unwrap();
+
+        let config = root.path().join("collector.toml");
+        fs::write(&config, "configuration").unwrap();
+        let backup = root.path().join("backup");
+        store.backup(&backup, &config).unwrap();
+
+        let inventory = validate_backup(&backup).unwrap();
+        assert!(
+            !inventory
+                .files
+                .iter()
+                .any(|f| f.path.starts_with("state/audio-cache"))
+        );
+        assert!(
+            !inventory
+                .directories
+                .iter()
+                .any(|d| d.starts_with("state/audio-cache"))
+        );
+        assert!(!backup.join("state/audio-cache").exists());
+        verify_backup_roots(&store, &backup).unwrap();
+
+        let export = root.path().join("archive-export");
+        store.export_archive(&export).unwrap();
+        assert!(!export.join("state").exists());
     }
 }

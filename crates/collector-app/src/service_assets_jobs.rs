@@ -1873,8 +1873,6 @@ impl CollectionService {
             "game_identification" => self.run_game_identification(&claim),
             "game_catalog_scan" => self.run_game_catalog_scan(&claim),
             "metadata_existing" => self.run_existing_metadata(&claim),
-            "music_derivative" => self.run_music_derivative(&claim),
-            "music_derivative_batch" => self.run_music_derivative_batch(&claim),
             "accuraterip_check" => self.run_accuraterip_check(&claim),
             "processing_operation" => match claim.frozen_input.clone() {
                 Some(FrozenJobInput::Processing(frozen)) => {
@@ -1955,12 +1953,6 @@ impl CollectionService {
                 self.jobs.cancel_claimed_job(claim.id, &claim.claim_token)?
             }
             Err(error) => {
-                if claim.kind == "music_derivative"
-                    && self.jobs.job_record(claim.id, claim.user_id)?.phase == "revision_committed"
-                {
-                    // Keep committed work recoverable; it must never become a fresh encoding attempt.
-                    return Err(error);
-                }
                 if claim.kind == "preservation_import" {
                     let _ = self.imports.fail_upload(claim.id, &error.to_string());
                 }
@@ -2071,13 +2063,9 @@ impl CollectionService {
         })
     }
     pub fn cancel_job(&self, actor: &Principal, id: JobId, context: &CommandContext) -> Result<()> {
-        let job = self.jobs.job_record(id, actor.user_id)?;
+        let _ = self.jobs.job_record(id, actor.user_id)?;
         self.execute_command(actor, context, "job.cancel", &id, |effects| {
-            if job.kind == "music_derivative_batch" {
-                effects.cancel_preparation_batch(id, actor.user_id)
-            } else {
-                effects.request_job_cancellation(id, actor.user_id)
-            }
+            effects.request_job_cancellation(id, actor.user_id)
         })
     }
     pub fn retry_job(
@@ -2097,8 +2085,6 @@ impl CollectionService {
                 | "catalog_acquisition"
                 | "processing_operation"
                 | "accuraterip_check"
-                | "music_derivative"
-                | "music_derivative_batch"
                 | "digital_album_matching"
                 | "metadata_resolution"
                 | "bulk_intake"
@@ -2139,12 +2125,8 @@ impl CollectionService {
                 | "metadata_existing"
                 | "game_identification"
                 | "game_catalog_scan"
-                | "music_derivative"
                 | "processing_operation"
                 | "accuraterip_check" => effects.retry_failed_job(id, actor.user_id),
-                "music_derivative_batch" => effects
-                    .retry_preparation_batch(id, actor.user_id)
-                    .map(|()| id),
                 _ => Err(Error::Unavailable("this job kind cannot be retried".into())),
             }
         })

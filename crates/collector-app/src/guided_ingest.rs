@@ -211,7 +211,6 @@ impl CollectionService {
     /// closes the crash window between a durable transition and its next job.
     pub fn resume_guided_ingests(&self) -> Result<()> {
         self.provisional_imports.reconcile_removed_item_work()?;
-        self.refresh_guided_preparation_failures()?;
         let staging_result = self
             .provisional_imports
             .reconcile_import_publication_stages();
@@ -426,53 +425,6 @@ impl CollectionService {
                 }
                 None
             };
-            let analysis_blocked = blockers.iter().any(|issue| issue.blocks_analysis);
-            let (preparation_available, preparation_reason) = if eligibility.owner.0
-                == "org.junk.music"
-            {
-                if file_audio
-                    && !package
-                        .files
-                        .iter()
-                        .any(|file| file.name.to_ascii_lowercase().ends_with(".wav"))
-                {
-                    // Nothing to warn about: these play as they are, and a FLAC
-                    // copy is only made when someone asks for one.
-                    (false, None)
-                } else if let Some(files) = collector_modules::review::missing_playable(
-                    &eligibility.owner.0,
-                    &package
-                        .files
-                        .iter()
-                        .map(|f| f.name.as_str())
-                        .collect::<Vec<_>>(),
-                ) {
-                    // The folder's blocker already says there is nothing to
-                    // play; nobody asked about FLAC.
-                    let _ = files;
-                    (false, None)
-                } else if analysis_blocked {
-                    (
-                        false,
-                        Some(
-                            "Choose which file describes the CD (its .cue or .toc) before making a FLAC copy."
-                                .into(),
-                        ),
-                    )
-                } else {
-                    match self.encoder_availability(&ConversionProfile::Flac) {
-                        EncoderAvailability::Available { .. } => (true, None),
-                        // Said once for the whole import (`flac_unavailable`),
-                        // not on every folder.
-                        EncoderAvailability::Unavailable { .. } => (false, None),
-                    }
-                }
-            } else {
-                (
-                    false,
-                    Some("Extra formats on import apply only to music collections.".into()),
-                )
-            };
             packages.push(IngestPlanPackage {
                 album_tracks: package.album_tracks.clone(),
                 music_layout,
@@ -489,8 +441,6 @@ impl CollectionService {
                 analysis_available,
                 metadata_available: file_audio || metadata_available,
                 artwork_available: file_audio || artwork_available,
-                preparation_available,
-                preparation_reason,
             });
         }
         let token = Digest::sha256(
@@ -506,30 +456,7 @@ impl CollectionService {
             collection_id: command.collection_id,
             token,
             packages,
-            opus_import: if eligibility.owner.0 == "org.junk.music" {
-                Some(self.care.cd_settings(command.collection_id)?.opus_import)
-            } else {
-                None
-            },
-            flac_unavailable: self.flac_unavailable(&eligibility.owner),
         })
-    }
-
-    /// Why no folder of this collection type can get a FLAC copy on this
-    /// server (no FLAC encoder). Only types with playback make extra formats.
-    pub(crate) fn flac_unavailable(&self, owner: &ModuleId) -> Option<String> {
-        if !self
-            .modules
-            .descriptors()
-            .iter()
-            .any(|descriptor| descriptor.id == *owner && descriptor.supports_listening)
-        {
-            return None;
-        }
-        match self.encoder_availability(&ConversionProfile::Flac) {
-            EncoderAvailability::Available { .. } => None,
-            EncoderAvailability::Unavailable { reason } => Some(reason),
-        }
     }
 
     pub fn start_ingest(
@@ -577,22 +504,11 @@ impl CollectionService {
                 "An existing entry accepts one folder at a time.".into(),
             ));
         }
-        let explicit_profile = command
-            .audio_preparation
-            .map(ImportAudioPreparation::profile)
-            .transpose()?
-            .flatten();
-        if command.prepare_music && command.audio_preparation.is_some() {
-            return Err(Error::Invalid("Choose one extra format option.".into()));
-        }
         if command.analysis == IngestAnalysisPolicy::PreserveOnly
-            && (command.enrichment != IngestEnrichmentPolicy::None
-                || command.prepare_music
-                || explicit_profile.is_some())
+            && command.enrichment != IngestEnrichmentPolicy::None
         {
             return Err(Error::Invalid(
-                "preservation without analysis cannot request enrichment or music preparation"
-                    .into(),
+                "preservation without analysis cannot request enrichment".into(),
             ));
         }
         if command.clean_reimport.is_some()
@@ -646,22 +562,6 @@ impl CollectionService {
                     "Check the album's playback files before importing this layout.".into(),
                 ));
             }
-            if (command.prepare_music || explicit_profile == Some(ConversionProfile::Flac))
-                && let Some(package) = replanned
-                    .packages
-                    .iter()
-                    .find(|package| !package.preparation_available)
-            {
-                return Err(Error::Unavailable(
-                    package
-                        .preparation_reason
-                        .clone()
-                        .or_else(|| replanned.flac_unavailable.clone())
-                        .unwrap_or_else(|| {
-                            "These files already play as they are; no FLAC copy is needed.".into()
-                        }),
-                ));
-            }
             let (records, intents) =
                 self.build_guided_import_records(actor.user_id, &command, context.key())?;
             effects.accept_guided_imports(records, intents)
@@ -700,41 +600,7 @@ impl CollectionService {
         }
         let mut records = Vec::new();
         let mut intents = Vec::new();
-        let default_opus = if eligibility.owner.0 == "org.junk.music"
-            && command.clean_reimport.is_none()
-            && command.analysis != IngestAnalysisPolicy::PreserveOnly
-            && !command.prepare_music
-            && command.audio_preparation.is_none()
-        {
-            // The submitted review already carries its displayed policy.
-            // Older requests without one resolve the collection default here.
-            let reviewed = match command.plan.opus_import {
-                Some(reviewed) => reviewed,
-                None => {
-                    self.care
-                        .cd_settings(command.plan.collection_id)?
-                        .opus_import
-                }
-            };
-            reviewed.validate()?;
-            reviewed
-        } else {
-            OpusImportDefault::default()
-        };
         for package in &command.plan.packages {
-            let profile = if command.prepare_music {
-                Some(ConversionProfile::Flac)
-            } else {
-                command
-                    .audio_preparation
-                    .unwrap_or_else(|| default_opus.for_package(package))
-                    .profile()?
-            };
-            if profile.is_some() && eligibility.owner.0 != "org.junk.music" {
-                return Err(Error::Invalid(
-                    "Extra formats on import apply to music collections.".into(),
-                ));
-            }
             let key = format!("{}:{}", key, package.position);
             let import_id = ImportId(super::deterministic_inventory_uuid(
                 user,
@@ -877,15 +743,6 @@ impl CollectionService {
                 analysis: command.analysis,
                 enrichment: command.enrichment,
                 enrichment_error: None,
-                prepare_music: profile.is_some(),
-                opus_bitrate_kbps: match profile {
-                    Some(ConversionProfile::Opus { bitrate_kbps }) => Some(bitrate_kbps),
-                    _ => None,
-                },
-                preparation_batch_id: None,
-                preparation_error: None,
-                preparation_skipped: false,
-                preparation_skipped_copies: None,
                 settled: false,
                 cancelled: false,
                 created_at: now,
@@ -1348,33 +1205,6 @@ impl CollectionService {
         }
     }
 
-    /// Why an import that asked for FLAC has none and is not a failure: every
-    /// album track it brought is a 32-bit float WAV, which FLAC can't store.
-    /// `None` when it has a FLAC batch or error, asked for something else, or
-    /// any of its tracks could have a FLAC copy.
-    pub(crate) fn guided_flac_skipped(
-        &self,
-        intent: &GuidedIngestIntent,
-        item: ItemId,
-        representation: RepresentationId,
-    ) -> Result<Option<String>> {
-        if !intent.prepare_music
-            || intent.preparation_skipped
-            || intent.preparation_error.is_some()
-            || intent.preparation_batch_id.is_some()
-            || ConversionProfile::from_opus_bitrate(intent.opus_bitrate_kbps)?
-                != ConversionProfile::Flac
-        {
-            return Ok(None);
-        }
-        let item = match self.reader.item(item) {
-            Ok(item) => item,
-            Err(Error::NotFound) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        self.guided_flac_impossible_reason(intent.user_id, &item, representation)
-    }
-
     pub(crate) fn advance_guided_ingest(&self, id: ImportId) -> Result<()> {
         let _guard = self
             .guided_transitions
@@ -1561,16 +1391,6 @@ impl CollectionService {
                 {
                     return Ok(());
                 }
-                if intent.preparation_skipped {
-                    self.remove_skipped_preparation_files(&intent, record.view.capture_id)?;
-                    // The removal settles its own record; keep this pass's
-                    // copy from writing an older one back, and see whether
-                    // copies are still left to remove.
-                    if let Some(current) = self.provisional_imports.guided_ingest_intent(id)? {
-                        intent.preparation_error = current.preparation_error;
-                        intent.preparation_skipped_copies = current.preparation_skipped_copies;
-                    }
-                }
                 let current_item = self.reader.item(intent.target_item_id)?;
                 if current_item.domain.module.0 == "org.junk.music" {
                     if let Err(error) =
@@ -1581,16 +1401,7 @@ impl CollectionService {
                         }
                         intent.enrichment_error =
                             Some(error.to_string().chars().take(512).collect());
-                        if intent.prepare_music && !intent.preparation_skipped {
-                            intent.preparation_error = Some(
-                                "Save the album's file choices before making an extra format."
-                                    .into(),
-                            );
-                        }
-                        // Copies a skipped step still has to remove keep the
-                        // import open, so a later pass removes them.
-                        intent.settled = !(intent.preparation_skipped
-                            && intent.preparation_skipped_copies.is_some());
+                        intent.settled = true;
                         intent.updated_at = self.authentication.now();
                         return self.provisional_imports.save_guided_ingest_intent(intent);
                     }
@@ -1612,49 +1423,6 @@ impl CollectionService {
                         }
                     }
                 };
-                let preparation_done = if intent.preparation_skipped {
-                    // Not done while copies are recorded for removal: the
-                    // import stays open so a later pass tries again.
-                    intent.preparation_skipped_copies.is_none()
-                } else if !intent.prepare_music || intent.preparation_error.is_some() {
-                    true
-                } else {
-                    if intent.preparation_batch_id.is_none() {
-                        match self.enqueue_guided_music_preparation(
-                            intent.user_id,
-                            intent.target_item_id,
-                            intent.import_id,
-                            &ConversionProfile::from_opus_bitrate(intent.opus_bitrate_kbps)?,
-                        ) {
-                            Ok(batch) => intent.preparation_batch_id = Some(batch),
-                            // Every track is a float WAV: no FLAC can be
-                            // made, and the originals are all it needs.
-                            Err(_)
-                                if self
-                                    .guided_flac_skipped(
-                                        &intent,
-                                        current_item.id,
-                                        record.view.representation_id,
-                                    )?
-                                    .is_some() => {}
-                            Err(error) => {
-                                intent.preparation_error =
-                                    Some(error.to_string().chars().take(512).collect());
-                            }
-                        }
-                    }
-                    match intent.preparation_batch_id {
-                        Some(batch) => {
-                            let (done, error, _) =
-                                self.guided_music_preparation_outcome(intent.user_id, batch)?;
-                            if done {
-                                intent.preparation_error = error;
-                            }
-                            done
-                        }
-                        None => true,
-                    }
-                };
                 let check_done =
                     if intent.cd_check_settings.is_none() || intent.cd_check_error.is_some() {
                         true
@@ -1668,7 +1436,7 @@ impl CollectionService {
                             }
                         }
                     };
-                intent.settled = enrichment_done && preparation_done && check_done;
+                intent.settled = enrichment_done && check_done;
                 intent.updated_at = self.authentication.now();
                 self.provisional_imports.save_guided_ingest_intent(intent)?;
             }
@@ -1817,7 +1585,7 @@ impl CollectionService {
             },
             SnapshotId(job_id.0),
         )?;
-        self.jobs.enqueue_job(JobSpec {id:job_id,user_id:intent.user_id,collection_id:Some(item.collection_id),item_id:Some(item.id),kind:"metadata_resolution".into(),phase:"queued".into(),total_units:36*1024*1024,request:serde_json::json!({"import_id":record.view.id,"guided":true,"metadata_resolution":true}),frozen_input:Some(FrozenJobInput::MetadataResolution(frozen))})?;
+        self.jobs.enqueue_job(JobSpec {id:job_id,user_id:intent.user_id,collection_id:Some(item.collection_id),item_id:Some(item.id),kind:"metadata_resolution".into(),phase:"queued".into(),total_units:36*1024*1024,request:serde_json::json!({"import_id":record.view.id,"guided":true,"metadata_resolution":true}),frozen_input:Some(FrozenJobInput::MetadataResolution(Box::new(frozen)))})?;
         Ok(false)
     }
 
@@ -1854,7 +1622,6 @@ impl CollectionService {
                     || super::metadata_artwork_error(&job.kind, job.result.as_ref()).is_some()
             })
             || intent.enrichment_error.is_some()
-            || intent.preparation_error.is_some()
             || intent.cd_check_error.is_some();
         let active = jobs
             .iter()
@@ -1901,12 +1668,6 @@ impl CollectionService {
         } else {
             Some(intent.target_item_id)
         };
-        let preparation_note = match target_item_id {
-            Some(item) if intent.settled && view.phase == ImportPhase::Published => {
-                self.guided_flac_skipped(&intent, item, view.representation_id)?
-            }
-            _ => None,
-        };
         let mut summary = IngestSummary {
             reasons: Vec::new(),
             work,
@@ -1926,27 +1687,6 @@ impl CollectionService {
             phase: view.phase,
             outcome,
             enrichment: intent.enrichment,
-            prepare_music: intent.prepare_music,
-            preparation_profile: intent
-                .prepare_music
-                .then(|| ConversionProfile::from_opus_bitrate(intent.opus_bitrate_kbps))
-                .transpose()?,
-            preparation: intent.prepare_music.then(|| {
-                if intent.cancelled || view.phase == ImportPhase::Cancelled {
-                    IngestStepState::Cancelled
-                } else if intent.preparation_skipped {
-                    IngestStepState::Skipped
-                } else if intent.preparation_error.is_some() {
-                    IngestStepState::Failed
-                } else if intent.settled && intent.preparation_batch_id.is_some() {
-                    IngestStepState::Succeeded
-                } else if preparation_note.is_some() {
-                    IngestStepState::Skipped
-                } else {
-                    IngestStepState::Active
-                }
-            }),
-            preparation_note,
             updated_at: view.updated_at,
             permissions: IngestPermissions {
                 can_clean_inbox: can_write
@@ -2057,7 +1797,6 @@ impl CollectionService {
                         attempt: None,
                         message,
                         retryable: false,
-                        skippable: false,
                     };
                 }
                 let Some(job) = job else {
@@ -2072,7 +1811,6 @@ impl CollectionService {
                         attempt: None,
                         message,
                         retryable: false,
-                        skippable: false,
                     };
                 };
                 IngestStepView {
@@ -2091,7 +1829,6 @@ impl CollectionService {
                         && (job.state == JobState::Failed
                             || super::metadata_artwork_error(&job.kind, job.result.as_ref())
                                 .is_some()),
-                    skippable: false,
                 }
             };
         let owner = match self.reader.item(intent.target_item_id) {
@@ -2216,7 +1953,6 @@ impl CollectionService {
                 attempt: None,
                 message: None,
                 retryable: false,
-                skippable: false,
             }
         };
         let artwork_step = if metadata_job.is_some_and(|job| job.kind == "metadata_resolution") {
@@ -2244,79 +1980,6 @@ impl CollectionService {
                 None,
             )
         };
-        let preparation_step = if !intent.prepare_music {
-            job_step("preparation", None, true, None)
-        } else if intent.preparation_skipped {
-            job_step(
-                "preparation",
-                None,
-                true,
-                Some(self.skipped_preparation_note(&intent, record.view.capture_id)?),
-            )
-        } else if let Some(error) = intent.preparation_error.clone() {
-            IngestStepView {
-                step: "preparation".into(),
-                state: IngestStepState::Failed,
-                job_id: intent.preparation_batch_id,
-                attempt: intent
-                    .preparation_batch_id
-                    .and_then(|id| jobs.iter().find(|job| job.id == id).map(|job| job.attempt)),
-                message: Some(error),
-                retryable: !intent.cancelled && intent.preparation_batch_id.is_some(),
-                skippable: false,
-            }
-        } else if let Some(batch) = intent.preparation_batch_id {
-            let (done, error, note) =
-                self.guided_music_preparation_outcome(intent.user_id, batch)?;
-            IngestStepView {
-                step: "preparation".into(),
-                state: if done {
-                    if error.is_some() {
-                        IngestStepState::Failed
-                    } else {
-                        IngestStepState::Succeeded
-                    }
-                } else {
-                    IngestStepState::Active
-                },
-                job_id: Some(batch),
-                attempt: jobs
-                    .iter()
-                    .find(|job| job.id == batch)
-                    .map(|job| job.attempt),
-                message: error.or(note),
-                retryable: false,
-                skippable: false,
-            }
-        } else if let Some(reason) =
-            if intent.settled && record.view.phase == ImportPhase::Published {
-                match self
-                    .reader
-                    .capture(record.view.capture_id)?
-                    .association
-                    .item_id
-                {
-                    Some(item) => {
-                        self.guided_flac_skipped(&intent, item, record.view.representation_id)?
-                    }
-                    None => None,
-                }
-            } else {
-                None
-            }
-        {
-            IngestStepView {
-                step: "preparation".into(),
-                state: IngestStepState::Skipped,
-                job_id: None,
-                attempt: None,
-                message: Some(reason),
-                retryable: false,
-                skippable: false,
-            }
-        } else {
-            job_step("preparation", None, false, None)
-        };
         let copied = Self::staging_copied(&record.view);
         let staging_step = if let Some(job) = by_kind.get("import_staging") {
             let mut step = job_step("staging", Some(job), false, None);
@@ -2343,7 +2006,6 @@ impl CollectionService {
                 attempt: by_kind.get("import_staging").map(|job| job.attempt),
                 message: None,
                 retryable: false,
-                skippable: false,
             }
         };
         let mut identification = job_step(
@@ -2383,7 +2045,6 @@ impl CollectionService {
             ),
             metadata_step,
             artwork_step,
-            preparation_step,
             {
                 let job = jobs.iter().find(|j| j.kind == "accuraterip_check");
                 let mut step = job_step(
@@ -2416,24 +2077,10 @@ impl CollectionService {
                 attempt: None,
                 message: Some(error),
                 retryable: !intent.cancelled,
-                skippable: false,
             });
         }
         if !music {
-            steps.retain(|step| {
-                step.step != "preparation" && step.step != "metadata" && step.step != "accuraterip"
-            });
-        }
-        // A skipped step whose removal failed can be skipped again, which
-        // tries the removal now instead of waiting for the next try.
-        let removal_failed = intent.preparation_skipped
-            && intent.preparation_error.is_some()
-            && intent.preparation_skipped_copies.is_some();
-        for step in &mut steps {
-            step.skippable = !intent.cancelled
-                && optional_ingest_step(&step.step)
-                && (step.state == IngestStepState::Failed
-                    || (step.step == "preparation" && removal_failed));
+            steps.retain(|step| step.step != "metadata" && step.step != "accuraterip");
         }
         Ok(IngestDetail {
             inbox_cleanup: self.provisional_imports.inbox_cleanup_status(id)?,
@@ -2537,15 +2184,7 @@ impl CollectionService {
                 .iter()
                 .find(|job| job.id == job_id)
                 .ok_or(Error::NotFound)?;
-            // Each retry records its own command result inside the store, so
-            // this closure must return exactly that: nothing for a preparation
-            // batch, the retried job for any other step.
             self.execute_command(actor, context, "ingest.retry", &(id, &command), |effects| {
-                if job.kind == "music_derivative_batch" {
-                    return effects
-                        .retry_preparation_batch(job_id, actor.user_id)
-                        .map(|()| serde_json::Value::Null);
-                }
                 if job.state != JobState::Failed
                     && !(job.state == JobState::Completed
                         && super::metadata_artwork_error(&job.kind, job.result.as_ref()).is_some())
@@ -2584,9 +2223,6 @@ impl CollectionService {
                     }
                     intent.enrichment_error = None;
                     intent.cd_check_error = None;
-                    if intent.preparation_batch_id.is_none() {
-                        intent.preparation_error = None;
-                    }
                     intent.settled = false;
                     intent.updated_at = self.authentication.now();
                     effects.save_guided_ingest_intent(intent)?;
@@ -2597,290 +2233,6 @@ impl CollectionService {
             }
         }
         self.ingest_detail(actor, id)
-    }
-
-    /// Skip an import's failed optional step. Only making extra formats is
-    /// optional today. Skipping stops the step's queued work and removes the
-    /// extra formats this step's own track jobs saved for the album (tracks
-    /// that succeeded too) and any partial output. A copy another request
-    /// wants, or that another request made with the same identity after a
-    /// track failed here, stays. Originals are never touched.
-    pub fn skip_ingest_step(
-        &self,
-        actor: &Principal,
-        id: ImportId,
-        command: SkipIngestStepCommand,
-        context: &CommandContext,
-    ) -> Result<IngestDetail> {
-        let (record, _) = self.provisional_import_for_write(actor, id)?;
-        if !optional_ingest_step(&command.step) {
-            return Err(Error::Invalid("This step can't be skipped.".into()));
-        }
-        let intent = self
-            .provisional_imports
-            .guided_ingest_intent(id)?
-            .ok_or(Error::NotFound)?;
-        // Already skipped: a repeated request has nothing more to do.
-        if !intent.preparation_skipped {
-            let detail = self.ingest_detail(actor, id)?;
-            if !detail
-                .steps
-                .iter()
-                .any(|step| step.step == command.step && step.skippable)
-            {
-                return Err(Error::Conflict);
-            }
-            let copies = self.copies_saved_by_step(&intent, record.view.capture_id)?;
-            self.execute_command(actor, context, "ingest.skip", &(id, &command), |effects| {
-                effects.skip_guided_preparation(id, actor.user_id, &copies)
-            })?;
-        } else if intent.preparation_skipped_copies.is_some() {
-            // Asked again after a removal failed: try it now.
-            self.provisional_imports
-                .hasten_skipped_preparation_removal(id)?;
-        }
-        // Runs on a repeated request too, so a crash after the skip was
-        // saved still removes the files.
-        self.reconcile_guided_ingest(id)?;
-        self.ingest_detail(actor, id)
-    }
-
-    /// The copies this import's batch saved that it may remove now: its own
-    /// finished track jobs' copies, still listed on the import's originals,
-    /// that no other request wants.
-    fn copies_saved_by_step(
-        &self,
-        intent: &GuidedIngestIntent,
-        capture_id: CaptureId,
-    ) -> Result<Vec<RepresentationId>> {
-        let Some(batch) = intent.preparation_batch_id else {
-            return Ok(Vec::new());
-        };
-        let Some(FrozenJobInput::DerivativeBatch(frozen)) =
-            self.jobs.frozen_job_input(batch, intent.user_id)?
-        else {
-            return Ok(Vec::new());
-        };
-        let capture = self.reader.capture(capture_id)?;
-        let mut copies = Vec::new();
-        for member in &frozen.members {
-            // Copies that were ready before this step aren't its to remove.
-            let crate::FrozenPreparationMember::Prepare { job_id, input, .. } = member else {
-                continue;
-            };
-            let copy = input.representation_id;
-            if input.capture_id == capture_id
-                && capture.representations.iter().any(|r| r.id == copy)
-                && self.jobs.preparation_copy_removable(batch, *job_id, copy)?
-            {
-                copies.push(copy);
-            }
-        }
-        Ok(copies)
-    }
-
-    /// Remove the copies a skipped step recorded from its import's original
-    /// files, then delete their files and any partial output left beside
-    /// them. Runs only while copies are recorded, so it happens once; a crash
-    /// part way is finished by a later pass. A failure is shown on the
-    /// skipped step and tried again; it never stops the import's other work.
-    pub(crate) fn remove_skipped_preparation_files(
-        &self,
-        intent: &GuidedIngestIntent,
-        capture_id: CaptureId,
-    ) -> Result<()> {
-        let Some(recorded) = intent.preparation_skipped_copies.clone() else {
-            return Ok(());
-        };
-        // After a failure, wait before trying again; the wait grows.
-        if !self
-            .provisional_imports
-            .skipped_preparation_removal_due(intent.import_id)?
-        {
-            return Ok(());
-        }
-        let outcome = (|| -> Result<()> {
-            let batch = intent.preparation_batch_id.ok_or(Error::Conflict)?;
-            let Some(FrozenJobInput::DerivativeBatch(frozen)) =
-                self.jobs.frozen_job_input(batch, intent.user_id)?
-            else {
-                return Err(Error::Conflict);
-            };
-            // Ask again now: a request made since the skip keeps its copy.
-            let mut remove = Vec::new();
-            for member in &frozen.members {
-                if let crate::FrozenPreparationMember::Prepare { job_id, input, .. } = member
-                    && recorded.contains(&input.representation_id)
-                    && self.jobs.preparation_copy_removable(
-                        batch,
-                        *job_id,
-                        input.representation_id,
-                    )?
-                {
-                    remove.push(input.representation_id);
-                }
-            }
-            let mut attempts = 0;
-            loop {
-                let mut capture = self.reader.capture(capture_id)?;
-                let expected = capture.revision;
-                let before = capture.representations.len();
-                let mut kept = Vec::with_capacity(before);
-                for representation in std::mem::take(&mut capture.representations) {
-                    let made_by_step = remove.contains(&representation.id)
-                        && representation.role != RepresentationRole::PreservationMaster
-                        && representation.source.is_some()
-                        && match self.processing.recipe(RecipeId(representation.id.0)) {
-                            Ok(_) => true,
-                            Err(Error::NotFound) => false,
-                            Err(error) => return Err(error),
-                        };
-                    if !made_by_step {
-                        kept.push(representation);
-                    }
-                }
-                if kept.len() == before {
-                    break;
-                }
-                capture.representations = kept;
-                match self.writer.save_capture(capture, expected) {
-                    Ok(_) => break,
-                    Err(Error::Conflict) if attempts < 3 => attempts += 1,
-                    Err(error) => return Err(error),
-                }
-            }
-            // Files of copies no longer listed, and partial output a stopped
-            // conversion left in the archive. Conversion scratch lives in
-            // temporary files deleted when the conversion ends, and at
-            // startup after a crash.
-            self.processing.discard_unlisted_derivatives(capture_id)?;
-            Ok(())
-        })();
-        match outcome {
-            Ok(()) => self
-                .provisional_imports
-                .settle_skipped_preparation_removal(intent.import_id, None),
-            Err(error @ (Error::CatalogBusy | Error::ArchiveCheckOverdue)) => Err(error),
-            Err(error) => self.provisional_imports.settle_skipped_preparation_removal(
-                intent.import_id,
-                Some(
-                    format!(
-                        "Removing this step's extra formats didn't finish ({error}). It is tried again later, or now with Skip this step; the originals are kept."
-                    )
-                    .chars()
-                    .take(512)
-                    .collect(),
-                ),
-            ),
-        }
-    }
-
-    /// What a skipped extra-format step says: that its copies are being
-    /// removed, why removing them failed, or whether any copies this step
-    /// planned stayed because something else wants them.
-    fn skipped_preparation_note(
-        &self,
-        intent: &GuidedIngestIntent,
-        capture_id: CaptureId,
-    ) -> Result<String> {
-        if let Some(error) = &intent.preparation_error {
-            return Ok(error.clone());
-        }
-        if intent.preparation_skipped_copies.is_some() {
-            return Ok("Removing the extra formats this step made…".into());
-        }
-        let planned = match intent.preparation_batch_id {
-            Some(batch) => match self.jobs.frozen_job_input(batch, intent.user_id)? {
-                Some(FrozenJobInput::DerivativeBatch(frozen)) => frozen
-                    .members
-                    .iter()
-                    .filter_map(|member| match member {
-                        crate::FrozenPreparationMember::Prepare { input, .. } => {
-                            Some(input.representation_id)
-                        }
-                        _ => None,
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            },
-            None => Vec::new(),
-        };
-        let kept = self
-            .reader
-            .capture(capture_id)?
-            .representations
-            .iter()
-            .filter(|representation| planned.contains(&representation.id))
-            .count();
-        Ok(if kept == 0 {
-            "Its extra formats were removed; the originals are kept and play as they are.".into()
-        } else {
-            format!(
-                "{kept} {} another request asked for, so {} kept; the rest were removed. The originals are kept.",
-                if kept == 1 {
-                    "track has an extra format"
-                } else {
-                    "tracks have extra formats"
-                },
-                if kept == 1 { "it is" } else { "they are" },
-            )
-        })
-    }
-
-    /// Read each saved extra-format failure again under today's rules, once
-    /// per process start. A failure saved by an older version can name
-    /// tracks it no longer counts (32-bit float WAVs that can't have FLAC
-    /// copies), and it would otherwise stay failed forever. One import that
-    /// can't be read keeps its saved text and doesn't stop the others. If
-    /// the list of failures can't be read (the database is busy at start),
-    /// a later pass tries the whole re-check again.
-    fn refresh_guided_preparation_failures(&self) -> Result<()> {
-        use std::sync::atomic::Ordering;
-        if self
-            .preparation_failures_checked
-            .swap(true, Ordering::SeqCst)
-        {
-            return Ok(());
-        }
-        let mut after = None;
-        loop {
-            let ids = match self
-                .provisional_imports
-                .guided_preparation_failures(after, 256)
-            {
-                Ok(ids) => ids,
-                Err(error) => {
-                    self.preparation_failures_checked
-                        .store(false, Ordering::SeqCst);
-                    return Err(error);
-                }
-            };
-            if ids.is_empty() {
-                return Ok(());
-            }
-            after = ids.last().copied();
-            for id in ids {
-                let _ = self.refresh_guided_preparation_failure(id);
-            }
-        }
-    }
-
-    fn refresh_guided_preparation_failure(&self, id: ImportId) -> Result<()> {
-        let Some(intent) = self.provisional_imports.guided_ingest_intent(id)? else {
-            return Ok(());
-        };
-        let (Some(batch), Some(saved)) = (intent.preparation_batch_id, intent.preparation_error)
-        else {
-            return Ok(());
-        };
-        let (true, error, _) = self.guided_music_preparation_outcome(intent.user_id, batch)? else {
-            return Ok(());
-        };
-        if error.as_deref() != Some(saved.as_str()) {
-            self.provisional_imports
-                .replace_guided_preparation_error(id, &saved, error)?;
-        }
-        Ok(())
     }
 
     pub fn correct_ingest_association(
@@ -2929,13 +2281,6 @@ impl CollectionService {
         }
         self.ingest_detail(actor, id)
     }
-}
-
-/// Whether an import step may be skipped when it fails: it adds something
-/// beside the originals rather than saving them. Only making extra formats
-/// can be skipped today.
-pub(crate) fn optional_ingest_step(step: &str) -> bool {
-    step == "preparation"
 }
 
 /// An import's running, waiting and queued tasks, in the order every screen

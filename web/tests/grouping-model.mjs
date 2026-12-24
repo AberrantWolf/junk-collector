@@ -31,8 +31,6 @@ const plan = (name, extra = {}) => ({
   analysis_available: true,
   metadata_available: true,
   artwork_available: true,
-  preparation_available: false,
-  preparation_reason: null,
   music_actions_available: true,
   music_layout: { tracks: [{ file_name: '01.flac' }], needs_attention: false, notices: [] },
   ...extra,

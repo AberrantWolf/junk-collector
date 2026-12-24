@@ -104,9 +104,9 @@ purchases, synchronized listening, PriceCharting exchange and an iOS app.
 - Playback streams the requested bytes without first verifying the whole file.
   A failed read belongs to that stream; the client decides what to do (Trash Amp
   skips to the next track).
-- Preparing audio is explicit: a whole album (including selected associated
-  discs) can be prepared as separate FLAC tracks; Opus preparation on import is
-  opt-in. Other work keeps running while preparation runs.
+- Playback converts CD audio and digital originals on demand into a size-limited
+  persistent cache outside the archive, prefetching upcoming queue tracks at
+  lower priority without blocking other work or modifying archive files.
 - Lists belong to one collection. Music lists hold individual tracks; adding an
   album or disc appends its tracks in order. Repeats and custom order are kept;
   lists can be played or shuffled. Unavailable members and concurrent edits are

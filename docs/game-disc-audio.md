@@ -1,7 +1,8 @@
 # Game-disc CD audio
 
-Standard BINARY CUE/BIN game packages can expose their CD-DA tracks through the
-normal extra formats, player, song search, playlists and Trash Amp cache. The
+Standard BINARY CUE/BIN game packages can expose their CD-DA tracks through
+on-demand playback, FLAC/Opus exports, the conversion cache, song search,
+playlists and Trash Amp cache. The
 game keeps its collection identity, originals and artwork. Proprietary game sound
 files, CHD and mixed-mode raw redumper timelines are not supported.
 
@@ -14,6 +15,6 @@ files, CHD and mixed-mode raw redumper timelines are not supported.
 - A manual title or track numbering for a source survives metadata refresh.
 
 Import records the disc geometry with source fingerprints and frame coordinates.
-Catalog reads do not hash raw masters. Background preparation re-checks the sources
-against the recorded geometry before encoding. Extraction checks are separate from
-catalog verification.
+Catalog reads do not hash raw masters. On-demand FLAC conversion verifies the
+decoded PCM against the recorded source geometry before promoting to the cache.
+Extraction checks are separate from catalog verification.

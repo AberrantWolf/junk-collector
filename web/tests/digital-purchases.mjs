@@ -13,12 +13,21 @@ import { showAlbumFiles } from './support/check-step.mjs';
 const root = path.resolve(import.meta.dirname, '../..');
 const scratch = await mkdtemp(path.join(tmpdir(), 'collector-purchases-'));
 const config = path.join(scratch, 'collector.toml');
-const flac =
-  process.env.COLLECTOR_FLAC || spawnSync('which', ['flac'], { encoding: 'utf8' }).stdout.trim();
+const ffmpeg =
+  process.env.COLLECTOR_TEST_FFMPEG ||
+  spawnSync('which', ['ffmpeg'], { encoding: 'utf8' }).stdout.trim();
 assert.equal(
-  spawnSync(flac, ['--version']).status,
+  spawnSync(ffmpeg, ['-version']).status,
   0,
-  'WAV acceptance requires COLLECTOR_FLAC or a real flac executable',
+  'WAV acceptance requires COLLECTOR_TEST_FFMPEG or a real ffmpeg executable',
+);
+const metaflac =
+  process.env.COLLECTOR_METAFLAC ||
+  spawnSync('which', ['metaflac'], { encoding: 'utf8' }).stdout.trim();
+assert.equal(
+  spawnSync(metaflac, ['--version']).status,
+  0,
+  'WAV acceptance requires COLLECTOR_METAFLAC or metaflac on PATH',
 );
 const password = randomBytes(24).toString('hex');
 const publicPort = await fixturePort(),
@@ -43,7 +52,7 @@ await writeFile(
 );
 await writeFile(
   config,
-  `archive = "${scratch}/archive"\nstate = "${scratch}/state"\npublic_bind = "127.0.0.1:${publicPort}"\nprivate_bind = "127.0.0.1:${privatePort}"\nlan_bind = "127.0.0.1:${lanPort}"\nlocal_playback_bind = "127.0.0.1:0"\nauthentication_origin = "${origin}"\nallowed_origins = ["${origin}"]\ntls_names = ["localhost", "127.0.0.1"]\nendpoints = ["${origin}"]\n[exposure]\npublic_curation = true\npublic_administration = true\n[inboxes]\npurchases = "${scratch}"\n[encoders]\nflac = "${flac}"\n`,
+  `archive = "${scratch}/archive"\nstate = "${scratch}/state"\npublic_bind = "127.0.0.1:${publicPort}"\nprivate_bind = "127.0.0.1:${privatePort}"\nlan_bind = "127.0.0.1:${lanPort}"\nlocal_playback_bind = "127.0.0.1:0"\nauthentication_origin = "${origin}"\nallowed_origins = ["${origin}"]\ntls_names = ["localhost", "127.0.0.1"]\nendpoints = ["${origin}"]\n[exposure]\npublic_curation = true\npublic_administration = true\n[inboxes]\npurchases = "${scratch}"\n[encoders]\nffmpeg = "${ffmpeg}"\n`,
 );
 const binary =
   process.env.COLLECTOR_SERVER_BINARY || path.join(root, 'target/debug/collector-server');
@@ -469,7 +478,6 @@ try {
   );
   await page.goto(`${origin}/imports?collection=${collection}`);
   await imports.getByLabel('Choose files', { exact: true }).setInputFiles(taggedFile);
-  await imports.getByLabel('Also save as', { exact: true }).selectOption('flac');
   await imports.getByRole('button', { name: 'Start import', exact: true }).click();
   await page.waitForURL((url) => url.searchParams.has('item'));
   const taggedIntake = new URL(page.url()).searchParams.get('item');
@@ -507,7 +515,7 @@ try {
   assert.ok(download.suggestedFilename().endsWith('.flac'));
   const exportPath = path.join(scratch, 'tagged-export.flac');
   await download.saveAs(exportPath);
-  const metadataTool = process.env.COLLECTOR_METAFLAC || path.join(path.dirname(flac), 'metaflac');
+  const metadataTool = metaflac;
   const exportedTags = spawnSync(metadataTool, ['--export-tags-to=-', exportPath], {
     encoding: 'utf8',
   });
@@ -634,12 +642,18 @@ try {
   await copyFile(path.join(fixture, '02.mp3'), path.join(steam, 'Game Name OST/MP3/Disc 1/01.mp3'));
   const untaggedFlac = path.join(steam, 'Other Album/FLAC/01.flac');
   const encoded = spawnSync(
-    flac,
+    ffmpeg,
     [
-      '--silent',
-      '--output-name',
-      untaggedFlac,
+      '-y',
+      '-v',
+      'error',
+      '-i',
       path.join(root, 'crates/collector-store/tests/fixtures/digital-audio/03.wav'),
+      '-map_metadata',
+      '-1',
+      '-c:a',
+      'flac',
+      untaggedFlac,
     ],
     { encoding: 'utf8' },
   );

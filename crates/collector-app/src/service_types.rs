@@ -9,8 +9,6 @@ pub struct CollectionService {
     pub(crate) reader: Arc<dyn CollectionReadPort>,
     pub(crate) writer: Arc<dyn CollectionWritePort>,
     pub(crate) guided_transitions: Arc<std::sync::Mutex<()>>,
-    /// Saved extra-format failures are read again once per process start.
-    pub(crate) preparation_failures_checked: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) access: Arc<dyn AccessPort>,
     pub(crate) content: Arc<dyn ContentPort>,
     pub(crate) imports: Arc<dyn ImportPort>,
@@ -27,7 +25,6 @@ pub struct CollectionService {
     pub(crate) bulk_port: Arc<dyn BulkLibraryPort>,
     pub(crate) lists: Arc<dyn CollectionListPort>,
     pub(crate) management: Arc<dyn CollectionManagementPort>,
-    pub(crate) audio_converter: Option<Arc<dyn AudioConversionPort>>,
     pub(crate) artwork_source: Option<Arc<dyn ArtworkSourcePort>>,
     pub(crate) musicbrainz_edition_lookup: Option<Arc<dyn MusicBrainzEditionLookupPort>>,
     pub(crate) catalog_uploads: Option<Arc<dyn UploadedCatalogPort>>,

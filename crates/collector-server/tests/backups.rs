@@ -23,7 +23,7 @@ fn stopped_backup_cli_restores_identity_tls_and_reports_external_paths() {
     let archive = root.path().join("archive");
     let state = root.path().join("state");
     let config = root.path().join("collector.toml");
-    fs::write(&config, format!("archive = {archive:?}\nstate = {state:?}\n[inboxes]\nincoming = '/old/incoming'\n[encoders]\nflac = '/old/bin/flac'\n")).unwrap();
+    fs::write(&config, format!("archive = {archive:?}\nstate = {state:?}\n[inboxes]\nincoming = '/old/incoming'\n[encoders]\nffmpeg = '/old/bin/ffmpeg'\nflac = '/old/bin/flac'\n")).unwrap();
     let store = collector_store::Store::open(&archive, &state).unwrap();
     store
         .create_user("owner", "a sufficiently long password", true)
@@ -72,7 +72,8 @@ fn stopped_backup_cli_restores_identity_tls_and_reports_external_paths() {
     assert!(!s.exists());
     drop(running);
     let message = success(invoke(&c, &args));
-    assert!(message.contains("/old/incoming") && message.contains("/old/bin/flac"));
+    assert!(message.contains("/old/incoming") && message.contains("/old/bin/ffmpeg"));
+    assert!(!message.contains("/old/bin/flac"));
     assert_eq!(
         fs::read(s.join("tls/key.pem")).unwrap(),
         b"private TLS test key"

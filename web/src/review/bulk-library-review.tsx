@@ -1,4 +1,3 @@
-import { profileLabel } from '../shared/audio-profiles';
 import { presentationLabel } from '../shared/presentation-labels';
 import React, {
   useEffect,
@@ -10,7 +9,6 @@ import React, {
   retainUnchanged,
 } from '@collector/runtime';
 import type { components } from '../generated/api';
-import { bytes } from '../shared/work-progress';
 type S = components['schemas'];
 export type Summary = S['BulkLibrarySummary'];
 export default function BulkReview({
@@ -21,12 +19,7 @@ export default function BulkReview({
   onSessionExpired,
 }: {
   id: string;
-  onOpen: (
-    item: string,
-    collection: string,
-    kind: S['BulkLibraryKind'],
-    profile?: S['ConversionProfile'],
-  ) => void;
+  onOpen: (item: string, collection: string, kind: S['BulkLibraryKind']) => void;
   onChanged?: () => void;
   onCompleted?: () => void;
   onSessionExpired: () => void;
@@ -38,8 +31,7 @@ export default function BulkReview({
     [loadError, setLoadError] = useState(''),
     [busy, setBusy] = useState(false),
     [tick, setTick] = useState(0);
-  const [pages, setPages] = useState(1),
-    [pageTrail, setPageTrail] = useState<string[]>([]);
+  const [pages, setPages] = useState(1);
   const lastState = useRef<Summary['state'] | undefined>(undefined);
   const completedCallback = useRef(onCompleted);
   completedCallback.current = onCompleted;
@@ -54,9 +46,8 @@ export default function BulkReview({
       try {
         const summary = await api<Summary>(`/bulk-library/${id}`, { signal: controller.signal });
         const rows: S['BulkLibraryMemberView'][] = [];
-        let next = summary.plans_during_admission ? (pageTrail.at(-1) ?? null) : null;
-        const count = summary.plans_during_admission ? 1 : pages;
-        for (let i = 0; i < count; i++) {
+        let next: string | null = null;
+        for (let i = 0; i < pages; i++) {
           const page: { items: S['BulkLibraryMemberView'][]; next_cursor: string | null } =
             await api(`/bulk-library/${id}/members?limit=50${next ? '&cursor=' + next : ''}`, {
               signal: controller.signal,
@@ -77,11 +68,6 @@ export default function BulkReview({
         setMembers((current) => retainUnchanged(current, rows));
         setCursor(next);
         setLoadError('');
-        if (
-          summary.plans_during_admission &&
-          (summary.state === 'completed' || summary.state === 'cancelled')
-        )
-          return;
       } catch (e) {
         if (!controller.signal.aborted) fail(e, setLoadError);
       }
@@ -92,12 +78,7 @@ export default function BulkReview({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [id, pages, pageTrail, tick]);
-  function movePage(next?: string) {
-    setMembers(undefined);
-    setCursor(null);
-    setPageTrail((trail) => (next ? [...trail, next] : trail.slice(0, -1)));
-  }
+  }, [id, pages, tick]);
   async function act(action: 'start' | 'cancel' | 'retry') {
     setBusy(true);
     setError('');
@@ -127,61 +108,24 @@ export default function BulkReview({
                 : summary.metadata_mode === 'discogs_credits'
                   ? 'Discogs credits'
                   : 'Metadata lookup'
-              : summary.kind === 'accurate_rip'
-                ? 'AccurateRip checks'
-                : profileLabel(summary.profile) + ' extra formats'}{' '}
+              : 'AccurateRip checks'}{' '}
             · {presentationLabel(summary.state)}
           </h2>
           <p>
             {summary.selected} selected albums · {summary.excluded} excluded · {summary.succeeded}{' '}
             successful · {summary.failed} need you · {summary.pending} pending
           </p>
-          {summary.kind === 'music_preparation' && (
-            <>
-              <p>
-                {summary.plans_during_admission &&
-                summary.state === 'accepted' &&
-                summary.tracks === 0 ? (
-                  'Planning albums…'
-                ) : (
-                  <>
-                    {summary.tracks}{' '}
-                    {summary.plans_during_admission ? 'tracks planned' : 'selected tracks'} ·{' '}
-                    {summary.already_ready} already ready
-                  </>
-                )}
-              </p>
-              {!summary.plans_during_admission && (
-                <p className="muted">Original files: {bytes(summary.source_bytes)}</p>
-              )}
-            </>
-          )}
           {summary.admission_error && (
             <p className="notice error" role="alert">
               Some of the work could not start: {summary.admission_error}.
             </p>
           )}
           <div className="care-actions">
-            {summary.kind === 'music_preparation' &&
-              (!summary.plans_during_admission ||
-                (summary.state === 'completed' && summary.failed === 0)) &&
-              summary.tracks > 0 &&
-              summary.already_ready === summary.tracks && (
-                <p role="status">
-                  All selected tracks are already ready as {profileLabel(summary.profile)}.
-                </p>
-              )}
-            {summary.can_start &&
-              (summary.kind !== 'music_preparation' || summary.tracks > summary.already_ready) && (
-                <button className="primary" disabled={busy} onClick={() => void act('start')}>
-                  Start{' '}
-                  {summary.kind === 'metadata'
-                    ? 'metadata lookup'
-                    : summary.kind === 'accurate_rip'
-                      ? 'AccurateRip checks'
-                      : profileLabel(summary.profile) + ' extra formats'}
-                </button>
-              )}
+            {summary.can_start && (
+              <button className="primary" disabled={busy} onClick={() => void act('start')}>
+                Start {summary.kind === 'metadata' ? 'metadata lookup' : 'AccurateRip checks'}
+              </button>
+            )}
             {summary.can_cancel && (
               <button disabled={busy} onClick={() => void act('cancel')}>
                 Cancel remaining work
@@ -208,41 +152,20 @@ export default function BulkReview({
                 <div className="row-text">
                   <strong>{m.title}</strong>
                   <small>
-                    {summary.plans_during_admission && m.state === 'ready'
-                      ? m.job_id
-                        ? 'Waiting to retry'
-                        : 'Waiting to plan'
-                      : presentationLabel(m.state)}
+                    {presentationLabel(m.state)}
                     {m.tracks ? ` · ${m.tracks} tracks · ${m.already_ready} already ready` : ''}
                   </small>
                   {m.reason && <p className="notice">{m.reason}</p>}
                 </div>
-                <button
-                  onClick={() => onOpen(m.item_id, m.collection_id, summary.kind, summary.profile)}
-                >
-                  Open{' '}
-                  {summary.kind === 'metadata'
-                    ? 'metadata'
-                    : summary.kind === 'accurate_rip'
-                      ? 'disc results'
-                      : 'extra formats'}
+                <button onClick={() => onOpen(m.item_id, m.collection_id, summary.kind)}>
+                  Open {summary.kind === 'metadata' ? 'metadata' : 'disc results'}
                 </button>
               </div>
             ))}
           </div>
-          {summary.plans_during_admission && pageTrail.length > 0 && (
-            <button disabled={busy || !members} onClick={() => movePage()}>
-              Previous album results
-            </button>
-          )}
           {cursor && (
-            <button
-              disabled={busy}
-              onClick={() =>
-                summary.plans_during_admission ? movePage(cursor) : setPages((v) => v + 1)
-              }
-            >
-              {summary.plans_during_admission ? 'Next album results' : 'More album results'}
+            <button disabled={busy} onClick={() => setPages((v) => v + 1)}>
+              More album results
             </button>
           )}
           {!members && <p role="status">Loading album results…</p>}

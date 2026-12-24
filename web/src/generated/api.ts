@@ -4,6 +4,38 @@
  */
 
 export interface paths {
+    "/api/v1/admin/audio-cache": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["audio_cache_admin"];
+        put: operations["update_audio_cache_admin"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/audio-cache/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["clear_audio_cache_admin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/audio-connection": {
         parameters: {
             query?: never;
@@ -492,22 +524,6 @@ export interface paths {
         get: operations["bulk_library_page"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/bulk-library/music-preparation": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["start_library_preparation"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1590,22 +1606,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/ingests/{id}/skip": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["skip_ingest_step"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/intake-discoveries": {
         parameters: {
             query?: never;
@@ -2287,22 +2287,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/items/{id}/saved-formats/remove": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["remove_saved_format"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/items/{id}/specimens": {
         parameters: {
             query?: never;
@@ -2485,22 +2469,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/items/{item}/captures/{capture}/music-tracks/{track}/prepare": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["prepare_music_track"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/items/{item}/captures/{capture}/purchase": {
         parameters: {
             query?: never;
@@ -2557,38 +2525,6 @@ export interface paths {
             cookie?: never;
         };
         get: operations["client_track_summary"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/items/{item}/music-preparation-batches": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["music_preparation_batches"];
-        put?: never;
-        post: operations["prepare_music_album"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/items/{item}/music-preparation-plan": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["music_album_preparation_plan"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2701,38 +2637,6 @@ export interface paths {
             cookie?: never;
         };
         get: operations["metadata_care"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/library-care/music-preparation": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["preparation_care"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/library-care/music-preparation/revision": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["preparation_revision"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2933,23 +2837,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/music-preparation-batches/{batch}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["music_preparation_batch"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/music-preparation-batches/{batch}/cancel": {
+    "/api/v1/music/prepare": {
         parameters: {
             query?: never;
             header?: never;
@@ -2958,23 +2846,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["cancel_music_preparation_batch"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/music-preparation-batches/{batch}/retry": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["retry_music_preparation_batch"];
+        post: operations["prepare_music_tracks"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3170,22 +3042,6 @@ export interface paths {
          *     collection's own type, or every type the person curates.
          */
         get: operations["review_reasons"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/saved-formats": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["saved_formats"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3762,6 +3618,44 @@ export interface components {
             /** @enum {string} */
             kind: "capture";
         };
+        AudioCacheAdminView: {
+            /** Format: int64 */
+            active_conversions: number;
+            defaults: components["schemas"]["AudioCachePolicy"];
+            /** Format: int64 */
+            file_count: number;
+            /** Format: int64 */
+            max_bytes: number;
+            path: string;
+            revision: components["schemas"]["Revision"];
+            /** Format: int32 */
+            tracks_ahead: number;
+            /** Format: int64 */
+            used_bytes: number;
+        };
+        AudioCacheFileSetting: {
+            /** Format: int64 */
+            max_bytes: number;
+            path: string;
+            /** Format: int32 */
+            tracks_ahead: number;
+        };
+        /** @description Configured cache defaults (from `collector.toml`) or effective policy values. */
+        AudioCachePolicy: {
+            /**
+             * Format: int64
+             * @description Maximum bytes allowed in the conversion cache. `0` disables the cache.
+             * @default 5368709120
+             */
+            max_bytes: number;
+            /**
+             * Format: int32
+             * @description Number of upcoming tracks to pre-convert in the background. `0` disables
+             *     pre-conversion; also has no effect when `max_bytes == 0`.
+             * @default 2
+             */
+            tracks_ahead: number;
+        };
         /** @description Private operator policy; saved preferences override the startup default. */
         AudioConnectionSettings: {
             remote_media_allowed: boolean;
@@ -3825,7 +3719,7 @@ export interface components {
             token: string;
         };
         /** @enum {string} */
-        BulkLibraryKind: "metadata" | "music_preparation" | "accurate_rip";
+        BulkLibraryKind: "metadata" | "accurate_rip";
         BulkLibraryMemberView: {
             /** Format: int32 */
             already_ready: number;
@@ -3867,9 +3761,6 @@ export interface components {
             metadata_mode?: components["schemas"]["MetadataBatchMode"];
             /** Format: int32 */
             pending: number;
-            /** @description Track totals are filled in as the worker plans individual albums. */
-            plans_during_admission?: boolean;
-            profile?: components["schemas"]["ConversionProfile"];
             /** Format: int32 */
             selected: number;
             source_bytes: components["schemas"]["ByteLength"];
@@ -4045,7 +3936,6 @@ export interface components {
             check_accuraterip_on_ingest: boolean;
             /** Format: int32 */
             maximum_offset: number;
-            opus_import?: components["schemas"]["OpusImportDefault"];
             revision: components["schemas"]["Revision"];
         };
         ChangeAccountAccess: {
@@ -4377,15 +4267,12 @@ export interface components {
         };
         CreateIntake: {
             analysis?: components["schemas"]["IngestAnalysisPolicy"];
-            audio_preparation?: components["schemas"]["ImportAudioPreparation"] | null;
             automatic_metadata?: boolean;
             collection_id: components["schemas"]["CollectionId"];
             /** Format: int32 */
             expected_files: number;
             /** Format: int32 */
             expected_packages: number;
-            prepare_music?: boolean;
-            reviewed_opus_import?: components["schemas"]["OpusImportDefault"] | null;
         };
         CurrencyCode: string;
         DatUploadMetadata: {
@@ -4583,7 +4470,7 @@ export interface components {
         EncoderSetting: {
             path?: string | null;
             state: components["schemas"]["EncoderState"];
-            /** @description `flac`, `opus` or `ffmpeg`. */
+            /** @description `ffmpeg`. */
             tool: string;
             version?: string | null;
         };
@@ -4835,18 +4722,6 @@ export interface components {
         };
         /** @enum {string} */
         IdentityState: "unidentified" | "tentative" | "selected" | "confirmed";
-        ImportAudioPreparation: {
-            /** @enum {string} */
-            codec: "none";
-        } | {
-            /** @enum {string} */
-            codec: "flac";
-        } | {
-            /** Format: int32 */
-            bitrate_kbps: number;
-            /** @enum {string} */
-            codec: "opus";
-        };
         ImportCandidate: {
             key: string;
             label: string;
@@ -4999,13 +4874,6 @@ export interface components {
         };
         IngestPlan: {
             collection_id: components["schemas"]["CollectionId"];
-            /**
-             * @description Why no folder can get a FLAC copy on this server (no FLAC encoder).
-             *     Said once for the whole import, and only worth showing when someone
-             *     asks for FLAC; rows then carry no FLAC warning of their own.
-             */
-            flac_unavailable?: string | null;
-            opus_import?: components["schemas"]["OpusImportDefault"] | null;
             packages: components["schemas"]["IngestPlanPackage"][];
             token: string;
         };
@@ -5022,8 +4890,6 @@ export interface components {
             music_layout?: components["schemas"]["MusicImportLayout"] | null;
             /** Format: int32 */
             position: number;
-            preparation_available: boolean;
-            preparation_reason?: string | null;
             purchase?: components["schemas"]["DigitalPurchase"] | null;
             source: components["schemas"]["ImportSourceSummary"];
         };
@@ -5040,11 +4906,6 @@ export interface components {
             job_id?: components["schemas"]["JobId"] | null;
             message?: string | null;
             retryable: boolean;
-            /**
-             * @description The step is optional and failed, so the person may skip it instead
-             *     of retrying. The server decides which steps are optional.
-             */
-            skippable: boolean;
             state: components["schemas"]["IngestStepState"];
             step: string;
         };
@@ -5060,14 +4921,6 @@ export interface components {
             package_name: string;
             permissions: components["schemas"]["IngestPermissions"];
             phase: components["schemas"]["ImportPhase"];
-            preparation?: components["schemas"]["IngestStepState"] | null;
-            /**
-             * @description Why no extra format was made, in plain words, when that is not a
-             *     failure: the import kept its original files only.
-             */
-            preparation_note?: string | null;
-            preparation_profile?: components["schemas"]["ConversionProfile"] | null;
-            prepare_music: boolean;
             /**
              * @description For an import that needs the user and never became an entry: its
              *     reasons, in the same words as reasons on entries. Empty otherwise
@@ -5133,11 +4986,6 @@ export interface components {
         };
         IntakeDiscoveryPage: {
             discovery: components["schemas"]["IntakeDiscovery"];
-            /**
-             * @description Why no folder can get a FLAC copy on this server (no FLAC encoder),
-             *     as on an import plan.
-             */
-            flac_unavailable?: string | null;
             packages: components["schemas"]["Page_IngestPlanPackage"];
             unassigned_files: components["schemas"]["Page_String"];
         };
@@ -5200,9 +5048,8 @@ export interface components {
         IntakeSession: {
             /** Format: int32 */
             admitted: number;
-            /** @description Save originals only skips analysis, lookups and audio preparation. */
+            /** @description Save originals only skips analysis and lookups. */
             analysis?: components["schemas"]["IngestAnalysisPolicy"];
-            audio_preparation?: components["schemas"]["ImportAudioPreparation"] | null;
             automatic_metadata: boolean;
             collection_id: components["schemas"]["CollectionId"];
             /** Format: date-time */
@@ -5216,10 +5063,8 @@ export interface components {
             id: components["schemas"]["JobId"];
             /** Format: int32 */
             needs_attention: number;
-            opus_import?: components["schemas"]["OpusImportDefault"] | null;
             /** Format: int32 */
             package_count: number;
-            prepare_music: boolean;
             /** Format: int32 */
             preserved: number;
             /** Format: int32 */
@@ -5395,7 +5240,6 @@ export interface components {
             metadata_tentative: boolean;
             module: components["schemas"]["ModuleId"];
             needs_you?: components["schemas"]["RowNeedsYou"] | null;
-            preparation?: components["schemas"]["PreparationReadiness"][];
             subtitle: string;
             summary_state: components["schemas"]["LibrarySummaryState"];
             title: string;
@@ -5425,10 +5269,7 @@ export interface components {
             status: "entry";
         } | {
             /** @enum {string} */
-            status: "preparing";
-        } | {
-            /** @enum {string} */
-            status: "needs_preparation";
+            status: "streamable";
         } | {
             /** @enum {string} */
             status: "source_unavailable";
@@ -6082,11 +5923,10 @@ export interface components {
             minor_units: number;
         };
         MusicAlbumCoverage: {
-            /**
-             * @description Whole-album ZIP export profiles ready across all tracks of the album's
-             *     canonical selection for this actor.
-             */
-            album_export_profiles?: components["schemas"]["ConversionProfile"][];
+            /** @description True when every track in the album can be exported on demand as tagged Opus. */
+            album_opus_available?: boolean;
+            /** @description True when every track in the default album ZIP exports as lossless FLAC. */
+            album_zip_all_lossless?: boolean;
             /**
              * @description Whether the default whole-album ZIP download (FLAC for raw/lossless
              *     sources, tagged originals for lossy sources) is ready for this actor.
@@ -6097,49 +5937,8 @@ export interface components {
             release_title?: string | null;
             sources: components["schemas"]["MusicDiscSourceCoverage"][];
         };
-        MusicAlbumDiscPlan: {
-            ambiguous: boolean;
-            /** @description Stable representative capture for this disc group; sources retain their actual capture IDs. */
-            capture_id: components["schemas"]["CaptureId"];
-            message?: string | null;
-            sources: components["schemas"]["MusicAlbumSourcePlan"][];
-        };
-        MusicAlbumPreparationPlan: {
-            blockers: string[];
-            can_submit: boolean;
-            discs: components["schemas"]["MusicAlbumDiscPlan"][];
-            item_id: components["schemas"]["ItemId"];
-            /** Format: int32 */
-            maximum_members: number;
-            profile: components["schemas"]["ConversionProfile"];
-            /** Format: int32 */
-            total_tracks: number;
-        };
         /** @enum {string} */
         MusicAlbumSelection: "included" | "excluded" | "needs_review";
-        MusicAlbumSourcePlan: {
-            /** Format: int32 */
-            already_available: number;
-            capture_id: components["schemas"]["CaptureId"];
-            default_selected: boolean;
-            /** Format: int32 */
-            eligible: number;
-            /** Format: int32 */
-            preparing: number;
-            source_representation_id: components["schemas"]["RepresentationId"];
-            /** Format: int32 */
-            track_count: number;
-            /**
-             * @description Tracks from this source that can never be made in the format, grouped
-             *     by the reason (for example a 32-bit float WAV can't become FLAC
-             *     without changing it).
-             */
-            unavailable: components["schemas"]["MusicAlbumUnavailableTracks"][];
-        };
-        MusicAlbumUnavailableTracks: {
-            reason: string;
-            track_positions: number[];
-        };
         MusicAudioFormat: {
             /** Format: int32 */
             bits_per_sample?: number | null;
@@ -6182,8 +5981,8 @@ export interface components {
             /** @description True when every track in the default ZIP exports as FLAC. */
             all_lossless: boolean;
             item_id: components["schemas"]["ItemId"];
-            /** @description Prepared Opus bitrates ready across all tracks of this album. */
-            opus_bitrates?: number[];
+            /** @description True when every track in this album can be exported as Opus on demand. */
+            opus_available?: boolean;
             subtitle: string;
             title: string;
             track_count: number;
@@ -6273,48 +6072,6 @@ export interface components {
             registered_disc_ids: string[];
             track_count: number;
         };
-        MusicPreparationBatchView: {
-            admission_error?: string | null;
-            admission_state: components["schemas"]["JobState"];
-            batch_id: components["schemas"]["JobId"];
-            can_cancel: boolean;
-            can_retry: boolean;
-            /** Format: int32 */
-            cancelled: number;
-            cancelled_by_user: boolean;
-            /** Format: date-time */
-            created_at: string;
-            /** Format: int32 */
-            failed: number;
-            /** Format: int32 */
-            ineligible: number;
-            item_id: components["schemas"]["ItemId"];
-            members: components["schemas"]["MusicPreparationMemberView"][];
-            profile: components["schemas"]["ConversionProfile"];
-            /** Format: int32 */
-            queued: number;
-            /** Format: int32 */
-            running: number;
-            /** Format: int32 */
-            succeeded: number;
-            /** Format: date-time */
-            updated_at: string;
-        };
-        /** @enum {string} */
-        MusicPreparationMemberState: "already_available" | "queued" | "running" | "succeeded" | "failed" | "cancelled" | "ineligible";
-        MusicPreparationMemberView: {
-            /** Format: int32 */
-            attempt?: number | null;
-            capture_id: components["schemas"]["CaptureId"];
-            error?: string | null;
-            job_id?: components["schemas"]["JobId"] | null;
-            member_id: components["schemas"]["JobId"];
-            source_representation_id: components["schemas"]["RepresentationId"];
-            state: components["schemas"]["MusicPreparationMemberState"];
-            title: string;
-            /** Format: int32 */
-            track_position: number;
-        };
         MusicSearchHit: {
             artwork?: components["schemas"]["AssetId"] | null;
             song: components["schemas"]["MusicSearchRecord"];
@@ -6338,9 +6095,9 @@ export interface components {
             album_selection?: components["schemas"]["MusicAlbumSelection"];
             artist?: string | null;
             audio_format?: components["schemas"]["MusicAudioFormat"] | null;
-            /** @description Current actor, module, source and encoder permit explicit preparation. */
-            can_prepare: boolean;
-            /** @description An authorized original can supply PCM for live conversion. */
+            /** @description True when this track is lossless and supports tagged FLAC download. */
+            can_export_flac?: boolean;
+            /** @description An authorized original can supply audio for cached conversion or streaming. */
             can_stream_original?: boolean;
             capture_id: components["schemas"]["CaptureId"];
             credits?: components["schemas"]["MusicTrackCredit"][];
@@ -6350,7 +6107,11 @@ export interface components {
             display_position?: number | null;
             /** @description Decoded track-local frames; MP3 gapless knowledge is separate in audio_format. */
             frame_count: components["schemas"]["PcmFrame"];
-            profile?: components["schemas"]["ConversionProfile"] | null;
+            /**
+             * @description True when this track comes from a disc image (CD BIN/CUE or game-disc audio)
+             *     rather than an individual audio file.
+             */
+            is_disc_track?: boolean;
             source_label: string;
             source_representation_id: components["schemas"]["RepresentationId"];
             /** @description Coordinate in the source PCM timeline at sample_rate(), with native channels. */
@@ -6361,9 +6122,6 @@ export interface components {
             track_position: number;
         };
         MusicTrackAvailabilityState: {
-            /** @enum {string} */
-            status: "preparing";
-        } | {
             reason: string;
             /** @enum {string} */
             status: "unavailable";
@@ -6446,13 +6204,6 @@ export interface components {
             /** @enum {string} */
             support: "externally_unqualified";
         };
-        OpusImportDefault: {
-            /** Format: int32 */
-            bitrate_kbps: number;
-            scope: components["schemas"]["OpusImportScope"];
-        };
-        /** @enum {string} */
-        OpusImportScope: "off" | "cd" | "cd_and_digital";
         Ownership: {
             /** @enum {string} */
             state: "owned";
@@ -6535,9 +6286,6 @@ export interface components {
                 metadata_mode?: components["schemas"]["MetadataBatchMode"];
                 /** Format: int32 */
                 pending: number;
-                /** @description Track totals are filled in as the worker plans individual albums. */
-                plans_during_admission?: boolean;
-                profile?: components["schemas"]["ConversionProfile"];
                 /** Format: int32 */
                 selected: number;
                 source_bytes: components["schemas"]["ByteLength"];
@@ -6603,8 +6351,6 @@ export interface components {
                 music_layout?: components["schemas"]["MusicImportLayout"] | null;
                 /** Format: int32 */
                 position: number;
-                preparation_available: boolean;
-                preparation_reason?: string | null;
                 purchase?: components["schemas"]["DigitalPurchase"] | null;
                 source: components["schemas"]["ImportSourceSummary"];
             }[];
@@ -6623,14 +6369,6 @@ export interface components {
                 package_name: string;
                 permissions: components["schemas"]["IngestPermissions"];
                 phase: components["schemas"]["ImportPhase"];
-                preparation?: components["schemas"]["IngestStepState"] | null;
-                /**
-                 * @description Why no extra format was made, in plain words, when that is not a
-                 *     failure: the import kept its original files only.
-                 */
-                preparation_note?: string | null;
-                preparation_profile?: components["schemas"]["ConversionProfile"] | null;
-                prepare_music: boolean;
                 /**
                  * @description For an import that needs the user and never became an entry: its
                  *     reasons, in the same words as reasons on entries. Empty otherwise
@@ -6675,9 +6413,8 @@ export interface components {
             items: {
                 /** Format: int32 */
                 admitted: number;
-                /** @description Save originals only skips analysis, lookups and audio preparation. */
+                /** @description Save originals only skips analysis and lookups. */
                 analysis?: components["schemas"]["IngestAnalysisPolicy"];
-                audio_preparation?: components["schemas"]["ImportAudioPreparation"] | null;
                 automatic_metadata: boolean;
                 collection_id: components["schemas"]["CollectionId"];
                 /** Format: date-time */
@@ -6691,10 +6428,8 @@ export interface components {
                 id: components["schemas"]["JobId"];
                 /** Format: int32 */
                 needs_attention: number;
-                opus_import?: components["schemas"]["OpusImportDefault"] | null;
                 /** Format: int32 */
                 package_count: number;
-                prepare_music: boolean;
                 /** Format: int32 */
                 preserved: number;
                 /** Format: int32 */
@@ -7055,36 +6790,40 @@ export interface components {
         };
         /** @enum {string} */
         Possession: "present" | "lent" | "elsewhere" | "unknown";
-        PreparationCareEntry: {
-            item: components["schemas"]["LibraryEntry"];
-            readiness?: components["schemas"]["PreparationReadiness"] | null;
-            revision: components["schemas"]["Revision"];
-        };
-        PreparationCarePage: {
-            catalog_revision: string;
-            items: components["schemas"]["PreparationCareEntry"][];
-            next_cursor?: string | null;
-            summary_state: components["schemas"]["LibrarySummaryState"];
-        };
-        PreparationReadiness: {
+        /**
+         * @description Playback quality mode accepted by the stateless prepare-tracks API.
+         * @enum {string}
+         */
+        PreparePlaybackMode: "high_bandwidth" | "low_bandwidth";
+        /** @description One track target in a stateless `POST /api/v1/music/prepare` request. */
+        PrepareTrackTarget: {
+            file?: number | null;
+            item_id: components["schemas"]["ItemId"];
+            source_id: components["schemas"]["RepresentationId"];
             /** Format: int32 */
-            discs: number;
-            incomplete_coverage?: boolean;
-            needs_attention: boolean;
-            /** Format: int32 */
-            preparing: number;
-            /** Format: int32 */
-            ready: number;
-            /** Format: int32 */
-            tracks: number;
+            track?: number | null;
         };
-        PrepareMusicAlbum: {
-            profile?: components["schemas"]["ConversionProfile"];
-            source_representation_ids: components["schemas"]["RepresentationId"][];
+        /**
+         * @description Stateless one-off request asking the server to pre-convert upcoming tracks
+         *     into the conversion cache at low priority behind foreground work.
+         */
+        PrepareTracksRequest: {
+            /**
+             * Format: int32
+             * @description Low Bandwidth Opus target in kbps, 6–256. Defaults to 128.
+             */
+            bitrate?: number | null;
+            mode: components["schemas"]["PreparePlaybackMode"];
+            /**
+             * @description Ordered upcoming tracks; the server processes at most the configured
+             *     `tracks_ahead` count and keeps no per-player state.
+             */
+            tracks: components["schemas"]["PrepareTrackTarget"][];
         };
-        PrepareMusicTrack: {
-            profile: components["schemas"]["ConversionProfile"];
-            source_representation_id: components["schemas"]["RepresentationId"];
+        /** @description Summary returned by `POST /api/v1/music/prepare`. */
+        PrepareTracksResponse: {
+            accepted: number;
+            skipped: number;
         };
         PresentationBadge: {
             label: string;
@@ -7287,11 +7026,7 @@ export interface components {
             acquire_artwork?: boolean | null;
             kind: components["schemas"]["BulkLibraryKind"];
             metadata_mode?: components["schemas"]["MetadataBatchMode"];
-            profile?: components["schemas"]["ConversionProfile"];
             selection: components["schemas"]["LibrarySelection"];
-            sources?: {
-                [key: string]: components["schemas"]["RepresentationId"][];
-            };
         };
         Principal: {
             administrator: boolean;
@@ -7442,11 +7177,6 @@ export interface components {
             grant: components["schemas"]["RemoteMediaGrant"];
             samples: components["schemas"]["RemoteMediaSample"][];
         };
-        RemoveSavedFormat: {
-            capture_id: components["schemas"]["CaptureId"];
-            expected_revision: components["schemas"]["Revision"];
-            profile: components["schemas"]["ConversionProfile"];
-        };
         RenameCollectionCommand: {
             expected_revision: components["schemas"]["Revision"];
             name: string;
@@ -7513,7 +7243,7 @@ export interface components {
         /** @enum {string} */
         ReturnedPossession: "present" | "elsewhere" | "unknown";
         /** @enum {string} */
-        ReviewAction: "accept_as_is" | "add_cover" | "check_again" | "choose_main_file" | "choose_match" | "delete" | "discard_import" | "dismiss_lookup" | "edit_tracks" | "extra_formats" | "game_catalogs" | "group_album" | "keep_files_only" | "keep_separate" | "name_it" | "number_discs" | "open_import" | "resume_upload" | "retry" | "search" | "use_match_name" | "verify_files";
+        ReviewAction: "accept_as_is" | "add_cover" | "check_again" | "choose_main_file" | "choose_match" | "delete" | "discard_import" | "dismiss_lookup" | "edit_tracks" | "game_catalogs" | "group_album" | "keep_files_only" | "keep_separate" | "name_it" | "number_discs" | "open_import" | "resume_upload" | "retry" | "search" | "use_match_name" | "verify_files";
         /**
          * @description Counts for the Review tabs and the sidebar badge. Read from catalog and
          *     private rows; no payload is opened.
@@ -7610,7 +7340,7 @@ export interface components {
          * @description A stable reason code. Each collection type uses the shared codes it lists and its own.
          * @enum {string}
          */
-        ReviewReason: "album_ambiguity" | "album_playback" | "audio_check_mismatch" | "catalog_ambiguity" | "cd_image_without_sheet" | "cds_need_placing" | "disc_match_issue" | "discs_need_numbers" | "grouping_proposal" | "import_failed" | "import_waiting" | "incomplete_provider_information" | "integrity_mismatch" | "lookup_failed" | "manual_conflict" | "missing_artwork" | "missing_discs" | "missing_name" | "needs_main_file" | "no_audio" | "no_catalog" | "no_match" | "partial_saved_format" | "rip_read_errors" | "tracks_not_read" | "unsupported_audio" | "unsupported_format" | "upload_interrupted" | "weak_catalog_match" | "work_failed";
+        ReviewReason: "album_ambiguity" | "album_playback" | "audio_check_mismatch" | "catalog_ambiguity" | "cd_image_without_sheet" | "cds_need_placing" | "disc_match_issue" | "discs_need_numbers" | "grouping_proposal" | "import_failed" | "import_waiting" | "incomplete_provider_information" | "integrity_mismatch" | "lookup_failed" | "manual_conflict" | "missing_artwork" | "missing_discs" | "missing_name" | "needs_main_file" | "no_audio" | "no_catalog" | "no_match" | "rip_read_errors" | "tracks_not_read" | "unsupported_audio" | "unsupported_format" | "upload_interrupted" | "weak_catalog_match" | "work_failed";
         /** @description The reasons one collection type offers to Review's reason filter. */
         ReviewReasonGroup: {
             /** @description The type's name, such as Music, to head the group. */
@@ -7712,62 +7442,6 @@ export interface components {
             expected_revision: components["schemas"]["Revision"];
         };
         SaveItemEnvelope: components["schemas"]["SaveItemCommandEnvelope"] | components["schemas"]["SaveItemEditCommandEnvelope"] | components["schemas"]["Wave1SaveItemEnvelope"];
-        SavedFormatAlbum: {
-            /**
-             * Format: int32
-             * @description Tracks the album plays, for spotting partial formats.
-             */
-            album_tracks: number;
-            artwork?: components["schemas"]["LibraryArtwork"] | null;
-            collection_id: components["schemas"]["CollectionId"];
-            formats: components["schemas"]["SavedFormatSummary"][];
-            item_id: components["schemas"]["ItemId"];
-            subtitle: string;
-            title: string;
-        };
-        SavedFormatCapture: {
-            capture_id: components["schemas"]["CaptureId"];
-            revision: components["schemas"]["Revision"];
-        };
-        /** @description What a removal did. */
-        SavedFormatRemoval: {
-            album: components["schemas"]["SavedFormatAlbum"];
-            /**
-             * Format: int64
-             * @description Disk space given back by deleting the removed copy's files.
-             */
-            freed_bytes: number;
-        };
-        /** @description One saved format of one album. */
-        SavedFormatSummary: {
-            /** Format: int64 */
-            bytes: number;
-            /** @description Captures holding this format, with the revision each was listed at. */
-            captures: components["schemas"]["SavedFormatCapture"][];
-            profile: components["schemas"]["ConversionProfile"];
-            /** @description Who asked for it; empty when every copy predates this record. */
-            requested_by: components["schemas"]["FormatRequest"][];
-            /**
-             * Format: int32
-             * @description Tracks saved in this format.
-             */
-            tracks: number;
-            /** @description Some copies were made before the reason was recorded. */
-            unknown_origin: boolean;
-        };
-        SavedFormatTotal: {
-            /** Format: int64 */
-            albums: number;
-            /** Format: int64 */
-            bytes: number;
-            profile: components["schemas"]["ConversionProfile"];
-        };
-        SavedFormatsPage: {
-            items: components["schemas"]["SavedFormatAlbum"][];
-            next_cursor?: string | null;
-            /** @description Totals across every album the query matches, not just this page. */
-            totals: components["schemas"]["SavedFormatTotal"][];
-        };
         ScanPlan: {
             accuraterip_query?: components["schemas"]["DbarQuery"] | null;
             accuraterip_structure_observation_id?: components["schemas"]["ObservationId"] | null;
@@ -7791,6 +7465,7 @@ export interface components {
             acoustid_key_set: boolean;
             allowed_origins: string[];
             archive: string;
+            audio_cache: components["schemas"]["AudioCacheFileSetting"];
             authentication_origin?: string | null;
             backup_reminder?: components["schemas"]["BackupReminderFileSetting"] | null;
             /** @description Game catalog files named in `[dat_sources]`. */
@@ -7857,10 +7532,6 @@ export interface components {
              *     name one system, empty when no system could be told at all.
              */
             systems: string[];
-        };
-        SkipIngestStepCommand: {
-            /** @description The step's name, as `IngestStepView::step` gives it. */
-            step: string;
         };
         /** Format: uuid */
         SnapshotId: string;
@@ -7935,23 +7606,14 @@ export interface components {
         };
         StartIngestCommand: {
             analysis?: components["schemas"]["IngestAnalysisPolicy"];
-            audio_preparation?: components["schemas"]["ImportAudioPreparation"] | null;
             clean_reimport?: components["schemas"]["CleanReimportOptions"] | null;
             destination?: components["schemas"]["IngestDestination"] | null;
             enrichment: components["schemas"]["IngestEnrichmentPolicy"];
             plan: components["schemas"]["IngestPlan"];
-            prepare_music?: boolean;
             purchase?: components["schemas"]["DigitalPurchase"] | null;
         };
         StartIntake: {
             expected_revision: components["schemas"]["Revision"];
-        };
-        StartLibraryPreparation: {
-            profile: components["schemas"]["ConversionProfile"];
-            selection: components["schemas"]["LibrarySelection"];
-            sources?: {
-                [key: string]: components["schemas"]["RepresentationId"][];
-            };
         };
         StartLoan: {
             command: components["schemas"]["StartLoanCommand"];
@@ -8026,6 +7688,14 @@ export interface components {
             command: components["schemas"]["UpdateAssetCommand"];
             expected_revision: components["schemas"]["Revision"];
         };
+        /** @description Command to update conversion cache settings in `Settings → Server`. */
+        UpdateAudioCacheSettings: {
+            expected_revision: components["schemas"]["Revision"];
+            /** Format: int64 */
+            max_bytes: number;
+            /** Format: int32 */
+            tracks_ahead: number;
+        };
         UpdateAudioConnectionSettings: {
             expected_revision: components["schemas"]["Revision"];
             remote_media_allowed: boolean;
@@ -8035,7 +7705,6 @@ export interface components {
             expected_revision: components["schemas"]["Revision"];
             /** Format: int32 */
             maximum_offset: number;
-            opus_import?: components["schemas"]["OpusImportDefault"] | null;
         };
         UpdateCollectionList: {
             change: components["schemas"]["CollectionListChange"];
@@ -8158,6 +7827,109 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    audio_cache_admin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioCacheAdminView"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_audio_cache_admin: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAudioCacheSettings"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioCacheAdminView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    clear_audio_cache_admin: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioCacheAdminView"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     audio_connection_settings: {
         parameters: {
             query?: never;
@@ -9531,46 +9303,6 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    start_library_preparation: {
-        parameters: {
-            query?: never;
-            header: {
-                "Idempotency-Key": string;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["StartLibraryPreparation"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["BulkLibrarySummary"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Conflict */
-            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12741,62 +12473,6 @@ export interface operations {
             };
         };
     };
-    skip_ingest_step: {
-        parameters: {
-            query?: never;
-            header: {
-                "Idempotency-Key": string;
-            };
-            path: {
-                id: components["schemas"]["ImportId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SkipIngestStepCommand"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IngestDetail"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Unprocessable Entity */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
     discover_bulk_intake: {
         parameters: {
             query?: never;
@@ -14633,7 +14309,7 @@ export interface operations {
                 track?: number;
                 /** @description File index when playing a directly queued original file. */
                 file?: number;
-                /** @description Start position in milliseconds for a live stream. */
+                /** @description Start position in milliseconds for a live stream (used when cache is off). */
                 start_ms?: number;
             };
             header?: never;
@@ -14687,6 +14363,13 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Range Not Satisfiable */
+            416: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14943,55 +14626,6 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    remove_saved_format: {
-        parameters: {
-            query?: never;
-            header: {
-                "Idempotency-Key": string;
-            };
-            path: {
-                id: components["schemas"]["ItemId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RemoveSavedFormat"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SavedFormatRemoval"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Unprocessable Entity */
-            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15703,71 +15337,6 @@ export interface operations {
             };
         };
     };
-    prepare_music_track: {
-        parameters: {
-            query?: never;
-            header: {
-                "Idempotency-Key": string;
-            };
-            path: {
-                item: components["schemas"]["ItemId"];
-                capture: components["schemas"]["CaptureId"];
-                track: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PrepareMusicTrack"];
-            };
-        };
-        responses: {
-            /** @description Accepted */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
     update_digital_purchase: {
         parameters: {
             query?: never;
@@ -15918,143 +15487,6 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    music_preparation_batches: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                item: components["schemas"]["ItemId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MusicPreparationBatchView"][];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    prepare_music_album: {
-        parameters: {
-            query?: never;
-            header: {
-                "Idempotency-Key": string;
-            };
-            path: {
-                item: components["schemas"]["ItemId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PrepareMusicAlbum"];
-            };
-        };
-        responses: {
-            /** @description Accepted */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MusicPreparationBatchView"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    music_album_preparation_plan: {
-        parameters: {
-            query?: {
-                opus_bitrate_kbps?: number;
-            };
-            header?: never;
-            path: {
-                item: components["schemas"]["ItemId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MusicAlbumPreparationPlan"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Not Found */
-            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16353,74 +15785,6 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    preparation_care: {
-        parameters: {
-            query?: {
-                collection_id?: components["schemas"]["CollectionId"];
-                search?: string;
-                needs_attention?: boolean;
-                cursor?: string;
-                limit?: number;
-                opus_bitrate_kbps?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PreparationCarePage"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    preparation_revision: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "text/plain": string;
-                };
-            };
-            /** @description Unauthorized */
-            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16997,125 +16361,44 @@ export interface operations {
             };
         };
     };
-    music_preparation_batch: {
+    prepare_music_tracks: {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                batch: components["schemas"]["JobId"];
-            };
+            path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrepareTracksRequest"];
+            };
+        };
         responses: {
-            /** @description OK */
-            200: {
+            /** @description Accepted */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MusicPreparationBatchView"];
+                    "application/json": components["schemas"]["PrepareTracksResponse"];
                 };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Forbidden */
             403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    cancel_music_preparation_batch: {
-        parameters: {
-            query?: never;
-            header: {
-                "Idempotency-Key": string;
-            };
-            path: {
-                batch: components["schemas"]["JobId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MusicPreparationBatchView"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    retry_music_preparation_batch: {
-        parameters: {
-            query?: never;
-            header: {
-                "Idempotency-Key": string;
-            };
-            path: {
-                batch: components["schemas"]["JobId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MusicPreparationBatchView"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Conflict */
-            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17581,52 +16864,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReviewReasonGroup"][];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    saved_formats: {
-        parameters: {
-            query?: {
-                collection_id?: components["schemas"]["CollectionId"];
-                item_id?: components["schemas"]["ItemId"];
-                search?: string;
-                /** @description flac or opus:<kbps> */
-                format?: string;
-                /** @description track, album, batch or import_setting */
-                requested_by?: string;
-                partial_only?: boolean;
-                several_opus?: boolean;
-                cursor?: string;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SavedFormatsPage"];
                 };
             };
             /** @description Unauthorized */

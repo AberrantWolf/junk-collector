@@ -13,7 +13,6 @@ export type ManagementModule =
   | 'collection-access'
   | 'purchase-inbox'
   | 'library-activity'
-  | 'library-preparation'
   | 'library-imports'
   | 'library-metadata';
 

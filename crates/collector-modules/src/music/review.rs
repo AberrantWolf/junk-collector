@@ -44,7 +44,6 @@ const REASONS: &[ReviewReason] = &[
     DISC_MATCH_ISSUE,
     MISSING_DISCS,
     AUDIO_CHECK_MISMATCH,
-    reasons::PARTIAL_SAVED_FORMAT,
     reasons::WORK_FAILED,
     reasons::MISSING_ARTWORK,
     reasons::INCOMPLETE_MATCH,
@@ -176,9 +175,6 @@ impl ReviewCatalog for MusicReview {
     fn work_name(&self, kind: &str) -> Option<&'static str> {
         Some(match kind {
             "accuraterip_check" => "The AccurateRip check",
-            "music_preparation" | "music_preparation_batch" | "album_preparation" => {
-                "Making an extra format"
-            }
             "digital_album_matching" => "Finding matching releases",
             "metadata_resolution" => "Looking up metadata",
             _ => return None,

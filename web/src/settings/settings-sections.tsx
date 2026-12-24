@@ -14,7 +14,7 @@ import type { components } from '../generated/api';
 type Collection = components['schemas']['PresentedCollection'];
 type CollectionType = components['schemas']['ModuleDescriptor'];
 type Account = components['schemas']['AccountView'];
-export type SettingsLink = 'preparation' | 'activity' | 'library-removed';
+export type SettingsLink = 'activity' | 'library-removed';
 
 // What every section receives.
 export type SectionContext = {

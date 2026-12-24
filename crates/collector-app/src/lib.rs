@@ -16,15 +16,17 @@ pub use collector_modules::games::extension_system;
 pub use collector_modules::music::MusicImportAnalysisOutput;
 pub use collector_modules::music::files::FileTrackManifest;
 pub use disc_numbering::{DiscSource, disc_sources, discs_unnumbered};
+mod audio_cache;
 mod file_music;
 mod music_export;
 mod music_stream;
+pub use audio_cache::*;
 pub use file_music::{
     UpdateDigitalPurchase, file_music_search_projection, import_preservation_format,
 };
 pub use music_export::{
-    AlbumExportFormat, AlbumZipPlan, CollectionZipPlan, LiveFlacEncodeFn,
-    MusicCollectionExportAlbum, MusicCollectionExportCatalog,
+    AlbumExportFormat, AlbumZipPlan, CollectionZipPlan, MusicCollectionExportAlbum,
+    MusicCollectionExportCatalog, ResolveCachedAudioFn,
 };
 pub use music_stream::*;
 mod documents;
@@ -57,8 +59,6 @@ mod album_grouping;
 pub use album_grouping::*;
 mod automatic_album_grouping;
 pub use automatic_album_grouping::AutomaticAlbumGroupCandidate;
-mod album_preparation;
-pub use album_preparation::*;
 mod collection_types;
 pub use collection_types::*;
 mod derivatives;
@@ -78,9 +78,7 @@ mod library_settings;
 pub use library_settings::*;
 mod library;
 mod library_care;
-mod saved_formats;
 pub use library::*;
-pub use saved_formats::*;
 mod metadata_resolution;
 pub use library_care::*;
 pub use metadata_resolution::*;

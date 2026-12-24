@@ -11,7 +11,6 @@ import ActionMenu from '../shared/action-menu';
 import ProcessingWorkspace from './processing-workspace';
 import CleanReimport from './clean-reimport';
 import GuidedIngest from '../review/guided-ingest';
-import ExtraFormats from './extra-formats';
 import AccurateRipCheck from './accuraterip-check';
 import { DeleteFilesDialog } from './remove-entry';
 import { afterDeleting } from './deletion-notice';
@@ -486,14 +485,6 @@ function Imports(props: CuratorPartProps) {
 
 export const filesSections: CuratorSections = {
   imports: (props) => <Imports {...props} />,
-  'extra-formats': ({ item, saved, onSessionExpired }) => (
-    <ExtraFormats
-      key={item.id}
-      item={item}
-      onChanged={(next) => saved(next)}
-      onSessionExpired={onSessionExpired}
-    />
-  ),
   history: (props) => <ImportHistory {...props} />,
   expert: ({ item, busy, setBusy, saved, fail, onSessionExpired }) => (
     <>

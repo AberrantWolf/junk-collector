@@ -191,14 +191,14 @@ test('unsaved work prompts, running uploads, and running-work summary', () => {
   const both = shell.runningLabel({
     imports: 1,
     more: false,
-    batches: { music_preparation: 1, accurate_rip: 2 },
+    batches: { metadata: 1, accurate_rip: 2 },
   });
   assert.ok(
     both.includes('import running') && both.split(' · ').length === 3,
     'each batch kind is named separately',
   );
   assert.notEqual(
-    shell.runningLabel({ imports: 0, more: false, batches: { music_preparation: 1 } }),
+    shell.runningLabel({ imports: 0, more: false, batches: { accurate_rip: 1 } }),
     shell.runningLabel({ imports: 0, more: false, batches: { metadata: 1 } }),
     'batch kinds are told apart',
   );

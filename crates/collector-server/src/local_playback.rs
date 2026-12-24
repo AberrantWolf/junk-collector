@@ -313,10 +313,18 @@ pub(crate) async fn routes(
     State(state): State<AppState>,
     _: crate::RequestPrincipal,
 ) -> ApiResult<Json<LocalPlaybackDescriptor>> {
-    let allowed = state
-        .service
-        .audio_connection_policy(state.remote_media_allowed)?
-        .remote_media_allowed;
+    let allowed = if state.direct_media {
+        true
+    } else {
+        let state_policy = state.clone();
+        crate::blocking(move || {
+            Ok(state_policy
+                .service
+                .audio_connection_policy(state_policy.remote_media_allowed)?
+                .remote_media_allowed)
+        })
+        .await?
+    };
     // A normal signed-in connection needs no private network probe or media grant.
     if allowed {
         return Ok(Json(LocalPlaybackDescriptor {

@@ -41,8 +41,6 @@ def main():
     parser.add_argument("--snapshot-handoff", type=Path, help="Private independent-storage roundtrip handoff (snapshot mode)")
     parser.add_argument("--portainer-image", help="Run service deploy/update through a disposable Portainer instance")
     parser.add_argument("--portainer-keep-companion", action="store_true", help="Check service-targeted updates preserve an unchanged companion container")
-    parser.add_argument("--preparation-faults", action="store_true", help="Qualify actual encoder cancellation/failure/restart through private browser handoffs")
-    parser.add_argument("--audio-oracles", action="store_true", help="Qualify real FLAC and Opus profiles against independent tool/PCM oracles and browser journeys")
     parser.add_argument("--storage-permissions", action="store_true", help="Qualify generated archive write-permission failure and browser retry/recovery")
     parser.add_argument("--storage-full", action="store_true", help="Qualify ENOSPC in a dedicated bounded 96 MiB tmpfs archive, with real restart/retry/recovery")
     parser.add_argument("--authentication-limits", action="store_true", help="Qualify actual Linux TCP account/peer/global login limits and restart reset")
@@ -50,8 +48,8 @@ def main():
     if args.smoke and any((args.update_from, args.proxy, args.inbox, args.inbox_cleanup,
                            args.provider_user_agent_file, args.browser_host, args.private_ip,
                            args.browser_handoff, args.snapshot_tool_image, args.snapshot_handoff,
-                           args.portainer_image, args.portainer_keep_companion, args.preparation_faults,
-                           args.audio_oracles, args.storage_permissions, args.storage_full,
+                           args.portainer_image, args.portainer_keep_companion,
+                           args.storage_permissions, args.storage_full,
                            args.authentication_limits)):
         parser.error("--smoke cannot be combined with longer qualification options")
     if bool(args.snapshot_tool_image) != bool(args.snapshot_handoff):
@@ -70,10 +68,10 @@ def main():
         parser.error("Browser handoff requires an explicit private HTTPS host/bind")
     if args.private_ip and not ipaddress.IPv4Address(args.private_ip).is_private:
         parser.error("Browser qualification binds only an explicit private IPv4 address")
-    if sum((args.preparation_faults, args.audio_oracles, args.storage_permissions, args.storage_full, args.authentication_limits)) > 1:
+    if sum((args.storage_permissions, args.storage_full, args.authentication_limits)) > 1:
         parser.error("Choose one bounded qualification journey")
-    if (args.preparation_faults or args.audio_oracles or args.storage_permissions or args.storage_full or args.authentication_limits) and (not args.inbox or not args.browser_handoff or args.update_from or args.snapshot_tool_image or args.portainer_image):
-        parser.error("Fault/audio qualification requires a fresh Compose inbox/browser installation")
+    if (args.storage_permissions or args.storage_full or args.authentication_limits) and (not args.inbox or not args.browser_handoff or args.update_from or args.snapshot_tool_image or args.portainer_image):
+        parser.error("Storage/auth qualification requires a fresh Compose inbox/browser installation")
     project_root = Path(__file__).resolve().parents[1]
     if args.inbox_cleanup and not args.inbox:
         parser.error("Inbox cleanup qualification requires --inbox")
@@ -96,9 +94,6 @@ def main():
         command = ["docker", "compose", "-p", f"collector-smoke-{os.getpid()}-{secrets.token_hex(4)}", "-f", str(compose)]
         cue = b'FILE "disc.bin" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n'
         pcm = b'\0' * (2352 * 225)
-        if args.audio_oracles:
-            from audio_oracle_qualification import AudioOracleQualification
-            pcm = AudioOracleQualification.source_pcm(588 * 225)
         originals = {"disc.cue": cue, "disc.bin": pcm, ".unknown": b"Keep this hidden collection note"}
         inbox = original_root / "inbox-fixture"
         if args.inbox:
@@ -116,8 +111,6 @@ def main():
                                   timeout=120, **kwargs)
 
         portainer = None
-        faults = None
-        audio = AudioOracleQualification(run) if args.audio_oracles else None
 
         def up(recreate=False):
             if portainer:
@@ -194,8 +187,8 @@ def main():
         def plan(cookie, collection, source, files):
             return request("/ingests/plan", dict(collection_id=collection, packages=[dict(source=source, files=files)]), cookie)
 
-        def start(cookie, planned, prepare=False, enrichment="none"):
-            return request("/ingests", dict(plan=planned, enrichment=enrichment, prepare_music=prepare), cookie)["imports"][0]["import_id"]
+        def start(cookie, planned, enrichment="none"):
+            return request("/ingests", dict(plan=planned, enrichment=enrichment), cookie)["imports"][0]["import_id"]
 
         def verify_originals(cookie, item_id, expected):
             item = request(f"/items/{item_id}", cookie=cookie)
@@ -310,10 +303,6 @@ def main():
                 root_tool("chmod", "-R", "g+rX,o-rwx", "/data/inbox-fixture")
             if user_agent:
                 config += "\n[providers]\nmusicbrainz_user_agent = " + json.dumps(user_agent) + "\n"
-            if args.preparation_faults:
-                from preparation_failure_qualification import PreparationFailureQualification
-                faults = PreparationFailureQualification(run)
-                config = faults.configure(config)
             # Fresh config transport comes from the candidate, before the old-image account exists.
             env["COLLECTOR_IMAGE"] = args.image
             run("run", "--rm", "-T", "--entrypoint", "collector-install-proxy-config", "cli", input=config.encode(), capture_output=True)
@@ -332,8 +321,6 @@ def main():
                 assert guarded.returncode != 0 and read_file("/data/config/collector.toml") == copied
                 assert read_file("/data/state/unknown-private-fixture") == b""
                 root_tool("rm", "/data/state/unknown-private-fixture")
-                if faults:
-                    faults.install()
             env["COLLECTOR_IMAGE"] = initial_image
             run("run", "--rm", "-T", "cli", "setup", input=(password + "\n").encode(), capture_output=True)
             if not args.smoke:
@@ -341,7 +328,6 @@ def main():
                 saved_config = read_file("/data/config/collector.toml")
                 certificate = hashlib.sha256(read_file("/data/state/tls/cert.pem")).hexdigest()
             run("run", "--rm", "--entrypoint", "/bin/sh", "cli", "-ec",
-                "flac --version && opusenc --version && "
                 "ffmpeg -v error -f s16le -ar 44100 -ac 2 -i /dev/zero -t 0.1 -c:a flac -f flac pipe:1 >/dev/null && "
                 "ffmpeg -v error -f s16le -ar 44100 -ac 2 -i /dev/zero -t 0.1 -c:a libopus -f ogg pipe:1 >/dev/null",
                 capture_output=True)
@@ -445,18 +431,13 @@ def main():
                 planned = plan(cookie, collection, dict(kind="inbox", label="Qualification shelf", package_name="Reference disc"), [])
                 assert planned["packages"][0]["metadata_available"] == bool(user_agent)
                 assert planned["packages"][0]["artwork_available"] == bool(user_agent)
-                imported = start(cookie, planned, prepare=True, enrichment="automatic")
+                imported = start(cookie, planned, enrichment="automatic")
                 detail = wait_import(cookie, imported)
                 album_id = detail["summary"]["target_item_id"]
                 verify_originals(cookie, album_id, originals)
-                deadline = time.monotonic() + 180
-                while time.monotonic() < deadline:
-                    rows = request(f"/items/{album_id}/music-tracks", cookie=cookie)
-                    available = [row for row in rows if row["state"]["status"] == "available"]
-                    if available:
-                        break
-                    time.sleep(0.5)
-                assert available, "Explicit FLAC preparation did not finish"
+                rows = request(f"/items/{album_id}/music-tracks", cookie=cookie)
+                exportable = [row for row in rows if row.get("can_export_flac")]
+                assert exportable, "CD track did not advertise on-demand FLAC export"
                 deadline = time.monotonic() + 120
                 while time.monotonic() < deadline:
                     optional = request(f"/ingests/{imported}", cookie=cookie)
@@ -476,25 +457,29 @@ def main():
                     assert not metadata["job_id"], "Unconfigured metadata unexpectedly acquired a provider request"
                 else:
                     assert metadata["state"] in ("succeeded", "failed") and metadata["job_id"], "Configured metadata never settled its provider request"
-                print(f"Optional metadata workflow outcome: {outcome['state']} (originals and explicit FLAC remain usable)", flush=True)
-                row = available[0]
-                status, headers, content = request(f"/items/{album_id}/representations/{row['state']['representation_id']}/{row['state']['file_index']}", cookie=cookie, raw=True, headers={"Range": "bytes=4-15"})
-                assert status == 206 and len(content) == 12 and headers["accept-ranges"] == "bytes"
+                print(f"Optional metadata workflow outcome: {outcome['state']} (originals and on-demand FLAC remain usable)", flush=True)
+                row = exportable[0]
+                status, _, flac_bytes = request(
+                    f"/items/{album_id}/music-exports/{row['source_representation_id']}/{row['track_position']}",
+                    cookie=cookie,
+                    raw=True,
+                )
+                assert status == 200 and flac_bytes[:4] == b"fLaC"
+                status, headers, content = request(
+                    f"/items/{album_id}/music-stream/{row['source_representation_id']}?mode=high_bandwidth&track={row['track_position']}",
+                    cookie=cookie,
+                    raw=True,
+                    headers={"Range": "bytes=4-15"},
+                )
+                assert (
+                    status == 206
+                    and len(content) == 12
+                    and headers["accept-ranges"] == "bytes"
+                    and headers.get("etag")
+                    and headers.get("content-range", "").startswith("bytes 4-15/")
+                )
             else:
                 album_id = item_id
-            if faults or audio:
-                def seed(label):
-                    planned = plan(cookie, collection, dict(kind="browser", label=None, package_name=label),
-                                   [dict(name=name, bytes=len(content)) for name, content in originals.items()])
-                    imported = start(cookie, planned)
-                    for index, file in enumerate(planned["packages"][0]["files"]):
-                        request(f"/imports/{imported}/files/{index}?offset=0", originals[file["name"]], cookie, "PUT")
-                    return wait_import(cookie, imported)["summary"]["target_item_id"]
-                verify = lambda session, item: verify_originals(session, item, originals)
-                if faults:
-                    faults.exercise(cookie, seed, request, verify, stop, up, ready, browser_handoff)
-                if audio:
-                    audio.exercise(cookie, seed, request, verify, browser_handoff, pcm, album_id)
             if storage:
                 storage.exercise(cookie, album_id, request, lambda session, item: verify_originals(session, item, originals), browser_handoff)
             if authentication:
@@ -540,13 +525,13 @@ def main():
             assert certificate == hashlib.sha256(read_file("/data/state/tls/cert.pem")).hexdigest()
             if args.inbox:
                 restored_rows = request(f"/items/{album_id}/music-tracks", cookie=cookie)
-                restored_audio = next(row for row in restored_rows if row["state"]["status"] == "available")
-                status, _, content = request(f"/items/{album_id}/representations/{restored_audio['state']['representation_id']}/{restored_audio['state']['file_index']}", cookie=cookie, raw=True)
-                assert status == 200 and hashlib.sha256(content).hexdigest() == restored_audio["state"]["digest"]["hex"]
-            if faults:
-                faults.verify_restored(cookie, request, lambda session, item: verify_originals(session, item, originals))
-            if audio:
-                audio.verify_restored(cookie, request, lambda session, item: verify_originals(session, item, originals), pcm, browser_handoff)
+                restored_track = next(row for row in restored_rows if row.get("can_export_flac"))
+                status, _, content = request(
+                    f"/items/{album_id}/music-exports/{restored_track['source_representation_id']}/{restored_track['track_position']}",
+                    cookie=cookie,
+                    raw=True,
+                )
+                assert status == 200 and content[:4] == b"fLaC"
             if storage:
                 storage.verify_restored(cookie, request, lambda session, item: verify_originals(session, item, originals))
             browser_handoff(album_id, restored=True)

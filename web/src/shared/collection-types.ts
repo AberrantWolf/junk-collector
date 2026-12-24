@@ -40,8 +40,6 @@ export type EntryPartProps = {
   openWayOut: (action: S['ReviewAction']) => (() => void) | undefined;
   onChanged: (item: Item) => void;
   onSessionExpired: () => void;
-  // Mounts one editing part of curation.js (see curation.tsx `Section`).
-  editor: (section: 'extra-formats') => React.ReactNode;
 };
 export type CollectionSettingsProps = {
   collection: Collection;

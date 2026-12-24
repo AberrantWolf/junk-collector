@@ -1,11 +1,10 @@
 //! Frozen library selections and rolling admission for library care.
 use crate::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BulkLibraryKind {
     Metadata,
-    MusicPreparation,
     AccurateRip,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -31,32 +30,12 @@ pub enum MetadataBatchMode {
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewBulkLibrary {
-    #[serde(default, skip_serializing_if = "crate::album_preparation::is_flac")]
-    pub profile: ConversionProfile,
     pub kind: BulkLibraryKind,
     #[serde(default)]
     pub metadata_mode: MetadataBatchMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acquire_artwork: Option<bool>,
     pub selection: LibrarySelection,
-    #[serde(default)]
-    pub sources: BTreeMap<ItemId, Vec<RepresentationId>>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct StartLibraryPreparation {
-    pub profile: ConversionProfile,
-    pub selection: LibrarySelection,
-    #[serde(default)]
-    pub sources: BTreeMap<ItemId, Vec<RepresentationId>>,
-}
-
-pub struct PreparationBatchEntry {
-    pub item_id: ItemId,
-    pub collection_id: CollectionId,
-    pub revision: Revision,
-    pub title: String,
-    pub artwork_asset_id: Option<AssetId>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -81,8 +60,6 @@ pub enum BulkMemberState {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct BulkLibrarySummary {
-    #[serde(default)]
-    pub profile: ConversionProfile,
     pub id: JobId,
     pub kind: BulkLibraryKind,
     #[serde(default)]
@@ -101,9 +78,6 @@ pub struct BulkLibrarySummary {
     /// their entries when the server starts.
     #[serde(default)]
     pub collection_ids: Vec<CollectionId>,
-    /// Track totals are filled in as the worker plans individual albums.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub plans_during_admission: bool,
     pub can_start: bool,
     pub can_cancel: bool,
     pub can_retry: bool,
@@ -142,13 +116,6 @@ pub struct FrozenBulkLibraryMember {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<Item>,
     pub input: Option<FrozenJobInput>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preparation: Option<FrozenBulkPreparation>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct FrozenBulkPreparation {
-    pub revision: Revision,
-    pub sources: Vec<RepresentationId>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PrivateBulkLibrary {
@@ -209,7 +176,6 @@ pub trait BulkLibraryPort: Send + Sync {
         item: &Item,
         spec: JobSpec,
     ) -> Result<JobId>;
-    fn retry_bulk_preparation_member(&self, claim: &JobClaim, position: u32) -> Result<()>;
     fn bulk_library_capacity(&self, user: UserId, kind: BulkLibraryKind) -> Result<u32>;
     fn yield_bulk_library(&self, claim: &JobClaim) -> Result<()>;
     fn change_bulk_library(
@@ -241,102 +207,6 @@ pub trait BulkLibraryPort: Send + Sync {
     ) -> Result<BulkLibrarySummary>;
 }
 impl CollectionService {
-    pub fn start_library_preparation(
-        &self,
-        actor: &Principal,
-        command: StartLibraryPreparation,
-        context: &CommandContext,
-    ) -> Result<BulkLibrarySummary> {
-        self.execute_command(
-            actor,
-            context,
-            "library.preparation.start",
-            &command,
-            |effects| {
-                command.profile.validate()?;
-                match &command.selection {
-                    LibrarySelection::Explicit { items } => {
-                        if items.is_empty() || items.len() > 10_000 {
-                            return Err(Error::Invalid("Select 1–10,000 albums.".into()));
-                        }
-                        if items.iter().collect::<BTreeSet<_>>().len() != items.len() {
-                            return Err(Error::Invalid("Duplicate selected album.".into()));
-                        }
-                    }
-                    LibrarySelection::AllMatching { query, exclusions } => {
-                        if query.cursor.is_some() || exclusions.len() > 10_000 {
-                            return Err(Error::Invalid("Use at most 10,000 exclusions and no cursor.".into()));
-                        }
-                        if let Some(collection) = query.collection_id {
-                            self.authorize(actor, collection, Action::Curate)?;
-                        }
-                    }
-                }
-                if command.sources.len() > 10_000 || command.sources.values().any(|ids| ids.len() > 256) {
-                    return Err(Error::Invalid("Select at most 256 sources per album.".into()));
-                }
-                let entries = self.care.preparation_batch_selection(
-                    actor.user_id,
-                    &command.selection,
-                    &command.profile,
-                    &self.library_namespace()?,
-                    &self.metadata_language(actor.user_id)?,
-                )?;
-                if entries.is_empty() {
-                    return Err(Error::Invalid("No albums match this selection.".into()));
-                }
-                if entries.len() > 10_000 {
-                    return Err(Error::Invalid("This selection exceeds 10,000 albums. Narrow the collection or search, then do the rest separately.".into()));
-                }
-                let now = self.authentication.now();
-                let summary = BulkLibrarySummary {
-                    id: deterministic_job_id(actor.user_id, "library.preparation.start", context.key()),
-                    kind: BulkLibraryKind::MusicPreparation,
-                    metadata_mode: MetadataBatchMode::default(),
-                    profile: command.profile.clone(),
-                    state: BulkLibraryState::Accepted,
-                    selected: entries.len() as u32,
-                    pending: entries.len() as u32,
-                    tracks: 0,
-                    already_ready: 0,
-                    excluded: 0,
-                    succeeded: 0,
-                    failed: 0,
-                    source_bytes: ByteLength(0),
-                    collection_ids: entries.iter().map(|entry| entry.collection_id).collect::<BTreeSet<_>>().into_iter().collect(),
-                    plans_during_admission: true,
-                    can_start: false,
-                    can_cancel: true,
-                    can_retry: false,
-                    admission_error: None,
-                    created_at: now,
-                    updated_at: now,
-                };
-                let members = entries.into_iter().enumerate().map(|(position, entry)| FrozenBulkLibraryMember {
-                    view: BulkLibraryMemberView {
-                        position: position as u32,
-                        item_id: entry.item_id,
-                        collection_id: entry.collection_id,
-                        title: entry.title,
-                        artwork_asset_id: entry.artwork_asset_id,
-                        state: BulkMemberState::Ready,
-                        reason: None,
-                        job_id: None,
-                        tracks: 0,
-                        already_ready: 0,
-                    },
-                    item: None,
-                    input: None,
-                    preparation: Some(FrozenBulkPreparation {
-                        revision: entry.revision,
-                        sources: command.sources.get(&entry.item_id).cloned().unwrap_or_default(),
-                    }),
-                }).collect();
-                effects.freeze_bulk_library(PrivateBulkLibrary {user_id:actor.user_id, summary}, members)
-            },
-        )
-    }
-
     pub fn preview_bulk_library(
         &self,
         actor: &Principal,
@@ -346,7 +216,6 @@ impl CollectionService {
         self.execute_command(actor, context, "library.bulk.preview", &command, |effects| {
             let id = deterministic_job_id(actor.user_id, "library.bulk.preview", context.key());
             let mut items = Vec::new();
-            command.profile.validate()?;
             match &command.selection {
                 LibrarySelection::Explicit { items: ids } => {
                     if ids.is_empty() || ids.len() > 10_000 {return Err(Error::Invalid("Select 1–10,000 entries.".into()));}
@@ -363,18 +232,9 @@ impl CollectionService {
                     let exclusions=exclusions.iter().copied().collect::<BTreeSet<_>>();
                     let mut query=query.clone();query.limit=Some(200);
                     loop {
-                        let next = if command.kind == BulkLibraryKind::MusicPreparation {
-                            let page = self.preparation_care(actor, query.clone(), &command.profile)?;
-                            if query.needs_attention && page.summary_state != LibrarySummaryState::Ready {
-                                return Err(Error::Unavailable("Still updating. Try the preview again shortly.".into()));
-                            }
-                            items.extend(page.items.into_iter().filter(|row| !exclusions.contains(&row.item.id)).map(|row| (row.item.id, row.revision)));
-                            page.next_cursor
-                        } else {
-                            let page = self.care.metadata_care_items(actor.user_id, &query)?;
-                            items.extend(page.items.into_iter().filter(|i| !exclusions.contains(&i.id)).map(|i| (i.id, i.revision)));
-                            page.next_cursor
-                        };
+                        let page = self.care.metadata_care_items(actor.user_id, &query)?;
+                        items.extend(page.items.into_iter().filter(|i| !exclusions.contains(&i.id)).map(|i| (i.id, i.revision)));
+                        let next = page.next_cursor;
                         if items.len()>10_000 {return Err(Error::Invalid("This selection exceeds 10,000 entries. Narrow the collection or search, then do the rest separately.".into()));}
                         let Some(cursor)=next else {break;};query.cursor=Some(cursor);
                     }
@@ -396,7 +256,7 @@ impl CollectionService {
                 ));
             }
             let now=self.authentication.now();
-            let mut summary=BulkLibrarySummary{id,kind:command.kind,metadata_mode:command.metadata_mode,profile:command.profile.clone(),state:BulkLibraryState::Preview,selected:items.len() as u32,tracks:0,already_ready:0,excluded:0,succeeded:0,failed:0,pending:0,source_bytes:ByteLength(0),collection_ids:Vec::new(),plans_during_admission:false,can_start:false,can_cancel:false,can_retry:false,admission_error:None,created_at:now,updated_at:now};
+            let mut summary=BulkLibrarySummary{id,kind:command.kind,metadata_mode:command.metadata_mode,state:BulkLibraryState::Preview,selected:items.len() as u32,tracks:0,already_ready:0,excluded:0,succeeded:0,failed:0,pending:0,source_bytes:ByteLength(0),collection_ids:Vec::new(),can_start:false,can_cancel:false,can_retry:false,admission_error:None,created_at:now,updated_at:now};
             let mut members=Vec::new();let mut manifest_bytes=0usize;
             for (position,(selected_id,selected_revision)) in items.into_iter().enumerate() {
                 let item=self.reader.item(selected_id)?;
@@ -404,12 +264,10 @@ impl CollectionService {
                 let child=deterministic_job_id(actor.user_id,"library.bulk.member",&format!("{id}:{position}"));
                 let frozen=self.freeze_bulk_member(actor,&item,&command,child);
                 let (input,reason)=match frozen {Ok(input)=>(Some(input),None),Err(error @ (Error::Storage(_) | Error::CatalogBusy | Error::ArchiveCheckOverdue))=>return Err(error),Err(error)=>(None,Some(error.to_string()))};
-                let (tracks,ready)=if let Some(FrozenJobInput::DerivativeBatch(batch))=&input {(batch.members.len() as u16,batch.members.iter().filter(|m|matches!(m,FrozenPreparationMember::AlreadyAvailable{..})).count() as u16)}else{(0,0)};
-                summary.tracks+=u32::from(tracks);summary.already_ready+=u32::from(ready);
                 if input.is_none(){summary.excluded+=1;}else{summary.pending+=1;}
                 if input.is_some(){for file in item.captures.iter().flat_map(|c|&c.representations).filter(|r|r.role==RepresentationRole::PreservationMaster).flat_map(|r|&r.files){summary.source_bytes.0=summary.source_bytes.0.saturating_add(file.bytes.0);}}
                 let presented=self.item_presented(actor,item.id)?;
-                let member=FrozenBulkLibraryMember {view:BulkLibraryMemberView{position:position as u32,item_id:item.id,collection_id:item.collection_id,title:presented.title,artwork_asset_id:presented.primary_artwork,state:if input.is_some(){BulkMemberState::Ready}else{BulkMemberState::Excluded},reason,job_id:None,tracks,already_ready:ready},item:Some(item),input,preparation:None};
+                let member=FrozenBulkLibraryMember {view:BulkLibraryMemberView{position:position as u32,item_id:item.id,collection_id:item.collection_id,title:presented.title,artwork_asset_id:presented.primary_artwork,state:if input.is_some(){BulkMemberState::Ready}else{BulkMemberState::Excluded},reason,job_id:None,tracks:0,already_ready:0},item:Some(item),input};
                 manifest_bytes=manifest_bytes.saturating_add(serde_json::to_vec(&member).map_err(|e|Error::Invalid(e.to_string()))?.len());
                 if manifest_bytes>256*1024*1024{return Err(Error::Invalid("This selection is too large. Choose fewer at a time.".into()));}
                 members.push(member);
@@ -433,25 +291,6 @@ impl CollectionService {
         match command.kind {
             BulkLibraryKind::AccurateRip => Ok(FrozenJobInput::AccurateRip(
                 self.freeze_accuraterip_check(actor.user_id, item, child, None, true)?,
-            )),
-            BulkLibraryKind::MusicPreparation => Ok(FrozenJobInput::DerivativeBatch(
-                self.freeze_music_album_batch_with_selection(
-                    actor.user_id,
-                    item,
-                    &command.profile,
-                    child,
-                    collector_core::FormatRequest::Batch,
-                    |plan| {
-                        select_bulk_sources(
-                            plan,
-                            command
-                                .sources
-                                .get(&item.id)
-                                .map(Vec::as_slice)
-                                .unwrap_or_default(),
-                        )
-                    },
-                )?,
             )),
             BulkLibraryKind::Metadata => {
                 if item.domain.module.0 == "org.junk.games" {
@@ -568,7 +407,7 @@ impl CollectionService {
                         (lookup, command.acquire_artwork.unwrap_or(true))
                     }
                 };
-                Ok(FrozenJobInput::MetadataResolution(
+                Ok(FrozenJobInput::MetadataResolution(Box::new(
                     self.freeze_metadata_resolution(
                         actor.user_id,
                         item,
@@ -578,7 +417,7 @@ impl CollectionService {
                         },
                         SnapshotId(child.0),
                     )?,
-                ))
+                )))
             }
         }
     }
@@ -789,44 +628,13 @@ impl CollectionService {
                     return Err(Error::Conflict);
                 }
                 self.content_write_eligibility_for_user(claim.user_id, item.collection_id)?;
-                if record.summary.kind == BulkLibraryKind::MusicPreparation
-                    && member.view.job_id.is_some()
-                {
-                    return self
-                        .bulk_port
-                        .retry_bulk_preparation_member(claim, member.view.position);
+                let frozen_item = member.item.as_ref().ok_or(Error::Conflict)?;
+                if !bulk_member_item_matches(&item, frozen_item)? {
+                    return Err(Error::Conflict);
                 }
-                let input = if let Some(selection) = member.preparation {
-                    if item.revision != selection.revision {
-                        return Err(Error::Invalid("The album changed after it was selected. Open it to check it and make the extra format again.".into()));
-                    }
-                    let child = deterministic_job_id(
-                        claim.user_id,
-                        "library.bulk.member",
-                        &format!("{}:{}", claim.id, member.view.position),
-                    );
-                    FrozenJobInput::DerivativeBatch(self.freeze_music_album_batch_with_selection(
-                        claim.user_id,
-                        &item,
-                        &record.summary.profile,
-                        child,
-                        collector_core::FormatRequest::Batch,
-                        |plan| select_bulk_sources(plan, &selection.sources),
-                    )?)
-                } else {
-                    if serde_json::to_value(&item).map_err(|e| Error::Storage(e.to_string()))?
-                        != serde_json::to_value(&member.item)
-                            .map_err(|e| Error::Storage(e.to_string()))?
-                    {
-                        return Err(Error::Conflict);
-                    }
-                    member.input.ok_or(Error::Conflict)?
-                };
+                let input = member.input.ok_or(Error::Conflict)?;
                 let (id, kind, units) = match &input {
                     FrozenJobInput::AccurateRip(v) => (v.job_id, "accuraterip_check", 0),
-                    FrozenJobInput::DerivativeBatch(v) => {
-                        (v.batch_id, "music_derivative_batch", v.members.len() as u64)
-                    }
                     FrozenJobInput::MetadataResolution(v) => (
                         JobId(v.acquisition.snapshot_id.0),
                         "metadata_resolution",
@@ -930,99 +738,52 @@ impl CollectionService {
                                     administrator: false,
                                     device_id: None,
                                 };
-                                let state = if record.summary.kind
-                                    == BulkLibraryKind::MusicPreparation
-                                {
-                                    let view = match self.music_preparation_batch(&actor, job) {
-                                        Ok(view) => view,
-                                        Err(Error::Forbidden | Error::NotFound) => {
-                                            self.bulk_port.settle_bulk_library_member(
-                                                record.user_id,
-                                                record.summary.id,
-                                                member.view.position,
-                                                BulkMemberState::Review,
-                                                Some("The album is no longer accessible.".into()),
-                                                None,
-                                            )?;
-                                            continue;
-                                        }
-                                        Err(error) => return Err(error),
-                                    };
-                                    if view.queued + view.running > 0
-                                        || matches!(
-                                            view.admission_state,
-                                            JobState::Queued
-                                                | JobState::Running
-                                                | JobState::CancelRequested
-                                        )
+                                let job = self.jobs.job_record(job, record.user_id)?;
+                                let state = match job.state {
+                                    JobState::Completed
+                                        if record.summary.kind == BulkLibraryKind::AccurateRip =>
                                     {
-                                        None
-                                    } else if view.cancelled_by_user {
-                                        Some((BulkMemberState::Cancelled, None))
-                                    } else if view.failed + view.ineligible > 0
-                                        || view.admission_error.is_some()
-                                    {
-                                        Some((BulkMemberState::Failed,view.admission_error.or(Some("Some tracks could not be made. Open this album to see each result.".into()))))
-                                    } else if view.cancelled > 0 {
-                                        Some((BulkMemberState::Cancelled, None))
-                                    } else {
-                                        Some((BulkMemberState::Succeeded, None))
-                                    }
-                                } else {
-                                    let job = self.jobs.job_record(job, record.user_id)?;
-                                    match job.state {
-                                        JobState::Completed
-                                            if record.summary.kind
-                                                == BulkLibraryKind::AccurateRip =>
-                                        {
-                                            let confirmed = job
-                                                .result
-                                                .as_ref()
-                                                .and_then(|r| {
-                                                    r.get("completion")
-                                                        .unwrap_or(r)
-                                                        .get("confirmed")
-                                                })
-                                                .and_then(|r| r.as_bool())
-                                                .unwrap_or(false);
-                                            Some(if confirmed {
-                                                (BulkMemberState::Succeeded, None)
-                                            } else {
-                                                (BulkMemberState::Review,Some("Audio check finished without confirming every disc. Open the album for AccurateRip results.".into()))
+                                        let confirmed = job
+                                            .result
+                                            .as_ref()
+                                            .and_then(|r| {
+                                                r.get("completion").unwrap_or(r).get("confirmed")
                                             })
-                                        }
-                                        JobState::Completed => {
-                                            let partial = job
-                                                .result
-                                                .as_ref()
-                                                .and_then(|r| {
-                                                    r.get("completion")
-                                                        .unwrap_or(r)
-                                                        .get("artwork_error")
-                                                })
-                                                .and_then(|r| r.as_str())
-                                                .map(str::to_string);
-                                            if partial.is_some() {
-                                                Some((BulkMemberState::Failed, partial.map(|error| format!("Metadata looked up; the cover failed: {error}"))))
+                                            .and_then(|r| r.as_bool())
+                                            .unwrap_or(false);
+                                        Some(if confirmed {
+                                            (BulkMemberState::Succeeded, None)
+                                        } else {
+                                            (BulkMemberState::Review,Some("Audio check finished without confirming every disc. Open the album for AccurateRip results.".into()))
+                                        })
+                                    }
+                                    JobState::Completed => {
+                                        let partial = job
+                                            .result
+                                            .as_ref()
+                                            .and_then(|r| {
+                                                r.get("completion")
+                                                    .unwrap_or(r)
+                                                    .get("artwork_error")
+                                            })
+                                            .and_then(|r| r.as_str())
+                                            .map(str::to_string);
+                                        if partial.is_some() {
+                                            Some((BulkMemberState::Failed, partial.map(|error| format!("Metadata looked up; the cover failed: {error}"))))
+                                        } else {
+                                            let review =
+                                                self.metadata_review(&actor, member.view.item_id)?;
+                                            let reasons=review.review_reasons.into_iter().filter(|r|matches!(r.code,crate::review_reasons::SEVERAL_MATCHES|crate::review_reasons::INCOMPLETE_MATCH|crate::review_reasons::NO_MATCH|crate::review_reasons::MANUAL_CONFLICT)).collect::<Vec<_>>();
+                                            if reasons.is_empty() {
+                                                Some((BulkMemberState::Succeeded, None))
                                             } else {
-                                                let review = self
-                                                    .metadata_review(&actor, member.view.item_id)?;
-                                                let reasons=review.review_reasons.into_iter().filter(|r|matches!(r.code,crate::review_reasons::SEVERAL_MATCHES|crate::review_reasons::INCOMPLETE_MATCH|crate::review_reasons::NO_MATCH|crate::review_reasons::MANUAL_CONFLICT)).collect::<Vec<_>>();
-                                                if reasons.is_empty() {
-                                                    Some((BulkMemberState::Succeeded, None))
-                                                } else {
-                                                    Some((BulkMemberState::Review,Some("Metadata looked up; check the possible albums, missing details or differences from names you typed.".into())))
-                                                }
+                                                Some((BulkMemberState::Review,Some("Metadata looked up; check the possible albums, missing details or differences from names you typed.".into())))
                                             }
                                         }
-                                        JobState::Failed => {
-                                            Some((BulkMemberState::Failed, job.error))
-                                        }
-                                        JobState::Cancelled => {
-                                            Some((BulkMemberState::Cancelled, None))
-                                        }
-                                        _ => None,
                                     }
+                                    JobState::Failed => Some((BulkMemberState::Failed, job.error)),
+                                    JobState::Cancelled => Some((BulkMemberState::Cancelled, None)),
+                                    _ => None,
                                 };
                                 if let Some((state, reason)) = state {
                                     if state == BulkMemberState::Failed
@@ -1083,51 +844,145 @@ impl CollectionService {
     }
 }
 
-fn select_bulk_sources(
-    plan: &MusicAlbumPreparationPlan,
-    chosen: &[RepresentationId],
-) -> Result<Vec<RepresentationId>> {
-    let sources = plan
-        .discs
-        .iter()
-        .flat_map(|disc| {
-            let explicit = disc
-                .sources
-                .iter()
-                .filter(|source| chosen.contains(&source.source_representation_id))
-                .map(|source| source.source_representation_id)
-                .collect::<Vec<_>>();
-            if explicit.is_empty() {
-                disc.sources
-                    .iter()
-                    .filter(|source| source.default_selected)
-                    .map(|source| source.source_representation_id)
-                    .collect()
-            } else {
-                explicit
-            }
-        })
-        .collect::<Vec<_>>();
-    if chosen.iter().any(|id| !sources.contains(id)) {
-        return Err(Error::Invalid(
-            "A selected source is no longer available for this album.".into(),
-        ));
+/// Returns true when `current` matches the frozen `member_item` snapshot, or
+/// differs solely because startup derivative migration removed retired
+/// server-made non-master representations and incremented those captures'
+/// revisions. Any other edit to item metadata, inventory, or original captures
+/// still returns false (`Error::Conflict`).
+fn bulk_member_item_matches(current: &Item, member_item: &Item) -> Result<bool> {
+    let cur_val = serde_json::to_value(current).map_err(|e| Error::Storage(e.to_string()))?;
+    let frz_val = serde_json::to_value(member_item).map_err(|e| Error::Storage(e.to_string()))?;
+    if cur_val == frz_val {
+        return Ok(true);
     }
-    if plan.discs.is_empty() {
-        return Err(Error::Unavailable(
-            "This album has no original files that can be used.".into(),
-        ));
+    if current.captures.len() != member_item.captures.len() {
+        return Ok(false);
     }
-    if plan.discs.iter().any(|disc| {
-        disc.ambiguous
-            && !disc
-                .sources
-                .iter()
-                .any(|source| sources.contains(&source.source_representation_id))
-    }) {
-        return Err(Error::Unavailable(
-            "Choose which original files to use for every disc that has more than one set.".into(),
-        ));
+    let mut current_norm = current.clone();
+    let mut frozen_norm = member_item.clone();
+    for (cur_cap, frz_cap) in current_norm
+        .captures
+        .iter_mut()
+        .zip(frozen_norm.captures.iter_mut())
+    {
+        if cur_cap.id != frz_cap.id || cur_cap.revision.0 <= frz_cap.revision.0 {
+            continue;
+        }
+        let cur_ids: BTreeSet<RepresentationId> =
+            cur_cap.representations.iter().map(|r| r.id).collect();
+        let removed_all_derivatives = frz_cap
+            .representations
+            .iter()
+            .filter(|r| !cur_ids.contains(&r.id))
+            .all(|r| {
+                r.role != RepresentationRole::PreservationMaster
+                    && r.source.is_some()
+                    && r.profile.is_some()
+            });
+        let had_removed = frz_cap
+            .representations
+            .iter()
+            .any(|r| !cur_ids.contains(&r.id));
+        if had_removed && removed_all_derivatives {
+            frz_cap.representations.retain(|r| cur_ids.contains(&r.id));
+            cur_cap.revision = frz_cap.revision;
+        }
     }
-    Ok(sources)
+    Ok(
+        serde_json::to_value(&current_norm).map_err(|e| Error::Storage(e.to_string()))?
+            == serde_json::to_value(&frozen_norm).map_err(|e| Error::Storage(e.to_string()))?,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_item_with_derivative() -> Item {
+        let now = Utc::now();
+        let collection_id = CollectionId::new();
+        let capture_id = CaptureId::new();
+        let master_id = RepresentationId::new();
+        let deriv_id = RepresentationId::new();
+        Item {
+            purchase_orders: vec![],
+            lifecycle: ItemLifecycle::default(),
+            id: ItemId::new(),
+            collection_id,
+            revision: Revision(1),
+            title: "Album".into(),
+            subtitle: "Artist".into(),
+            domain: ModuleData {
+                module: ModuleId("org.junk.music".into()),
+                schema_version: 1,
+                payload: serde_json::from_str("{}").unwrap(),
+            },
+            identity: IdentityState::Unidentified,
+            translations: vec![],
+            identifiers: vec![],
+            specimens: vec![],
+            wishlist: false,
+            captures: vec![Capture {
+                purchase: None,
+                id: capture_id,
+                collection_id,
+                revision: Revision(1),
+                association: CaptureAssociation {
+                    item_id: None,
+                    specimen_id: None,
+                    component_id: None,
+                    carrier_id: None,
+                },
+                created_at: now,
+                representations: vec![
+                    Representation {
+                        id: master_id,
+                        role: RepresentationRole::PreservationMaster,
+                        format: "audio/cd-bin-cue".into(),
+                        source: None,
+                        profile: None,
+                        requested_by: None,
+                        files: vec![],
+                    },
+                    Representation {
+                        id: deriv_id,
+                        role: RepresentationRole::LosslessDerivative,
+                        format: "audio/flac".into(),
+                        source: Some(master_id),
+                        profile: Some(ConversionProfile::Flac),
+                        requested_by: None,
+                        files: vec![],
+                    },
+                ],
+            }],
+            assets: vec![],
+            metadata: MetadataState::default(),
+            deleted: false,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn bulk_member_item_matches_allows_retired_derivative_migration_only() {
+        let frozen = sample_item_with_derivative();
+        let mut migrated = frozen.clone();
+        migrated.captures[0].revision = Revision(2);
+        migrated.captures[0]
+            .representations
+            .retain(|r| r.role == RepresentationRole::PreservationMaster);
+        assert!(bulk_member_item_matches(&migrated, &frozen).unwrap());
+
+        // Real metadata edits still conflict.
+        let mut edited = migrated.clone();
+        edited.title = "Edited".into();
+        assert!(!bulk_member_item_matches(&edited, &frozen).unwrap());
+
+        // Removing a master representation still conflicts.
+        let mut master_removed = frozen.clone();
+        master_removed.captures[0].revision = Revision(2);
+        master_removed.captures[0]
+            .representations
+            .retain(|r| r.role != RepresentationRole::PreservationMaster);
+        assert!(!bulk_member_item_matches(&master_removed, &frozen).unwrap());
+    }
 }

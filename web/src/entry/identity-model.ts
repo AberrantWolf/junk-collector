@@ -74,14 +74,11 @@ export function fileSources(coverage: Coverage | undefined): FileSource[] {
 // Track lengths from the playback track list: decoded frames over the
 // sample rate. A track without a known sample rate has no length here
 // rather than a guessed one.
-// The list has a row per playable version of each track (the original, and
-// each extra format); the original's row is read first and wins, since an
-// extra format's row reports the source's frames at its own rate.
 export function fileLengths(rows: Availability[]): FileLengths {
   const lengths: FileLengths = new Map();
-  for (const row of [...rows.filter((row) => !row.profile), ...rows.filter((row) => row.profile)]) {
+  for (const row of rows) {
     if (lengths.get(row.source_representation_id)?.has(row.track_position)) continue;
-    const rate = row.audio_format?.sample_rate ?? (row.profile ? 44100 : undefined);
+    const rate = row.audio_format?.sample_rate ?? (row.is_disc_track ? 44100 : undefined);
     const frames = Number(row.frame_count);
     const ms =
       rate && Number.isFinite(frames) && frames > 0 ? Math.round((frames * 1000) / rate) : null;

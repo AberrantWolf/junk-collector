@@ -175,12 +175,6 @@ pub(crate) async fn security_js() -> impl IntoResponse {
         include_str!("../../../web/dist/security.js"),
     )
 }
-pub(crate) async fn library_preparation_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript")],
-        include_str!("../../../web/dist/library-preparation.js"),
-    )
-}
 pub(crate) async fn library_activity_js() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript")],

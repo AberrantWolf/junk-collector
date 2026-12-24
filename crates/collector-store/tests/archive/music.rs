@@ -5,14 +5,14 @@ use collector_app::{
     CollectionTypeAdministrationService, CollectionTypePort, CommandContext, ComponentDetails,
     ContentPort, CorrectLoanCommand, CreateAssetCommand, CreateCollectionCommand,
     CreateImportCommand, CredentialKind, DisposeSpecimenCommand, FrozenAcquisitionJob,
-    FrozenJobInput, FrozenPreparationMember, IdempotencyPort, ImportCandidate,
-    ImportCatalogSnapshotCommand, ImportDeclaredFile, ImportIdentityDecision, ImportPhase,
-    ImportPort, ImportRecord, ImportReviewDecision, ImportSourceKind, ImportSourceSummary,
-    ImportView, IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
-    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand, PrepareMusicAlbum,
-    PrepareMusicTrack, ProcessingExecutionContext, ProcessingPort, ProcessingQuery,
-    ProviderArtworkLink, ProviderPort, ProviderRequest, ProviderResponse, ProviderStreamResponse,
-    ProvisionalImportPort, PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
+    FrozenJobInput, IdempotencyPort, ImportCandidate, ImportCatalogSnapshotCommand,
+    ImportDeclaredFile, ImportIdentityDecision, ImportPhase, ImportPort, ImportRecord,
+    ImportReviewDecision, ImportSourceKind, ImportSourceSummary, ImportView,
+    IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
+    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand,
+    ProcessingExecutionContext, ProcessingPort, ProcessingQuery, ProviderArtworkLink, ProviderPort,
+    ProviderRequest, ProviderResponse, ProviderStreamResponse, ProvisionalImportPort,
+    PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
     RefreshProviderMetadataCommand, ReturnLoanCommand, ReturnedPossession, ReviewImportCommand,
     SaveItemCommand, SnapshotPort, SnapshotQuery, SnapshotRecord, SpecimenDetails,
     StartIngestCommand, StartLoanCommand, StartProcessingCommand, StreamingProviderPort,
@@ -181,8 +181,6 @@ fn guided_game_analysis_does_not_receive_the_music_anchor_extension() {
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -212,181 +210,6 @@ fn guided_game_analysis_does_not_receive_the_music_anchor_extension() {
         review.identification.unwrap().status,
         collector_modules::games::GameDetectionStatus::Unrecognized
     ));
-}
-
-#[test]
-fn guided_album_cancel_recovers_a_missing_intent_pointer_and_fences_retry() {
-    let (root, store, actor, service, collection) = setup();
-    disable_automatic_cd_checks(&service, &actor, collection.id);
-    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-    let cue = b"FILE \"disc.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n";
-    let pcm = vec![0; 2352 * 10];
-    let plan = service
-        .plan_ingest(
-            &actor,
-            PlanIngestCommand {
-                collection_id: collection.id,
-                packages: vec![IngestPackageSelection {
-                    album_tracks: None,
-                    purchase: None,
-                    anchor_file_index: None,
-                    source: ImportSourceSummary {
-                        kind: ImportSourceKind::Browser,
-                        label: None,
-                        package_name: "album.cue".into(),
-                    },
-                    files: vec![
-                        UploadFile {
-                            visibility: Default::default(),
-                            name: "disc.cue".into(),
-                            bytes: ByteLength(cue.len() as u64),
-                            sha256: None,
-                        },
-                        UploadFile {
-                            visibility: Default::default(),
-                            name: "disc.bin".into(),
-                            bytes: ByteLength(pcm.len() as u64),
-                            sha256: None,
-                        },
-                    ],
-                }],
-            },
-        )
-        .unwrap();
-    let accepted = service
-        .start_ingest(
-            &actor,
-            StartIngestCommand {
-                purchase: None,
-                clean_reimport: None,
-                plan,
-                analysis: collector_app::IngestAnalysisPolicy::Automatic,
-                enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: true,
-                audio_preparation: None,
-                destination: None,
-            },
-            &command(),
-        )
-        .unwrap();
-    let id = accepted.imports[0].import_id;
-    service
-        .stage_provisional_import_chunk(&actor, id, 0, 0, cue)
-        .unwrap();
-    service
-        .stage_provisional_import_chunk(&actor, id, 1, 0, &pcm)
-        .unwrap();
-    for phase in ["analysis", "publication", "album-admission"] {
-        assert!(service.run_next_job(phase).unwrap());
-    }
-    let detail = service.ingest_detail(&actor, id).unwrap();
-    let batch = detail
-        .steps
-        .iter()
-        .find(|step| step.step == "preparation")
-        .unwrap()
-        .job_id
-        .unwrap();
-    let view = service.music_preparation_batch(&actor, batch).unwrap();
-    assert_eq!(view.queued, 1);
-    let db = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
-    db.execute(
-        "UPDATE guided_ingest_intents SET preparation_batch_id=NULL WHERE import_id=?",
-        [id.to_string()],
-    )
-    .unwrap();
-    service
-        .cancel_ingest(&actor, id, detail.import.revision, &command())
-        .unwrap();
-    assert_eq!(
-        store
-            .job_record(view.members[0].job_id.unwrap(), actor.user_id)
-            .unwrap()
-            .state,
-        JobState::Cancelled
-    );
-    assert!(matches!(
-        service.retry_music_preparation_batch(&actor, batch, &command()),
-        Err(Error::Conflict)
-    ));
-    assert_eq!(
-        store
-            .capture(detail.summary.capture_id)
-            .unwrap()
-            .representations
-            .len(),
-        1
-    );
-}
-
-#[test]
-fn skipping_keeps_copies_a_later_album_request_made_or_reused() {
-    let (_root, store, actor, service, collection) = setup();
-    disable_automatic_cd_checks(&service, &actor, collection.id);
-    let encoder = Arc::new(DerivativeFixtureEncoder::new());
-    let service = service.with_audio_converter(encoder.clone());
-    let id = start_two_track_prepared_import(&service, &actor, collection.id, "Later.cue");
-    for phase in [
-        "analysis",
-        "publication",
-        "album-admission",
-        "track-success",
-    ] {
-        assert!(service.run_next_job(phase).unwrap());
-    }
-    encoder.broken.store(true, Ordering::SeqCst);
-    assert!(service.run_next_job("track-failure").unwrap());
-    encoder.broken.store(false, Ordering::SeqCst);
-    service.resume_guided_ingests().unwrap();
-    let failed = service.ingest_detail(&actor, id).unwrap();
-    let capture_id = failed.summary.capture_id;
-    let original = store
-        .capture(capture_id)
-        .unwrap()
-        .representations
-        .into_iter()
-        .find(|r| r.role == RepresentationRole::PreservationMaster)
-        .unwrap();
-    // Before anyone skips, the album page asks for the same format: it
-    // reuses track 1's copy and makes track 2's, with the identity the
-    // failed track would have had.
-    service
-        .prepare_music_album(
-            &actor,
-            failed.summary.target_item_id.unwrap(),
-            PrepareMusicAlbum {
-                profile: collector_core::ConversionProfile::Flac,
-                source_representation_ids: vec![original.id],
-            },
-            &command(),
-        )
-        .unwrap();
-    while service.run_next_job("album-page").unwrap() {}
-    let made = store.capture(capture_id).unwrap().representations;
-    assert_eq!(made.len(), 3, "both tracks now have a copy");
-    let skipped = service
-        .skip_ingest_step(
-            &actor,
-            id,
-            collector_app::SkipIngestStepCommand {
-                step: "preparation".into(),
-            },
-            &command(),
-        )
-        .unwrap();
-    assert!(
-        skipped.steps.iter().any(|step| step.step == "preparation"
-            && step.state == collector_app::IngestStepState::Skipped)
-    );
-    for _ in 0..2 {
-        service.resume_guided_ingests().unwrap();
-    }
-    // Both copies belong to the album page's request now, so both stay.
-    let after = store.capture(capture_id).unwrap().representations;
-    assert_eq!(
-        after.iter().map(|r| r.id).collect::<Vec<_>>(),
-        made.iter().map(|r| r.id).collect::<Vec<_>>()
-    );
 }
 
 #[test]
@@ -425,8 +248,6 @@ fn guided_cancel_stops_unpublished_work_without_discarding_retained_bytes() {
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -556,636 +377,6 @@ fn snapshot_envelope_mismatch_does_not_partially_replace_catalog() {
             .unwrap()
             .digest,
         snapshot.digest
-    );
-}
-
-#[test]
-fn preparation_readiness_requires_recorded_coverage_for_a_partially_prepared_cd() {
-    let (_root, store, actor, service, collection) = setup();
-    let album = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
-    let imported = derivative_import_sectors(&service, &actor, collection.id, 0, 5, false);
-    let mut capture = store.capture(imported.capture_id).unwrap();
-    let revision = capture.revision;
-    capture.association.item_id = Some(album.id);
-    store.save_capture(capture, revision).unwrap();
-    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-    let profile = ConversionProfile::Opus { bitrate_kbps: 128 };
-    let prepare = |position| {
-        let mut request = derivative_command(&imported, position);
-        request.profile = profile.clone();
-        let job = service
-            .prepare_music_derivative(&actor, imported.capture_id, request, &command())
-            .unwrap();
-        provider_drain(&service);
-        assert_eq!(service.job(&actor, job).unwrap().state, JobState::Completed);
-        rebuild_library_summaries(&service);
-    };
-    let missing = || {
-        service
-            .preparation_care(
-                &actor,
-                collector_app::MetadataCareQuery {
-                    collection_id: Some(collection.id),
-                    search: String::new(),
-                    reason: None,
-                    level: None,
-                    needs_attention: true,
-                    setup_system: None,
-                    intake_id: None,
-                    include_polish: false,
-                    metadata_status: None,
-                    module: None,
-                    item_id: None,
-                    cursor: None,
-                    limit: Some(1),
-                },
-                &profile,
-            )
-            .unwrap()
-            .items
-    };
-
-    prepare(1);
-    let partial = missing();
-    assert_eq!(partial[0].item.id, album.id);
-    let readiness = partial[0].readiness.as_ref().unwrap();
-    assert!(readiness.incomplete_coverage);
-    assert_eq!((readiness.tracks, readiness.ready), (1, 1));
-    let plan = service
-        .music_album_preparation_plan(&actor, album.id, &profile)
-        .unwrap();
-    assert_eq!(plan.total_tracks, 2);
-    assert_eq!(plan.discs[0].sources[0].eligible, 1);
-
-    let inspection = service
-        .enqueue_processing_operation(
-            &actor,
-            imported.capture_id,
-            StartProcessingCommand {
-                operation: OperationId::new(music::CD_STRUCTURE_OPERATION).unwrap(),
-                operation_version: 1,
-                representation_id: imported.representation_id,
-                snapshot_id: None,
-                selection: RawJson::from_value(
-                    serde_json::json!({"package_kind":"cue","anchor_file_index":0}),
-                ),
-            },
-            &command(),
-        )
-        .unwrap();
-    provider_drain(&service);
-    assert_eq!(
-        service.job(&actor, inspection).unwrap().state,
-        JobState::Completed
-    );
-    rebuild_library_summaries(&service);
-    let inspected = missing();
-    let readiness = inspected[0].readiness.as_ref().unwrap();
-    assert!(!readiness.incomplete_coverage);
-    assert_eq!((readiness.tracks, readiness.ready), (2, 1));
-    prepare(2);
-    assert!(missing().is_empty());
-}
-
-#[test]
-fn album_admission_uses_recorded_identity_but_workers_reject_changed_payloads() {
-    let (root, store, actor, service, collection) = setup();
-    let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
-    let imported = derivative_import(&service, &actor, collection.id);
-    let mut capture = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-    let revision = capture.revision;
-    capture.association.item_id = Some(saved.id);
-    Catalog::save_capture(store.as_ref(), capture, revision).unwrap();
-    let encoder = Arc::new(DerivativeFixtureEncoder::new());
-    let service = service.with_audio_converter(encoder.clone());
-    let collection_path = std::fs::read_dir(root.path().join("archive/collections"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let path = collection_path.join(format!(
-        "captures/{}/payload/{}/disc.bin",
-        imported.capture_id, imported.representation_id
-    ));
-    let mut bytes = std::fs::read(&path).unwrap();
-    bytes[0] ^= 1;
-    std::fs::write(path, bytes).unwrap();
-    // Browsing/admission describe the recorded package; they do not attest to
-    // current payload integrity. Background validation must still fail closed.
-    let plan = service
-        .music_album_preparation_plan(&actor, saved.id, &collector_core::ConversionProfile::Flac)
-        .unwrap();
-    assert_eq!(plan.total_tracks, 2);
-    let batch = service
-        .prepare_music_album(
-            &actor,
-            saved.id,
-            PrepareMusicAlbum {
-                profile: collector_core::ConversionProfile::Flac,
-                source_representation_ids: vec![imported.representation_id],
-            },
-            &command(),
-        )
-        .unwrap();
-    while service.run_next_job("changed-album-source").unwrap() {}
-    let batch = service
-        .music_preparation_batch(&actor, batch.batch_id)
-        .unwrap();
-    assert_eq!(batch.failed, 2);
-    assert_eq!(batch.succeeded, 0);
-    assert_eq!(encoder.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        Catalog::capture(store.as_ref(), imported.capture_id)
-            .unwrap()
-            .representations
-            .len(),
-        1
-    );
-}
-
-#[test]
-fn album_cancellation_respects_later_direct_requests_and_last_shared_request() {
-    let clock = Arc::new(TestClock::new(chrono::Utc::now().timestamp()));
-    let (_root, store, actor, service, collection) = setup_with_clock(Some(clock.clone()));
-    let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
-    let imported = derivative_import(&service, &actor, collection.id);
-    let mut capture = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-    let revision = capture.revision;
-    capture.association.item_id = Some(saved.id);
-    Catalog::save_capture(store.as_ref(), capture, revision).unwrap();
-    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-    let request = PrepareMusicAlbum {
-        profile: collector_core::ConversionProfile::Flac,
-        source_representation_ids: vec![imported.representation_id],
-    };
-    let first = service
-        .prepare_music_album(&actor, saved.id, request.clone(), &command())
-        .unwrap();
-    clock.advance(2);
-    let second = service
-        .prepare_music_album(&actor, saved.id, request, &command())
-        .unwrap();
-    clock.advance(2);
-    service.run_next_job("first-batch").unwrap();
-    service.run_next_job("second-batch").unwrap();
-    clock.advance(8);
-    let direct = service
-        .prepare_configured_music_track(
-            &actor,
-            saved.id,
-            imported.capture_id,
-            PrepareMusicTrack {
-                source_representation_id: imported.representation_id,
-                profile: ConversionProfile::Flac,
-            },
-            first.members[0].track_position,
-            &command(),
-        )
-        .unwrap();
-    assert_eq!(Some(direct), first.members[0].job_id);
-    service
-        .cancel_music_preparation_batch(&actor, first.batch_id, &command())
-        .unwrap();
-    assert_eq!(
-        store
-            .job_record(first.members[1].job_id.unwrap(), actor.user_id)
-            .unwrap()
-            .state,
-        JobState::Queued
-    );
-    service
-        .cancel_music_preparation_batch(&actor, second.batch_id, &command())
-        .unwrap();
-    assert_eq!(
-        store
-            .job_record(first.members[1].job_id.unwrap(), actor.user_id)
-            .unwrap()
-            .state,
-        JobState::Cancelled
-    );
-    assert_eq!(
-        store.job_record(direct, actor.user_id).unwrap().state,
-        JobState::Queued
-    );
-    service.cancel_job(&actor, direct, &command()).unwrap();
-    let fresh = service
-        .prepare_music_album(
-            &actor,
-            saved.id,
-            PrepareMusicAlbum {
-                profile: collector_core::ConversionProfile::Flac,
-                source_representation_ids: vec![imported.representation_id],
-            },
-            &command(),
-        )
-        .unwrap();
-    service
-        .run_next_job("fresh-batch-after-direct-cancel")
-        .unwrap();
-    service
-        .cancel_music_preparation_batch(&actor, fresh.batch_id, &command())
-        .unwrap();
-    assert_eq!(
-        store.job_record(direct, actor.user_id).unwrap().state,
-        JobState::Cancelled,
-        "an explicitly cancelled direct request cannot pin future batch work"
-    );
-}
-
-#[test]
-fn album_failed_admission_is_visible_retryable_and_cancel_fences_late_children() {
-    let clock = Arc::new(TestClock::new(chrono::Utc::now().timestamp()));
-    let (_root, store, actor, service, collection) = setup_with_clock(Some(clock.clone()));
-    let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
-    let imported = derivative_import(&service, &actor, collection.id);
-    let mut capture = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-    let revision = capture.revision;
-    capture.association.item_id = Some(saved.id);
-    Catalog::save_capture(store.as_ref(), capture, revision).unwrap();
-    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-    let batch = service
-        .prepare_music_album(
-            &actor,
-            saved.id,
-            PrepareMusicAlbum {
-                profile: collector_core::ConversionProfile::Flac,
-                source_representation_ids: vec![imported.representation_id],
-            },
-            &command(),
-        )
-        .unwrap();
-    let claim = store
-        .claim_job("interrupted-admission", 30)
-        .unwrap()
-        .unwrap();
-    assert_eq!(claim.id, batch.batch_id);
-    store
-        .fail_job(claim.id, &claim.claim_token, "injected admission failure")
-        .unwrap();
-    let failed = service
-        .music_preparation_batch(&actor, batch.batch_id)
-        .unwrap();
-    assert_eq!(failed.failed, 2);
-    assert_eq!(failed.queued, 0);
-    assert!(failed.can_retry);
-    service
-        .retry_music_preparation_batch(&actor, batch.batch_id, &command())
-        .unwrap();
-    let claim = store.claim_job("retried-admission", 30).unwrap().unwrap();
-    let Some(FrozenJobInput::DerivativeBatch(frozen)) = &claim.frozen_input else {
-        panic!("batch");
-    };
-    let FrozenPreparationMember::Prepare { job_id, input, .. } = &frozen.members[0] else {
-        panic!("member");
-    };
-    let cancelling = service
-        .cancel_music_preparation_batch(&actor, batch.batch_id, &command())
-        .unwrap();
-    assert_eq!(cancelling.admission_state, JobState::CancelRequested);
-    assert!(!cancelling.can_retry);
-    let late = store.enqueue_preparation_member(claim.id, &claim.claim_token, JobSpec {
-        id: *job_id, user_id: actor.user_id, collection_id: Some(collection.id), item_id: None,
-        kind: "music_derivative".into(), phase: "queued".into(), total_units: 1,
-        request: serde_json::json!({"capture_id": input.capture_id, "representation_id": input.representation_id}),
-        frozen_input: Some(FrozenJobInput::Derivative(input.as_ref().clone())),
-    });
-    assert!(matches!(late, Err(Error::JobCancelled)));
-    assert!(matches!(
-        store.job_record(*job_id, actor.user_id),
-        Err(Error::NotFound)
-    ));
-
-    // Cancellation can win after admission finishes but before the worker commits its outcome.
-    store
-        .complete_job(
-            claim.id,
-            &claim.claim_token,
-            serde_json::json!({"admitted": 0}),
-        )
-        .unwrap();
-    let settled = service
-        .music_preparation_batch(&actor, batch.batch_id)
-        .unwrap();
-    assert_eq!(settled.admission_state, JobState::Cancelled);
-    assert!(settled.can_retry);
-
-    service
-        .retry_music_preparation_batch(&actor, batch.batch_id, &command())
-        .unwrap();
-    service.run_next_job("preparation-worker").unwrap();
-    let track = store.claim_job("preparation-worker", 30).unwrap().unwrap();
-    assert_eq!(track.kind, "music_derivative");
-    let cancelling = service
-        .cancel_music_preparation_batch(&actor, batch.batch_id, &command())
-        .unwrap();
-    assert_eq!(cancelling.running, 1);
-    assert_eq!(cancelling.cancelled, 1);
-    assert!(!cancelling.can_retry);
-    store
-        .fail_job(track.id, &track.claim_token, "late worker error")
-        .unwrap();
-    assert_eq!(
-        store.job_record(track.id, actor.user_id).unwrap().state,
-        JobState::Cancelled
-    );
-
-    service
-        .retry_music_preparation_batch(&actor, batch.batch_id, &command())
-        .unwrap();
-    let lost = store.claim_job("preparation-worker", 30).unwrap().unwrap();
-    service
-        .cancel_music_preparation_batch(&actor, batch.batch_id, &command())
-        .unwrap();
-    assert!(store.claim_job("preparation-worker", 30).unwrap().is_none());
-    clock.advance(31);
-    assert!(store.claim_job("preparation-worker", 30).unwrap().is_none());
-    assert_eq!(
-        store.job_record(lost.id, actor.user_id).unwrap().state,
-        JobState::Cancelled
-    );
-    assert!(
-        service
-            .music_preparation_batch(&actor, batch.batch_id)
-            .unwrap()
-            .can_retry
-    );
-}
-
-#[test]
-fn album_plan_keeps_discs_separate_requires_ambiguous_source_choice_and_reports_missing_encoder() {
-    let (_root, store, actor, service, collection) = setup();
-    let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
-    let first = derivative_import(&service, &actor, collection.id);
-    let second = derivative_import(&service, &actor, collection.id);
-    for imported in [&first, &second] {
-        let mut capture = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-        let revision = capture.revision;
-        capture.association.item_id = Some(saved.id);
-        Catalog::save_capture(store.as_ref(), capture, revision).unwrap();
-    }
-    let unavailable = service
-        .music_album_preparation_plan(&actor, saved.id, &collector_core::ConversionProfile::Flac)
-        .unwrap();
-    assert_eq!(unavailable.discs.len(), 2);
-    assert!(!unavailable.can_submit);
-    assert_eq!(unavailable.maximum_members, 256);
-    assert!(
-        unavailable
-            .blockers
-            .iter()
-            .any(|reason| reason.contains("encoder"))
-    );
-    assert!(matches!(
-        service.prepare_music_album(
-            &actor,
-            saved.id,
-            PrepareMusicAlbum {
-                profile: collector_core::ConversionProfile::Flac,
-                source_representation_ids: vec![first.representation_id, second.representation_id],
-            },
-            &command(),
-        ),
-        Err(Error::Unavailable(_))
-    ));
-
-    let encoder = Arc::new(DerivativeFixtureEncoder::new());
-    let service = service.with_audio_converter(encoder);
-    let plan = service
-        .music_album_preparation_plan(&actor, saved.id, &collector_core::ConversionProfile::Flac)
-        .unwrap();
-    assert_eq!(plan.discs.len(), 2);
-    let first_disc = plan
-        .discs
-        .iter()
-        .find(|disc| disc.capture_id == first.capture_id)
-        .unwrap();
-    assert!(!first_disc.ambiguous);
-    assert!(first_disc.sources[0].default_selected);
-    let unambiguous = plan
-        .discs
-        .iter()
-        .find(|disc| disc.capture_id == second.capture_id)
-        .unwrap();
-    assert!(!unambiguous.ambiguous);
-    assert!(unambiguous.sources[0].default_selected);
-
-    let selected = service
-        .prepare_music_album(
-            &actor,
-            saved.id,
-            PrepareMusicAlbum {
-                profile: collector_core::ConversionProfile::Flac,
-                source_representation_ids: vec![first.representation_id, second.representation_id],
-            },
-            &command(),
-        )
-        .unwrap();
-    assert_eq!(selected.members.len(), 4);
-    assert_eq!(
-        selected
-            .members
-            .iter()
-            .map(|member| member.capture_id)
-            .collect::<std::collections::BTreeSet<_>>()
-            .len(),
-        2
-    );
-    assert!(matches!(
-        service.prepare_music_album(
-            &actor,
-            saved.id,
-            PrepareMusicAlbum {
-                profile: collector_core::ConversionProfile::Flac,
-                source_representation_ids: vec![first.representation_id, first.representation_id],
-            },
-            &command(),
-        ),
-        Err(Error::Invalid(_))
-    ));
-    // Distinct captures of one known carrier are alternatives, not extra discs.
-    let inventory = service
-        .create_specimen(
-            &actor,
-            saved.id,
-            saved.revision,
-            SpecimenDetails {
-                label: "copy".into(),
-                condition: Condition::Unknown,
-                ownership: ActiveOwnership::Owned,
-                possession: Possession::Present,
-                acquisition: None,
-                private_notes: None,
-            },
-            &command(),
-        )
-        .unwrap();
-    let specimen_id = inventory.specimens[0].id;
-    let inventory = service
-        .create_component(
-            &actor,
-            saved.id,
-            specimen_id,
-            inventory.revision,
-            ComponentDetails {
-                label: "disc".into(),
-                position: 1,
-                kind: ComponentKind::OpticalDisc,
-                carrier: Some(CarrierDetails {
-                    label: "disc".into(),
-                    kind: CarrierKind::OpticalDisc,
-                }),
-            },
-            &command(),
-        )
-        .unwrap();
-    let component_id = inventory.specimens[0].components[0].id;
-    let carrier_id = inventory.specimens[0].components[0]
-        .carrier
-        .as_ref()
-        .unwrap()
-        .id;
-    for id in [first.capture_id, second.capture_id] {
-        let mut capture = Catalog::capture(store.as_ref(), id).unwrap();
-        let revision = capture.revision;
-        capture.association = CaptureAssociation {
-            item_id: Some(saved.id),
-            specimen_id: Some(specimen_id),
-            component_id: Some(component_id),
-            carrier_id: Some(carrier_id),
-        };
-        Catalog::save_capture(store.as_ref(), capture, revision).unwrap();
-    }
-    let plan = service
-        .music_album_preparation_plan(&actor, saved.id, &collector_core::ConversionProfile::Flac)
-        .unwrap();
-    assert_eq!(plan.discs.len(), 1);
-    assert!(plan.discs[0].ambiguous);
-    assert!(
-        plan.discs[0]
-            .sources
-            .iter()
-            .all(|source| !source.default_selected)
-    );
-    assert!(matches!(
-        service.prepare_music_album(
-            &actor,
-            saved.id,
-            PrepareMusicAlbum {
-                profile: collector_core::ConversionProfile::Flac,
-                source_representation_ids: vec![first.representation_id, second.representation_id],
-            },
-            &command()
-        ),
-        Err(Error::Invalid(_))
-    ));
-}
-
-#[test]
-fn derivative_simultaneous_encoders_converge_on_one_output_and_recipe() {
-    let (_root, store, actor, service, collection) = setup();
-    let imported = derivative_import(&service, &actor, collection.id);
-    let user = store
-        .create_user("second-curator", "a long test password", false)
-        .unwrap();
-    Catalog::grant(store.as_ref(), collection.id, user, Role::Curator).unwrap();
-    let other = Principal {
-        user_id: user,
-        administrator: false,
-        device_id: None,
-    };
-    let service = Arc::new(
-        service.with_audio_converter(Arc::new(ConcurrentDerivativeEncoder(
-            std::sync::Barrier::new(2),
-        ))),
-    );
-    let first = service
-        .prepare_music_derivative(
-            &actor,
-            imported.capture_id,
-            derivative_command(&imported, 1),
-            &command(),
-        )
-        .unwrap();
-    let second = service
-        .prepare_music_derivative(
-            &other,
-            imported.capture_id,
-            derivative_command(&imported, 1),
-            &command(),
-        )
-        .unwrap();
-    std::thread::scope(|scope| {
-        for _ in 0..2 {
-            let service = &service;
-            scope.spawn(move || service.run_next_job("same-server-instance").unwrap());
-        }
-    });
-    assert_eq!(
-        service.job(&actor, first).unwrap().state,
-        JobState::Completed
-    );
-    assert_eq!(
-        service.job(&other, second).unwrap().state,
-        JobState::Completed
-    );
-    assert_eq!(
-        Catalog::capture(store.as_ref(), imported.capture_id)
-            .unwrap()
-            .representations
-            .len(),
-        2
-    );
-    store.reindex().unwrap();
-}
-
-#[test]
-fn derivative_encoder_version_changes_require_a_new_recipe_and_frozen_jobs_do_not_upgrade() {
-    let (_root, store, actor, service, collection) = setup();
-    let imported = derivative_import(&service, &actor, collection.id);
-    let encoder = Arc::new(DerivativeFixtureEncoder::new());
-    let service = service.with_audio_converter(encoder.clone());
-    let old = service
-        .prepare_music_derivative(
-            &actor,
-            imported.capture_id,
-            derivative_command(&imported, 1),
-            &command(),
-        )
-        .unwrap();
-    *encoder.version.lock().unwrap() = "fixture encoder 2".into();
-    service.run_next_job("changed-encoder").unwrap();
-    assert_eq!(service.job(&actor, old).unwrap().state, JobState::Failed);
-    assert_eq!(
-        Catalog::capture(store.as_ref(), imported.capture_id)
-            .unwrap()
-            .representations
-            .len(),
-        1
-    );
-    let mut next = derivative_command(&imported, 1);
-    next.encoder_version = "fixture encoder 2".into();
-    let new = service
-        .prepare_music_derivative(&actor, imported.capture_id, next, &command())
-        .unwrap();
-    service.run_next_job("new-encoder-recipe").unwrap();
-    assert_eq!(service.job(&actor, new).unwrap().state, JobState::Completed);
-    *encoder.version.lock().unwrap() = "fixture encoder 1".into();
-    service.retry_job(&actor, old, &command()).unwrap();
-    service.run_next_job("original-encoder-retry").unwrap();
-    assert_eq!(service.job(&actor, old).unwrap().state, JobState::Completed);
-    let capture = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-    assert_eq!(capture.representations.len(), 3);
-    assert_ne!(capture.representations[1].id, capture.representations[2].id);
-    assert_ne!(
-        store
-            .recipe(RecipeId(capture.representations[1].id.0))
-            .unwrap()
-            .digest,
-        store
-            .recipe(RecipeId(capture.representations[2].id.0))
-            .unwrap()
-            .digest
     );
 }
 
@@ -1582,291 +773,6 @@ fn attached_audio_filters_read_committed_records_without_payload_reads() {
 }
 
 #[test]
-fn bulk_preparation_freezes_filter_membership_reuses_outputs_and_retries_only_failed_albums() {
-    use collector_app::{
-        BulkLibraryKind, BulkLibraryState, LibrarySelection, MetadataCareQuery, PreviewBulkLibrary,
-    };
-    let (root, store, actor, service, collection) = setup();
-    let encoder = Arc::new(DerivativeFixtureEncoder::new());
-    let service = service.with_audio_converter(encoder.clone());
-    let mut albums = Vec::new();
-    let mut imports = Vec::new();
-    for title in ["Bulk healthy", "Bulk damaged"] {
-        let mut inventory = item(collection.id);
-        inventory.title = title.into();
-        let saved = save_inventory(&service, &actor, inventory, Revision(0)).unwrap();
-        let imported = derivative_import(&service, &actor, collection.id);
-        let mut capture = store.capture(imported.capture_id).unwrap();
-        let rev = capture.revision;
-        capture.association.item_id = Some(saved.id);
-        store.save_capture(capture, rev).unwrap();
-        albums.push(saved);
-        imports.push(imported);
-    }
-    let collection_path = std::fs::read_dir(root.path().join("archive/collections"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let damaged = collection_path.join(format!(
-        "captures/{}/payload/{}/disc.bin",
-        imports[1].capture_id, imports[1].representation_id
-    ));
-    let original = std::fs::read(&damaged).unwrap();
-    let mut changed = original.clone();
-    changed[0] ^= 1;
-    std::fs::write(&damaged, changed).unwrap();
-    let query = MetadataCareQuery {
-        collection_id: Some(collection.id),
-        search: "Bulk".into(),
-        reason: None,
-        level: None,
-        needs_attention: true,
-        setup_system: None,
-        intake_id: None,
-        include_polish: false,
-        metadata_status: None,
-        module: None,
-        item_id: None,
-        cursor: None,
-        limit: Some(1),
-    };
-    while service.rebuild_next_library_entry().unwrap() {}
-    assert_eq!(
-        service
-            .preparation_care(
-                &actor,
-                query.clone(),
-                &collector_core::ConversionProfile::Flac
-            )
-            .unwrap()
-            .items
-            .len(),
-        1
-    );
-    let receipt = command();
-    let input = PreviewBulkLibrary {
-        profile: collector_core::ConversionProfile::Flac,
-        kind: BulkLibraryKind::MusicPreparation,
-        metadata_mode: collector_app::MetadataBatchMode::Lookup,
-        acquire_artwork: None,
-        selection: LibrarySelection::AllMatching {
-            query,
-            exclusions: vec![],
-        },
-        sources: Default::default(),
-    };
-    let preview = service
-        .preview_bulk_library(&actor, input.clone(), &receipt)
-        .unwrap();
-    assert_eq!(preview.selected, 2);
-    assert_eq!(preview.tracks, 4);
-    assert_eq!(preview.excluded, 0);
-    assert_eq!(
-        service
-            .preview_bulk_library(&actor, input, &receipt)
-            .unwrap()
-            .id,
-        preview.id
-    );
-    let mut added = item(collection.id);
-    added.title = "Bulk added after selection".into();
-    save_inventory(&service, &actor, added, Revision(0)).unwrap();
-    let start_receipt = command();
-    service
-        .start_bulk_library(&actor, preview.id, &start_receipt)
-        .unwrap();
-    assert_eq!(
-        service
-            .active_bulk_libraries(&actor, Some(collection.id), 50)
-            .unwrap()
-            .iter()
-            .map(|batch| batch.id)
-            .collect::<Vec<_>>(),
-        vec![preview.id],
-        "a started batch is reported as running"
-    );
-    for _ in 0..40 {
-        while service.run_next_job("bulk-care").unwrap() {}
-        service.resume_bulk_library().unwrap();
-        if service.bulk_library(&actor, preview.id).unwrap().state == BulkLibraryState::Completed {
-            break;
-        }
-    }
-    let result = service.bulk_library(&actor, preview.id).unwrap();
-    assert_eq!(result.state, BulkLibraryState::Completed);
-    assert!(
-        service
-            .active_bulk_libraries(&actor, None, 50)
-            .unwrap()
-            .is_empty(),
-        "a finished batch is no longer reported as running"
-    );
-    assert_eq!(result.succeeded, 1);
-    assert_eq!(result.failed, 1);
-    assert_eq!(encoder.calls.load(Ordering::SeqCst), 2);
-    let first = service
-        .bulk_library_members(&actor, preview.id, None, 1)
-        .unwrap();
-    assert_eq!(first.items.len(), 1);
-    assert!(first.next_cursor.is_some());
-    let next = first.next_cursor.unwrap().parse().unwrap();
-    assert_eq!(
-        service
-            .bulk_library_members(&actor, preview.id, Some(next), 1)
-            .unwrap()
-            .items
-            .len(),
-        1
-    );
-    assert_eq!(
-        service
-            .start_bulk_library(&actor, preview.id, &start_receipt)
-            .unwrap()
-            .id,
-        preview.id
-    );
-    std::fs::write(damaged, original).unwrap();
-    let retry = service
-        .change_bulk_library(&actor, preview.id, false, &command())
-        .unwrap();
-    assert_eq!(retry.pending, 1);
-    assert_eq!(retry.succeeded, 1);
-    let retry_members = service
-        .bulk_library_members(&actor, preview.id, None, 20)
-        .unwrap();
-    let waiting = retry_members
-        .items
-        .iter()
-        .find(|member| member.state == collector_app::BulkMemberState::Ready)
-        .unwrap();
-    assert_eq!(waiting.item_id, albums[1].id);
-    assert!(
-        waiting.job_id.is_some(),
-        "Retry must reuse the original album job"
-    );
-    for _ in 0..40 {
-        while service.run_next_job("bulk-retry").unwrap() {}
-        service.resume_bulk_library().unwrap();
-        if service.bulk_library(&actor, preview.id).unwrap().state == BulkLibraryState::Completed {
-            break;
-        }
-    }
-    let result = service.bulk_library(&actor, preview.id).unwrap();
-    assert_eq!(result.succeeded, 2);
-    assert_eq!(result.failed, 0);
-    assert_eq!(
-        encoder.calls.load(Ordering::SeqCst),
-        4,
-        "Successful albums were not encoded again."
-    );
-    store.reindex().unwrap();
-    while service.rebuild_next_library_entry().unwrap() {}
-    assert!(
-        service
-            .preparation_care(
-                &actor,
-                MetadataCareQuery {
-                    collection_id: Some(collection.id),
-                    search: "Bulk healthy".into(),
-                    reason: None,
-                    level: None,
-                    needs_attention: true,
-                    setup_system: None,
-                    intake_id: None,
-                    include_polish: false,
-                    metadata_status: None,
-                    module: None,
-                    item_id: None,
-                    cursor: None,
-                    limit: None
-                },
-                &collector_core::ConversionProfile::Flac,
-            )
-            .unwrap()
-            .items
-            .is_empty()
-    );
-    drop(service);
-    drop(store);
-    let reopened =
-        Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
-    let service = CollectionService::new(reopened, Arc::new(Registry::builtins()));
-    assert_eq!(
-        service.bulk_library(&actor, preview.id).unwrap().succeeded,
-        2
-    );
-}
-
-#[test]
-fn bulk_preparation_parent_claim_cancellation_revoked_access_and_changed_inventory_are_fenced() {
-    use collector_app::{BulkLibraryState, LibrarySelection, StartLibraryPreparation};
-    let (_root, store, actor, service, collection) = setup();
-    let inventory = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
-    let imported = derivative_import(&service, &actor, collection.id);
-    let mut capture = store.capture(imported.capture_id).unwrap();
-    let rev = capture.revision;
-    capture.association.item_id = Some(inventory.id);
-    store.save_capture(capture, rev).unwrap();
-    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-    let preview = service
-        .start_library_preparation(
-            &actor,
-            StartLibraryPreparation {
-                profile: collector_core::ConversionProfile::Flac,
-                selection: LibrarySelection::Explicit {
-                    items: vec![inventory.id],
-                },
-                sources: Default::default(),
-            },
-            &command(),
-        )
-        .unwrap();
-    service
-        .change_bulk_library(&actor, preview.id, true, &command())
-        .unwrap();
-    assert!(!service.run_next_job("cancelled-bulk-parent").unwrap());
-    service.resume_bulk_library().unwrap();
-    assert_eq!(
-        service.bulk_library(&actor, preview.id).unwrap().state,
-        BulkLibraryState::Cancelled
-    );
-    assert!(matches!(
-        service.retry_job(&actor, preview.id, &command()),
-        Err(Error::Conflict) | Err(Error::Invalid(_))
-    ));
-    let next = service
-        .start_library_preparation(
-            &actor,
-            StartLibraryPreparation {
-                profile: collector_core::ConversionProfile::Flac,
-                selection: LibrarySelection::Explicit {
-                    items: vec![inventory.id],
-                },
-                sources: Default::default(),
-            },
-            &command(),
-        )
-        .unwrap();
-    let mut edited = store.item(inventory.id).unwrap();
-    let rev = edited.revision;
-    edited.title = "Changed after submission".into();
-    save_inventory(&service, &actor, edited, rev).unwrap();
-    assert!(service.run_next_job("changed-frozen-inventory").unwrap());
-    service.resume_bulk_library().unwrap();
-    assert_eq!(service.bulk_library(&actor, next.id).unwrap().failed, 1);
-    assert!(
-        service
-            .bulk_library_members(&actor, next.id, None, 20)
-            .unwrap()
-            .items[0]
-            .job_id
-            .is_none()
-    );
-}
-
-#[test]
 fn bulk_discovery_preserves_nested_members_and_paginates_more_than_one_guided_page() {
     let (_root, _store, actor, service, collection) = setup();
     let mut files = Vec::new();
@@ -1923,47 +829,6 @@ fn bulk_discovery_preserves_nested_members_and_paginates_more_than_one_guided_pa
         cursor = Some(next.parse().unwrap());
     }
     assert_eq!(count, 130);
-}
-
-#[test]
-fn same_user_parallel_tracks_publish_without_losing_capture_outputs() {
-    let (_root, store, actor, service, collection) = setup();
-    let imported = derivative_import(&service, &actor, collection.id);
-    let service = Arc::new(
-        service.with_audio_converter(Arc::new(ConcurrentDerivativeEncoder(
-            std::sync::Barrier::new(2),
-        ))),
-    );
-    let jobs: [JobId; 2] = [1, 2].map(|position| {
-        service
-            .prepare_music_derivative(
-                &actor,
-                imported.capture_id,
-                derivative_command(&imported, position),
-                &command(),
-            )
-            .unwrap()
-    });
-    thread::scope(|scope| {
-        for _ in 0..2 {
-            let service = &service;
-            scope.spawn(move || service.run_next_job("parallel-tracks").unwrap());
-        }
-    });
-    for job in jobs {
-        assert_eq!(service.job(&actor, job).unwrap().state, JobState::Completed);
-    }
-    let capture = store.capture(imported.capture_id).unwrap();
-    assert_eq!(capture.representations.len(), 3);
-    store.reindex().unwrap();
-    assert_eq!(
-        store
-            .capture(imported.capture_id)
-            .unwrap()
-            .representations
-            .len(),
-        3
-    );
 }
 
 #[test]
@@ -2033,8 +898,6 @@ fn automatic_game_scan_recovers_later_pages_and_retains_direct_owners_and_manual
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -2452,7 +1315,6 @@ fn digital_purchases_preserve_native_originals_and_play_without_encoders() {
         )
         .unwrap();
     assert!(plan.packages[0].analysis_available);
-    assert!(!plan.packages[0].preparation_available);
     let key = command();
     let submitted = StartIngestCommand {
         purchase: None,
@@ -2460,8 +1322,6 @@ fn digital_purchases_preserve_native_originals_and_play_without_encoders() {
         plan,
         analysis: collector_app::IngestAnalysisPolicy::Automatic,
         enrichment: IngestEnrichmentPolicy::Automatic,
-        prepare_music: false,
-        audio_preparation: None,
         destination: None,
     };
     let accepted = service
@@ -2485,7 +1345,7 @@ fn digital_purchases_preserve_native_originals_and_play_without_encoders() {
         .find(|step| step.step == "metadata")
         .unwrap();
     assert_eq!(lookup.state, collector_app::IngestStepState::Skipped);
-    assert!(lookup.message.is_some() && !lookup.retryable && !lookup.skippable);
+    assert!(lookup.message.is_some() && !lookup.retryable);
     let item = detail.summary.target_item_id.unwrap();
     let raw = store.item(item).unwrap();
     assert!(raw.specimens.is_empty());
@@ -2502,7 +1362,9 @@ fn digital_purchases_preserve_native_originals_and_play_without_encoders() {
         .filter(|row| row.primary_playback())
         .collect::<Vec<_>>();
     assert_eq!(rows.len(), 2, "{detail:?}");
-    assert!(rows.iter().all(|r| r.profile.is_none() && !r.can_prepare));
+    assert!(rows.iter().all(|r| !r.is_disc_track));
+    assert!(rows[0].can_export_flac);
+    assert!(!rows[1].can_export_flac);
     assert_eq!(rows[0].sample_rate(), 96_000);
     assert_eq!(rows[0].frame_count.0, 24_000);
     assert_eq!(rows[0].title, "FLAC original");
@@ -3378,7 +2240,7 @@ fn album_playback_uses_available_discs_while_release_media_remain_missing() {
 }
 
 #[test]
-fn cd_album_plays_from_originals_and_stays_ready_with_opus_only_tracks() {
+fn cd_album_plays_from_originals_and_survives_reindex() {
     let (_root, store, actor, service, collection) = setup();
     let album = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
     let imported = derivative_import(&service, &actor, collection.id);
@@ -3386,7 +2248,6 @@ fn cd_album_plays_from_originals_and_stays_ready_with_opus_only_tracks() {
     let revision = capture.revision;
     capture.association.item_id = Some(album.id);
     Catalog::save_capture(store.as_ref(), capture, revision).unwrap();
-    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
     let attention_query = BrowseQuery {
         collection_id: Some(collection.id),
         ..Default::default()
@@ -3405,8 +2266,6 @@ fn cd_album_plays_from_originals_and_stays_ready_with_opus_only_tracks() {
         )
     };
     rebuild_library_summaries(&service);
-    // The CD originals play through live conversion before any saved copy
-    // exists, so the album's row is ready and not missing from Playable.
     assert!(row_ready(&service));
     assert!(
         service
@@ -3436,44 +2295,6 @@ fn cd_album_plays_from_originals_and_stays_ready_with_opus_only_tracks() {
             .iter()
             .any(|entry| entry.id == album.id)
     );
-    for position in 1..=2 {
-        let mut request = derivative_command(&imported, position);
-        request.profile = ConversionProfile::Opus {
-            bitrate_kbps: if position == 1 { 128 } else { 192 },
-        };
-        let job = service
-            .prepare_music_derivative(&actor, imported.capture_id, request, &command())
-            .unwrap();
-        while service.run_next_job("album-opus-readiness").unwrap() {}
-        assert_eq!(service.job(&actor, job).unwrap().state, JobState::Completed);
-        let ready = true;
-        assert_eq!(
-            matches!(
-                service
-                    .item_presented(&actor, album.id)
-                    .unwrap()
-                    .album_playback,
-                Some(collector_app::AlbumPlaybackReadiness::Ready)
-            ),
-            ready
-        );
-        rebuild_library_summaries(&service);
-        assert!(
-            service
-                .library_entries(
-                    &actor,
-                    BrowseQuery {
-                        filter: BrowseFilter::Playable,
-                        ..attention_query.clone()
-                    }
-                )
-                .unwrap()
-                .items
-                .iter()
-                .any(|entry| entry.id == album.id)
-        );
-        assert_eq!(row_ready(&service), ready);
-    }
     let snapshot = service
         .album_playback_snapshot(&actor, album.id, None)
         .unwrap();
@@ -3488,27 +2309,19 @@ fn cd_album_plays_from_originals_and_stays_ready_with_opus_only_tracks() {
             .find(|row| {
                 row.source_representation_id == target.source_representation_id
                     && row.track_position == target.track_position
-                    && matches!(
-                        row.state,
-                        collector_app::MusicTrackAvailabilityState::Available { .. }
-                    )
             })
             .unwrap();
-        assert!(matches!(live.profile, Some(ConversionProfile::Opus { .. })));
+        assert!(live.is_disc_track && live.can_export_flac);
         let recorded = recorded_rows
             .iter()
             .find(|row| {
                 row.source_representation_id == live.source_representation_id
                     && row.track_position == live.track_position
-                    && row.profile == live.profile
             })
             .unwrap();
-        assert_eq!(recorded.start_frame, live.start_frame);
-        assert_eq!(recorded.frame_count, live.frame_count);
-        assert_eq!(
-            serde_json::to_value(&recorded.state).unwrap(),
-            serde_json::to_value(&live.state).unwrap()
-        );
+        assert!(recorded.is_disc_track && recorded.can_export_flac);
+        assert!(recorded.frame_count.0 > 0);
+        assert!(live.frame_count.0 > 0);
     }
     store.reindex().unwrap();
     rebuild_library_summaries(&service);
@@ -3853,7 +2666,6 @@ fn automatic_and_one_click_cd_checks_confirm_only_matching_audio_and_recover() {
             &actor,
             collection.id,
             UpdateCdLibrarySettings {
-                opus_import: None,
                 expected_revision: Revision(0),
                 check_accuraterip_on_ingest: true,
                 maximum_offset: 0,
@@ -3909,8 +2721,6 @@ fn automatic_and_one_click_cd_checks_confirm_only_matching_audio_and_recover() {
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -3923,7 +2733,6 @@ fn automatic_and_one_click_cd_checks_confirm_only_matching_audio_and_recover() {
             &actor,
             collection.id,
             UpdateCdLibrarySettings {
-                opus_import: None,
                 expected_revision: Revision(1),
                 check_accuraterip_on_ingest: false,
                 maximum_offset: 1,
@@ -3998,12 +2807,10 @@ fn automatic_and_one_click_cd_checks_confirm_only_matching_audio_and_recover() {
         .preview_bulk_library(
             &actor,
             PreviewBulkLibrary {
-                profile: collector_core::ConversionProfile::Flac,
                 kind: BulkLibraryKind::AccurateRip,
                 metadata_mode: collector_app::MetadataBatchMode::Lookup,
                 acquire_artwork: None,
                 selection: LibrarySelection::Explicit { items: vec![item] },
-                sources: Default::default(),
             },
             &command(),
         )
@@ -4063,7 +2870,6 @@ fn automatic_and_one_click_cd_checks_confirm_only_matching_audio_and_recover() {
         .preview_bulk_library(
             &actor,
             PreviewBulkLibrary {
-                profile: collector_core::ConversionProfile::Flac,
                 kind: BulkLibraryKind::AccurateRip,
                 metadata_mode: collector_app::MetadataBatchMode::Lookup,
                 acquire_artwork: None,
@@ -4085,7 +2891,6 @@ fn automatic_and_one_click_cd_checks_confirm_only_matching_audio_and_recover() {
                     },
                     exclusions: vec![],
                 },
-                sources: Default::default(),
             },
             &command(),
         )
@@ -4114,7 +2919,6 @@ fn automatic_and_one_click_cd_checks_confirm_only_matching_audio_and_recover() {
             &actor,
             collection.id,
             UpdateCdLibrarySettings {
-                opus_import: None,
                 expected_revision: Revision(2),
                 check_accuraterip_on_ingest: false,
                 maximum_offset: 0,
@@ -4226,8 +3030,6 @@ fn automatic_and_one_click_cd_checks_confirm_only_matching_audio_and_recover() {
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -4339,181 +3141,7 @@ fn digital_album_editions_use_existing_page_before_expansion_and_check_bonus_lay
 }
 
 #[test]
-fn wav_digital_originals_prepare_native_flac_without_reencoding_mp3_or_flac() {
-    use collector_app::MusicTrackAvailabilityState;
-    let Some(flac) = encoders::flac() else {
-        return;
-    };
-    let (_root, store, actor, service, collection) = setup();
-    let tool = collector_providers::ConfiguredEncoder::probe(
-        collector_providers::EncoderKind::Flac,
-        &flac,
-    )
-    .unwrap();
-    let service = service.with_audio_converter(Arc::new(
-        collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap(),
-    ));
-    let clean_wav = include_bytes!("../fixtures/digital-audio/03.wav").as_slice();
-    let mut original_with_suffix = clean_wav.to_vec();
-    original_with_suffix.extend(b"ID3\xffuninterpreted trailer\xff");
-    let wav = original_with_suffix.as_slice();
-    let flac = include_bytes!("../fixtures/digital-audio/01.flac").as_slice();
-    let mp3 = include_bytes!("../fixtures/digital-audio/02.mp3").as_slice();
-    let mut stereo = wav.to_vec();
-    stereo[22..24].copy_from_slice(&2u16.to_le_bytes());
-    stereo[28..32].copy_from_slice(&576000u32.to_le_bytes());
-    stereo[32..34].copy_from_slice(&6u16.to_le_bytes());
-    let detail = admit_reviewed_digital_test_package(
-        &service,
-        &actor,
-        collection.id,
-        &["01.flac", "03.wav", "04.wav", "02.mp3"],
-        &[flac, wav, &stereo, mp3],
-    );
-    assert_eq!(
-        service
-            .provisional_import(&actor, detail.summary.import_id)
-            .unwrap()
-            .limitations
-            .len(),
-        1
-    );
-    let item_id = detail.summary.target_item_id.unwrap();
-    let item = store.item(item_id).unwrap();
-    assert!(item.specimens.is_empty());
-    let source = item.captures[0].representations[0].id;
-    let original = resource_bytes(service.representation(&actor, item_id, source, 1).unwrap());
-    assert_eq!(original, wav);
-    let rows = service
-        .recorded_music_track_availability(&actor, item_id)
-        .unwrap();
-    let wave = rows.iter().find(|r| r.track_position == 2).unwrap();
-    assert_eq!(wave.sample_rate(), 96000);
-    assert_eq!(wave.audio_format.as_ref().unwrap().channels, 1);
-    assert_eq!(
-        wave.audio_format.as_ref().unwrap().bits_per_sample,
-        Some(24)
-    );
-    assert!(wave.can_prepare);
-    assert!(matches!(
-        wave.state,
-        MusicTrackAvailabilityState::Unavailable { .. }
-    ));
-    assert!(
-        rows.iter()
-            .filter(|r| r.primary_playback() && !matches!(r.track_position, 2 | 3))
-            .all(|r| r.profile.is_none() && !r.can_prepare)
-    );
-    let plan = service
-        .music_album_preparation_plan(&actor, item_id, &collector_core::ConversionProfile::Flac)
-        .unwrap();
-    assert!(plan.can_submit, "{plan:?}");
-    let request = collector_app::PrepareMusicAlbum {
-        profile: collector_core::ConversionProfile::Flac,
-        source_representation_ids: vec![source],
-    };
-    let key = command();
-    let batch = service
-        .prepare_music_album(&actor, item_id, request.clone(), &key)
-        .unwrap();
-    provider_drain(&service);
-    let batch = service
-        .music_preparation_batch(&actor, batch.batch_id)
-        .unwrap();
-    assert_eq!(batch.succeeded, 4, "{batch:?}");
-    assert_eq!(
-        batch
-            .members
-            .iter()
-            .filter(|m| m.state == collector_app::MusicPreparationMemberState::Succeeded)
-            .count(),
-        2
-    );
-    assert_eq!(
-        batch
-            .members
-            .iter()
-            .filter(|m| m.state == collector_app::MusicPreparationMemberState::AlreadyAvailable)
-            .count(),
-        2
-    );
-    assert_eq!(
-        service
-            .prepare_music_album(&actor, item_id, request, &key)
-            .unwrap()
-            .batch_id,
-        batch.batch_id
-    );
-    let item = store.item(item_id).unwrap();
-    assert_eq!(item.captures[0].representations.len(), 3);
-    let rows = service
-        .recorded_music_track_availability(&actor, item_id)
-        .unwrap();
-    let wave = rows.iter().find(|r| r.track_position == 2).unwrap();
-    let MusicTrackAvailabilityState::Available {
-        representation_id,
-        file_index,
-        ..
-    } = wave.state
-    else {
-        panic!("{wave:?}")
-    };
-    let encoded = resource_bytes(
-        service
-            .representation(&actor, item_id, representation_id, file_index)
-            .unwrap(),
-    );
-    let mut source_pcm =
-        junk_libs_pcm::WavReader::open(std::io::Cursor::new(clean_wav), &mut || Ok(())).unwrap();
-    junk_libs_pcm::validate_flac(
-        &[(0, 96000)],
-        &mut source_pcm,
-        &mut std::io::Cursor::new(&encoded),
-        96000,
-        &mut || Ok(()),
-    )
-    .unwrap();
-    assert_eq!(
-        service
-            .album_playback_snapshot(&actor, item_id, None)
-            .unwrap()
-            .tracks
-            .len(),
-        4
-    );
-    let summaries = service
-        .capture_processing_summaries(&actor, item.captures[0].id, source, None, 20)
-        .unwrap();
-    let analysis = summaries
-        .items
-        .iter()
-        .find(|s| s.operation.as_str() == "org.junk.music.import-analysis")
-        .unwrap();
-    assert_eq!(analysis.limitations.len(), 1);
-    let output: collector_modules::music::MusicImportAnalysisOutput =
-        analysis.result.parse().unwrap();
-    let manifest = output.file_tracks.unwrap();
-    assert_eq!(
-        manifest.tracks[1].wav_trailing_bytes,
-        (wav.len() - clean_wav.len()) as u64
-    );
-    store.reindex().unwrap();
-    let rows = service
-        .recorded_music_track_availability(&actor, item_id)
-        .unwrap();
-    assert!(
-        rows.iter()
-            .filter(|row| row.primary_playback())
-            .all(|r| matches!(r.state, MusicTrackAvailabilityState::Available { .. }))
-    );
-    assert_eq!(
-        resource_bytes(service.representation(&actor, item_id, source, 1).unwrap()),
-        wav
-    );
-}
-
-#[test]
-fn wav_preservation_without_encoder_and_private_audio_do_not_advertise_playback_or_leak() {
+fn wav_preservation_and_private_audio_do_not_leak() {
     use collector_app::MusicTrackAvailabilityState;
     let (_root, store, actor, service, collection) = setup();
     let wav = include_bytes!("../fixtures/digital-audio/03.wav").as_slice();
@@ -4534,10 +3162,10 @@ fn wav_preservation_without_encoder_and_private_audio_do_not_advertise_playback_
         .filter(|row| row.primary_playback())
         .collect::<Vec<_>>();
     assert_eq!(rows.len(), 1);
-    assert!(!rows[0].can_prepare);
+    assert!(rows[0].can_export_flac);
     assert!(matches!(
         rows[0].state,
-        MusicTrackAvailabilityState::Unavailable { .. }
+        MusicTrackAvailabilityState::Available { ref media_type, .. } if media_type == "audio/wav"
     ));
     assert_eq!(
         resource_bytes(service.representation(&actor, item, source, 0).unwrap()),
@@ -4562,58 +3190,14 @@ fn wav_preservation_without_encoder_and_private_audio_do_not_advertise_playback_
     assert!(service.representation(&viewer, item, source, 0).is_err());
     assert!(
         service
-            .prepare_music_album(
+            .export_music_flac(
                 &viewer,
                 item,
-                collector_app::PrepareMusicAlbum {
-                    profile: collector_core::ConversionProfile::Flac,
-                    source_representation_ids: vec![source]
-                },
-                &command()
+                source,
+                1,
+                &mut |_, _, _, _, _| unreachable!(),
+                &mut || Ok(()),
             )
-            .is_err()
-    );
-    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-    let capture = store.item(item).unwrap().captures[0].id;
-    let job = service
-        .prepare_configured_music_track(
-            &actor,
-            item,
-            capture,
-            collector_app::PrepareMusicTrack {
-                source_representation_id: source,
-                profile: ConversionProfile::Flac,
-            },
-            1,
-            &command(),
-        )
-        .unwrap();
-    provider_drain(&service);
-    assert_eq!(service.job(&actor, job).unwrap().state, JobState::Completed);
-    let rows = service
-        .recorded_music_track_availability(&actor, item)
-        .unwrap();
-    let MusicTrackAvailabilityState::Available {
-        representation_id, ..
-    } = rows[0].state
-    else {
-        panic!("{rows:?}")
-    };
-    assert!(
-        service
-            .representation(&viewer, item, representation_id, 0)
-            .is_err(),
-        "a private WAV's FLAC must stay private even through a direct media URL"
-    );
-    assert!(
-        service
-            .recorded_music_track_availability(&viewer, item)
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        service
-            .export_music_flac(&viewer, item, source, 1, &mut || Ok(()))
             .is_err()
     );
     let malformed = &wav[..wav.len() - 1];
@@ -4634,79 +3218,11 @@ fn wav_preservation_without_encoder_and_private_audio_do_not_advertise_playback_
 }
 
 #[test]
-fn wav_preparation_cancellation_and_changed_source_never_publish_success() {
-    for corrupt in [false, true] {
-        let (root, store, actor, service, collection) = setup();
-        let encoder = Arc::new(DerivativeFixtureEncoder::new());
-        let service = service.with_audio_converter(encoder.clone());
-        let wav = include_bytes!("../fixtures/digital-audio/03.wav").as_slice();
-        let detail =
-            admit_digital_test_package(&service, &actor, collection.id, &["03.wav"], &[wav]);
-        let item = detail.summary.target_item_id.unwrap();
-        let capture = &store.item(item).unwrap().captures[0];
-        let source = capture.representations[0].id;
-        if corrupt {
-            let path = files_named(&root.path().join("archive"), "03.wav")
-                .pop()
-                .unwrap();
-            let mut changed = wav.to_vec();
-            changed[44] ^= 1;
-            std::fs::write(path, changed).unwrap();
-        }
-        // Catalog reads and admission use frozen observations, not live payload scans.
-        assert!(
-            service
-                .recorded_music_track_availability(&actor, item)
-                .unwrap()[0]
-                .can_prepare
-        );
-        let job = service
-            .prepare_configured_music_track(
-                &actor,
-                item,
-                capture.id,
-                collector_app::PrepareMusicTrack {
-                    source_representation_id: source,
-                    profile: ConversionProfile::Flac,
-                },
-                1,
-                &command(),
-            )
-            .unwrap();
-        if !corrupt {
-            service.cancel_job(&actor, job, &command()).unwrap();
-        }
-        provider_drain(&service);
-        assert_eq!(
-            service.job(&actor, job).unwrap().state,
-            if corrupt {
-                JobState::Failed
-            } else {
-                JobState::Cancelled
-            }
-        );
-        assert_eq!(encoder.calls.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            store.item(item).unwrap().captures[0].representations.len(),
-            1
-        );
-    }
-}
-
-#[test]
-fn wav_completion_tagged_original_artwork_native_flac_and_portable_export() {
-    let Some(flac) = encoders::flac() else {
+fn wav_completion_tagged_original_artwork_and_portable_flac_export() {
+    let Some(ffmpeg) = encoders::ffmpeg() else {
         return;
     };
     let (_root, store, actor, service, collection) = setup();
-    let tool = collector_providers::ConfiguredEncoder::probe(
-        collector_providers::EncoderKind::Flac,
-        &flac,
-    )
-    .unwrap();
-    let service = service.with_audio_converter(Arc::new(
-        collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap(),
-    ));
     let bytes = include_bytes!("../fixtures/digital-audio/03-tagged.wav");
     let detail = admit_digital_test_package(&service, &actor, collection.id, &["03.wav"], &[bytes]);
     let id = detail.summary.target_item_id.unwrap();
@@ -4727,43 +3243,62 @@ fn wav_completion_tagged_original_artwork_native_flac_and_portable_export() {
         ),
         ("WAV title", Some(2), Some(7))
     );
-    let batch = service
-        .prepare_music_album(
-            &actor,
-            id,
-            collector_app::PrepareMusicAlbum {
-                profile: collector_core::ConversionProfile::Flac,
-                source_representation_ids: vec![source],
-            },
-            &command(),
-        )
+    assert!(rows[0].can_export_flac);
+    // Encode the WAV PCM to untagged FLAC via ffmpeg to simulate the conversion cache.
+    let mut pcm = Vec::new();
+    {
+        use junk_libs_pcm::IntegerPcmReader as _;
+        let mut reader =
+            junk_libs_pcm::WavReader::open(std::io::Cursor::new(bytes), &mut || Ok(())).unwrap();
+        let mut buf = [0u8; 4096];
+        loop {
+            let frames = reader.read_pcm(&mut buf).unwrap();
+            if frames == 0 {
+                break;
+            }
+            pcm.extend_from_slice(&buf[..frames * 3]);
+        }
+    }
+    let mut child = std::process::Command::new(&ffmpeg)
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "s24le",
+            "-ar",
+            "96000",
+            "-ac",
+            "1",
+            "-i",
+            "pipe:0",
+            "-c:a",
+            "flac",
+            "-compression_level",
+            "5",
+            "-f",
+            "flac",
+            "pipe:1",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
-    provider_drain(&service);
-    assert_eq!(
-        service
-            .music_preparation_batch(&actor, batch.batch_id)
-            .unwrap()
-            .failed,
-        0
-    );
-    let rows = service
-        .recorded_music_track_availability(&actor, id)
-        .unwrap();
-    let collector_app::MusicTrackAvailabilityState::Available {
-        representation_id,
-        file_index,
-        ..
-    } = rows[0].state
-    else {
-        panic!("{rows:?}")
+    child.stdin.take().unwrap().write_all(&pcm).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "ffmpeg flac encode failed");
+    let cached_flac = out.stdout;
+
+    let mut resolve_cached = |_item: ItemId,
+                              _src: RepresentationId,
+                              _coord: collector_app::StreamCoordinate,
+                              codec: collector_app::CacheCodec,
+                              _cp: &mut dyn FnMut() -> Result<()>|
+     -> Result<Box<dyn collector_app::MediaReader>> {
+        assert_eq!(codec, collector_app::CacheCodec::Flac);
+        Ok(Box::new(std::io::Cursor::new(cached_flac.clone())))
     };
-    let retained = resource_bytes(
-        service
-            .representation(&actor, id, representation_id, file_index)
-            .unwrap(),
-    );
     let exported = service
-        .export_music_flac(&actor, id, source, 1, &mut || Ok(()))
+        .export_music_flac(&actor, id, source, 1, &mut resolve_cached, &mut || Ok(()))
         .unwrap();
     assert!(exported.download_name.contains("Tagged WAV album"));
     assert!(exported.download_name.ends_with(".flac"));
@@ -4789,33 +3324,17 @@ fn wav_completion_tagged_original_artwork_native_flac_and_portable_export() {
         resource_bytes(service.representation(&actor, id, source, 0).unwrap()),
         bytes
     );
-    assert_eq!(
-        resource_bytes(
-            service
-                .representation(&actor, id, representation_id, file_index)
-                .unwrap()
-        ),
-        retained
-    );
     assert!(
         service
-            .export_music_flac(&actor, id, source, 1, &mut || Err(Error::JobCancelled))
+            .export_music_flac(&actor, id, source, 1, &mut resolve_cached, &mut || Err(
+                Error::JobCancelled
+            ),)
             .is_err()
-    );
-    let missing = CollectionService::new(store.clone(), Arc::new(Registry::default()));
-    assert_eq!(
-        resource_bytes(
-            missing
-                .export_music_flac(&actor, id, source, 1, &mut || Ok(()))
-                .unwrap()
-        ),
-        retained,
-        "missing modules must retain authorized historical FLAC downloads"
     );
     let review = service.metadata_review(&actor, id).unwrap();
     service.update_metadata_authority(&actor,id,UpdateMetadataAuthorityCommand {expected_revision:review.revision,change:MetadataAuthorityChange::SetDomainOverrides{overrides:ModuleData{module:ModuleId("org.junk.music".into()),schema_version:1,payload:RawJson::from_value(serde_json::json!({"artist":"My artist","track_overrides":[{"source_representation_id":source,"track_position":1,"title":"私のタイトル","disc_position":3,"display_position":9}]}))}}},&command()).unwrap();
     let exported = service
-        .export_music_flac(&actor, id, source, 1, &mut || Ok(()))
+        .export_music_flac(&actor, id, source, 1, &mut resolve_cached, &mut || Ok(()))
         .unwrap();
     assert!(exported.download_name.starts_with("03-09"));
     assert!(exported.download_name.contains("私のタイトル"));
@@ -4893,8 +3412,6 @@ fn retry_skipped_identification_uses_saved_wavs_and_disc_assignments() {
                 plan,
                 analysis: IngestAnalysisPolicy::PreserveOnly,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -4960,7 +3477,7 @@ fn retry_skipped_identification_uses_saved_wavs_and_disc_assignments() {
     let queued = retry();
     let intent = store.guided_ingest_intent(id).unwrap().unwrap();
     assert!(!intent.settled);
-    assert!(intent.enrichment_error.is_none() && intent.preparation_error.is_none());
+    assert!(intent.enrichment_error.is_none());
     provider_drain(&service);
     let completed = retry();
     assert!(
@@ -5002,13 +3519,6 @@ fn retry_skipped_identification_uses_saved_wavs_and_disc_assignments() {
         serde_json::to_value(completed.import.files).unwrap(),
         serde_json::to_value(before.import.files).unwrap()
     );
-}
-
-#[test]
-fn preserved_file_analysis_retry_resumes_requested_wav_preparation() {
-    if encoders::flac().is_some() {
-        preserved_file_analysis_retry(false, true);
-    }
 }
 
 #[test]
@@ -5681,10 +4191,8 @@ fn album_zip_reuses_well_tagged_flac_originals_upgrades_untagged_and_writes_no_d
     // Server-side eligibility reports FLAC ready for the whole album.
     let coverage = service.music_album_coverage(&actor, item_id).unwrap();
     assert!(coverage.album_zip_available);
-    assert_eq!(
-        coverage.album_export_profiles,
-        vec![ConversionProfile::Flac]
-    );
+    assert!(coverage.album_zip_all_lossless);
+    assert!(coverage.album_opus_available);
     let catalog = service
         .collection_music_exports(&actor, collection.id)
         .unwrap();
@@ -5737,12 +4245,14 @@ fn album_zip_reuses_well_tagged_flac_originals_upgrades_untagged_and_writes_no_d
 
     // Before adding cover or overriding metadata: track 1's tags match the album
     // metadata, so its original FLAC bytes are reused directly; track 2 is upgraded.
-    let mut no_live = |_pcm: Box<dyn junk_libs_pcm::IntegerPcmReader>,
-                       _frames: u64,
-                       _meta: &junk_libs_pcm::flac::ExportMetadata,
-                       _out: &mut dyn std::io::Write,
-                       _cp: &mut dyn FnMut() -> Result<()>|
-     -> Result<()> { unreachable!("live FLAC encoder not expected") };
+    let mut no_cache = |_item: ItemId,
+                        _src: RepresentationId,
+                        _coord: collector_app::StreamCoordinate,
+                        _codec: collector_app::CacheCodec,
+                        _cp: &mut dyn FnMut() -> Result<()>|
+     -> Result<Box<dyn collector_app::MediaReader>> {
+        unreachable!("cache resolver not expected")
+    };
     let plan = service
         .prepare_music_album_zip(
             &actor,
@@ -5754,7 +4264,7 @@ fn album_zip_reuses_well_tagged_flac_originals_upgrades_untagged_and_writes_no_d
     assert!(plan.download_name.ends_with(".zip"));
     let mut zip_bytes = Vec::new();
     service
-        .stream_music_album_zip(&actor, plan, &mut zip_bytes, &mut no_live, &mut || Ok(()))
+        .stream_music_album_zip(&actor, plan, &mut zip_bytes, &mut no_cache, &mut || Ok(()))
         .unwrap();
     let entries = parse_zip(&zip_bytes);
     assert_eq!(entries.len(), 2, "expected 2 FLAC tracks");
@@ -5828,7 +4338,7 @@ fn album_zip_reuses_well_tagged_flac_originals_upgrades_untagged_and_writes_no_d
             &actor,
             updated_plan,
             &mut updated_zip,
-            &mut no_live,
+            &mut no_cache,
             &mut || Ok(()),
         )
         .unwrap();
@@ -5884,7 +4394,7 @@ fn album_zip_reuses_well_tagged_flac_originals_upgrades_untagged_and_writes_no_d
             &actor,
             stale_plan,
             &mut aborted_zip,
-            &mut no_live,
+            &mut no_cache,
             &mut || Ok(()),
         )
         .unwrap_err();
@@ -5920,112 +4430,63 @@ fn album_zip_reuses_well_tagged_flac_originals_upgrades_untagged_and_writes_no_d
 #[test]
 fn album_zip_streams_tagged_opus_album_with_cover_and_reports_coverage() {
     use std::collections::BTreeMap;
-    struct ValidOpusFixtureEncoder;
-    impl collector_app::AudioConversionPort for ValidOpusFixtureEncoder {
-        fn configured_availability(
-            &self,
-            profile: &ConversionProfile,
-        ) -> collector_app::EncoderAvailability {
-            match profile {
-                ConversionProfile::Opus { .. } => collector_app::EncoderAvailability::Available {
-                    encoder: "opusenc".into(),
-                    version: "opus-fixture 1".into(),
-                },
-                ConversionProfile::Flac => collector_app::EncoderAvailability::Unavailable {
-                    reason: "not needed".into(),
-                },
-            }
-        }
-        fn availability(&self, recipe: &ConversionRecipe) -> collector_app::EncoderAvailability {
-            match recipe.settings {
-                ConversionSettings::Opus { .. } => collector_app::EncoderAvailability::Available {
-                    encoder: "opusenc".into(),
-                    version: "opus-fixture 1".into(),
-                },
-                ConversionSettings::Flac { .. } => {
-                    collector_app::EncoderAvailability::Unavailable {
-                        reason: "not needed".into(),
-                    }
+    fn minimal_ogg_opus() -> Vec<u8> {
+        fn ogg_crc(bytes: &[u8]) -> u32 {
+            let mut crc = 0u32;
+            for &b in bytes {
+                crc ^= u32::from(b) << 24;
+                for _ in 0..8 {
+                    crc = if crc & 0x8000_0000 != 0 {
+                        (crc << 1) ^ 0x04c1_1db7
+                    } else {
+                        crc << 1
+                    };
                 }
             }
+            crc
         }
-        fn convert(
-            &self,
-            recipe: &ConversionRecipe,
-            _source: &mut dyn junk_libs_pcm::IntegerPcmReader,
-            scratch: &mut dyn collector_app::ConversionScratch,
-            _execution: &mut dyn collector_app::ProcessingExecutionContext,
-        ) -> Result<collector_app::ConversionValidation> {
-            fn ogg_crc(bytes: &[u8]) -> u32 {
-                let mut crc = 0u32;
-                for &b in bytes {
-                    crc ^= u32::from(b) << 24;
-                    for _ in 0..8 {
-                        crc = if crc & 0x8000_0000 != 0 {
-                            (crc << 1) ^ 0x04c1_1db7
-                        } else {
-                            crc << 1
-                        };
-                    }
-                }
-                crc
-            }
-            fn push_page(
-                out: &mut Vec<u8>,
-                header_type: u8,
-                granule: u64,
-                serial: u32,
-                seq: u32,
-                payload: &[u8],
-            ) {
-                let mut page = Vec::new();
-                page.extend_from_slice(b"OggS");
-                page.push(0);
-                page.push(header_type);
-                page.extend_from_slice(&granule.to_le_bytes());
-                page.extend_from_slice(&serial.to_le_bytes());
-                page.extend_from_slice(&seq.to_le_bytes());
-                page.extend_from_slice(&0u32.to_le_bytes());
-                page.push(1);
-                page.push(payload.len() as u8);
-                page.extend_from_slice(payload);
-                let crc = ogg_crc(&page);
-                page[22..26].copy_from_slice(&crc.to_le_bytes());
-                out.extend_from_slice(&page);
-            }
-            let serial = 0x4242_1234u32;
-            let mut opus = Vec::new();
-            let mut head = b"OpusHead".to_vec();
-            head.extend_from_slice(&[1, 2]);
-            head.extend_from_slice(&312u16.to_le_bytes());
-            head.extend_from_slice(&48000u32.to_le_bytes());
-            head.extend_from_slice(&0i16.to_le_bytes());
-            head.push(0);
-            push_page(&mut opus, 0x02, 0, serial, 0, &head);
-            let mut tags = b"OpusTags".to_vec();
-            tags.extend_from_slice(&4u32.to_le_bytes());
-            tags.extend_from_slice(b"test");
-            tags.extend_from_slice(&0u32.to_le_bytes());
-            push_page(&mut opus, 0x00, 0, serial, 1, &tags);
-            push_page(&mut opus, 0x04, 960, serial, 2, &[0xf8, 0xff, 0xfe]);
-
-            scratch.write_all(&opus).unwrap();
-            scratch.flush().unwrap();
-            Ok(collector_app::ConversionValidation {
-                media_type: "audio/ogg; codecs=opus".into(),
-                bytes: ByteLength(opus.len() as u64),
-                digest: Digest::sha256(&opus),
-                decoded_format: recipe.output_format.clone(),
-                decoded_frames: (recipe.tracks[0].length.0 * 160).div_ceil(147),
-                lossless_pcm_equal: false,
-                encoder_delay_frames: 312,
-                end_padding_frames: 0,
-            })
+        fn push_page(
+            out: &mut Vec<u8>,
+            header_type: u8,
+            granule: u64,
+            serial: u32,
+            seq: u32,
+            payload: &[u8],
+        ) {
+            let mut page = Vec::new();
+            page.extend_from_slice(b"OggS");
+            page.push(0);
+            page.push(header_type);
+            page.extend_from_slice(&granule.to_le_bytes());
+            page.extend_from_slice(&serial.to_le_bytes());
+            page.extend_from_slice(&seq.to_le_bytes());
+            page.extend_from_slice(&0u32.to_le_bytes());
+            page.push(1);
+            page.push(payload.len() as u8);
+            page.extend_from_slice(payload);
+            let crc = ogg_crc(&page);
+            page[22..26].copy_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&page);
         }
+        let serial = 0x4242_1234u32;
+        let mut opus = Vec::new();
+        let mut head = b"OpusHead".to_vec();
+        head.extend_from_slice(&[1, 2]);
+        head.extend_from_slice(&312u16.to_le_bytes());
+        head.extend_from_slice(&48000u32.to_le_bytes());
+        head.extend_from_slice(&0i16.to_le_bytes());
+        head.push(0);
+        push_page(&mut opus, 0x02, 0, serial, 0, &head);
+        let mut tags = b"OpusTags".to_vec();
+        tags.extend_from_slice(&4u32.to_le_bytes());
+        tags.extend_from_slice(b"test");
+        tags.extend_from_slice(&0u32.to_le_bytes());
+        push_page(&mut opus, 0x00, 0, serial, 1, &tags);
+        push_page(&mut opus, 0x04, 960, serial, 2, &[0xf8, 0xff, 0xfe]);
+        opus
     }
 
-    let (_root, store, actor, service, collection) = setup();
-    let service = service.with_audio_converter(Arc::new(ValidOpusFixtureEncoder));
+    let (_root, _store, actor, service, collection) = setup();
     let wav = include_bytes!("../fixtures/digital-audio/03.wav").as_slice();
     let detail =
         admit_digital_test_package(&service, &actor, collection.id, &["01 - Synth.wav"], &[wav]);
@@ -6041,30 +4502,13 @@ fn album_zip_streams_tagged_opus_album_with_cover_and_reports_coverage() {
             &command(),
         )
         .unwrap();
-    let capture = &store.item(item_id).unwrap().captures[0];
-    let profile = ConversionProfile::Opus { bitrate_kbps: 128 };
-    let job = service
-        .prepare_configured_music_track(
-            &actor,
-            item_id,
-            capture.id,
-            collector_app::PrepareMusicTrack {
-                source_representation_id: capture.representations[0].id,
-                profile: profile.clone(),
-            },
-            1,
-            &command(),
-        )
-        .unwrap();
-    provider_drain(&service);
-    assert_eq!(service.job(&actor, job).unwrap().state, JobState::Completed);
 
     let coverage = service.music_album_coverage(&actor, item_id).unwrap();
     assert!(coverage.album_zip_available);
-    assert!(coverage.album_export_profiles.contains(&profile));
+    assert!(coverage.album_zip_all_lossless);
+    assert!(coverage.album_opus_available);
 
-    // Also verify on-the-fly FLAC encoding works for the raw WAV album even
-    // without a pre-made FLAC derivative.
+    // Verify cache-backed FLAC resolution works for the raw WAV album.
     let flac_plan = service
         .prepare_music_album_zip(
             &actor,
@@ -6073,21 +4517,17 @@ fn album_zip_streams_tagged_opus_album_with_cover_and_reports_coverage() {
             &mut || Ok(()),
         )
         .unwrap();
-    let mut live_called = false;
+    let mut cache_called = false;
     let flac_fixture = include_bytes!("../fixtures/digital-audio/01.flac").as_slice();
-    let mut live_encoder = |_pcm: Box<dyn junk_libs_pcm::IntegerPcmReader>,
-                            frames: u64,
-                            metadata: &junk_libs_pcm::flac::ExportMetadata,
-                            out: &mut dyn std::io::Write,
-                            cp: &mut dyn FnMut() -> Result<()>|
-     -> Result<()> {
-        live_called = true;
-        assert!(frames > 0);
-        junk_libs_pcm::flac::repack(&mut &flac_fixture[..], out, metadata, &mut || {
-            cp().map_err(std::io::Error::other)
-        })
-        .map_err(|e| Error::Unavailable(e.to_string()))?;
-        Ok(())
+    let mut cache_resolver = |_item: ItemId,
+                              _src: RepresentationId,
+                              _coord: collector_app::StreamCoordinate,
+                              codec: collector_app::CacheCodec,
+                              _cp: &mut dyn FnMut() -> Result<()>|
+     -> Result<Box<dyn collector_app::MediaReader>> {
+        cache_called = true;
+        assert_eq!(codec, collector_app::CacheCodec::Flac);
+        Ok(Box::new(std::io::Cursor::new(flac_fixture.to_vec())))
     };
     let mut live_zip = Vec::new();
     service
@@ -6095,13 +4535,13 @@ fn album_zip_streams_tagged_opus_album_with_cover_and_reports_coverage() {
             &actor,
             flac_plan,
             &mut live_zip,
-            &mut live_encoder,
+            &mut cache_resolver,
             &mut || Ok(()),
         )
         .unwrap();
     assert!(
-        live_called,
-        "raw WAV album must invoke on-the-fly FLAC encoder"
+        cache_called,
+        "raw WAV album must resolve untagged FLAC via cache callback"
     );
     assert!(live_zip.windows(4).any(|w| w == b"fLaC"));
 
@@ -6114,13 +4554,23 @@ fn album_zip_streams_tagged_opus_album_with_cover_and_reports_coverage() {
         )
         .unwrap();
     assert!(plan.download_name.ends_with(" (Opus 128k).zip"));
+    let opus_fixture = minimal_ogg_opus();
+    let mut opus_resolver = |_item: ItemId,
+                             _src: RepresentationId,
+                             _coord: collector_app::StreamCoordinate,
+                             codec: collector_app::CacheCodec,
+                             _cp: &mut dyn FnMut() -> Result<()>|
+     -> Result<Box<dyn collector_app::MediaReader>> {
+        assert_eq!(codec, collector_app::CacheCodec::Opus { bitrate_kbps: 128 });
+        Ok(Box::new(std::io::Cursor::new(opus_fixture.clone())))
+    };
     let mut zip_bytes = Vec::new();
     service
         .stream_music_album_zip(
             &actor,
             plan,
             &mut zip_bytes,
-            &mut |_pcm, _frames, _meta, _out, _cp| unreachable!(),
+            &mut opus_resolver,
             &mut || Ok(()),
         )
         .unwrap();
@@ -6194,7 +4644,8 @@ fn album_zip_tags_lossy_mp3_originals_and_blocks_failed_integrity_dumps() {
     let item_id = detail.summary.target_item_id.unwrap();
     let coverage = service.music_album_coverage(&actor, item_id).unwrap();
     assert!(coverage.album_zip_available);
-    assert!(coverage.album_export_profiles.is_empty());
+    assert!(!coverage.album_zip_all_lossless);
+    assert!(coverage.album_opus_available);
 
     let catalog = service
         .collection_music_exports(&actor, collection.id)
@@ -6218,7 +4669,7 @@ fn album_zip_tags_lossy_mp3_originals_and_blocks_failed_integrity_dumps() {
             &actor,
             plan,
             &mut zip_bytes,
-            &mut |_pcm, _frames, _meta, _out, _cp| unreachable!(),
+            &mut |_, _, _, _, _| unreachable!(),
             &mut || Ok(()),
         )
         .unwrap();
@@ -6237,7 +4688,8 @@ fn album_zip_tags_lossy_mp3_originals_and_blocks_failed_integrity_dumps() {
 
     let blocked_coverage = service.music_album_coverage(&actor, item_id).unwrap();
     assert!(!blocked_coverage.album_zip_available);
-    assert!(blocked_coverage.album_export_profiles.is_empty());
+    assert!(!blocked_coverage.album_zip_all_lossless);
+    assert!(!blocked_coverage.album_opus_available);
 
     let blocked_catalog = service
         .collection_music_exports(&actor, collection.id)
@@ -6289,7 +4741,7 @@ fn collection_zip_streams_multiple_albums_without_disk_cache() {
             &actor,
             plan,
             &mut zip_bytes,
-            &mut |_pcm, _frames, _meta, _out, _cp| unreachable!(),
+            &mut |_, _, _, _, _| unreachable!(),
             &mut || Ok(()),
         )
         .unwrap();

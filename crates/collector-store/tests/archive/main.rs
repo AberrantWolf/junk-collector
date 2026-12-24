@@ -5,14 +5,14 @@ use collector_app::{
     CollectionTypeAdministrationService, CollectionTypePort, CommandContext, ComponentDetails,
     ContentPort, CorrectLoanCommand, CreateAssetCommand, CreateCollectionCommand,
     CreateImportCommand, CredentialKind, DisposeSpecimenCommand, FrozenAcquisitionJob,
-    FrozenJobInput, FrozenPreparationMember, IdempotencyPort, ImportCandidate,
-    ImportCatalogSnapshotCommand, ImportDeclaredFile, ImportIdentityDecision, ImportPhase,
-    ImportPort, ImportRecord, ImportReviewDecision, ImportSourceKind, ImportSourceSummary,
-    ImportView, IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
-    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand, PrepareMusicAlbum,
-    PrepareMusicTrack, ProcessingExecutionContext, ProcessingPort, ProcessingQuery,
-    ProviderArtworkLink, ProviderPort, ProviderRequest, ProviderResponse, ProviderStreamResponse,
-    ProvisionalImportPort, PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
+    FrozenJobInput, IdempotencyPort, ImportCandidate, ImportCatalogSnapshotCommand,
+    ImportDeclaredFile, ImportIdentityDecision, ImportPhase, ImportPort, ImportRecord,
+    ImportReviewDecision, ImportSourceKind, ImportSourceSummary, ImportView,
+    IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
+    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand,
+    ProcessingExecutionContext, ProcessingPort, ProcessingQuery, ProviderArtworkLink, ProviderPort,
+    ProviderRequest, ProviderResponse, ProviderStreamResponse, ProvisionalImportPort,
+    PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
     RefreshProviderMetadataCommand, ReturnLoanCommand, ReturnedPossession, ReviewImportCommand,
     SaveItemCommand, SnapshotPort, SnapshotQuery, SnapshotRecord, SpecimenDetails,
     StartIngestCommand, StartLoanCommand, StartProcessingCommand, StreamingProviderPort,
@@ -297,26 +297,6 @@ fn subprocess_command_receipt_worker() {
     loop {
         std::thread::park();
     }
-}
-
-#[test]
-fn subprocess_derivative_worker() {
-    let Ok(root) = std::env::var("D072_CHILD_ROOT") else {
-        return;
-    };
-    let point = parse_publication_point(&std::env::var("D072_CHILD_POINT").unwrap());
-    let store = Arc::new(
-        Store::open_with_publication_fault(
-            Path::new(&root).join("archive"),
-            Path::new(&root).join("state"),
-            Arc::new(BlockAtPublicationPoint(point)),
-        )
-        .unwrap(),
-    );
-    let service = CollectionService::new(store, Arc::new(Registry::builtins()))
-        .with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-    let _ = service.run_next_job("derivative-child");
-    panic!("child derivative unexpectedly returned");
 }
 
 #[test]

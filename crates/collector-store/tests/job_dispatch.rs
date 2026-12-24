@@ -494,3 +494,87 @@ fn audio_connection_choice_survives_restart_fences_edits_and_requires_administra
             .remote_media_allowed
     );
 }
+
+#[test]
+fn audio_cache_settings_require_administrator_persist_and_enforce_revisions() {
+    use collector_app::{
+        AudioCachePolicy, CollectionService, CommandContext, DEFAULT_AUDIO_CACHE_MAX_BYTES,
+        DEFAULT_TRACKS_AHEAD, UpdateAudioCacheSettings,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("archive");
+    let state = dir.path().join("state");
+    let store = Arc::new(Store::open(&archive, &state).unwrap());
+    store
+        .create_user("owner", "audio cache owner password", true)
+        .unwrap();
+    store
+        .create_user("viewer", "audio cache viewer password", false)
+        .unwrap();
+    let (_, owner) = store
+        .login("owner", "audio cache owner password", "test")
+        .unwrap();
+    let (_, viewer) = store
+        .login("viewer", "audio cache viewer password", "test")
+        .unwrap();
+    let service = CollectionService::new(
+        store.clone(),
+        Arc::new(collector_modules::Registry::builtins()),
+    );
+
+    let defaults = AudioCachePolicy::default();
+    let initial = service
+        .audio_cache_settings(&owner.principal, defaults)
+        .unwrap();
+    assert_eq!(initial.revision, Revision(0));
+    assert_eq!(initial.max_bytes, DEFAULT_AUDIO_CACHE_MAX_BYTES);
+    assert_eq!(initial.tracks_ahead, DEFAULT_TRACKS_AHEAD);
+
+    let command = UpdateAudioCacheSettings {
+        expected_revision: Revision(0),
+        max_bytes: 2 * 1024 * 1024 * 1024,
+        tracks_ahead: 4,
+    };
+    let context = CommandContext::new(TransactionId::new().to_string()).unwrap();
+    assert!(matches!(
+        service.audio_cache_settings(&viewer.principal, defaults),
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        service.update_audio_cache_settings(&viewer.principal, defaults, command, &context),
+        Err(Error::Forbidden)
+    ));
+    let saved = service
+        .update_audio_cache_settings(&owner.principal, defaults, command, &context)
+        .unwrap();
+    assert_eq!(saved.revision, Revision(1));
+    assert_eq!(saved.max_bytes, 2 * 1024 * 1024 * 1024);
+    assert_eq!(saved.tracks_ahead, 4);
+
+    // Stale revision fails with Conflict.
+    assert!(matches!(
+        service.update_audio_cache_settings(
+            &owner.principal,
+            defaults,
+            command,
+            &CommandContext::new(TransactionId::new().to_string()).unwrap()
+        ),
+        Err(Error::Conflict)
+    ));
+
+    // Persists across restart even when startup defaults differ.
+    drop(service);
+    drop(store);
+    let reopened = Arc::new(Store::open(&archive, &state).unwrap());
+    let service =
+        CollectionService::new(reopened, Arc::new(collector_modules::Registry::builtins()));
+    let loaded = service
+        .audio_cache_policy(AudioCachePolicy {
+            max_bytes: 0,
+            tracks_ahead: 0,
+        })
+        .unwrap();
+    assert_eq!(loaded.revision, Revision(1));
+    assert_eq!(loaded.max_bytes, 2 * 1024 * 1024 * 1024);
+    assert_eq!(loaded.tracks_ahead, 4);
+}

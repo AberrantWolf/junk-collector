@@ -1,4 +1,3 @@
-import { preparationPreset, profileLabel, type PreparationPreset } from '../shared/audio-profiles';
 import { presentationLabel } from '../shared/presentation-labels';
 import React, {
   useEffect,
@@ -20,10 +19,9 @@ export type Props = {
   collections: S['PresentedCollection'][];
   onQuery: (v: { item?: string; batch?: string }) => void;
   onTask: (
-    page: 'metadata' | 'preparation' | 'imports' | 'review',
+    page: 'metadata' | 'imports' | 'review' | 'files',
     item: string,
     collection: string,
-    preset?: PreparationPreset,
   ) => void;
   onChanged: () => void;
   onSessionExpired: () => void;
@@ -95,17 +93,8 @@ export default function Activity({
           <BulkReview
             key={batchId}
             id={batchId}
-            onOpen={(item, collection, kind, profile) =>
-              onTask(
-                kind === 'metadata' ? 'metadata' : 'preparation',
-                item,
-                collection,
-                kind === 'music_preparation'
-                  ? preparationPreset(
-                      profile?.codec === 'opus' ? String(profile.bitrate_kbps) : null,
-                    )
-                  : undefined,
-              )
+            onOpen={(item, collection, kind) =>
+              onTask(kind === 'metadata' ? 'metadata' : 'files', item, collection)
             }
             onChanged={onChanged}
             onSessionExpired={onSessionExpired}
@@ -128,9 +117,7 @@ export default function Activity({
                       : b.metadata_mode === 'discogs_credits'
                         ? 'Discogs credits'
                         : 'Metadata lookup'
-                    : b.kind === 'accurate_rip'
-                      ? 'AccurateRip checks'
-                      : profileLabel(b.profile) + ' extra formats'}{' '}
+                    : 'AccurateRip checks'}{' '}
                   · {b.selected} {b.kind === 'metadata' ? 'entries' : 'albums'}
                 </strong>
                 <small>

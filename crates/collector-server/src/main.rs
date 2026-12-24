@@ -4,9 +4,8 @@ use collector_app::CollectionTypeAdministrationService;
 use collector_client::{Endpoint, Pairing, Route};
 use collector_core::*;
 use collector_providers::{
-    ACCURATERIP_PROVIDER_ID, AccurateRipProvider, ConfiguredEncoder, CoverArtArchiveProvider,
-    EncoderKind, LOCAL_DAT_PROVIDER_ID, LocalDatProvider, LocalDatSource, MusicBrainzProvider,
-    ProcessAudioConverter,
+    ACCURATERIP_PROVIDER_ID, AccurateRipProvider, CoverArtArchiveProvider, LOCAL_DAT_PROVIDER_ID,
+    LocalDatProvider, LocalDatSource, MusicBrainzProvider,
 };
 use collector_server::{AppState, router};
 use collector_store::Store;
@@ -193,6 +192,7 @@ struct Config {
     dat_sources: std::collections::BTreeMap<String, DatSourceConfig>,
     providers: ProviderConfig,
     encoders: EncoderConfig,
+    audio_cache: AudioCacheFileConfig,
     jobs: collector_app::JobSettings,
     backup_reminder: Option<collector_app::BackupReminderSettings>,
     tls_names: Vec<String>,
@@ -214,12 +214,169 @@ struct DatSourceConfig {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct EncoderConfig {
-    /// FLAC encoder path or executable name.
-    flac: Option<PathBuf>,
-    /// opusenc path or executable name.
-    opus: Option<PathBuf>,
-    /// FFmpeg executable for live playback. Defaults to ffmpeg on PATH.
+    /// FFmpeg executable for audio conversion (playback and downloads).
+    /// Defaults to `ffmpeg` on PATH.
     ffmpeg: Option<PathBuf>,
+    /// Retired saved-format encoder settings kept for config upgrade tolerance.
+    #[serde(default, skip_serializing)]
+    flac: Option<PathBuf>,
+    #[serde(default, skip_serializing)]
+    opus: Option<PathBuf>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct AudioCacheFileConfig {
+    /// Directory outside the archive for cached track conversions.
+    /// Defaults to `{state}/audio-cache`, which backups skip.
+    path: Option<PathBuf>,
+    /// Maximum cache size in bytes. `0` disables caching.
+    max_bytes: u64,
+    /// Number of upcoming tracks to pre-convert behind foreground work.
+    tracks_ahead: u8,
+}
+
+impl Default for AudioCacheFileConfig {
+    fn default() -> Self {
+        let defaults = collector_app::AudioCachePolicy::default();
+        Self {
+            path: None,
+            max_bytes: defaults.max_bytes,
+            tracks_ahead: defaults.tracks_ahead,
+        }
+    }
+}
+
+impl AudioCacheFileConfig {
+    fn policy(&self) -> collector_app::AudioCachePolicy {
+        collector_app::AudioCachePolicy {
+            max_bytes: self.max_bytes,
+            tracks_ahead: self.tracks_ahead,
+        }
+    }
+
+    fn resolve_path(&self, state: &std::path::Path) -> PathBuf {
+        self.path
+            .clone()
+            .unwrap_or_else(|| state.join(collector_app::DEFAULT_AUDIO_CACHE_DIR))
+    }
+
+    fn validate(&self, archive: &std::path::Path, state: &std::path::Path) -> Result<PathBuf> {
+        self.policy().validate()?;
+        let resolved = self.resolve_path(state);
+        // Resolve intermediate symlinks/.. via filesystem semantics without
+        // following the final component's symlink, so trailing `/` or `/.`
+        // cannot disguise a symlinked cache root.
+        let target_no_follow = resolve_parent_keep_final(&resolved)?;
+        if std::fs::symlink_metadata(&target_no_follow)
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            bail!(
+                "audio_cache.path ({}) must not be a symlink; point it directly at a real directory",
+                resolved.display()
+            );
+        }
+        let cache_norm = normalize_path_for_overlap(&resolved)?;
+        let archive_norm = normalize_path_for_overlap(archive)?;
+        let state_norm = normalize_path_for_overlap(state)?;
+        let default_norm = state_norm.join(collector_app::DEFAULT_AUDIO_CACHE_DIR);
+        if cache_norm.starts_with(&archive_norm) || archive_norm.starts_with(&cache_norm) {
+            bail!("audio_cache.path must be outside the archive directory");
+        }
+        if state_norm.starts_with(&cache_norm) {
+            bail!("audio_cache.path must not be the state directory or a parent of it");
+        }
+        if cache_norm.starts_with(&state_norm) && cache_norm != default_norm {
+            bail!(
+                "audio_cache.path inside state must be {} (or move it outside state so backups skip it)",
+                default_norm.display()
+            );
+        }
+        Ok(resolved)
+    }
+}
+
+/// Resolve intermediate symlinks and `..` components while leaving the final
+/// normal component unfollowed (and stripping trailing `/` or `/.`), so
+/// `symlink_metadata` inspects the target directory entry itself.
+fn resolve_parent_keep_final(path: &std::path::Path) -> Result<PathBuf> {
+    let abs = std::path::absolute(path)?;
+    // Strip trailing `.` segments so `dir/.` and `dir/` expose `dir` as final component.
+    let mut trimmed = PathBuf::new();
+    for component in abs.components() {
+        if !matches!(component, std::path::Component::CurDir) {
+            trimmed.push(component.as_os_str());
+        }
+    }
+    match (trimmed.parent(), trimmed.file_name()) {
+        (Some(parent), Some(name)) => Ok(normalize_path_for_overlap(parent)?.join(name)),
+        _ => normalize_path_for_overlap(&trimmed),
+    }
+}
+
+/// Resolve `.`, `..`, and any symlinks (including dangling ones) to a canonical
+/// normalized path so overlap checks cannot be bypassed via non-existent tails.
+fn normalize_path_for_overlap(path: &std::path::Path) -> Result<PathBuf> {
+    use std::path::Component;
+    let mut current = std::path::absolute(path)?;
+    for _ in 0..32 {
+        let mut normalized = PathBuf::new();
+        let mut followed_symlink = false;
+        let components: Vec<_> = current.components().collect();
+        for (idx, component) in components.iter().enumerate() {
+            match component {
+                Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+                Component::RootDir => normalized.push(component.as_os_str()),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    normalized.pop();
+                }
+                Component::Normal(part) => {
+                    normalized.push(part);
+                    if let Ok(meta) = std::fs::symlink_metadata(&normalized)
+                        && meta.file_type().is_symlink()
+                    {
+                        let target = std::fs::read_link(&normalized)?;
+                        let mut next = if target.is_absolute() {
+                            target
+                        } else {
+                            let mut parent = normalized.clone();
+                            parent.pop();
+                            parent.join(target)
+                        };
+                        for rest in &components[idx + 1..] {
+                            next.push(rest.as_os_str());
+                        }
+                        current = next;
+                        followed_symlink = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !followed_symlink {
+            // Canonicalize the deepest existing prefix so case-insensitive
+            // filesystems normalize case (e.g. ARCHIVE -> archive) before overlap checks.
+            let mut cur = normalized.as_path();
+            let mut tail = Vec::new();
+            while !cur.exists() {
+                let Some(name) = cur.file_name() else {
+                    break;
+                };
+                tail.push(name.to_os_string());
+                let Some(parent) = cur.parent() else {
+                    break;
+                };
+                cur = parent;
+            }
+            let mut canonical = cur.canonicalize().unwrap_or_else(|_| cur.to_path_buf());
+            for part in tail.into_iter().rev() {
+                canonical.push(part);
+            }
+            return Ok(canonical);
+        }
+    }
+    bail!("too many symlink levels in path {}", path.display());
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -256,6 +413,7 @@ impl Default for Config {
             dat_sources: std::collections::BTreeMap::new(),
             providers: ProviderConfig::default(),
             encoders: EncoderConfig::default(),
+            audio_cache: AudioCacheFileConfig::default(),
             jobs: collector_app::JobSettings::default(),
             backup_reminder: None,
             tls_names: vec![
@@ -344,17 +502,16 @@ fn instructions(config: &Config, path: &std::path::Path) {
 }
 
 /// What the configuration file sets, as shown in Settings → Server → Server
-/// file settings. `flac` and `opus` are the versions of the encoders that ran
-/// at start. Secrets never enter it: only whether they are set.
+/// file settings. `ffmpeg_version` is the version reported by FFmpeg at start.
+/// Secrets never enter it: only whether they are set.
 fn file_settings(
     config: &Config,
     path: &std::path::Path,
-    flac: Option<&str>,
-    opus: Option<&str>,
+    ffmpeg_version: Option<&str>,
 ) -> collector_server::ServerFileSettings {
     use collector_server::{
-        BackupReminderFileSetting, EncoderSetting, EncoderState, InboxSetting, ListenerAccess,
-        ListenerSetting,
+        AudioCacheFileSetting, BackupReminderFileSetting, EncoderSetting, EncoderState,
+        InboxSetting, ListenerAccess, ListenerSetting,
     };
     let shown = |path: &std::path::Path| {
         std::path::absolute(path)
@@ -389,17 +546,11 @@ fn file_settings(
             ListenerAccess::Playback,
         ));
     }
-    let encoder =
-        |tool: &str, configured: Option<&PathBuf>, version: Option<&str>| EncoderSetting {
-            tool: tool.into(),
-            path: configured.map(|value| value.display().to_string()),
-            state: match (configured, version) {
-                (None, _) => EncoderState::NotSet,
-                (Some(_), Some(_)) => EncoderState::Found,
-                (Some(_), None) => EncoderState::Unavailable,
-            },
-            version: version.map(str::to_owned),
-        };
+    let ffmpeg_path = config
+        .encoders
+        .ffmpeg
+        .as_ref()
+        .map_or_else(|| "ffmpeg".into(), |value| value.display().to_string());
     collector_server::ServerFileSettings {
         path: shown(path),
         archive: shown(&config.archive),
@@ -416,23 +567,22 @@ fn file_settings(
             .remote_media
             .as_ref()
             .map(|remote| remote.base_url.clone()),
-        encoders: vec![
-            encoder("flac", config.encoders.flac.as_ref(), flac),
-            encoder("opus", config.encoders.opus.as_ref(), opus),
-            EncoderSetting {
-                tool: "ffmpeg".into(),
-                path: Some(
-                    config
-                        .encoders
-                        .ffmpeg
-                        .as_ref()
-                        .map_or_else(|| "ffmpeg".into(), |value| value.display().to_string()),
-                ),
-                state: EncoderState::NotChecked,
-                version: None,
+        encoders: vec![EncoderSetting {
+            tool: "ffmpeg".into(),
+            path: Some(ffmpeg_path),
+            state: if ffmpeg_version.is_some() {
+                EncoderState::Found
+            } else {
+                EncoderState::Unavailable
             },
-        ],
+            version: ffmpeg_version.map(str::to_owned),
+        }],
         jobs: config.jobs,
+        audio_cache: AudioCacheFileSetting {
+            path: shown(&config.audio_cache.resolve_path(&config.state)),
+            max_bytes: config.audio_cache.max_bytes,
+            tracks_ahead: config.audio_cache.tracks_ahead,
+        },
         backup_reminder: config.backup_reminder.as_ref().map(|reminder| {
             BackupReminderFileSetting {
                 after_days: reminder.after_days,
@@ -454,43 +604,77 @@ fn file_settings(
     }
 }
 
-fn probe_optional_encoder(
-    kind: EncoderKind,
-    configured: Option<&PathBuf>,
-) -> Option<ConfiguredEncoder> {
-    let Some(path) = configured else {
-        println!(
-            "{} encoder: not configured",
-            match kind {
-                EncoderKind::Flac => "FLAC",
-                EncoderKind::Opus => "Opus",
-            }
-        );
-        return None;
-    };
-    match ConfiguredEncoder::probe(kind, path) {
-        Ok(tool) => {
-            println!(
-                "{} encoder: {}",
-                match kind {
-                    EncoderKind::Flac => "FLAC",
-                    EncoderKind::Opus => "Opus",
-                },
-                tool.version()
+fn probe_ffmpeg(configured: Option<&PathBuf>) -> Option<String> {
+    let default = PathBuf::from("ffmpeg");
+    let path = configured.unwrap_or(&default);
+    let version = match std::process::Command::new(path)
+        .arg("-version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output()
+    {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .next()
+            .unwrap_or("ffmpeg")
+            .trim()
+            .chars()
+            .take(160)
+            .collect::<String>(),
+        Ok(output) => {
+            eprintln!(
+                "WARNING: FFmpeg unavailable at {}: exited with {}",
+                path.display(),
+                output.status
             );
-            Some(tool)
+            return None;
         }
         Err(error) => {
-            eprintln!(
-                "WARNING: {} encoder unavailable: {error}",
-                match kind {
-                    EncoderKind::Flac => "FLAC",
-                    EncoderKind::Opus => "Opus",
-                }
-            );
-            None
+            eprintln!("WARNING: FFmpeg unavailable at {}: {error}", path.display());
+            return None;
+        }
+    };
+    let encoders_output = std::process::Command::new(path)
+        .args(["-hide_banner", "-encoders"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output();
+    let mut missing = Vec::new();
+    if let Ok(output) = encoders_output
+        && output.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let has_encoder = |name: &str| {
+            stdout.lines().any(|line| {
+                let mut parts = line.split_whitespace();
+                let Some(flags) = parts.next() else {
+                    return false;
+                };
+                flags.len() == 6 && flags.starts_with('A') && parts.next() == Some(name)
+            })
+        };
+        if !has_encoder("flac") {
+            missing.push("flac");
+        }
+        if !has_encoder("libopus") {
+            missing.push("libopus");
         }
     }
+    if !missing.is_empty() {
+        eprintln!(
+            "WARNING: FFmpeg at {} is missing required audio encoders: {}",
+            path.display(),
+            missing.join(", ")
+        );
+    }
+    println!("FFmpeg encoder: {version}");
+    Some(if missing.is_empty() {
+        version
+    } else {
+        format!("{version} (missing: {})", missing.join(", "))
+    })
 }
 async fn shutdown_signal() -> Result<()> {
     #[cfg(unix)]
@@ -760,6 +944,19 @@ async fn main() -> Result<()> {
         value["archive"] =
             toml::Value::String(archive.to_str().context("non-UTF8 archive path")?.into());
         value["state"] = toml::Value::String(state.to_str().context("non-UTF8 state path")?.into());
+        if let Some(table) = value
+            .get_mut("audio_cache")
+            .and_then(toml::Value::as_table_mut)
+        {
+            table.remove("path");
+        }
+        if let Some(table) = value
+            .get_mut("encoders")
+            .and_then(toml::Value::as_table_mut)
+        {
+            table.remove("flac");
+            table.remove("opus");
+        }
         let retained_mount = value
             .get("archive_mount")
             .map(|value| value.clone().try_into::<collector_store::ArchiveMount>())
@@ -877,6 +1074,9 @@ async fn main() -> Result<()> {
     };
     config.archive_mount = cli.archive_mount(config.archive_mount.clone())?;
     config.jobs.validate()?;
+    config
+        .audio_cache
+        .validate(&config.archive, &config.state)?;
     if let Some(remote) = &config.remote_media {
         remote.validate()?;
     }
@@ -942,8 +1142,12 @@ async fn main() -> Result<()> {
                 ))?
             );
         }
-        probe_optional_encoder(EncoderKind::Flac, config.encoders.flac.as_ref());
-        probe_optional_encoder(EncoderKind::Opus, config.encoders.opus.as_ref());
+        if config.encoders.flac.is_some() || config.encoders.opus.is_some() {
+            eprintln!(
+                "NOTE: encoders.flac and encoders.opus are retired and ignored; audio conversion uses encoders.ffmpeg."
+            );
+        }
+        probe_ffmpeg(config.encoders.ffmpeg.as_ref());
         if let Some(user_agent) = &config.providers.musicbrainz_user_agent {
             MusicBrainzProvider::new(user_agent)?;
             if let Some(key) = config
@@ -1112,21 +1316,50 @@ async fn main() -> Result<()> {
             instructions(&config, &cli.config);
             let mut pairing = tls(&config, false)?;
             pairing.server_id = store.server_id()?;
-            let mut state = AppState::new(store.clone(), pairing);
+            let cache_defaults = config.audio_cache.policy();
+            let cache_dir = config
+                .audio_cache
+                .validate(&config.archive, &config.state)?;
+            let mut state = AppState::try_new_with_audio_cache(
+                store.clone(),
+                pairing,
+                Arc::new(collector_modules::Registry::builtins()),
+                &cache_dir,
+                cache_defaults,
+            )?;
+            let migration = state.migrate_saved_derivatives_on_startup()?;
+            if migration.did_work() {
+                tracing::info!(
+                    captures_updated = migration.captures_updated,
+                    files_migrated = migration.files_migrated,
+                    files_already_cached = migration.files_already_cached,
+                    files_discarded_cache_off = migration.files_discarded_cache_off,
+                    files_discarded_over_limit = migration.files_discarded_over_limit,
+                    files_discarded_stale = migration.files_discarded_stale,
+                    bytes_reclaimed = migration.bytes_reclaimed,
+                    jobs_settled = migration.jobs_settled,
+                    batches_settled = migration.batches_settled,
+                    intents_settled = migration.intents_settled,
+                    warnings = migration.warnings.len(),
+                    "migrated saved extra formats into conversion cache"
+                );
+                for warning in &migration.warnings {
+                    eprintln!("WARNING: {warning}");
+                }
+            }
             state.exposure = config.exposure;
             state.inboxes = Arc::new(config.inboxes.clone());
-            let flac = probe_optional_encoder(EncoderKind::Flac, config.encoders.flac.as_ref());
-            let opus = probe_optional_encoder(EncoderKind::Opus, config.encoders.opus.as_ref());
+            if config.encoders.flac.is_some() || config.encoders.opus.is_some() {
+                tracing::warn!(
+                    "encoders.flac and encoders.opus are retired and ignored; audio conversion uses encoders.ffmpeg"
+                );
+            }
+            let ffmpeg_version = probe_ffmpeg(config.encoders.ffmpeg.as_ref());
             state.file_settings = Arc::new(file_settings(
                 &config,
                 &cli.config,
-                flac.as_ref().map(ConfiguredEncoder::version),
-                opus.as_ref().map(ConfiguredEncoder::version),
+                ffmpeg_version.as_deref(),
             ));
-            state.service = state
-                .service
-                .clone()
-                .with_audio_converter(Arc::new(ProcessAudioConverter::new(flac, opus)?));
             let dat_sources = config
                 .dat_sources
                 .iter()
@@ -1417,14 +1650,12 @@ mod tests {
         config.providers.acoustid_api_key = Some("secret-acoustid-key".into());
         config.providers.musicbrainz_user_agent =
             Some("JunkCollector/0.1 (private-contact@example.com)".into());
-        config.encoders.flac = Some("/usr/bin/flac".into());
-        config.encoders.opus = Some("/usr/bin/opusenc".into());
+        config.encoders.ffmpeg = Some("/usr/bin/ffmpeg".into());
         config.inboxes.insert("rips".into(), "/srv/incoming".into());
         let settings = file_settings(
             &config,
             std::path::Path::new("/etc/collector.toml"),
-            Some("flac 1.4.3"),
-            None,
+            Some("ffmpeg version 7.0"),
         );
         let shown = serde_json::to_string(&settings).unwrap();
         assert!(!shown.contains("secret-acoustid-key"));
@@ -1435,7 +1666,7 @@ mod tests {
             .iter()
             .map(|encoder| serde_json::to_value(encoder.state).unwrap())
             .collect();
-        assert_eq!(states, ["found", "unavailable", "not_checked"]);
+        assert_eq!(states, ["found"]);
         assert_eq!(settings.inboxes[0].name, "rips");
         // The private management listener is private; the proxy upstream and
         // the direct LAN listener follow public rules.
@@ -1452,5 +1683,70 @@ mod tests {
         assert_eq!(access[0], ("private_bind", "private".into()));
         assert_eq!(access[1], ("public_bind", "public".into()));
         assert_eq!(access[2], ("lan_bind", "public".into()));
+
+        // Existing collector.toml files with retired flac/opus encoder paths still load,
+        // and omit those retired fields when re-serialized.
+        let legacy_toml = r#"
+[encoders]
+ffmpeg = "/usr/bin/ffmpeg"
+flac = "/usr/bin/flac"
+opus = "/usr/bin/opusenc"
+"#;
+        let parsed: Config = toml::from_str(legacy_toml).unwrap();
+        assert_eq!(
+            parsed.encoders.ffmpeg,
+            Some(PathBuf::from("/usr/bin/ffmpeg"))
+        );
+        let serialized = toml::to_string(&parsed).unwrap();
+        assert!(!serialized.contains("flac"));
+        assert!(!serialized.contains("opus"));
+    }
+
+    #[test]
+    fn audio_cache_path_validation_keeps_cache_outside_archive_and_backup_tree() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = root.path().join("archive");
+        let state = root.path().join("state");
+        std::fs::create_dir_all(&archive).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+
+        // Default lives at state/audio-cache (excluded by backup.rs).
+        let default = AudioCacheFileConfig::default();
+        assert_eq!(
+            default.validate(&archive, &state).unwrap(),
+            state.join(collector_app::DEFAULT_AUDIO_CACHE_DIR)
+        );
+
+        // Separate directory outside archive and state is valid.
+        let external = AudioCacheFileConfig {
+            path: Some(root.path().join("cache")),
+            ..Default::default()
+        };
+        assert!(external.validate(&archive, &state).is_ok());
+
+        // Inside archive or equal to archive/state or custom subdir of state is rejected,
+        // including via non-existent `..` segments or dangling symlinks.
+        let mut bad_paths = vec![
+            archive.clone(),
+            archive.join("cache"),
+            root.path().join("missing/../archive/cache"),
+            root.path().to_path_buf(),
+            state.clone(),
+            state.join("custom-cache"),
+            state.join("audio-cache/../other"),
+        ];
+        #[cfg(unix)]
+        {
+            let dangling = root.path().join("dangling-to-archive");
+            std::os::unix::fs::symlink(archive.join("uncreated"), &dangling).unwrap();
+            bad_paths.push(dangling);
+        }
+        for bad in bad_paths {
+            let cfg = AudioCacheFileConfig {
+                path: Some(bad.clone()),
+                ..Default::default()
+            };
+            assert!(cfg.validate(&archive, &state).is_err(), "{}", bad.display());
+        }
     }
 }

@@ -5,14 +5,14 @@ use collector_app::{
     CollectionTypeAdministrationService, CollectionTypePort, CommandContext, ComponentDetails,
     ContentPort, CorrectLoanCommand, CreateAssetCommand, CreateCollectionCommand,
     CreateImportCommand, CredentialKind, DisposeSpecimenCommand, FrozenAcquisitionJob,
-    FrozenJobInput, FrozenPreparationMember, IdempotencyPort, ImportCandidate,
-    ImportCatalogSnapshotCommand, ImportDeclaredFile, ImportIdentityDecision, ImportPhase,
-    ImportPort, ImportRecord, ImportReviewDecision, ImportSourceKind, ImportSourceSummary,
-    ImportView, IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
-    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand, PrepareMusicAlbum,
-    PrepareMusicTrack, ProcessingExecutionContext, ProcessingPort, ProcessingQuery,
-    ProviderArtworkLink, ProviderPort, ProviderRequest, ProviderResponse, ProviderStreamResponse,
-    ProvisionalImportPort, PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
+    FrozenJobInput, IdempotencyPort, ImportCandidate, ImportCatalogSnapshotCommand,
+    ImportDeclaredFile, ImportIdentityDecision, ImportPhase, ImportPort, ImportRecord,
+    ImportReviewDecision, ImportSourceKind, ImportSourceSummary, ImportView,
+    IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
+    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand,
+    ProcessingExecutionContext, ProcessingPort, ProcessingQuery, ProviderArtworkLink, ProviderPort,
+    ProviderRequest, ProviderResponse, ProviderStreamResponse, ProvisionalImportPort,
+    PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
     RefreshProviderMetadataCommand, ReturnLoanCommand, ReturnedPossession, ReviewImportCommand,
     SaveItemCommand, SnapshotPort, SnapshotQuery, SnapshotRecord, SpecimenDetails,
     StartIngestCommand, StartLoanCommand, StartProcessingCommand, StreamingProviderPort,
@@ -145,325 +145,6 @@ fn review_capture_links_must_form_chain_when_middle_links_omitted() {
     assert!(
         save_capture_record(&service, &actor, capture, Revision(0)).is_err(),
         "links to one item and another item's carrier were accepted"
-    );
-}
-
-#[test]
-fn guided_music_preparation_uses_the_album_batch_and_reuses_its_valid_output() {
-    let (_root, store, actor, service, collection) = setup();
-    disable_automatic_cd_checks(&service, &actor, collection.id);
-    let cue = b"FILE \"disc.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n";
-    let toc = b"TRACK AUDIO\nFILE \"disc.bin\" 00:00:00\n";
-    let pcm = vec![0_u8; 2352 * 10];
-    let selection = IngestPackageSelection {
-        album_tracks: None,
-        purchase: None,
-        anchor_file_index: Some(0),
-        source: ImportSourceSummary {
-            kind: ImportSourceKind::Browser,
-            label: None,
-            package_name: "Prepared album.cue".into(),
-        },
-        files: vec![
-            UploadFile {
-                visibility: Default::default(),
-                name: "disc.cue".into(),
-                bytes: ByteLength(cue.len() as u64),
-                sha256: None,
-            },
-            UploadFile {
-                visibility: Default::default(),
-                name: "disc.bin".into(),
-                bytes: ByteLength(pcm.len() as u64),
-                sha256: None,
-            },
-            UploadFile {
-                visibility: Default::default(),
-                name: "disc.toc".into(),
-                bytes: ByteLength(toc.len() as u64),
-                sha256: None,
-            },
-        ],
-    };
-    let unavailable = service
-        .plan_ingest(
-            &actor,
-            PlanIngestCommand {
-                collection_id: collection.id,
-                packages: vec![selection.clone()],
-            },
-        )
-        .unwrap();
-    assert!(!unavailable.packages[0].preparation_available);
-    assert!(matches!(
-        service.start_ingest(
-            &actor,
-            StartIngestCommand {
-                purchase: None,
-                clean_reimport: None,
-                plan: unavailable,
-                analysis: collector_app::IngestAnalysisPolicy::Automatic,
-                enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: true,
-                audio_preparation: None,
-                destination: None,
-            },
-            &command(),
-        ),
-        Err(Error::Unavailable(_))
-    ));
-    let encoder = Arc::new(DerivativeFixtureEncoder::new());
-    let service = service.with_audio_converter(encoder.clone());
-    let plan = service
-        .plan_ingest(
-            &actor,
-            PlanIngestCommand {
-                collection_id: collection.id,
-                packages: vec![selection],
-            },
-        )
-        .unwrap();
-    assert!(plan.packages[0].preparation_available);
-    let accepted = service
-        .start_ingest(
-            &actor,
-            StartIngestCommand {
-                purchase: None,
-                clean_reimport: None,
-                plan,
-                analysis: collector_app::IngestAnalysisPolicy::Automatic,
-                enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: true,
-                audio_preparation: None,
-                destination: None,
-            },
-            &command(),
-        )
-        .unwrap();
-    let id = accepted.imports[0].import_id;
-    service
-        .stage_provisional_import_chunk(&actor, id, 0, 0, cue)
-        .unwrap();
-    service
-        .stage_provisional_import_chunk(&actor, id, 1, 0, &pcm)
-        .unwrap();
-    service
-        .stage_provisional_import_chunk(&actor, id, 2, 0, toc)
-        .unwrap();
-    let queued = service.ingest_detail(&actor, id).unwrap().summary.work;
-    assert!(queued.iter().any(|work| work.kind == "import_analysis"
-        && work.state == collector_app::IngestWorkState::Queued));
-    assert!(service.run_next_job("guided-preparation-analysis").unwrap());
-    assert!(
-        service
-            .run_next_job("guided-preparation-publication")
-            .unwrap()
-    );
-    assert!(
-        service.run_next_job("guided-preparation-batch").unwrap(),
-        "{:?}",
-        service.ingest_detail(&actor, id).unwrap()
-    );
-    let during = service.ingest_detail(&actor, id).unwrap();
-    let importing_item = during.summary.target_item_id.unwrap();
-    assert!(
-        service
-            .item_presented(&actor, importing_item)
-            .unwrap()
-            .import_in_progress,
-        "Preserved originals do not settle downstream audio preparation"
-    );
-    let preparation = during
-        .steps
-        .iter()
-        .find(|step| step.step == "preparation")
-        .unwrap();
-    assert_eq!(preparation.state, collector_app::IngestStepState::Active);
-    assert!(preparation.job_id.is_some());
-    assert!(
-        during
-            .summary
-            .work
-            .iter()
-            .any(|work| work.kind == "music_derivative"
-                && work.state == collector_app::IngestWorkState::Queued
-                && work.jobs == 1),
-        "A completed batch admission must still expose its queued track: {:?}",
-        during.summary.work
-    );
-    let observing_service = service.clone();
-    let observing_actor = actor.clone();
-    *encoder.after_encode.lock().unwrap() = Some(Box::new(move || {
-        assert!(
-            observing_service
-                .item_presented(&observing_actor, importing_item)
-                .unwrap()
-                .import_in_progress
-        );
-        let working = observing_service
-            .ingest_detail(&observing_actor, id)
-            .unwrap();
-        assert!(
-            working
-                .summary
-                .work
-                .iter()
-                .any(|work| work.kind == "music_derivative"
-                    && work.state == collector_app::IngestWorkState::Running
-                    && work.phase == "preparing_audio"
-                    && work.jobs == 1)
-        );
-    }));
-    assert!(service.run_next_job("guided-preparation-track").unwrap());
-    service.resume_guided_ingests().unwrap();
-    let completed = service.ingest_detail(&actor, id).unwrap();
-    assert!(completed.summary.work.is_empty());
-    assert_eq!(
-        completed.summary.outcome,
-        collector_app::IngestStepState::Succeeded
-    );
-    assert!(completed.steps.iter().any(|step| {
-        step.step == "preparation" && step.state == collector_app::IngestStepState::Succeeded
-    }));
-    let target = completed.summary.target_item_id.unwrap();
-    assert!(
-        !service
-            .item_presented(&actor, target)
-            .unwrap()
-            .import_in_progress
-    );
-    let capture = store.capture(completed.summary.capture_id).unwrap();
-    assert_eq!(capture.representations.len(), 2);
-    assert_eq!(
-        capture.representations[0].role,
-        RepresentationRole::PreservationMaster
-    );
-    assert_eq!(
-        capture.representations[1].role,
-        RepresentationRole::LosslessDerivative
-    );
-
-    let reused = service
-        .prepare_music_album(
-            &actor,
-            target,
-            PrepareMusicAlbum {
-                profile: collector_core::ConversionProfile::Flac,
-                source_representation_ids: vec![capture.representations[0].id],
-            },
-            &command(),
-        )
-        .unwrap();
-    assert_eq!(reused.succeeded, 1);
-    assert_eq!(
-        reused.members[0].state,
-        collector_app::MusicPreparationMemberState::AlreadyAvailable
-    );
-    assert_eq!(encoder.calls.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn album_batches_fan_out_durably_overlap_without_duplicate_tracks_and_retry_partial_failure() {
-    let clock = Arc::new(TestClock::new(chrono::Utc::now().timestamp()));
-    let (root, store, actor, service, collection) = setup_with_clock(Some(clock.clone()));
-    let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
-    let imported = derivative_import(&service, &actor, collection.id);
-    let mut capture = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-    let revision = capture.revision;
-    capture.association.item_id = Some(saved.id);
-    Catalog::save_capture(store.as_ref(), capture, revision).unwrap();
-    let encoder = Arc::new(DerivativeFixtureEncoder::new());
-    let service = service.with_audio_converter(encoder.clone());
-    let plan = service
-        .music_album_preparation_plan(&actor, saved.id, &collector_core::ConversionProfile::Flac)
-        .unwrap();
-    assert_eq!(plan.discs.len(), 1);
-    assert_eq!(plan.total_tracks, 2);
-    assert!(plan.discs[0].sources[0].default_selected);
-    let request = PrepareMusicAlbum {
-        profile: collector_core::ConversionProfile::Flac,
-        source_representation_ids: vec![imported.representation_id],
-    };
-    let first = service
-        .prepare_music_album(&actor, saved.id, request.clone(), &command())
-        .unwrap();
-    clock.advance(7);
-    let second = service
-        .prepare_music_album(&actor, saved.id, request, &command())
-        .unwrap();
-    assert_ne!(first.batch_id, second.batch_id);
-    assert_eq!(first.members.len(), 2);
-    assert_eq!(
-        first
-            .members
-            .iter()
-            .map(|member| member.job_id)
-            .collect::<Vec<_>>(),
-        second
-            .members
-            .iter()
-            .map(|member| member.job_id)
-            .collect::<Vec<_>>()
-    );
-    clock.advance(7);
-    service.run_next_job("album-fanout-1").unwrap();
-    let second = service
-        .music_preparation_batch(&actor, second.batch_id)
-        .unwrap();
-    assert_eq!(second.queued, 2);
-    service
-        .cancel_music_preparation_batch(&actor, first.batch_id, &command())
-        .unwrap();
-    service.run_next_job("album-fanout-2").unwrap();
-    encoder.broken.store(true, Ordering::SeqCst);
-    service.run_next_job("album-track-failure").unwrap();
-    encoder.broken.store(false, Ordering::SeqCst);
-    service.run_next_job("album-track-success").unwrap();
-    let partial = service
-        .music_preparation_batch(&actor, second.batch_id)
-        .unwrap();
-    assert_eq!(partial.failed, 1);
-    assert_eq!(partial.succeeded, 1);
-    assert!(partial.can_retry);
-    service
-        .retry_music_preparation_batch(&actor, second.batch_id, &command())
-        .unwrap();
-    drop(service);
-    drop(store);
-    let store =
-        Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
-    let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()))
-        .with_audio_converter(encoder.clone());
-    service.run_next_job("album-restart-retry").unwrap();
-    let completed = service
-        .music_preparation_batch(&actor, second.batch_id)
-        .unwrap();
-    assert_eq!(completed.succeeded, 2);
-    assert_eq!(completed.failed, 0);
-    let attempts = completed
-        .members
-        .iter()
-        .filter_map(|member| member.job_id)
-        .map(|id| store.job_record(id, actor.user_id).unwrap())
-        .collect::<Vec<_>>();
-    let retried = attempts.iter().find(|job| job.attempt == 2).unwrap();
-    assert_eq!(
-        retried.result.as_ref().unwrap()["prior_failures"][0]["attempt"],
-        1
-    );
-    assert!(
-        retried.result.as_ref().unwrap()["prior_failures"][0]["error"]
-            .as_str()
-            .is_some()
-    );
-
-    assert_eq!(encoder.calls.load(Ordering::SeqCst), 3);
-    assert_eq!(
-        Catalog::capture(store.as_ref(), imported.capture_id)
-            .unwrap()
-            .representations
-            .len(),
-        3
     );
 }
 
@@ -802,105 +483,6 @@ fn album_group_keeps_loaned_copies_distinct_and_blocks_contradictory_set_assembl
             .conflicts
             .iter()
             .any(|c| matches!(c.kind, GroupConflictKind::Possession))
-    );
-}
-
-#[test]
-fn bulk_parent_cancellation_preserves_later_direct_and_other_batch_requests() {
-    use collector_app::{LibrarySelection, StartLibraryPreparation};
-    let clock = Arc::new(TestClock::new(chrono::Utc::now().timestamp()));
-    let (_root, store, actor, service, collection) = setup_with_clock(Some(clock.clone()));
-    let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
-    let imported = derivative_import(&service, &actor, collection.id);
-    let mut capture = store.capture(imported.capture_id).unwrap();
-    let revision = capture.revision;
-    capture.association.item_id = Some(saved.id);
-    store.save_capture(capture, revision).unwrap();
-    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-    let request = StartLibraryPreparation {
-        profile: collector_core::ConversionProfile::Flac,
-        selection: LibrarySelection::Explicit {
-            items: vec![saved.id],
-        },
-        sources: Default::default(),
-    };
-    let first = service
-        .start_library_preparation(&actor, request.clone(), &command())
-        .unwrap();
-    clock.advance(1);
-    let second = service
-        .start_library_preparation(&actor, request, &command())
-        .unwrap();
-    // Both bulk roots precede their album children; both album children precede
-    // their track children. Advancing time defeats accidental timestamp equality.
-    for _ in 0..4 {
-        clock.advance(2);
-        assert!(service.run_next_job("shared-bulk-admission").unwrap());
-    }
-    let child = |id| {
-        service
-            .bulk_library_members(&actor, id, None, 20)
-            .unwrap()
-            .items[0]
-            .job_id
-            .unwrap()
-    };
-    let first_album = service
-        .music_preparation_batch(&actor, child(first.id))
-        .unwrap();
-    let second_album = service
-        .music_preparation_batch(&actor, child(second.id))
-        .unwrap();
-    assert_eq!(
-        first_album.members[0].job_id,
-        second_album.members[0].job_id
-    );
-    let shared = first_album.members[1].job_id.unwrap();
-    let original_timestamp = store.job_record(shared, actor.user_id).unwrap().created_at;
-    clock.advance(10);
-    let direct = service
-        .prepare_configured_music_track(
-            &actor,
-            saved.id,
-            imported.capture_id,
-            PrepareMusicTrack {
-                source_representation_id: imported.representation_id,
-                profile: ConversionProfile::Flac,
-            },
-            first_album.members[0].track_position,
-            &command(),
-        )
-        .unwrap();
-    assert_eq!(Some(direct), first_album.members[0].job_id);
-    assert_eq!(
-        store.job_record(shared, actor.user_id).unwrap().created_at,
-        original_timestamp
-    );
-    service
-        .change_bulk_library(&actor, first.id, true, &command())
-        .unwrap();
-    assert_eq!(
-        store.job_record(shared, actor.user_id).unwrap().state,
-        JobState::Queued
-    );
-    clock.advance(2);
-    service.cancel_job(&actor, second.id, &command()).unwrap();
-    assert_eq!(
-        store.job_record(shared, actor.user_id).unwrap().state,
-        JobState::Cancelled
-    );
-    assert_eq!(
-        store.job_record(direct, actor.user_id).unwrap().state,
-        JobState::Queued
-    );
-    assert!(
-        service
-            .run_next_job("direct-survives-bulk-cancellation")
-            .unwrap()
-    );
-    assert_eq!(
-        store.job_record(direct, actor.user_id).unwrap().state,
-        JobState::Completed
     );
 }
 
@@ -1371,125 +953,86 @@ fn collection_lists_block_partial_disc_expansion_when_originals_are_missing() {
         CollectionListChange as Change, CollectionListPort, CreateCollectionList,
         UpdateCollectionList,
     };
-    for prepared_tracks in 0..=2 {
-        let (root, store, actor, service, collection) = setup();
-        let album = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
-        let imported = derivative_import(&service, &actor, collection.id);
-        let mut capture = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-        let revision = capture.revision;
-        capture.association.item_id = Some(album.id);
-        Catalog::save_capture(store.as_ref(), capture, revision).unwrap();
-        let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-        for position in 1..=prepared_tracks {
-            service
-                .prepare_music_derivative(
-                    &actor,
-                    imported.capture_id,
-                    derivative_command(&imported, position),
-                    &command(),
-                )
-                .unwrap();
-        }
-        while service.run_next_job("list-partial-source").unwrap() {}
-        let readiness = service
-            .item_presented(&actor, album.id)
-            .unwrap()
-            .album_playback
-            .unwrap();
-        // While the originals exist, unprepared tracks play through live
-        // conversion, so the album is ready however many tracks were saved.
-        assert!(matches!(
-            readiness,
-            collector_app::AlbumPlaybackReadiness::Ready
-        ));
-        let pcm: Vec<u8> = (0..5 * 588)
-            .flat_map(|i| [i as u8, 0x80, 0xff, 0x7f])
-            .collect();
-        let payload = find_file_with_bytes(&root.path().join("archive"), &pcm).unwrap();
-        std::fs::remove_file(&payload).unwrap();
-        for source in [None, Some(imported.representation_id)] {
-            let list = service
-                .create_collection_list(
-                    &actor,
-                    collection.id,
-                    CreateCollectionList {
-                        kind: None,
-                        name: "Complete disc scope".into(),
-                    },
-                    &command(),
-                )
-                .unwrap();
-            let request = UpdateCollectionList {
-                expected_revision: list.revision,
-                change: Change::Append {
-                    item_id: album.id,
-                    source_representation_id: source,
-                    track_position: None,
-                },
-            };
-            let result =
-                service.update_collection_list(&actor, collection.id, list.id, request, &command());
-            if prepared_tracks == 2 {
-                assert_eq!(result.unwrap().entry_count, 2);
-            } else {
-                assert!(matches!(result, Err(Error::Invalid(_))));
-                assert!(store.collection_list(list.id).unwrap().entries.is_empty());
-                if prepared_tracks == 1 {
-                    let single = service
-                        .update_collection_list(
-                            &actor,
-                            collection.id,
-                            list.id,
-                            UpdateCollectionList {
-                                expected_revision: list.revision,
-                                change: Change::Append {
-                                    item_id: album.id,
-                                    source_representation_id: Some(imported.representation_id),
-                                    track_position: Some(1),
-                                },
-                            },
-                            &command(),
-                        )
-                        .unwrap();
-                    assert_eq!(single.entry_count, 1);
-                }
-            }
-        }
-        // Restoring the original makes both recorded tracks available to expand
-        // again, without requiring new preparation or a payload integrity scan.
-        std::fs::write(payload, &pcm).unwrap();
+    let (root, store, actor, service, collection) = setup();
+    let album = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
+    let imported = derivative_import(&service, &actor, collection.id);
+    let mut capture = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
+    let revision = capture.revision;
+    capture.association.item_id = Some(album.id);
+    Catalog::save_capture(store.as_ref(), capture, revision).unwrap();
+    let readiness = service
+        .item_presented(&actor, album.id)
+        .unwrap()
+        .album_playback
+        .unwrap();
+    assert!(matches!(
+        readiness,
+        collector_app::AlbumPlaybackReadiness::Ready
+    ));
+    let pcm: Vec<u8> = (0..5 * 588)
+        .flat_map(|i| [i as u8, 0x80, 0xff, 0x7f])
+        .collect();
+    let payload = find_file_with_bytes(&root.path().join("archive"), &pcm).unwrap();
+    std::fs::remove_file(&payload).unwrap();
+    for source in [None, Some(imported.representation_id)] {
         let list = service
             .create_collection_list(
                 &actor,
                 collection.id,
                 CreateCollectionList {
                     kind: None,
-                    name: "Restored disc".into(),
+                    name: "Complete disc scope".into(),
                 },
                 &command(),
             )
             .unwrap();
-        assert_eq!(
-            service
-                .update_collection_list(
-                    &actor,
-                    collection.id,
-                    list.id,
-                    UpdateCollectionList {
-                        expected_revision: list.revision,
-                        change: Change::Append {
-                            item_id: album.id,
-                            source_representation_id: None,
-                            track_position: None,
-                        },
-                    },
-                    &command(),
-                )
-                .unwrap()
-                .entry_count,
-            2
-        );
+        let request = UpdateCollectionList {
+            expected_revision: list.revision,
+            change: Change::Append {
+                item_id: album.id,
+                source_representation_id: source,
+                track_position: None,
+            },
+        };
+        let result =
+            service.update_collection_list(&actor, collection.id, list.id, request, &command());
+        assert!(matches!(result, Err(Error::Invalid(_))));
+        assert!(store.collection_list(list.id).unwrap().entries.is_empty());
     }
+    // Restoring the original makes both recorded tracks available to expand
+    // again without a payload integrity scan.
+    std::fs::write(payload, &pcm).unwrap();
+    let list = service
+        .create_collection_list(
+            &actor,
+            collection.id,
+            CreateCollectionList {
+                kind: None,
+                name: "Restored disc".into(),
+            },
+            &command(),
+        )
+        .unwrap();
+    assert_eq!(
+        service
+            .update_collection_list(
+                &actor,
+                collection.id,
+                list.id,
+                UpdateCollectionList {
+                    expected_revision: list.revision,
+                    change: Change::Append {
+                        item_id: album.id,
+                        source_representation_id: None,
+                        track_position: None,
+                    },
+                },
+                &command(),
+            )
+            .unwrap()
+            .entry_count,
+        2
+    );
 }
 
 #[test]
@@ -2109,14 +1652,12 @@ fn accurate_rip_member_pages_skip_exclusions_before_pagination() {
         .preview_bulk_library(
             &actor,
             PreviewBulkLibrary {
-                profile: collector_core::ConversionProfile::Flac,
                 kind: BulkLibraryKind::AccurateRip,
                 metadata_mode: collector_app::MetadataBatchMode::Lookup,
                 acquire_artwork: None,
                 selection: LibrarySelection::Explicit {
                     items: vec![saved.id],
                 },
-                sources: Default::default(),
             },
             &command(),
         )
@@ -2270,186 +1811,6 @@ fn large_reviewed_music_package_admits_analysis_without_copying_its_inventory() 
 }
 
 #[test]
-fn saved_formats_list_their_origin_and_can_be_removed_without_touching_originals() {
-    let (_root, store, actor, service, collection) = setup();
-    let album = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
-    let imported = derivative_import(&service, &actor, collection.id);
-    let mut capture = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-    let revision = capture.revision;
-    capture.association.item_id = Some(album.id);
-    Catalog::save_capture(store.as_ref(), capture, revision).unwrap();
-    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-    service
-        .prepare_music_derivative(
-            &actor,
-            imported.capture_id,
-            derivative_command(&imported, 1),
-            &command(),
-        )
-        .unwrap();
-    while service.run_next_job("saved-formats").unwrap() {}
-    let query = collector_app::SavedFormatsQuery {
-        collection_id: Some(collection.id),
-        ..Default::default()
-    };
-    let page = service.saved_formats(&actor, query.clone()).unwrap();
-    assert_eq!(page.items.len(), 1);
-    let listed = &page.items[0];
-    assert_eq!(listed.item_id, album.id);
-    let flac = &listed.formats[0];
-    assert_eq!(flac.profile, ConversionProfile::Flac);
-    assert_eq!(flac.tracks, 1);
-    assert_eq!(
-        flac.requested_by,
-        vec![collector_core::FormatRequest::Track]
-    );
-    assert!(!flac.unknown_origin);
-    // One of the album's tracks is saved, so the format is partial.
-    assert!(listed.album_tracks > flac.tracks);
-    assert_eq!(
-        service
-            .saved_formats(
-                &actor,
-                collector_app::SavedFormatsQuery {
-                    partial_only: true,
-                    ..query.clone()
-                }
-            )
-            .unwrap()
-            .items
-            .len(),
-        1
-    );
-    assert_eq!(page.totals.len(), 1);
-    assert_eq!(page.totals[0].albums, 1);
-    assert_eq!(page.totals[0].bytes, flac.bytes);
-    // The Files tab asks for one entry: that entry only, totals included.
-    let one = service
-        .saved_formats(
-            &actor,
-            collector_app::SavedFormatsQuery {
-                item_id: Some(album.id),
-                ..query.clone()
-            },
-        )
-        .unwrap();
-    assert_eq!(one.items.len(), 1);
-    assert_eq!(one.totals[0].bytes, flac.bytes);
-    let other = service
-        .saved_formats(
-            &actor,
-            collector_app::SavedFormatsQuery {
-                item_id: Some(collector_core::ItemId::new()),
-                ..query.clone()
-            },
-        )
-        .unwrap();
-    assert!(other.items.is_empty() && other.totals.is_empty());
-    let stranger = Principal {
-        user_id: store
-            .create_user("formats-stranger", "a long stranger password", false)
-            .unwrap(),
-        administrator: false,
-        device_id: None,
-    };
-    assert!(matches!(
-        service.saved_formats(&stranger, query.clone()),
-        Err(Error::NotFound)
-    ));
-    let target = &flac.captures[0];
-    let before = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-    let payload_of = |role_is_original: bool| {
-        let id = before
-            .representations
-            .iter()
-            .find(|r| (r.role == RepresentationRole::PreservationMaster) == role_is_original)
-            .unwrap()
-            .id;
-        walkdir_find(&_root.path().join("archive"), &id.to_string())
-    };
-    let copy_folder = payload_of(false).expect("saved copy folder");
-    let original_folder = payload_of(true).expect("original folder");
-    let removed = service
-        .remove_saved_format(
-            &actor,
-            album.id,
-            collector_app::RemoveSavedFormat {
-                capture_id: target.capture_id,
-                expected_revision: target.revision,
-                profile: ConversionProfile::Flac,
-            },
-            &command(),
-        )
-        .unwrap();
-    assert!(removed.album.formats.is_empty());
-    // The copy's files are gone and the space is reported; the originals stay.
-    assert!(!copy_folder.exists());
-    assert_eq!(removed.freed_bytes, flac.bytes);
-    assert!(original_folder.exists());
-    let capture = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-    assert!(
-        capture
-            .representations
-            .iter()
-            .any(|r| r.role == RepresentationRole::PreservationMaster)
-    );
-    assert!(capture.representations.iter().all(|r| r.profile.is_none()));
-    assert!(
-        service
-            .saved_formats(&actor, query)
-            .unwrap()
-            .items
-            .is_empty()
-    );
-    // The original still plays through live conversion.
-    assert!(matches!(
-        service
-            .item_presented(&actor, album.id)
-            .unwrap()
-            .album_playback,
-        Some(collector_app::AlbumPlaybackReadiness::Ready)
-    ));
-    // A stale revision is refused rather than removing from a newer capture.
-    assert!(
-        service
-            .remove_saved_format(
-                &actor,
-                album.id,
-                collector_app::RemoveSavedFormat {
-                    capture_id: target.capture_id,
-                    expected_revision: target.revision,
-                    profile: ConversionProfile::Flac,
-                },
-                &command(),
-            )
-            .is_err()
-    );
-    // The same format can be made again. The removed copy's records stay in
-    // the archive, so the new copy gets its own identity.
-    service
-        .prepare_music_derivative(
-            &actor,
-            imported.capture_id,
-            derivative_command(&imported, 1),
-            &command(),
-        )
-        .unwrap();
-    while service.run_next_job("saved-formats-again").unwrap() {}
-    let again = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-    let remade = again
-        .representations
-        .iter()
-        .find(|r| r.profile == Some(ConversionProfile::Flac))
-        .expect("format made again");
-    assert!(!before.representations.iter().any(|r| r.id == remade.id));
-    assert!(payload_of_id(&_root, remade.id).is_some());
-    // Reopening validates every listed copy against its records.
-    drop(service);
-    drop(store);
-    Store::open(_root.path().join("archive"), _root.path().join("state")).unwrap();
-}
-
-#[test]
 fn review_lists_blocked_entries_first_across_pages() {
     let (root, _store, actor, service, _collection) = setup();
     let collection = service
@@ -2511,7 +1872,6 @@ fn review_lists_blocked_entries_first_across_pages() {
         .unwrap();
     assert_eq!(second.items[0].id, decision);
     assert!(second.next_cursor.is_none());
-    let revision = service.preparation_revision().unwrap();
     // A CD that is recognized but has no catalog waits on setup, grouped by
     // the catalogs that could settle it.
     let waiting = import_identified_game(
@@ -2531,7 +1891,6 @@ fn review_lists_blocked_entries_first_across_pages() {
     assert_eq!(counts.setup_systems[0].entries, 1);
     // A cursor resumes after its sort key, so a change to the library
     // between pages (here, the import above) does not end it.
-    assert_ne!(revision, service.preparation_revision().unwrap());
     let resumed = service
         .metadata_care(&actor, query(first.next_cursor.clone()))
         .unwrap();
@@ -3218,7 +2577,6 @@ fn an_accuraterip_mismatch_is_a_reason_until_accepted() {
             &actor,
             collection.id,
             collector_app::UpdateCdLibrarySettings {
-                opus_import: None,
                 expected_revision: Revision(0),
                 check_accuraterip_on_ingest: true,
                 maximum_offset: 0,
@@ -3268,8 +2626,6 @@ fn an_accuraterip_mismatch_is_a_reason_until_accepted() {
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),

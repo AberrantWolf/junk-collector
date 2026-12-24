@@ -5,14 +5,14 @@ use collector_app::{
     CollectionTypeAdministrationService, CollectionTypePort, CommandContext, ComponentDetails,
     ContentPort, CorrectLoanCommand, CreateAssetCommand, CreateCollectionCommand,
     CreateImportCommand, CredentialKind, DisposeSpecimenCommand, FrozenAcquisitionJob,
-    FrozenJobInput, FrozenPreparationMember, IdempotencyPort, ImportCandidate,
-    ImportCatalogSnapshotCommand, ImportDeclaredFile, ImportIdentityDecision, ImportPhase,
-    ImportPort, ImportRecord, ImportReviewDecision, ImportSourceKind, ImportSourceSummary,
-    ImportView, IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
-    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand, PrepareMusicAlbum,
-    PrepareMusicTrack, ProcessingExecutionContext, ProcessingPort, ProcessingQuery,
-    ProviderArtworkLink, ProviderPort, ProviderRequest, ProviderResponse, ProviderStreamResponse,
-    ProvisionalImportPort, PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
+    FrozenJobInput, IdempotencyPort, ImportCandidate, ImportCatalogSnapshotCommand,
+    ImportDeclaredFile, ImportIdentityDecision, ImportPhase, ImportPort, ImportRecord,
+    ImportReviewDecision, ImportSourceKind, ImportSourceSummary, ImportView,
+    IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
+    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand,
+    ProcessingExecutionContext, ProcessingPort, ProcessingQuery, ProviderArtworkLink, ProviderPort,
+    ProviderRequest, ProviderResponse, ProviderStreamResponse, ProvisionalImportPort,
+    PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
     RefreshProviderMetadataCommand, ReturnLoanCommand, ReturnedPossession, ReviewImportCommand,
     SaveItemCommand, SnapshotPort, SnapshotQuery, SnapshotRecord, SpecimenDetails,
     StartIngestCommand, StartLoanCommand, StartProcessingCommand, StreamingProviderPort,
@@ -2009,8 +2009,6 @@ fn guided_two_created_items_retire_only_the_reassigned_source_after_settlement()
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -2118,8 +2116,6 @@ fn guided_existing_destination_preserves_inventory_and_is_never_retired_as_a_pla
                 plan: plan.clone(),
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: Some(collector_app::IngestDestination {
                     item_id: existing.id,
                     expected_revision: Revision(0)
@@ -2135,8 +2131,6 @@ fn guided_existing_destination_preserves_inventory_and_is_never_retired_as_a_pla
         plan,
         analysis: collector_app::IngestAnalysisPolicy::Automatic,
         enrichment: IngestEnrichmentPolicy::None,
-        prepare_music: false,
-        audio_preparation: None,
         destination,
     };
     let acceptance_key = command();
@@ -2249,8 +2243,6 @@ fn guided_preservation_only_publishes_without_claiming_analysis() {
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -2282,356 +2274,6 @@ fn guided_preservation_only_publishes_without_claiming_analysis() {
             .state,
         collector_app::IngestStepState::Skipped
     );
-}
-
-#[test]
-fn a_restart_reads_a_saved_extra_format_failure_again_under_todays_rules() {
-    let (root, old_store, actor, service, collection) = setup();
-    disable_automatic_cd_checks(&service, &actor, collection.id);
-    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-    let id = start_two_track_prepared_import(&service, &actor, collection.id, "Album.cue");
-    while service.run_next_job("album").unwrap() {}
-    service.resume_guided_ingests().unwrap();
-    let state = |service: &CollectionService| {
-        service
-            .ingest_detail(&actor, id)
-            .unwrap()
-            .steps
-            .into_iter()
-            .find(|step| step.step == "preparation")
-            .unwrap()
-            .state
-    };
-    assert_eq!(state(&service), collector_app::IngestStepState::Succeeded);
-    // An older version saved a failure the batch no longer has.
-    rusqlite::Connection::open(root.path().join("state/private.sqlite"))
-        .unwrap()
-        .execute(
-            "UPDATE guided_ingest_intents SET preparation_error='Old reason (1 other tracks need attention.)' WHERE import_id=?",
-            [id.to_string()],
-        )
-        .unwrap();
-    assert_eq!(state(&service), collector_app::IngestStepState::Failed);
-    // The re-check runs once per process start, not on every recovery pass.
-    service.resume_guided_ingests().unwrap();
-    assert_eq!(state(&service), collector_app::IngestStepState::Failed);
-    drop(service);
-    drop(old_store);
-    let store =
-        Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
-    let service = CollectionService::new(store, Arc::new(Registry::builtins()))
-        .with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-    service.resume_guided_ingests().unwrap();
-    assert_eq!(state(&service), collector_app::IngestStepState::Succeeded);
-}
-
-#[test]
-fn skipping_a_failed_extra_format_step_removes_what_it_made_and_keeps_originals() {
-    let (root, store, actor, service, collection) = setup();
-    disable_automatic_cd_checks(&service, &actor, collection.id);
-    let encoder = Arc::new(DerivativeFixtureEncoder::new());
-    let service = service.with_audio_converter(encoder.clone());
-    let preparation = |detail: &collector_app::IngestDetail| {
-        detail
-            .steps
-            .iter()
-            .find(|step| step.step == "preparation")
-            .unwrap()
-            .clone()
-    };
-
-    // Another album whose extra formats were all made.
-    let other = start_two_track_prepared_import(&service, &actor, collection.id, "Other.cue");
-    while service.run_next_job("other-album").unwrap() {}
-    service.resume_guided_ingests().unwrap();
-    let other_detail = service.ingest_detail(&actor, other).unwrap();
-    assert_eq!(
-        preparation(&other_detail).state,
-        collector_app::IngestStepState::Succeeded
-    );
-    let other_capture = store.capture(other_detail.summary.capture_id).unwrap();
-    assert_eq!(other_capture.representations.len(), 3);
-
-    // This album's first track gets its extra format; the second fails.
-    let id = start_two_track_prepared_import(&service, &actor, collection.id, "Skipped.cue");
-    for phase in [
-        "analysis",
-        "publication",
-        "album-admission",
-        "track-success",
-    ] {
-        assert!(service.run_next_job(phase).unwrap());
-    }
-    encoder.broken.store(true, Ordering::SeqCst);
-    assert!(service.run_next_job("track-failure").unwrap());
-    encoder.broken.store(false, Ordering::SeqCst);
-    service.resume_guided_ingests().unwrap();
-    let failed = service.ingest_detail(&actor, id).unwrap();
-    let step = preparation(&failed);
-    assert_eq!(step.state, collector_app::IngestStepState::Failed);
-    assert!(step.retryable && step.skippable);
-    // Saving the originals is never optional.
-    assert!(
-        failed
-            .steps
-            .iter()
-            .filter(|step| step.step != "preparation")
-            .all(|step| !step.skippable)
-    );
-    assert_eq!(
-        failed.summary.outcome,
-        collector_app::IngestStepState::Failed
-    );
-    let capture_id = failed.summary.capture_id;
-    let before = store.capture(capture_id).unwrap();
-    assert_eq!(before.representations.len(), 2, "one track got its copy");
-    let original = before
-        .representations
-        .iter()
-        .find(|r| r.role == RepresentationRole::PreservationMaster)
-        .unwrap()
-        .clone();
-    let made = before
-        .representations
-        .iter()
-        .find(|r| r.role != RepresentationRole::PreservationMaster)
-        .unwrap()
-        .id;
-    let archive = root.path().join("archive");
-    let all_before = files_under(&archive);
-    let made_files = all_before
-        .keys()
-        .filter(|path| {
-            // The copy's audio, under the import's payload. Its recipe and
-            // check records stay, as when an extra format is removed.
-            path.components().any(|c| c.as_os_str() == "payload")
-                && path
-                    .components()
-                    .any(|c| c.as_os_str() == made.to_string().as_str())
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    assert!(!made_files.is_empty(), "the copy has files in the archive");
-
-    assert!(matches!(
-        service.skip_ingest_step(
-            &actor,
-            id,
-            collector_app::SkipIngestStepCommand {
-                step: "preservation".into()
-            },
-            &command()
-        ),
-        Err(Error::Invalid(_))
-    ));
-    let skipped = service
-        .skip_ingest_step(
-            &actor,
-            id,
-            collector_app::SkipIngestStepCommand {
-                step: "preparation".into(),
-            },
-            &command(),
-        )
-        .unwrap();
-    let step = preparation(&skipped);
-    assert_eq!(step.state, collector_app::IngestStepState::Skipped);
-    assert!(!step.retryable && !step.skippable);
-    assert_eq!(
-        skipped.summary.preparation,
-        Some(collector_app::IngestStepState::Skipped)
-    );
-    // The import no longer needs the person for this step.
-    assert_eq!(
-        skipped.summary.outcome,
-        collector_app::IngestStepState::Succeeded
-    );
-    assert!(skipped.summary.reasons.is_empty());
-
-    // The copy that succeeded is gone with its files; the originals and
-    // the other album are exactly as they were.
-    let after = store.capture(capture_id).unwrap();
-    assert_eq!(after.representations.len(), 1);
-    assert_eq!(after.representations[0].id, original.id);
-    assert_eq!(
-        serde_json::to_value(&after.representations[0]).unwrap(),
-        serde_json::to_value(&original).unwrap()
-    );
-    let all_after = files_under(&archive);
-    for path in &made_files {
-        assert!(!all_after.contains_key(path), "{} was left", path.display());
-    }
-    for (path, bytes) in &all_before {
-        if !made_files.contains(path) && !path.to_string_lossy().contains("journal") {
-            assert_eq!(
-                all_after.get(path),
-                Some(bytes),
-                "{} changed",
-                path.display()
-            );
-        }
-    }
-    assert_eq!(
-        serde_json::to_value(
-            store
-                .capture(other_detail.summary.capture_id)
-                .unwrap()
-                .representations
-        )
-        .unwrap(),
-        serde_json::to_value(&other_capture.representations).unwrap()
-    );
-    // The entry reads as having no extra formats; the other album keeps its.
-    let formats = service
-        .saved_formats(
-            &actor,
-            collector_app::SavedFormatsQuery {
-                collection_id: Some(collection.id),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    assert_eq!(
-        formats
-            .items
-            .iter()
-            .map(|album| album.item_id)
-            .collect::<Vec<_>>(),
-        vec![other_detail.summary.target_item_id.unwrap()]
-    );
-
-    // A restart leaves it skipped, and asking again changes nothing.
-    service.resume_guided_ingests().unwrap();
-    let again = service
-        .skip_ingest_step(
-            &actor,
-            id,
-            collector_app::SkipIngestStepCommand {
-                step: "preparation".into(),
-            },
-            &command(),
-        )
-        .unwrap();
-    assert_eq!(
-        preparation(&again).state,
-        collector_app::IngestStepState::Skipped
-    );
-    assert_eq!(store.capture(capture_id).unwrap().representations.len(), 1);
-
-    // The removal happened once: copies made again from the album page
-    // afterwards, with the same identities, stay through later passes.
-    service
-        .prepare_music_album(
-            &actor,
-            skipped.summary.target_item_id.unwrap(),
-            PrepareMusicAlbum {
-                profile: collector_core::ConversionProfile::Flac,
-                source_representation_ids: vec![original.id],
-            },
-            &command(),
-        )
-        .unwrap();
-    while service.run_next_job("album-again").unwrap() {}
-    for _ in 0..2 {
-        service.resume_guided_ingests().unwrap();
-    }
-    assert_eq!(store.capture(capture_id).unwrap().representations.len(), 3);
-    assert_eq!(
-        preparation(&service.ingest_detail(&actor, id).unwrap()).state,
-        collector_app::IngestStepState::Skipped
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_skipped_step_whose_removal_failed_tries_again_and_then_settles() {
-    use std::os::unix::fs::PermissionsExt;
-    let clock = Arc::new(TestClock::new(chrono::Utc::now().timestamp()));
-    let (root, store, actor, service, collection) = setup_with_clock(Some(clock.clone()));
-    disable_automatic_cd_checks(&service, &actor, collection.id);
-    let encoder = Arc::new(DerivativeFixtureEncoder::new());
-    let service = service.with_audio_converter(encoder.clone());
-    let preparation = |detail: &collector_app::IngestDetail| {
-        detail
-            .steps
-            .iter()
-            .find(|step| step.step == "preparation")
-            .unwrap()
-            .clone()
-    };
-    let id = start_two_track_prepared_import(&service, &actor, collection.id, "Stuck.cue");
-    for phase in [
-        "analysis",
-        "publication",
-        "album-admission",
-        "track-success",
-    ] {
-        assert!(service.run_next_job(phase).unwrap());
-    }
-    encoder.broken.store(true, Ordering::SeqCst);
-    assert!(service.run_next_job("track-failure").unwrap());
-    encoder.broken.store(false, Ordering::SeqCst);
-    service.resume_guided_ingests().unwrap();
-    let capture_id = service
-        .ingest_detail(&actor, id)
-        .unwrap()
-        .summary
-        .capture_id;
-    let made = store
-        .capture(capture_id)
-        .unwrap()
-        .representations
-        .into_iter()
-        .find(|r| r.role != RepresentationRole::PreservationMaster)
-        .unwrap()
-        .id;
-    let folder = files_under(&root.path().join("archive"))
-        .into_keys()
-        .find(|path| {
-            path.components().any(|c| c.as_os_str() == "payload")
-                && path
-                    .parent()
-                    .is_some_and(|parent| parent.ends_with(made.to_string()))
-        })
-        .and_then(|path| path.parent().map(Path::to_path_buf))
-        .expect("the copy's folder");
-
-    // The copy's files can't be deleted for now.
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let skipped = service
-        .skip_ingest_step(
-            &actor,
-            id,
-            collector_app::SkipIngestStepCommand {
-                step: "preparation".into(),
-            },
-            &command(),
-        )
-        .unwrap();
-    let step = preparation(&skipped);
-    assert_eq!(step.state, collector_app::IngestStepState::Skipped);
-    // The person can ask for the removal again instead of waiting.
-    assert!(step.skippable, "{step:?}");
-    assert!(folder.exists());
-
-    // Once the problem is gone, a later pass removes the files and the
-    // import settles.
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
-    // It waits before trying again, rather than trying on every pass.
-    service.resume_guided_ingests().unwrap();
-    assert!(folder.exists());
-    clock.advance(3600);
-    service.resume_guided_ingests().unwrap();
-    assert!(!folder.exists(), "the copy's files were removed");
-    let settled = service.ingest_detail(&actor, id).unwrap();
-    let step = preparation(&settled);
-    assert_eq!(step.state, collector_app::IngestStepState::Skipped);
-    assert!(!step.skippable);
-    assert_eq!(
-        settled.summary.outcome,
-        collector_app::IngestStepState::Succeeded
-    );
-    assert!(settled.summary.reasons.is_empty());
 }
 
 #[test]
@@ -2678,8 +2320,6 @@ fn guided_malformed_analysis_does_not_prevent_preserving_originals() {
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -3550,8 +3190,6 @@ fn manual_analysis_ownership_survives_guided_cancel_and_restart() {
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -3803,7 +3441,7 @@ fn a_save_that_fails_at_its_last_step_does_not_block_later_saves() {
 
 #[test]
 fn bulk_failed_parent_admission_is_actionable_and_retries_without_losing_members() {
-    use collector_app::{LibrarySelection, StartLibraryPreparation};
+    use collector_app::{BulkLibraryKind, LibrarySelection, PreviewBulkLibrary};
     let (_root, store, actor, service, collection) = setup();
     let saved = save_inventory(&service, &actor, item(collection.id), Revision(0)).unwrap();
     let imported = derivative_import(&service, &actor, collection.id);
@@ -3811,19 +3449,22 @@ fn bulk_failed_parent_admission_is_actionable_and_retries_without_losing_members
     let revision = capture.revision;
     capture.association.item_id = Some(saved.id);
     store.save_capture(capture, revision).unwrap();
-    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
     let preview = service
-        .start_library_preparation(
+        .preview_bulk_library(
             &actor,
-            StartLibraryPreparation {
-                profile: collector_core::ConversionProfile::Flac,
+            PreviewBulkLibrary {
+                kind: BulkLibraryKind::AccurateRip,
+                metadata_mode: Default::default(),
+                acquire_artwork: None,
                 selection: LibrarySelection::Explicit {
                     items: vec![saved.id],
                 },
-                sources: Default::default(),
             },
             &command(),
         )
+        .unwrap();
+    service
+        .start_bulk_library(&actor, preview.id, &command())
         .unwrap();
     let claim = store
         .claim_job("interrupted-admission", 30)
@@ -5673,15 +5314,12 @@ fn typed_names_over_the_files_own_tags_do_not_ask() {
 
 #[test]
 fn guided_failed_file_analysis_retries_after_preservation_without_republishing() {
-    preserved_file_analysis_retry(false, false);
+    preserved_file_analysis_retry(false);
 }
 
 #[test]
 fn preserved_file_analysis_retry_rejects_changed_archived_bytes() {
-    preserved_file_analysis_retry(true, false);
-    if encoders::flac().is_some() {
-        preserved_file_analysis_retry(true, true);
-    }
+    preserved_file_analysis_retry(true);
 }
 #[test]
 fn provider_workers_overlap_independent_services_and_bound_same_service_dispatch() {
@@ -5882,14 +5520,12 @@ fn warning_states_follow_the_classification_table() {
         .preview_bulk_library(
             &actor,
             collector_app::PreviewBulkLibrary {
-                profile: collector_core::ConversionProfile::Flac,
                 kind: collector_app::BulkLibraryKind::Metadata,
                 metadata_mode: collector_app::MetadataBatchMode::Lookup,
                 acquire_artwork: None,
                 selection: collector_app::LibrarySelection::Explicit {
                     items: vec![bulk_cancelled],
                 },
-                sources: Default::default(),
             },
             &command(),
         )

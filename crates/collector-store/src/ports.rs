@@ -447,14 +447,6 @@ impl JobPort for Store {
     fn enqueue_job(&self, spec: JobSpec) -> Result<JobId> {
         self.enqueue_job_record(spec)
     }
-    fn enqueue_preparation_member(
-        &self,
-        batch: JobId,
-        claim_token: &str,
-        spec: JobSpec,
-    ) -> Result<JobId> {
-        self.enqueue_job_record_with_batch(spec, Some((batch, claim_token)))
-    }
 
     fn digital_checkpoint(&self, id: JobId, user: UserId) -> Result<Option<serde_json::Value>> {
         self.digital_checkpoint_record(id, user)
@@ -570,53 +562,8 @@ impl JobPort for Store {
         self.dismiss_metadata_lookup_record(id, user)
     }
 
-    fn active_derivative_jobs(&self, capture: CaptureId) -> Result<Vec<ActiveDerivativeJob>> {
-        self.active_derivative_job_records(capture)
-    }
-
     fn frozen_job_input(&self, id: JobId, user: UserId) -> Result<Option<FrozenJobInput>> {
         self.frozen_job_input_record(id, user)
-    }
-
-    fn preparation_batch_records(
-        &self,
-        user: UserId,
-        item: ItemId,
-        limit: u16,
-    ) -> Result<Vec<JobRecord>> {
-        self.preparation_batch_record_page(user, item, limit)
-    }
-
-    fn cancel_preparation_batch(&self, id: JobId, user: UserId) -> Result<()> {
-        self.cancel_preparation_batch_record(id, user)
-    }
-
-    fn retry_preparation_batch(&self, id: JobId, user: UserId) -> Result<()> {
-        self.retry_preparation_batch_record(id, user)
-    }
-
-    fn preparation_copy_removable(
-        &self,
-        batch: JobId,
-        job: JobId,
-        copy: RepresentationId,
-    ) -> Result<bool> {
-        // Other live requests are found by the copy's id in their frozen
-        // input: album requests that would make it or found it ready, and
-        // track jobs of any person. Read once per skip, never while browsing.
-        self.read_db()?
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM private.jobs WHERE id=?1 AND state='completed' AND direct_request=0)
-                   AND NOT EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.jobs j ON j.id=m.batch_id
-                             WHERE m.job_id=?1 AND m.batch_id<>?2 AND j.cancellation_requested=0 AND j.state<>'cancelled')
-                   AND NOT EXISTS(SELECT 1 FROM private.jobs j JOIN private.processing_jobs p ON p.job_id=j.id
-                             WHERE j.id NOT IN (?1,?2) AND j.kind IN ('music_derivative_batch','music_derivative')
-                               AND j.cancellation_requested=0 AND j.state<>'cancelled'
-                               AND instr(p.frozen_input,?3)>0)",
-                params![job.to_string(), batch.to_string(), copy.to_string()],
-                |row| row.get(0),
-            )
-            .map_err(storage)
     }
 }
 
@@ -633,6 +580,19 @@ impl AdministrationPort for Store {
         command: &collector_app::UpdateAudioConnectionSettings,
     ) -> Result<collector_app::AudioConnectionSettings> {
         self.save_audio_connection_record(default_allowed, command)
+    }
+    fn audio_cache_settings(
+        &self,
+        defaults: collector_app::AudioCachePolicy,
+    ) -> Result<collector_app::AudioCacheSettings> {
+        library_settings::read_audio_cache(&*self.read_db()?, defaults)
+    }
+    fn save_audio_cache_settings(
+        &self,
+        defaults: collector_app::AudioCachePolicy,
+        command: &collector_app::UpdateAudioCacheSettings,
+    ) -> Result<collector_app::AudioCacheSettings> {
+        self.save_audio_cache_record(defaults, command)
     }
     fn worker_settings(&self) -> Result<collector_app::WorkerSettings> {
         self.worker_settings_record()
@@ -1134,7 +1094,7 @@ impl CollectionTypePort for Store {
         let mut pending = Vec::new();
         {
             let mut statement = db
-                .prepare("SELECT j.id,j.request,p.frozen_input,j.kind FROM private.jobs j LEFT JOIN private.processing_jobs p ON p.job_id=j.id WHERE j.collection_id=? AND j.state IN ('queued','running','cancel_requested') AND j.phase<>'revision_committed' ORDER BY j.id")
+                .prepare("SELECT j.id,j.request,p.frozen_input,j.kind FROM private.jobs j LEFT JOIN private.processing_jobs p ON p.job_id=j.id WHERE j.collection_id=? AND j.state IN ('queued','running','cancel_requested') AND j.phase<>'revision_committed' AND j.kind NOT IN ('music_derivative','music_derivative_batch') ORDER BY j.id")
                 .map_err(storage)?;
             let rows = statement
                 .query_map([collection.to_string()], |row| {
@@ -1181,11 +1141,6 @@ impl CollectionTypePort for Store {
                         }
                         collector_app::FrozenJobInput::ExistingMetadata(_) => {
                             collector_core::OperationId::new("org.junk.games.metadata")
-                                .expect("static operation")
-                        }
-                        collector_app::FrozenJobInput::Derivative(_)
-                        | collector_app::FrozenJobInput::DerivativeBatch(_) => {
-                            collector_core::OperationId::new("org.junk.music.derivative")
                                 .expect("static operation")
                         }
                     });

@@ -160,12 +160,10 @@ export function albumCopies(
   sourceLabel: (id: string) => string,
 ): AlbumCopy[] {
   const fileSources = new Set(
-    rows.filter((row) => !row.profile).map((row) => row.source_representation_id),
+    rows.filter((row) => !row.is_disc_track).map((row) => row.source_representation_id),
   );
   const sources = new Map<string, CopySource>();
   for (const row of rows) {
-    const file = fileSources.has(row.source_representation_id);
-    if (file ? !!row.profile : row.profile?.codec !== 'flac') continue;
     const source = sources.get(row.source_representation_id) || {
       positions: new Set<number>(),
       discs: new Set<number>(),
@@ -248,7 +246,7 @@ export function formatChoices(rows: Availability[]): FormatChoice[] {
     { label: string; codecs: Map<string, { included: number; total: number }> }
   >();
   for (const row of rows) {
-    if (row.profile || !row.audio_format) continue;
+    if (row.is_disc_track || !row.audio_format) continue;
     const source = sources.get(row.source_representation_id) || {
       label: row.source_label,
       codecs: new Map(),
@@ -279,7 +277,7 @@ export function formatChoices(rows: Availability[]): FormatChoice[] {
 // MP3. An empty codec puts each track back to automatic (best quality).
 export function formatChanges(rows: Availability[], source: string, codec: string): TrackChange[] {
   return rows
-    .filter((row) => row.source_representation_id === source && !row.profile)
+    .filter((row) => row.source_representation_id === source && !row.is_disc_track)
     .map((row) => ({
       source,
       position: row.track_position,

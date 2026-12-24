@@ -105,7 +105,6 @@ try {
     ]);
     await imports.locator('.check-folder').first().waitFor();
     await expect(imports.getByRole('button', { name: 'Start import', exact: true })).toBeEnabled();
-    assert.equal(await imports.getByLabel('Also save as').count(), 0);
     await imports.getByRole('button', { name: 'Start import', exact: true }).click();
     await expect
       .poll(

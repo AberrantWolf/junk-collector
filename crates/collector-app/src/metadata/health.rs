@@ -156,8 +156,6 @@ pub struct MetadataHealthInput<'a> {
     pub has_cover: bool,
     pub last_lookup_no_match: bool,
     pub identification: Option<&'a collector_modules::games::GameIdentification>,
-    /// A saved format covers fewer tracks than the album plays.
-    pub partial_saved_format: bool,
     /// The entry's files hold nothing the type can play; a short count of
     /// what they are.
     pub missing_audio: Option<(ReviewReason, &'a str)>,
@@ -322,9 +320,6 @@ pub fn metadata_health(input: MetadataHealthInput<'_>) -> Result<MetadataHealth>
     {
         reasons.push(crate::review_reasons::MANUAL_CONFLICT);
     }
-    if input.partial_saved_format {
-        reasons.push(crate::review_reasons::PARTIAL_SAVED_FORMAT);
-    }
     if input.unnumbered_discs.is_some() {
         reasons.push(crate::review_reasons::DISCS_NEED_NUMBERS);
     }
@@ -359,39 +354,45 @@ pub fn metadata_health(input: MetadataHealthInput<'_>) -> Result<MetadataHealth>
         })
         .collect::<Vec<_>>();
     typed.sort();
-    let mut digested = serde_json::to_vec(&(
-        "review-state-v2",
-        &evidence,
-        &input.display.candidate,
-        input.last_lookup_no_match,
-        &identification,
-        input.partial_saved_format,
-        &typed,
-    ))
-    .map_err(|error| Error::Storage(error.to_string()))?;
-    // Added only when present, so states accepted before this fact existed
-    // stay accepted.
-    if let Some((_, files)) = input.missing_audio {
-        digested.extend_from_slice(b"\0missing-audio\0");
-        digested.extend_from_slice(files.as_bytes());
-    }
-    // A new check result asks again; added only when present, as above.
-    for check in input.checks {
-        digested.extend_from_slice(b"\0check\0");
-        digested.extend_from_slice(check.key().as_bytes());
-    }
-    let state = hex::encode(&Sha256::digest(&digested)[..16]);
+    // Keep the legacy boolean slot so reviews accepted before saved extra
+    // formats were removed retain identical state digests (for both `false`
+    // and historical `true` partial-format states).
+    let digest_for = |legacy_partial: bool| -> Result<String> {
+        let mut digested = serde_json::to_vec(&(
+            "review-state-v2",
+            &evidence,
+            &input.display.candidate,
+            input.last_lookup_no_match,
+            &identification,
+            legacy_partial,
+            &typed,
+        ))
+        .map_err(|error| Error::Storage(error.to_string()))?;
+        // Added only when present, so states accepted before this fact existed
+        // stay accepted.
+        if let Some((_, files)) = input.missing_audio {
+            digested.extend_from_slice(b"\0missing-audio\0");
+            digested.extend_from_slice(files.as_bytes());
+        }
+        // A new check result asks again; added only when present, as above.
+        for check in input.checks {
+            digested.extend_from_slice(b"\0check\0");
+            digested.extend_from_slice(check.key().as_bytes());
+        }
+        Ok(hex::encode(&Sha256::digest(&digested)[..16]))
+    };
+    let state = digest_for(false)?;
+    let legacy_partial_state = digest_for(true)?;
     // A collection type only ever shows the reasons it uses.
     let used = collector_modules::review::reasons_for(input.module);
     reasons.retain(|reason| used.contains(reason));
     let mut accepted = Vec::new();
     reasons.retain(|reason| {
         let taken = collector_modules::review::acceptable(input.module, *reason)
-            && input
-                .authority
-                .accepted_reviews
-                .iter()
-                .any(|entry| entry.reason == reason.key() && entry.state == state);
+            && input.authority.accepted_reviews.iter().any(|entry| {
+                entry.reason == reason.key()
+                    && (entry.state == state || entry.state == legacy_partial_state)
+            });
         if taken {
             accepted.push(*reason);
         }

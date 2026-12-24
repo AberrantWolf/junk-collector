@@ -129,30 +129,10 @@ function MissingDiscs({ item }: { item: Item }) {
   );
 }
 
-function MusicFiles({ item, canEdit, editor }: EntryPartProps) {
-  return (
-    <>
-      <MissingDiscs item={item} />
-      {canEdit && item.supports_listening && (
-        <section aria-labelledby="entry-extra-formats">
-          <h3 id="entry-extra-formats">Extra formats</h3>
-          {editor('extra-formats')}
-        </section>
-      )}
-    </>
-  );
+function MusicFiles({ item }: EntryPartProps) {
+  return <MissingDiscs item={item} />;
 }
 registerTypeComponents('org.junk.music', {
   FilesExtras: MusicFiles,
   ImportNotes: MusicImportNotes,
 });
-
-function GameFiles({ item, canEdit, editor }: EntryPartProps) {
-  return canEdit && item.supports_listening ? (
-    <section aria-labelledby="entry-extra-formats">
-      <h3 id="entry-extra-formats">Extra formats for the soundtrack</h3>
-      {editor('extra-formats')}
-    </section>
-  ) : null;
-}
-registerTypeComponents('org.junk.games', { FilesExtras: GameFiles });

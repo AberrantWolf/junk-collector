@@ -89,36 +89,6 @@ pub(crate) fn recorded_file_disc(name: &str, tag: Option<&str>) -> Option<u16> {
     })
 }
 
-/// Why a 32-bit float WAV track gets no saved FLAC copy: FLAC stores only
-/// integer samples. The track still plays through live FLAC or Opus
-/// conversion, so an import's preparation step doesn't count it as a failure.
-/// Saved preparation batches keep this text and are later recognised by it.
-/// To reword it, add the old text to [`FLOAT_WAV_NO_SAVED_FLAC_EARLIER`];
-/// stored text is never changed in place.
-pub(crate) const FLOAT_WAV_NO_SAVED_FLAC: &str = "This is a 32-bit float WAV, and FLAC stores only whole-number samples, so it gets no FLAC extra format. It plays with High Bandwidth or Low Bandwidth, and an Opus extra format can be made.";
-
-/// The same reason as saved by batches made before each rewording, oldest
-/// first.
-const FLOAT_WAV_NO_SAVED_FLAC_EARLIER: [&str; 2] = [
-    "Choose live FLAC or Opus, or prepare a saved Opus copy of this float WAV.",
-    "Choose High Bandwidth or Low Bandwidth, or make an Opus extra format of this float WAV.",
-];
-
-/// Whether a saved track reason is the float WAV reason, in any wording.
-pub(crate) fn is_float_wav_no_saved_flac(reason: &str) -> bool {
-    reason == FLOAT_WAV_NO_SAVED_FLAC || FLOAT_WAV_NO_SAVED_FLAC_EARLIER.contains(&reason)
-}
-
-/// A saved track reason in today's words: the float WAV reason saved before
-/// a rewording is shown as it reads now; anything else is unchanged.
-pub(crate) fn current_track_reason(reason: String) -> String {
-    if is_float_wav_no_saved_flac(&reason) {
-        FLOAT_WAV_NO_SAVED_FLAC.into()
-    } else {
-        reason
-    }
-}
-
 impl CollectionService {
     /// A failed optional identification may already have been followed by
     /// preservation. Retry against those exact archived bytes through the same
@@ -311,27 +281,6 @@ impl CollectionService {
             .filter(|edit| edit.source_representation_id == source.id)
             .map(|edit| (edit.track_position, edit))
             .collect::<std::collections::BTreeMap<_, _>>();
-        let active = self.jobs.active_derivative_jobs(capture.id)?;
-        let fingerprint = self
-            .processing
-            .recorded_source(item.collection_id, PackageScope::Representation(source.id))?;
-        let can_write = self
-            .content_write_eligibility_for_job(user, Some(item.collection_id), Some(item.id))
-            .is_ok();
-        let mut retained = Vec::new();
-        for representation in capture
-            .representations
-            .iter()
-            .filter(|r| r.source == Some(source.id) && r.profile.is_some())
-        {
-            match self.processing.recipe(RecipeId(representation.id.0)) {
-                Ok(recipe) if recipe.source_fingerprint == fingerprint => {
-                    retained.push((representation, recipe))
-                }
-                Ok(_) | Err(Error::NotFound) => {}
-                Err(error) => return Err(error),
-            }
-        }
         let mut rows = Vec::new();
         let mut disc_counts = std::collections::BTreeMap::<u16, u16>::new();
         let selections = file_album_selections(&manifest, &source.files, role);
@@ -394,67 +343,20 @@ impl CollectionService {
                 .unwrap_or_else(|| file.name.rsplit('/').next().unwrap_or("Track").to_owned());
             let wav = audio.codec == "wav";
             let float_wav = wav && audio.bits_per_sample == Some(32);
-            let encoder = self.encoder_availability(&ConversionProfile::Flac);
-            let can_prepare = wav
-                && !float_wav
-                && can_write
-                && matches!(encoder, EncoderAvailability::Available { .. });
-            let coordinate = ConversionTrack {
-                position: track.position,
-                start: PcmFrame(0),
-                length: PcmFrame(audio.decoded_frames.ok_or(Error::Conflict)?),
+            let media_type = match audio.codec.as_str() {
+                "flac" => "audio/flac",
+                "wav" => "audio/wav",
+                "opus" => "audio/ogg; codecs=opus",
+                "ogg" | "vorbis" => "audio/ogg",
+                _ => "audio/mpeg",
             };
-            let published = retained.iter().find(|(_, recipe)| {
-                crate::derivatives::profile_for_recipe(recipe) == ConversionProfile::Flac
-                    && recipe.tracks.as_slice() == [coordinate.clone()]
-            });
-            let state = if wav {
-                if let Some((representation, _)) = published {
-                    let output = representation.files.first().ok_or(Error::Conflict)?;
-                    let inventory = self.processing.package_inventory(
-                        item.collection_id,
-                        PackageScope::Representation(representation.id),
-                    )?;
-                    MusicTrackAvailabilityState::Available {
-                        representation_id: representation.id,
-                        file_id: inventory.files.first().ok_or(Error::Conflict)?.id,
-                        file_index: 0,
-                        length: output.bytes,
-                        media_type: "audio/flac".into(),
-                        digest: output.digest.clone(),
-                    }
-                } else if active.iter().any(|job| {
-                    job.input.recipe.source_fingerprint == fingerprint
-                        && job.input.recipe.tracks.as_slice() == [coordinate.clone()]
-                        && matches!(job.input.recipe.settings, ConversionSettings::Flac { .. })
-                }) {
-                    MusicTrackAvailabilityState::Preparing
-                } else {
-                    MusicTrackAvailabilityState::Unavailable {
-                        reason: if float_wav {
-                            FLOAT_WAV_NO_SAVED_FLAC.into()
-                        } else {
-                            match encoder {
-                                EncoderAvailability::Unavailable { reason } => reason,
-                                _ => "Use High Bandwidth, or make a FLAC extra format.".into(),
-                            }
-                        },
-                    }
-                }
-            } else {
-                MusicTrackAvailabilityState::Available {
-                    representation_id: source.id,
-                    file_id: track.file_id,
-                    file_index: track.file_index,
-                    length: file.bytes,
-                    media_type: if audio.codec == "flac" {
-                        "audio/flac"
-                    } else {
-                        "audio/mpeg"
-                    }
-                    .into(),
-                    digest: file.digest.clone(),
-                }
+            let state = MusicTrackAvailabilityState::Available {
+                representation_id: source.id,
+                file_id: track.file_id,
+                file_index: track.file_index,
+                length: file.bytes,
+                media_type: media_type.into(),
+                digest: file.digest.clone(),
             };
             let display_position = edit
                 .and_then(|e| e.display_position)
@@ -482,14 +384,12 @@ impl CollectionService {
                 .unwrap_or_default();
             rows.push(MusicTrackAvailability {
                 can_stream_original: true,
+                is_disc_track: false,
+                can_export_flac: audio.codec == "flac" || (wav && !float_wav),
                 album_selection,
                 display_position,
                 audio_format: Some(collector_api_types::MusicAudioFormat {
-                    codec: if wav && !float_wav {
-                        "flac".into()
-                    } else {
-                        audio.codec.clone()
-                    },
+                    codec: audio.codec.clone(),
                     sample_rate: audio.sample_rate,
                     channels: audio.channels,
                     bits_per_sample: audio.bits_per_sample,
@@ -506,73 +406,8 @@ impl CollectionService {
                 title,
                 artist,
                 credits,
-                profile: (wav && !float_wav).then_some(ConversionProfile::Flac),
-                can_prepare,
                 state,
             });
-
-            let original = rows.last().ok_or(Error::Conflict)?.clone();
-            for profile in ConversionProfile::PRESETS.into_iter().skip(1) {
-                let geometry = crate::derivatives::file_conversion_frames(audio, &profile);
-                let mut row = original.clone();
-                row.profile = Some(profile.clone());
-                row.audio_format = Some(collector_api_types::MusicAudioFormat {
-                    codec: "opus".into(),
-                    sample_rate: 48000,
-                    channels: 2,
-                    bits_per_sample: None,
-                    delay_frames: None,
-                    padding_frames: None,
-                });
-                row.can_prepare = false;
-                row.state = match geometry {
-                    Ok(frames) => {
-                        row.frame_count = PcmFrame(frames);
-                        let track = ConversionTrack {
-                            length: row.frame_count,
-                            ..coordinate.clone()
-                        };
-                        if let Some((representation, _)) = retained.iter().find(|(_, recipe)| {
-                            crate::derivatives::profile_for_recipe(recipe) == profile
-                                && recipe.tracks.as_slice() == [track.clone()]
-                        }) {
-                            let output = representation.files.first().ok_or(Error::Conflict)?;
-                            let inventory = self.processing.package_inventory(
-                                item.collection_id,
-                                PackageScope::Representation(representation.id),
-                            )?;
-                            MusicTrackAvailabilityState::Available {
-                                representation_id: representation.id,
-                                file_id: inventory.files.first().ok_or(Error::Conflict)?.id,
-                                file_index: 0,
-                                length: output.bytes,
-                                media_type: "audio/ogg; codecs=opus".into(),
-                                digest: output.digest.clone(),
-                            }
-                        } else if active.iter().any(|job| {
-                            job.input.recipe.source_fingerprint == fingerprint
-                                && job.input.recipe.tracks.as_slice() == [track.clone()]
-                                && crate::derivatives::profile_for_recipe(&job.input.recipe)
-                                    == profile
-                        }) {
-                            MusicTrackAvailabilityState::Preparing
-                        } else {
-                            let reason = match self.encoder_availability(&profile) {
-                                EncoderAvailability::Unavailable { reason } => reason,
-                                EncoderAvailability::Available { .. } => {
-                                    row.can_prepare = can_write;
-                                    "This track has no extra format at this Opus bitrate.".into()
-                                }
-                            };
-                            MusicTrackAvailabilityState::Unavailable { reason }
-                        }
-                    }
-                    Err(error) => MusicTrackAvailabilityState::Unavailable {
-                        reason: error.to_string(),
-                    },
-                };
-                rows.push(row);
-            }
         }
         Ok(rows)
     }
@@ -1245,10 +1080,7 @@ pub fn import_preservation_format(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        FLOAT_WAV_NO_SAVED_FLAC, FLOAT_WAV_NO_SAVED_FLAC_EARLIER, current_track_reason,
-        is_float_wav_no_saved_flac, recorded_file_disc,
-    };
+    use super::recorded_file_disc;
 
     #[test]
     fn disc_folders_take_precedence_over_conflicting_tags() {
@@ -1261,21 +1093,5 @@ mod tests {
             Some(2)
         );
         assert_eq!(recorded_file_disc("Album/01.flac", Some("3/4")), Some(3));
-    }
-
-    /// The float WAV reason says why, and a batch saved with any earlier
-    /// wording is still recognised and shown in today's words.
-    #[test]
-    fn every_float_wav_wording_reads_as_todays() {
-        assert!(FLOAT_WAV_NO_SAVED_FLAC.contains("FLAC stores only whole-number samples"));
-        for earlier in FLOAT_WAV_NO_SAVED_FLAC_EARLIER {
-            assert!(is_float_wav_no_saved_flac(earlier));
-            assert_eq!(
-                current_track_reason(earlier.into()),
-                FLOAT_WAV_NO_SAVED_FLAC
-            );
-        }
-        assert!(is_float_wav_no_saved_flac(FLOAT_WAV_NO_SAVED_FLAC));
-        assert_eq!(current_track_reason("Other.".into()), "Other.");
     }
 }

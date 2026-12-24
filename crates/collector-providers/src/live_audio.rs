@@ -102,18 +102,15 @@ impl LiveEncoder {
                 return Err(Error::Invalid("Original audio needs no encoder".into()));
             }
             StreamCodec::Flac => {
-                // Experimental mode is needed for >24 bit FLAC in newer FFmpeg.
-                // 16/24 bit sources retain their native sample depth.
-                command.args([
-                    "-c:a",
-                    "flac",
-                    "-compression_level",
-                    "2",
-                    "-strict",
-                    "experimental",
-                    "-f",
-                    "flac",
-                ]);
+                // 16/24-bit PCM inputs retain their native sample depth.
+                // Lossy container inputs (e.g. Ogg Vorbis/Opus decoded as float)
+                // target standard 16-bit FLAC so browsers and claxon decode them
+                // cleanly instead of FFmpeg defaulting to experimental 32-bit FLAC.
+                command.args(["-c:a", "flac", "-compression_level", "2"]);
+                if matches!(source, StreamInput::File(..)) {
+                    command.args(["-sample_fmt", "s16"]);
+                }
+                command.args(["-f", "flac"]);
             }
             StreamCodec::Opus(rate) => {
                 command.args([
@@ -215,7 +212,10 @@ impl LiveEncoder {
     fn kill_group(&self) {
         #[cfg(unix)]
         if let Some(pid) = self.child.id() {
-            super::conversion::kill_process_group(pid);
+            // The child starts its own group; descendants must not retain its pipes.
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
         }
     }
 
@@ -273,172 +273,6 @@ fn feed(source: StreamInput, send: &mpsc::Sender<io::Result<Vec<u8>>>) -> io::Re
                 }
             }
         }
-    }
-    Ok(())
-}
-
-/// Synchronously encode a bounded PCM track to a native FLAC stream with exact
-/// `STREAMINFO` total_samples, Vorbis tags, and optional embedded cover art,
-/// streaming directly to `output` with zero temporary files on disk.
-pub fn encode_pcm_to_tagged_flac(
-    program: &Path,
-    mut source: Box<dyn junk_libs_pcm::IntegerPcmReader>,
-    total_frames: u64,
-    metadata: &junk_libs_pcm::flac::ExportMetadata,
-    output: &mut dyn io::Write,
-    checkpoint: &mut dyn FnMut() -> Result<()>,
-) -> Result<()> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    checkpoint()?;
-    let format = source.format();
-    let raw = match format.bits {
-        16 => "s16le",
-        24 => "s24le",
-        _ => {
-            return Err(Error::Invalid(
-                "Unsupported PCM width for on-the-fly FLAC export".into(),
-            ));
-        }
-    };
-    let mut command = std::process::Command::new(program);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    let mut child = command
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-xerror",
-            "-max_alloc",
-            "67108864",
-            "-filter_threads",
-            "1",
-            "-threads",
-            "1",
-            "-protocol_whitelist",
-            "pipe",
-            "-f",
-            raw,
-            "-ar",
-            &format.sample_rate.to_string(),
-            "-ac",
-            &format.channels.to_string(),
-            "-i",
-            "pipe:0",
-            "-map",
-            "0:a:0",
-            "-map_metadata",
-            "-1",
-            "-map_chapters",
-            "-1",
-            "-threads",
-            "1",
-            "-c:a",
-            "flac",
-            "-compression_level",
-            "5",
-            "-strict",
-            "experimental",
-            "-f",
-            "flac",
-            "pipe:1",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| {
-            Error::Unavailable(
-                "FFmpeg is unavailable for on-the-fly FLAC export. Configure encoders.ffmpeg and restart."
-                    .into(),
-            )
-        })?;
-
-    struct KillOnDrop(std::process::Child);
-    impl Drop for KillOnDrop {
-        fn drop(&mut self) {
-            #[cfg(unix)]
-            crate::conversion::kill_process_group(self.0.id());
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    let mut stdin = child.stdin.take().expect("piped stdin");
-    let stdout = child.stdout.take().expect("piped stdout");
-    let mut guard = KillOnDrop(child);
-
-    struct PatchedFlacReader<R> {
-        inner: R,
-        total_frames: u64,
-        header: [u8; STREAM_HEADER_BYTES],
-        header_pos: usize,
-        header_ready: bool,
-    }
-    impl<R: Read> Read for PatchedFlacReader<R> {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if !self.header_ready {
-                self.inner.read_exact(&mut self.header)?;
-                set_stream_total_samples(&mut self.header, self.total_frames)?;
-                self.header_ready = true;
-            }
-            if self.header_pos < self.header.len() {
-                let n = (self.header.len() - self.header_pos).min(buf.len());
-                buf[..n].copy_from_slice(&self.header[self.header_pos..self.header_pos + n]);
-                self.header_pos += n;
-                return Ok(n);
-            }
-            self.inner.read(buf)
-        }
-    }
-
-    let stopped = AtomicBool::new(false);
-    let (feed_result, repack_result) = std::thread::scope(|scope| {
-        let feeder = scope.spawn(|| -> io::Result<()> {
-            use std::io::Write as _;
-            let frame_bytes = format.frame_bytes();
-            let mut remaining = total_frames;
-            let mut chunk = vec![0u8; 32768];
-            while remaining > 0 && !stopped.load(Ordering::SeqCst) {
-                let wanted = remaining.min((chunk.len() / frame_bytes) as u64) as usize;
-                let frames = source.read_pcm(&mut chunk[..wanted * frame_bytes])?;
-                if frames == 0 || frames > wanted {
-                    return Err(io::Error::other("unexpected PCM length during FLAC export"));
-                }
-                stdin.write_all(&chunk[..frames * frame_bytes])?;
-                remaining -= frames as u64;
-            }
-            drop(stdin);
-            Ok(())
-        });
-
-        let mut patched = PatchedFlacReader {
-            inner: stdout,
-            total_frames,
-            header: [0u8; STREAM_HEADER_BYTES],
-            header_pos: 0,
-            header_ready: false,
-        };
-        let repack_res = junk_libs_pcm::flac::repack(&mut patched, output, metadata, &mut || {
-            checkpoint().map_err(io::Error::other)
-        });
-        stopped.store(true, Ordering::SeqCst);
-        let feed_res = feeder.join().expect("PCM feeder did not panic");
-        (feed_res, repack_res)
-    });
-
-    repack_result.map_err(|e| Error::Unavailable(e.to_string()))?;
-    feed_result.map_err(|e| Error::Unavailable(e.to_string()))?;
-    let status = guard
-        .0
-        .wait()
-        .map_err(|e| Error::Unavailable(e.to_string()))?;
-    if !status.success() {
-        return Err(Error::Unavailable("on-the-fly FLAC encoding failed".into()));
     }
     Ok(())
 }

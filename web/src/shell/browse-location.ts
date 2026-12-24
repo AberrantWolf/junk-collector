@@ -4,7 +4,6 @@ import {
   type LibrarySort,
   type LibraryFilter,
 } from '../shared/collection-types';
-import { preparationPreset, type PreparationPreset } from '../shared/preparation-presets';
 
 // Turns the address bar into the app's view state and back. Kept apart from
 // the navigation hook (browse-navigation.ts) so the rules can be checked
@@ -14,28 +13,18 @@ import { preparationPreset, type PreparationPreset } from '../shared/preparation
 // BrowseLocation and moves with `navigate`; no other file builds an address
 // or reads location.pathname for routing.
 //
-// Pages: 'metadata' is Review, 'imports' is Add, 'preparation' is Extra
-// formats. 'entry' is one entry's page (/entry/<id>/<tab>; the id is kept in
-// `item`, and `from` is 'review' when Review opened it, and `queue` is the Review queue
-// it is a step of, if any; see review-queue.ts). 'settings' is the
-// Settings page (/settings/<section>; a type's own sections are
-// /settings/<type key>/<section>).
+// Pages: 'metadata' is Review, 'imports' is Add. 'entry' is one entry's page
+// (/entry/<id>/<tab>; the id is kept in `item`, and `from` is 'review' when
+// Review opened it, and `queue` is the Review queue it is a step of, if any;
+// see review-queue.ts). 'settings' is the Settings page (/settings/<section>;
+// a type's own sections are /settings/<type key>/<section>).
 export type BrowseLocation = {
-  page:
-    | 'lists'
-    | 'library'
-    | 'metadata'
-    | 'imports'
-    | 'preparation'
-    | 'activity'
-    | 'entry'
-    | 'settings';
+  page: 'lists' | 'library' | 'metadata' | 'imports' | 'activity' | 'entry' | 'settings';
   list: string;
   group: string;
   batch: string;
   reason: string;
   attention: boolean;
-  preparationPreset: PreparationPreset;
   collection: string;
   search: string;
   sort: LibrarySort;
@@ -56,10 +45,10 @@ export type BrowseLocation = {
 export type Place = 'library' | 'lists' | 'imports' | 'metadata' | 'settings';
 
 // The sidebar place a page belongs to. An entry opened from Review stays
-// under Review; Extra formats and Activity are reached from Settings.
+// under Review; Activity is reached from Settings.
 export function placeOf(route: Pick<BrowseLocation, 'page' | 'from'>): Place {
   if (route.page === 'entry') return route.from === 'review' ? 'metadata' : 'library';
-  return route.page === 'activity' || route.page === 'preparation' ? 'settings' : route.page;
+  return route.page === 'activity' ? 'settings' : route.page;
 }
 
 // Everything that belongs to one page. Moving to another page starts these
@@ -92,7 +81,6 @@ const fixedPaths: Record<string, BrowseLocation['page']> = {
   '/review': 'metadata',
   '/library-care/metadata': 'metadata',
   '/imports': 'imports',
-  '/library-care/music-preparation': 'preparation',
   '/activity': 'activity',
 };
 const pagePaths: Record<Exclude<BrowseLocation['page'], 'entry' | 'settings'>, string> = {
@@ -100,7 +88,6 @@ const pagePaths: Record<Exclude<BrowseLocation['page'], 'entry' | 'settings'>, s
   library: '/',
   metadata: '/review',
   imports: '/imports',
-  preparation: '/library-care/music-preparation',
   activity: '/activity',
 };
 
@@ -138,7 +125,6 @@ export function readLocation(url: { pathname: string; search: string } = locatio
     batch: q.get('batch') || '',
     reason: q.get('reason') || '',
     attention: q.get('attention') !== 'all',
-    preparationPreset: preparationPreset(q.get('opus_bitrate_kbps')),
     collection: q.get('collection') || '',
     search: q.get('search') || '',
     sort: (knownSorts() as string[]).includes(sort) ? (sort as LibrarySort) : 'title',
@@ -150,8 +136,7 @@ export function readLocation(url: { pathname: string; search: string } = locatio
     tab:
       page === 'entry'
         ? path[2] || ''
-        : q.get('tab') ||
-          (bare !== '/library-care/music-preparation' && q.get('attention') === 'all' ? 'all' : ''),
+        : q.get('tab') || (q.get('attention') === 'all' ? 'all' : ''),
     intake: q.get('intake') || '',
     ingest: q.get('ingest') || '',
     system: q.get('system') || '',
@@ -195,15 +180,12 @@ export function browseUrl(value: BrowseLocation): string {
   if (value.item) q.set('item', value.item);
   if (value.batch) q.set('batch', value.batch);
   if (value.group) q.set('group', value.group);
-  if (value.page === 'preparation' && value.preparationPreset !== 'flac')
-    q.set('opus_bitrate_kbps', value.preparationPreset);
   if (value.page === 'metadata' && value.reason) q.set('reason', value.reason);
   if (value.page === 'metadata' && value.system) q.set('system', value.system);
   if (value.page === 'imports' && value.attach) q.set('attach', value.attach);
   if ((value.page === 'metadata' || value.page === 'imports') && value.tab) q.set('tab', value.tab);
   if (value.page === 'metadata' && value.intake) q.set('intake', value.intake);
   if (value.page === 'metadata' && value.ingest) q.set('ingest', value.ingest);
-  if ((value.page === 'metadata' || value.page === 'preparation') && !value.attention)
-    q.set('attention', 'all');
+  if (value.page === 'metadata' && !value.attention) q.set('attention', 'all');
   return pagePaths[value.page] + (q.size ? '?' + q : '');
 }

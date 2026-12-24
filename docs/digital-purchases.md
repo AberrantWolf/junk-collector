@@ -12,7 +12,7 @@ losslessness or how it was encoded.
 | FLAC | Mono/stereo integer PCM, 16/24-bit, 44.1–192 kHz; Vorbis comments and pictures. FLAC after a bounded ID3v2 prefix is accepted |
 | MP3 | MPEG-1/2/2.5 Layer III, mono/stereo, CBR/VBR, with or without Xing headers; encoder delay/padding recorded |
 | Integer PCM WAV | 16/24-bit mono/stereo, 8–192 kHz; strict RIFF or PCM `WAVE_FORMAT_EXTENSIBLE`; a zero-padded 40-byte `fmt` chunk is accepted |
-| 32-bit float WAV | Mono/stereo, 8–192 kHz; non-finite samples are rejected. Live FLAC/Opus and saved Opus use 24-bit PCM rounded and clipped; no saved FLAC |
+| 32-bit float WAV | Mono/stereo, 8–192 kHz; non-finite samples are rejected. On-demand FLAC/Opus playback and Opus downloads use 24-bit PCM rounded and clipped; no lossless FLAC download |
 | Tags | ID3v1, ID3v2.2–2.4 (all text encodings, unsynchronization), PIC/APIC, APEv2 on MP3, WAV INFO, FLAC Vorbis comments/PICTURE. Priority: ID3v2, then APE, then ID3v1 |
 | Companions | All kept and downloadable by authorized users; unsupported companions do not block audio analysis |
 | Unsupported | Free-format MPEG, compressed/encrypted ID3 frames, compressed/multichannel/RF64 WAV, AAC/ALAC/Opus originals, DRM, single-image albums with CUE splitting |
@@ -77,15 +77,14 @@ entry's **Overview** tab.
 - For older imports, **Analyze audio** under **Expert checks** on the entry's **Files**
   tab reads the saved files again and refreshes automatic names and covers without
   touching originals or names you typed.
-- WAV originals can get a FLAC extra format with **Also save as: FLAC** when importing,
-  or later under **Extra formats** on the entry's **Files** tab; the encoder is only
-  needed for that. The FLAC extra format keeps rate,
-  channels and bit depth and is checked against the source PCM. FLAC stores only
-  integer samples, so 32-bit float WAV tracks get no FLAC extra format. They play through
-  live conversion, and the import notes them instead of failing.
-- The FLAC extra format download is a temporary repack with current album/track details,
-  cover and a descriptive filename; the PCM is identical. Two exports can run at once,
-  up to 8 GiB each.
+- Integer WAV originals convert on demand through the conversion cache for FLAC
+  playback and tagged FLAC downloads (preserving rate, channels and bit depth,
+  verified against the source PCM). FLAC stores only integer samples, so 32-bit
+  float WAV tracks play through on-demand conversion and can export as Opus, but
+  do not offer a lossless FLAC download.
+- Track and album FLAC downloads repack the cached audio with current album/track
+  details, cover and a descriptive filename; the PCM is identical. Two exports can
+  run at once, up to 8 GiB each.
 
 ## Names, playback and identity
 
@@ -97,7 +96,7 @@ purchase fields are never sent. Names and details you type survive refresh and r
 
 Album playback uses one format per disc (FLAC, then WAV, then MP3) unless the review or
 a later track override says otherwise. Same-format files competing for one track slot
-need a choice. Queues, lists, matching and extra formats use the effective selection.
+need a choice. Queues, lists, matching and exports use the effective selection.
 Saved list entries keep pointing at the same files when titles or order change.
 
 An album can hold more than one copy, for example a CD set and a digital purchase

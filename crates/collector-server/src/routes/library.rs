@@ -80,9 +80,22 @@ pub(crate) async fn client_music_tracks(
     Path(item): Path<ItemId>,
     Query(query): Query<collector_api_types::TrackPageQuery>,
 ) -> ApiResult<Json<collector_api_types::TrackPage>> {
-    Ok(Json(
-        blocking(move || state.service.library_tracks(&actor, item, query)).await?,
-    ))
+    let page = blocking(move || {
+        let downloads_allowed = state.direct_media
+            || state
+                .service
+                .audio_connection_policy(state.remote_media_allowed)?
+                .remote_media_allowed;
+        let mut page = state.service.library_tracks(&actor, item, query)?;
+        if !downloads_allowed {
+            for row in &mut page.items {
+                row.can_export_flac = false;
+            }
+        }
+        Ok(page)
+    })
+    .await?;
+    Ok(Json(page))
 }
 #[utoipa::path(get,path="/api/v1/items/{item}/client-tracks/summary",params(("item"=ItemId,Path)),responses((status=200,body=collector_api_types::TrackSummary),(status=403)))]
 pub(crate) async fn client_track_summary(
@@ -312,36 +325,6 @@ pub(crate) async fn split_item_captures(
             state
                 .service
                 .split_item_captures(&actor, id, command, &context)
-        })
-        .await?,
-    ))
-}
-
-#[utoipa::path(get, path = "/api/v1/saved-formats", params(("collection_id" = Option<CollectionId>, Query), ("item_id" = Option<ItemId>, Query), ("search" = Option<String>, Query), ("format" = Option<String>, Query, description = "flac or opus:<kbps>"), ("requested_by" = Option<String>, Query, description = "track, album, batch or import_setting"), ("partial_only" = Option<bool>, Query), ("several_opus" = Option<bool>, Query), ("cursor" = Option<String>, Query), ("limit" = Option<u16>, Query)), responses((status = 200, body = collector_app::SavedFormatsPage), (status = 401), (status = 403)))]
-pub(crate) async fn saved_formats(
-    State(state): State<AppState>,
-    RequestPrincipal(actor): RequestPrincipal,
-    Query(query): Query<collector_app::SavedFormatsQuery>,
-) -> ApiResult<Json<collector_app::SavedFormatsPage>> {
-    Ok(Json(
-        blocking(move || state.service.saved_formats(&actor, query)).await?,
-    ))
-}
-
-#[utoipa::path(post, path = "/api/v1/items/{id}/saved-formats/remove", params(("id" = ItemId, Path), ("Idempotency-Key" = String, Header)), request_body = collector_app::RemoveSavedFormat, responses((status = 200, body = collector_app::SavedFormatRemoval), (status = 403), (status = 409), (status = 422)))]
-pub(crate) async fn remove_saved_format(
-    State(state): State<AppState>,
-    RequestPrincipal(actor): RequestPrincipal,
-    headers: HeaderMap,
-    Path(id): Path<ItemId>,
-    Json(command): Json<collector_app::RemoveSavedFormat>,
-) -> ApiResult<Json<collector_app::SavedFormatRemoval>> {
-    let context = command_context(&headers)?;
-    Ok(Json(
-        blocking(move || {
-            state
-                .service
-                .remove_saved_format(&actor, id, command, &context)
         })
         .await?,
     ))

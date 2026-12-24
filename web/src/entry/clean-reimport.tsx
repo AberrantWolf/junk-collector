@@ -149,7 +149,6 @@ export default function CleanReimport({
           clean_reimport: review.options,
           analysis: review.automatic ? 'automatic' : 'preserve_only',
           enrichment: review.automatic ? 'automatic' : 'none',
-          prepare_music: false,
         }),
       });
       id = accepted.imports[0]?.import_id || '';

@@ -169,8 +169,7 @@ pub struct UpdateCollectionList {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ListEntryAvailability {
     Entry,
-    Preparing,
-    NeedsPreparation,
+    Streamable,
     SourceUnavailable,
     EntryRemoved,
     ModuleUnavailable,
@@ -203,7 +202,6 @@ pub struct CollectionListView {
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum MusicTrackAvailabilityState {
-    Preparing,
     Unavailable {
         reason: String,
     },
@@ -252,13 +250,17 @@ pub struct MusicTrackAvailability {
     pub artist: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credits: Vec<MusicTrackCredit>,
-    pub profile: Option<ConversionProfile>,
     pub state: MusicTrackAvailabilityState,
-    /// Current actor, module, source and encoder permit explicit preparation.
-    pub can_prepare: bool,
-    /// An authorized original can supply PCM for live conversion.
+    /// An authorized original can supply audio for cached conversion or streaming.
     #[serde(default)]
     pub can_stream_original: bool,
+    /// True when this track comes from a disc image (CD BIN/CUE or game-disc audio)
+    /// rather than an individual audio file.
+    #[serde(default)]
+    pub is_disc_track: bool,
+    /// True when this track is lossless and supports tagged FLAC download.
+    #[serde(default)]
+    pub can_export_flac: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -286,7 +288,7 @@ impl MusicTrackAvailability {
             .map_or(44_100, |format| format.sample_rate)
     }
     pub fn primary_playback(&self) -> bool {
-        self.profile.is_none() || self.profile == Some(ConversionProfile::Flac)
+        true
     }
 }
 

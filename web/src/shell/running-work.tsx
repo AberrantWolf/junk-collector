@@ -3,9 +3,8 @@ import type { components } from '../generated/api';
 
 // The line at the foot of the sidebar that appears while the signed-in
 // person's own work runs: imports in progress (one per folder, as the person
-// counts them) and batches
-// such as making extra formats. It polls slowly, pauses while the tab is
-// hidden, and disappears when a read fails rather than show old news.
+// counts them) and background library batches. It polls slowly, pauses while
+// the tab is hidden, and disappears when a read fails rather than show old news.
 
 type S = components['schemas'];
 export type RunningWork = {
@@ -14,7 +13,6 @@ export type RunningWork = {
   batches: Partial<Record<S['BulkLibraryKind'], number>>;
 };
 const batchNames: Record<S['BulkLibraryKind'], string> = {
-  music_preparation: 'Making extra formats',
   metadata: 'Looking up metadata',
   accurate_rip: 'Checking CDs with AccurateRip',
 };

@@ -82,7 +82,6 @@ impl Store {
             revision: Revision(current.revision.0.checked_add(1).ok_or(Error::Conflict)?),
             check_accuraterip_on_ingest: command.check_accuraterip_on_ingest,
             maximum_offset: command.maximum_offset,
-            opus_import: command.opus_import.unwrap_or(current.opus_import),
         };
         result.validate()?;
         tx.execute("INSERT INTO private.settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![format!("cd_settings:{collection}"),serde_json::to_string(&result).map_err(storage)?]).map_err(storage)?;
@@ -130,6 +129,60 @@ impl Store {
             remote_media_allowed: command.remote_media_allowed,
         };
         tx.execute("INSERT INTO private.settings(key,value) VALUES('audio_connection',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [serde_json::to_string(&result).map_err(storage)?]).map_err(storage)?;
+        self.record_command(&tx, &result)?;
+        tx.commit().map_err(storage)?;
+        Ok(result)
+    }
+}
+
+pub(crate) fn read_audio_cache(
+    db: &Connection,
+    defaults: collector_app::AudioCachePolicy,
+) -> Result<collector_app::AudioCacheSettings> {
+    defaults.validate()?;
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT value FROM private.settings WHERE key='audio_cache'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(storage)?;
+    let settings = raw
+        .map(|s| serde_json::from_str::<collector_app::AudioCacheSettings>(&s).map_err(storage))
+        .transpose()?
+        .unwrap_or(collector_app::AudioCacheSettings {
+            revision: Revision(0),
+            max_bytes: defaults.max_bytes,
+            tracks_ahead: defaults.tracks_ahead,
+        });
+    settings.policy().validate()?;
+    Ok(settings)
+}
+impl Store {
+    pub(crate) fn save_audio_cache_record(
+        &self,
+        defaults: collector_app::AudioCachePolicy,
+        command: &collector_app::UpdateAudioCacheSettings,
+    ) -> Result<collector_app::AudioCacheSettings> {
+        defaults.validate()?;
+        command.policy().validate()?;
+        let mut db = lock(&self.db)?;
+        let tx = db.transaction().map_err(storage)?;
+        let current = read_audio_cache(&tx, defaults)?;
+        if current.revision != command.expected_revision {
+            return Err(Error::Conflict);
+        }
+        let result = collector_app::AudioCacheSettings {
+            revision: Revision(current.revision.0.checked_add(1).ok_or(Error::Conflict)?),
+            max_bytes: command.max_bytes,
+            tracks_ahead: command.tracks_ahead,
+        };
+        tx.execute(
+            "INSERT INTO private.settings(key,value) VALUES('audio_cache',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(&result).map_err(storage)?],
+        )
+        .map_err(storage)?;
         self.record_command(&tx, &result)?;
         tx.commit().map_err(storage)?;
         Ok(result)

@@ -225,7 +225,7 @@ impl CollectionService {
                     phase: "queued".into(),
                     total_units: 36 * 1024 * 1024,
                     request: serde_json::json!({"item_id":item_id,"metadata_resolution":true}),
-                    frozen_input: Some(FrozenJobInput::MetadataResolution(frozen)),
+                    frozen_input: Some(FrozenJobInput::MetadataResolution(Box::new(frozen))),
                 })
             },
         )

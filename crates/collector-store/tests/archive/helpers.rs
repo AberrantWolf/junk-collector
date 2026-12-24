@@ -5,14 +5,14 @@ use collector_app::{
     CollectionTypeAdministrationService, CollectionTypePort, CommandContext, ComponentDetails,
     ContentPort, CorrectLoanCommand, CreateAssetCommand, CreateCollectionCommand,
     CreateImportCommand, CredentialKind, DisposeSpecimenCommand, FrozenAcquisitionJob,
-    FrozenJobInput, FrozenPreparationMember, IdempotencyPort, ImportCandidate,
-    ImportCatalogSnapshotCommand, ImportDeclaredFile, ImportIdentityDecision, ImportPhase,
-    ImportPort, ImportRecord, ImportReviewDecision, ImportSourceKind, ImportSourceSummary,
-    ImportView, IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
-    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand, PrepareMusicAlbum,
-    PrepareMusicTrack, ProcessingExecutionContext, ProcessingPort, ProcessingQuery,
-    ProviderArtworkLink, ProviderPort, ProviderRequest, ProviderResponse, ProviderStreamResponse,
-    ProvisionalImportPort, PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
+    FrozenJobInput, IdempotencyPort, ImportCandidate, ImportCatalogSnapshotCommand,
+    ImportDeclaredFile, ImportIdentityDecision, ImportPhase, ImportPort, ImportRecord,
+    ImportReviewDecision, ImportSourceKind, ImportSourceSummary, ImportView,
+    IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
+    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand,
+    ProcessingExecutionContext, ProcessingPort, ProcessingQuery, ProviderArtworkLink, ProviderPort,
+    ProviderRequest, ProviderResponse, ProviderStreamResponse, ProvisionalImportPort,
+    PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
     RefreshProviderMetadataCommand, ReturnLoanCommand, ReturnedPossession, ReviewImportCommand,
     SaveItemCommand, SnapshotPort, SnapshotQuery, SnapshotRecord, SpecimenDetails,
     StartIngestCommand, StartLoanCommand, StartProcessingCommand, StreamingProviderPort,
@@ -909,8 +909,6 @@ pub(crate) fn start_cleanup_fixture_import(
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -1086,70 +1084,6 @@ pub(crate) fn provisional_import(user_id: UserId, collection_id: CollectionId) -
             updated_at: timestamp,
         },
     }
-}
-
-/// Start a guided import of a two-track cue album that asks for FLAC extra
-/// formats, and upload its files.
-pub(crate) fn start_two_track_prepared_import(
-    service: &CollectionService,
-    actor: &Principal,
-    collection: CollectionId,
-    name: &str,
-) -> ImportId {
-    let cue = b"FILE \"disc.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 00:00:10\n";
-    let pcm = vec![0_u8; 2352 * 20];
-    let files = [("disc.cue", &cue[..]), ("disc.bin", &pcm[..])];
-    let plan = service
-        .plan_ingest(
-            actor,
-            PlanIngestCommand {
-                collection_id: collection,
-                packages: vec![IngestPackageSelection {
-                    album_tracks: None,
-                    purchase: None,
-                    anchor_file_index: Some(0),
-                    source: ImportSourceSummary {
-                        kind: ImportSourceKind::Browser,
-                        label: None,
-                        package_name: name.into(),
-                    },
-                    files: files
-                        .iter()
-                        .map(|(name, bytes)| UploadFile {
-                            visibility: Default::default(),
-                            name: (*name).into(),
-                            bytes: ByteLength(bytes.len() as u64),
-                            sha256: None,
-                        })
-                        .collect(),
-                }],
-            },
-        )
-        .unwrap();
-    let id = service
-        .start_ingest(
-            actor,
-            StartIngestCommand {
-                purchase: None,
-                clean_reimport: None,
-                plan,
-                analysis: collector_app::IngestAnalysisPolicy::Automatic,
-                enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: true,
-                audio_preparation: None,
-                destination: None,
-            },
-            &command(),
-        )
-        .unwrap()
-        .imports[0]
-        .import_id;
-    for (index, (_, bytes)) in files.iter().enumerate() {
-        service
-            .stage_provisional_import_chunk(actor, id, index, 0, bytes)
-            .unwrap();
-    }
-    id
 }
 
 /// Every file under a folder, with its bytes.
@@ -1429,106 +1363,6 @@ pub(crate) fn derivative_import_into(
     published
 }
 
-// Explicit test adapter: its bytes are not a real codec. It tests publication,
-// never codec qualification; the enabled real-FLAC test below uses the process port.
-pub(crate) struct DerivativeFixtureEncoder {
-    pub(crate) version: std::sync::Mutex<String>,
-    pub(crate) calls: std::sync::atomic::AtomicUsize,
-    pub(crate) after_encode: std::sync::Mutex<Option<Box<dyn Fn() + Send>>>,
-    pub(crate) broken: AtomicBool,
-}
-impl DerivativeFixtureEncoder {
-    pub(crate) fn new() -> Self {
-        Self {
-            calls: 0.into(),
-            version: std::sync::Mutex::new("fixture encoder 1".into()),
-            after_encode: Default::default(),
-            broken: AtomicBool::new(false),
-        }
-    }
-}
-impl collector_app::AudioConversionPort for DerivativeFixtureEncoder {
-    fn configured_availability(
-        &self,
-        profile: &ConversionProfile,
-    ) -> collector_app::EncoderAvailability {
-        collector_app::EncoderAvailability::Available {
-            encoder: match profile {
-                ConversionProfile::Flac => "flac",
-                ConversionProfile::Opus { .. } => "opusenc",
-            }
-            .into(),
-            version: self.version.lock().unwrap().clone(),
-        }
-    }
-
-    fn availability(&self, recipe: &ConversionRecipe) -> collector_app::EncoderAvailability {
-        if recipe.encoder_version == *self.version.lock().unwrap() {
-            collector_app::EncoderAvailability::Available {
-                encoder: recipe.encoder.clone(),
-                version: recipe.encoder_version.clone(),
-            }
-        } else {
-            collector_app::EncoderAvailability::Unavailable {
-                reason: "fixture encoder version changed".into(),
-            }
-        }
-    }
-    fn convert(
-        &self,
-        recipe: &ConversionRecipe,
-        _: &mut dyn junk_libs_pcm::IntegerPcmReader,
-        scratch: &mut dyn collector_app::ConversionScratch,
-        _: &mut dyn ProcessingExecutionContext,
-    ) -> Result<collector_app::ConversionValidation> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if let collector_app::EncoderAvailability::Unavailable { reason } =
-            self.availability(recipe)
-        {
-            return Err(Error::Unavailable(reason));
-        }
-        scratch.write_all(b"fixture output").unwrap();
-        if let Some(hook) = self.after_encode.lock().unwrap().take() {
-            hook();
-        }
-        let opus = matches!(recipe.settings, ConversionSettings::Opus { .. });
-        Ok(collector_app::ConversionValidation {
-            media_type: if opus {
-                "audio/ogg; codecs=opus"
-            } else {
-                "audio/flac"
-            }
-            .into(),
-            bytes: ByteLength(14),
-            digest: Digest::sha256(b"fixture output"),
-            decoded_format: recipe.output_format.clone(),
-            decoded_frames: if opus {
-                (recipe.tracks[0].length.0 * 160).div_ceil(147)
-            } else {
-                recipe.tracks[0].length.0
-            },
-            lossless_pcm_equal: !opus && !self.broken.load(Ordering::SeqCst),
-            encoder_delay_frames: 0,
-            end_padding_frames: 0,
-        })
-    }
-}
-pub(crate) fn derivative_command(
-    import: &ImportView,
-    position: u16,
-) -> collector_app::PrepareMusicDerivative {
-    collector_app::PrepareMusicDerivative {
-        representation_id: import.representation_id,
-        selection: music::AudioPackageSelection {
-            package_kind: music::AudioPackageKind::Cue,
-            anchor_file_index: 0,
-        },
-        track_position: position,
-        profile: ConversionProfile::Flac,
-        encoder_version: "fixture encoder 1".into(),
-    }
-}
-
 pub(crate) fn derivative_phases() -> [collector_store::PublicationFaultPoint; 3] {
     publication_points()
 }
@@ -1552,43 +1386,6 @@ impl collector_store::PublicationFaultInjector for PausePublicationPhase {
                 .unwrap();
         }
         Ok(())
-    }
-}
-
-pub(crate) struct CorruptDerivativeEncoder;
-impl collector_app::AudioConversionPort for CorruptDerivativeEncoder {
-    fn availability(&self, recipe: &ConversionRecipe) -> collector_app::EncoderAvailability {
-        DerivativeFixtureEncoder::new().availability(recipe)
-    }
-    fn convert(
-        &self,
-        recipe: &ConversionRecipe,
-        source: &mut dyn junk_libs_pcm::IntegerPcmReader,
-        scratch: &mut dyn collector_app::ConversionScratch,
-        execution: &mut dyn ProcessingExecutionContext,
-    ) -> Result<collector_app::ConversionValidation> {
-        let validation =
-            DerivativeFixtureEncoder::new().convert(recipe, source, scratch, execution)?;
-        scratch.rewind().unwrap();
-        scratch.write_all(b"bad").unwrap();
-        Ok(validation)
-    }
-}
-
-pub(crate) struct ConcurrentDerivativeEncoder(pub(crate) std::sync::Barrier);
-impl collector_app::AudioConversionPort for ConcurrentDerivativeEncoder {
-    fn availability(&self, recipe: &ConversionRecipe) -> collector_app::EncoderAvailability {
-        DerivativeFixtureEncoder::new().availability(recipe)
-    }
-    fn convert(
-        &self,
-        recipe: &ConversionRecipe,
-        source: &mut dyn junk_libs_pcm::IntegerPcmReader,
-        scratch: &mut dyn collector_app::ConversionScratch,
-        execution: &mut dyn ProcessingExecutionContext,
-    ) -> Result<collector_app::ConversionValidation> {
-        self.0.wait();
-        DerivativeFixtureEncoder::new().convert(recipe, source, scratch, execution)
     }
 }
 
@@ -1654,8 +1451,6 @@ pub(crate) fn reimport_original(
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: Some(collector_app::IngestDestination {
                     item_id: original.id,
                     expected_revision: original.revision,
@@ -1708,8 +1503,6 @@ pub(crate) fn reimport_retained_command(
         }),
         analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
         enrichment: IngestEnrichmentPolicy::None,
-        prepare_music: false,
-        audio_preparation: None,
     }
 }
 
@@ -1970,9 +1763,6 @@ pub(crate) fn grouped_disc_publication_case(
                 expected_files: 2,
                 automatic_metadata: false,
                 analysis: Default::default(),
-                prepare_music: false,
-                audio_preparation: None,
-                reviewed_opus_import: None,
             },
             &command(),
         )
@@ -2836,8 +2626,6 @@ pub(crate) fn admit_digital_test_package_with_review(
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::Automatic,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -3321,7 +3109,6 @@ pub(crate) fn disable_automatic_cd_checks(
             actor,
             collection,
             collector_app::UpdateCdLibrarySettings {
-                opus_import: None,
                 expected_revision: settings.revision,
                 check_accuraterip_on_ingest: false,
                 maximum_offset: settings.maximum_offset,
@@ -4165,29 +3952,10 @@ pub(crate) fn junk_libs_audio_for_export_test(bytes: Vec<u8>) -> junk_libs_audio
     .unwrap()
 }
 
-pub(crate) fn preserved_file_analysis_retry(corrupt: bool, prepare: bool) {
+pub(crate) fn preserved_file_analysis_retry(corrupt: bool) {
     let (root, store, actor, service, collection) = setup();
-    let clean_wav = include_bytes!("../fixtures/digital-audio/03.wav");
-    let mut wav = clean_wav.to_vec();
-    wav.extend(b"ID3\xffuninterpreted trailer\xff");
-    let bytes: &[u8] = if prepare {
-        &wav
-    } else {
-        include_bytes!("../fixtures/digital-audio/embedded.flac")
-    };
-    let source_name = if prepare { "track.wav" } else { "track.flac" };
-    let converter = prepare.then(|| {
-        let tool = collector_providers::ConfiguredEncoder::probe(
-            collector_providers::EncoderKind::Flac,
-            encoders::flac().expect("only called when flac is present"),
-        )
-        .unwrap();
-        Arc::new(collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap())
-    });
-    let service = match &converter {
-        Some(converter) => service.with_audio_converter(converter.clone()),
-        None => service,
-    };
+    let bytes: &[u8] = include_bytes!("../fixtures/digital-audio/embedded.flac");
+    let source_name = "track.flac";
     let plan = service
         .plan_ingest(
             &actor,
@@ -4229,8 +3997,6 @@ pub(crate) fn preserved_file_analysis_retry(corrupt: bool, prepare: bool) {
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: prepare,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -4301,24 +4067,6 @@ pub(crate) fn preserved_file_analysis_retry(corrupt: bool, prepare: bool) {
     let store =
         Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
     let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
-    let service = match &converter {
-        Some(converter) => service.with_audio_converter(converter.clone()),
-        None => service,
-    };
-    if prepare {
-        let intent = store.guided_ingest_intent(id).unwrap().unwrap();
-        assert!(intent.preparation_error.is_some());
-        assert!(intent.preparation_batch_id.is_none());
-        // The summary says the extra format failed, not that it was made.
-        assert_eq!(
-            service
-                .ingest_detail(&actor, id)
-                .unwrap()
-                .summary
-                .preparation,
-            Some(collector_app::IngestStepState::Failed)
-        );
-    }
     let retry = command();
     for _ in 0..2 {
         service
@@ -4333,18 +4081,8 @@ pub(crate) fn preserved_file_analysis_retry(corrupt: bool, prepare: bool) {
             .unwrap();
     }
     service.resume_guided_ingests().unwrap();
-    if prepare {
-        let intent = store.guided_ingest_intent(id).unwrap().unwrap();
-        assert!(intent.preparation_error.is_none());
-        assert!(
-            intent.preparation_batch_id.is_none(),
-            "preparation preceded identification"
-        );
-    }
     assert!(service.run_next_job("retry-preserved-analysis").unwrap());
     for _ in 0..16 {
-        // The server's periodic coordinator settles imports after child track
-        // Jobs, which deliberately do not own the whole ingest request.
         service.resume_guided_ingests().unwrap();
         if !service.run_next_job("finish-retried-workflow").unwrap() {
             break;
@@ -4387,16 +4125,7 @@ pub(crate) fn preserved_file_analysis_retry(corrupt: bool, prepare: bool) {
         before.captures.len()
     );
     let after = store.capture(capture.id).unwrap();
-    assert_eq!(after.representations.len(), if prepare { 2 } else { 1 });
-    // Made only once the copy exists; nothing said when none was asked for.
-    assert_eq!(
-        service
-            .ingest_detail(&actor, id)
-            .unwrap()
-            .summary
-            .preparation,
-        prepare.then_some(collector_app::IngestStepState::Succeeded)
-    );
+    assert_eq!(after.representations.len(), 1);
     assert_eq!(
         serde_json::to_value(&after.representations[0].files).unwrap(),
         serde_json::to_value(&representation.files).unwrap()
@@ -4408,40 +4137,11 @@ pub(crate) fn preserved_file_analysis_retry(corrupt: bool, prepare: bool) {
         .filter(|row| row.primary_playback())
         .collect::<Vec<_>>();
     assert_eq!(rows.len(), 1);
-    // Availability describes the playable prepared FLAC. The exact WAV master
-    // is checked separately through its preserved file record and download.
     assert_eq!(rows[0].audio_format.as_ref().unwrap().codec, "flac");
     assert!(matches!(
         rows[0].state,
         collector_app::MusicTrackAvailabilityState::Available { .. }
     ));
-    if prepare {
-        assert_eq!(detail.import.limitations.len(), 1);
-        let collector_app::MusicTrackAvailabilityState::Available {
-            representation_id,
-            file_index,
-            ..
-        } = &rows[0].state
-        else {
-            unreachable!()
-        };
-        let encoded = resource_bytes(
-            service
-                .representation(&actor, item_id, *representation_id, *file_index)
-                .unwrap(),
-        );
-        let mut source =
-            junk_libs_pcm::WavReader::open(std::io::Cursor::new(clean_wav), &mut || Ok(()))
-                .unwrap();
-        junk_libs_pcm::validate_flac(
-            &[(0, 96000)],
-            &mut source,
-            &mut std::io::Cursor::new(encoded),
-            96000,
-            &mut || Ok(()),
-        )
-        .unwrap();
-    }
     assert_eq!(
         detail.summary.outcome,
         collector_app::IngestStepState::Succeeded
@@ -4464,16 +4164,14 @@ pub(crate) fn preserved_file_analysis_retry(corrupt: bool, prepare: bool) {
     let mut downloaded = Vec::new();
     original.reader.read_to_end(&mut downloaded).unwrap();
     assert_eq!(downloaded, bytes);
-    if !prepare {
-        assert!(
-            service
-                .metadata_view(&actor, item_id)
-                .unwrap()
-                .display
-                .artwork
-                .is_some()
-        );
-    }
+    assert!(
+        service
+            .metadata_view(&actor, item_id)
+            .unwrap()
+            .display
+            .artwork
+            .is_some()
+    );
     store.reindex().unwrap();
     assert_eq!(
         service.item_presented(&actor, item_id).unwrap().title,
@@ -4482,21 +4180,9 @@ pub(crate) fn preserved_file_analysis_retry(corrupt: bool, prepare: bool) {
     let reindexed = service
         .recorded_music_track_availability(&actor, item_id)
         .unwrap();
-    if prepare {
-        assert_eq!(
-            service
-                .ingest_detail(&actor, id)
-                .unwrap()
-                .import
-                .limitations
-                .len(),
-            1
-        );
-    }
     assert!(matches!(
         reindexed[0].state,
-        collector_app::MusicTrackAvailabilityState::Available { file_index, .. }
-            if file_index == if prepare { 0 } else { 1 }
+        collector_app::MusicTrackAvailabilityState::Available { file_index: 1, .. }
     ));
     assert!(
         detail
@@ -4831,8 +4517,6 @@ pub(crate) fn import_identified_game(
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -4917,9 +4601,6 @@ pub(crate) fn import_folders_titled(
                 expected_files: folders.iter().map(|(_, files)| files.len() as u32).sum(),
                 automatic_metadata: false,
                 analysis: Default::default(),
-                prepare_music: false,
-                audio_preparation: None,
-                reviewed_opus_import: None,
             },
             &command(),
         )
@@ -5165,8 +4846,6 @@ pub(crate) fn guided_folder_import(
                 plan,
                 analysis,
                 enrichment,
-                prepare_music: false,
-                audio_preparation: None,
                 destination,
             },
             &command(),

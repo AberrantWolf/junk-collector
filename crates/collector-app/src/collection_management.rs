@@ -502,7 +502,6 @@ fn task_description(kind: &str) -> &'static str {
         | "metadata_authority"
         | "digital_album_matching"
         | "digital_batch" => "Looking up metadata",
-        "music_derivative" | "music_derivative_batch" => "Making extra formats",
         "accuraterip_check" => "Checking discs with AccurateRip",
         "integrity_verification" | "processing_operation" => "Checking stored files",
         "game_catalog_scan" | "game_identification" => "Matching games against catalogs",
@@ -784,7 +783,6 @@ impl CollectionService {
             }
             CollectionWorkKind::Batch => match work.detail.as_str() {
                 "metadata" => "Looking up metadata for several entries".to_owned(),
-                "music_preparation" => "Making extra formats for several albums".to_owned(),
                 "accuraterip" => "Checking several albums with AccurateRip".to_owned(),
                 _ => "A task covering several entries hasn't finished".to_owned(),
             },
@@ -923,30 +921,6 @@ impl CollectionService {
                     }
                     // The store scopes cancellation to the account that
                     // started the work; this policy has already allowed it.
-                    // Each kind goes the way its own cancel button sends it.
-                    CollectionWorkKind::Task if work.detail == "music_derivative_batch" => {
-                        let job: JobId = work.id.parse().map_err(|_| Error::NotFound)?;
-                        self.jobs.cancel_preparation_batch(job, work.started_by)?;
-                        Ok(true)
-                    }
-                    // A step whose extra-formats batch stopped (failed, say)
-                    // is still claimed by that batch; the store refuses to
-                    // cancel it alone, so the batch is cancelled, which stops
-                    // its steps, and then the step itself if it is left.
-                    CollectionWorkKind::Task if work.via_batch.is_some() => {
-                        let (batch, owner) = work.via_batch.expect("checked above");
-                        self.jobs.cancel_preparation_batch(batch, owner)?;
-                        let step: JobId = work.id.parse().map_err(|_| Error::NotFound)?;
-                        if self
-                            .management
-                            .collection_work(id)?
-                            .iter()
-                            .any(|left| left.id == work.id)
-                        {
-                            self.jobs.request_job_cancellation(step, work.started_by)?;
-                        }
-                        Ok(true)
-                    }
                     CollectionWorkKind::FolderImport
                     | CollectionWorkKind::Batch
                     | CollectionWorkKind::Task => {

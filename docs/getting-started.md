@@ -11,8 +11,8 @@ You need:
 - Node.js 24+ (to build the embedded web UI into `web/dist/`, which is not committed);
 - network access on the first build, to fetch Cargo and npm dependencies including the
   `junk-libs` Git revision pinned in `Cargo.toml`;
-- optionally `flac` (FLAC extra formats), `opusenc` (Opus extra formats) and `ffmpeg`
-  (live playback conversion).
+- optionally `ffmpeg` (with `flac` and `libopus` support for on-demand playback
+  conversion and FLAC/Opus downloads).
 
 ```sh
 npm --prefix web ci && npm --prefix web run build
@@ -68,8 +68,7 @@ a missing or damaged one from the archive.
    have got; a stopped upload carries on when you choose the same files again).
    When nothing is left running, the page says what the import came to, for
    example "Import finished: 6 added, 1 needs you", with a link to each group in
-   Review. Folders that asked for FLAC but could not get a copy are named there;
-   they were imported with their original files only.
+   Review.
    For a server folder import, it also offers once to remove the imported
    folders from the server folder. Only folders whose import finished and whose
    originals are saved are offered; each file is compared with its saved
@@ -84,9 +83,8 @@ a missing or damaged one from the archive.
    entry row opens its fix panel beside the list (in place of it on a phone):
    the same strip of reasons as the entry page, the name, match, search and
    cover, album grouping, and the import history with each import's details.
-   Buttons for fixes that live only on the entry page (editing tracks, extra
-   formats, an import's files) say "opens the entry page" and open it at that
-   place. **Back to the list** returns to the list as you left it. Each row's
+   Buttons for fixes that live only on the entry page (editing tracks, an
+   import's files) say "opens the entry page" and open it at that place. **Back to the list** returns to the list as you left it. Each row's
    **Open the entry page** link, and the panel's button of the same name, open
    the entry page where the first reason is fixed; **‹ Review** there comes
    back. A row for an import that never became an entry opens beside the list.
@@ -110,8 +108,7 @@ a missing or damaged one from the archive.
 | Skip | Leaves a folder out of this import: nothing of it is uploaded or imported, and its files stay where they are. **Bring back** returns it until the import starts. A skipped folder leaves its group. |
 | Add purchase details to all | One store, date, URL, order reference and price for every download in the check. Change one album's details later on its Copies tab. |
 | Look up metadata | Find each entry's metadata and cover online after the import. |
-| Also save as | An extra format made after the import: the collection default, nothing extra, FLAC (supported CDs and WAV) or Opus. FLAC/MP3 purchases play directly. |
-| Save originals only | Keep the files without analysis, lookups or extra formats. |
+| Save originals only | Keep the files without analysis or lookups. |
 | Interrupted upload | Reopen the unfinished import and choose or drop the same folder or files to resume. |
 | No files, just record it | A source on **Add** that records an entry without files. Adding files later goes through **Add** too, so every import takes the same path. |
 | Email receipts | A source on **Add** listing receipts found in your mail ([email receipts](email-purchases.md)). **Record purchase** saves it on an entry, then offers **Add files to it**. **Add its files** goes to the files first and fills in a download's purchase details. |
@@ -191,7 +188,7 @@ AccurateRip result with **Check now**. An import's **⋯** menu offers **Run
 this import again** (the saved originals, no upload), **Replace with new
 files** and **Delete these files…**; the first two show what will change
 before anything starts, and the current files stay until the replacement is
-stored. Below the imports are the album's extra formats, **Add files** (it
+stored. Below the imports are **Add files** (it
 opens Add with the entry chosen), the imports you started (each with its
 **Import details**: steps, errors and server folder clean-up), and **Expert
 checks**, closed at the bottom, which starts with the checks recorded so far
@@ -207,12 +204,10 @@ belongs to the chosen collection and, for administrators, the server.
 
 ## Play music
 
-Every supported original plays: the server converts CD audio and WAV while it
-streams. Extra formats (FLAC or Opus copies kept beside the originals) are optional.
-To make or manage them, configure the [encoders](configuration.md#audio-encoders) and
-open **Settings → This collection → Storage → Open extra formats**, or an album's
-**Files** tab.
-See [audio support](audio-preparation.md).
+Every supported original plays: the server converts CD audio and WAV on demand
+and keeps recent conversions in a size-limited cache outside the archive. Adjust
+cache size, prefetch lookahead or empty the cache in **Settings → Server →
+Performance**. See [audio support](audio-preparation.md).
 
 On an album's page choose **Play** for the whole album, **Play disc** or a track's
 **Play**. Play replaces your queue; **Add to queue** appends. The player keeps running
@@ -249,8 +244,8 @@ make browsers trust it.
 | Management pages are missing | Use a private listener, or enable the public exposure setting. |
 | "You do not have access to this resource" | Check the account's collection role. Exposure never grants permission. |
 | Certificate warning | Use a hostname covered by a browser-trusted certificate. |
-| Extra formats can't be made | Run `doctor`, check encoder paths, restart after config changes. |
+| Converted playback or downloads fail | Run `doctor`, check `encoders.ffmpeg` (must include `flac` and `libopus`), restart after config changes. |
 | Names or covers can't be looked up | Check `musicbrainz_user_agent` and the error shown. Typing names by hand still works. |
-| An import or extra format failed | Read the error and fix the cause before retrying. Keep the source folder and its filenames intact. |
+| An import failed | Read the error and fix the cause before retrying. Keep the source folder and its filenames intact. |
 
 For development checks see [testing](testing.md).

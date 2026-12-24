@@ -299,7 +299,7 @@ secret issuance use their own state machines instead. Details are in the
 ## Background work
 
 Durable Jobs run imports, integrity checks, catalog matching, metadata and
-artwork lookups, fingerprinting and audio preparation.
+artwork lookups, fingerprinting and AccurateRip verification.
 
 - Jobs freeze their inputs at admission. A `SourceFingerprint` covers the typed
   source, every file's length and SHA-256 in order, and parameters; changed
@@ -308,7 +308,8 @@ artwork lookups, fingerprinting and audio preparation.
   authorization and cancellation; the Store checks the claim itself. A cancelled
   or superseded Job cannot publish.
 - Shared child work records its requesters; cancelling the last owner cancels it.
-  Batch jobs (album preparation, bulk imports) fan out to per-track Jobs.
+  Batch jobs (bulk imports, metadata lookups, AccurateRip batches) fan out to
+  per-item Jobs.
 - Upstream results commit before downstream work advances. A periodic recovery
   loop resumes unfinished workflows after restart.
 - Processing defaults to four workers; provider lookups are capped overall and to
@@ -335,14 +336,16 @@ are stored once; equivalent lookups do not need a permanent history.
 - Playback streams requested bytes (with ranges and ETags) without verifying the
   whole file first. Read errors surface on the media request. Integrity checks are
   separate, explicit work.
-- Live playback can transcode to FLAC or Opus per stream without touching the
-  archive or creating Jobs. Saved preparations (FLAC/Opus derivatives) are
-  explicit, recorded with their recipe, and lossless output is checked against
-  the source PCM.
+- Playback and exports convert audio to FLAC or Opus on demand via FFmpeg into a
+  size-limited persistent LRU cache (`[audio_cache]`, outside the archive) without
+  touching the archive or creating Jobs. Streams start progressively while
+  converting, deduplicate concurrent requests for the same track/format, prefetch
+  upcoming tracks at lower priority, verify cached FLAC PCM against the source
+  before promotion, and serve byte ranges on cache hits.
 - FFmpeg can't record the length of FLAC it writes to a pipe, and browsers then
-  drop the stream's final, shorter block. Live FLAC made from PCM (WAV and CD
-  images) therefore gets its exact sample count written into the stream header.
-  Live FLAC decoded from compressed files still has no length in its header.
+  drop the stream's final, shorter block. Progressive FLAC made from PCM (WAV and
+  CD images) therefore gets its exact sample count written into the stream header.
+  Progressive FLAC decoded from compressed files still has no length in its header.
 - Media is exposed through authorized opaque readers, never archive paths.
 - Artwork is shown beside game and music text in browsing, search and offline
   views. Missing artwork and uncertain identity are different states.
@@ -424,8 +427,7 @@ from `@collector/runtime` so every bundle shares one module cache and retry
 counter). The Remove or delete dialog, file deletion, purchase details and the AccurateRip
 check load from `curation.js` this way; each entry tab's editing parts are in
 `curation-<tab>.tsx`, and `curation.tsx` only mounts them. The shared track
-list (`music-tracks.tsx`) is for listening only; extra formats are made and
-removed on the Files tab (`extra-formats.tsx`, in `curation.js`). The track
+list (`music-tracks.tsx`) is for listening and on-demand downloads. The track
 list's "Edit tracks" form is a curation part (`TrackEditor` in
 `curation-overview.tsx`); what it saves is worked out in `track-edits.ts`.
 
@@ -443,8 +445,8 @@ and Settings (`/settings/<section>`). An entry has its own page,
 Attachments; anyone who cannot edit the entry (viewers, and everyone on the
 browsing listener) sees Overview, a read-only Files tab (saved files to
 download and recorded checks) and Attachments. An entry opened from Review
-(`?from=review`) stays under Review in the sidebar. Activity (`/activity`) and
-Extra formats belong to Settings. Pages for curators tell anyone else why they
+(`?from=review`) stays under Review in the sidebar. Activity (`/activity`)
+belongs to Settings. Pages for curators tell anyone else why they
 cannot be used and lead back to the Library.
 
 The Library has no side pane. An album row (one the server reports album
@@ -459,9 +461,8 @@ moves between them; no other file does either. Reading an address ignores
 trailing slashes and keeps malformed escapes as text (so they name nothing
 instead of failing). Moving keeps each page's own search and filters to that
 page, and records the page before each history entry so "‹ Library" and "‹ Settings" go
-back instead of stacking copies. Activity and Extra formats also record the page
-they were opened from, and their way back returns there, named by it (their
-Settings section when opened from an address). A plain click on a link to one
+back instead of stacking copies. Activity also records the page it was opened from, and its way back returns
+there, named by it (its Settings section when opened from an address). A plain click on a link to one
 of the app's own pages moves through `navigate` rather than reloading the app.
 Settings sections: leaving the list for a
 section adds a history entry, moving between sections replaces it. Moving to

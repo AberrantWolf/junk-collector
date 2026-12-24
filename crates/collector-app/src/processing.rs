@@ -384,9 +384,7 @@ pub enum FrozenJobInput {
     GameIdentification(crate::FrozenGameIdentification),
     GameCatalogScan(crate::FrozenGameCatalogScan),
     Acquisition(FrozenAcquisitionJob),
-    Derivative(crate::FrozenDerivativeJob),
-    DerivativeBatch(crate::FrozenDerivativeBatchJob),
-    MetadataResolution(crate::FrozenMetadataResolution),
+    MetadataResolution(Box<crate::FrozenMetadataResolution>),
     DigitalMatching(crate::FrozenDigitalMatching),
     ExistingMetadata(crate::FrozenExistingMetadata),
 }
@@ -400,8 +398,6 @@ impl FrozenJobInput {
             Self::MetadataResolution(job) => job.validate(),
             Self::DigitalMatching(job) => job.validate(),
             Self::ExistingMetadata(job) => job.validate(),
-            Self::Derivative(job) => job.validate(),
-            Self::DerivativeBatch(job) => job.validate(),
             Self::Acquisition(job) => {
                 job.collection_binding.validate()?;
                 if !matches!(job.collection_binding, CollectionBinding::Assigned { .. }) {
@@ -746,15 +742,6 @@ pub trait ProcessingPort: ProcessingReadPort + SnapshotPort + Send + Sync {
         snapshot: SnapshotId,
     ) -> Result<()>;
     fn conversion_scratch(&self) -> Result<Box<dyn crate::ConversionScratch>>;
-    fn derivative_committed(&self, frozen: &crate::FrozenDerivativeJob) -> Result<bool>;
-    fn publish_derivative(
-        &self,
-        claim: &crate::JobClaim,
-        frozen: &crate::FrozenDerivativeJob,
-        validation: &crate::ConversionValidation,
-        scratch: &mut dyn crate::ConversionScratch,
-        checkpoint: &mut dyn FnMut() -> Result<()>,
-    ) -> Result<()>;
     fn package_inventory(
         &self,
         collection: CollectionId,
@@ -802,10 +789,6 @@ pub trait ProcessingPort: ProcessingReadPort + SnapshotPort + Send + Sync {
     ) -> Result<SnapshotId>;
     fn processing_record(&self, id: ObservationId) -> Result<PortableProcessingRecord>;
     fn recipe(&self, id: RecipeId) -> Result<collector_core::ConversionRecipe>;
-    /// Delete the files of saved formats that this capture no longer lists.
-    /// Only copies this server made (they have a conversion recipe) are
-    /// deleted; originals are never touched. Returns the bytes freed.
-    fn discard_unlisted_derivatives(&self, capture: collector_core::CaptureId) -> Result<u64>;
     fn publish_recipe(
         &self,
         job: collector_core::JobId,

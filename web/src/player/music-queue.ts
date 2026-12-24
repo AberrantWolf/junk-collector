@@ -18,7 +18,6 @@ export type QueuedTrack = {
   sourceId?: string;
   sourcePosition?: number;
   seconds?: number;
-  opusBitrate?: number;
   liveOnly?: boolean;
 };
 export const MAX_MUSIC_QUEUE = 5000;
@@ -88,10 +87,24 @@ function valid(v: QueuedTrack) {
       (uuid(v.sourceId) &&
         Number.isInteger(v.sourcePosition) &&
         v.sourcePosition! > 0 &&
-        v.sourcePosition! <= 65535)) &&
-    (v.opusBitrate === undefined ||
-      (Number.isInteger(v.opusBitrate) && v.opusBitrate >= 6 && v.opusBitrate <= 256))
+        v.sourcePosition! <= 65535))
   );
+}
+// Normalize legacy persisted queue entries (e.g. saved derivatives migrated to
+// the conversion cache) so they stream from their original source instead of
+// requesting a removed derivative representation URL.
+function normalizeTrack(raw: unknown): QueuedTrack | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const { opusBitrate: _retired, ...rest } = raw as Record<string, unknown>;
+  const track = rest as QueuedTrack;
+  if (track.original === false) {
+    track.liveOnly = true;
+    if (uuid(track.sourceId) && Number.isInteger(track.sourcePosition)) {
+      track.representationId = track.sourceId;
+      track.fileIndex = 0;
+    }
+  }
+  return valid(track) ? track : null;
 }
 function publish(next: Queue, persist = true) {
   state = next;
@@ -165,18 +178,19 @@ export function setMusicQueueUser(user?: string) {
       const text = localStorage.getItem(storageKey());
       if (text && text.length < 8_000_000) {
         const value = JSON.parse(text);
-        if (
-          Array.isArray(value.tracks) &&
-          value.tracks.length <= MAX_MUSIC_QUEUE &&
-          value.tracks.every(valid) &&
-          new Set(value.tracks.map((v: QueuedTrack) => v.id)).size === value.tracks.length
-        )
-          next = {
-            tracks: value.tracks,
-            current: value.tracks.some((v: QueuedTrack) => v.id === value.current)
-              ? value.current
-              : value.tracks[0]?.id || null,
-          };
+        if (Array.isArray(value.tracks) && value.tracks.length <= MAX_MUSIC_QUEUE) {
+          const normalized = value.tracks.map(normalizeTrack);
+          if (
+            normalized.every((v: QueuedTrack | null): v is QueuedTrack => v !== null) &&
+            new Set(normalized.map((v: QueuedTrack) => v.id)).size === normalized.length
+          )
+            next = {
+              tracks: normalized,
+              current: normalized.some((v: QueuedTrack) => v.id === value.current)
+                ? value.current
+                : normalized[0]?.id || null,
+            };
+        }
       }
     } catch {
       /* Malformed local state starts empty. */

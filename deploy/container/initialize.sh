@@ -54,8 +54,7 @@ public_curation = false
 public_administration = false
 
 [encoders]
-flac = "/usr/bin/flac"
-opus = "/usr/bin/opusenc"
+ffmpeg = "/usr/bin/ffmpeg"
 EOF
 chown 10001:10001 "$temporary"
 ln "$temporary" "$config"

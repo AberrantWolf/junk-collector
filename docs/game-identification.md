@@ -17,8 +17,7 @@ attempted; that is not a failed verification. **Review** lists these games as
 waiting for a game catalog, grouped by system, since each system is a separate
 catalog download. A header that names its system (iNES, N64, Mega Drive, GBA)
 settles the group; a raw CD track could be PlayStation, Saturn or Sega CD, so
-those wait on any of the three. Game collections do not show the music-only
-import and extra format controls.
+those wait on any of the three. Game collections do not show the music-only import controls.
 
 Review reasons for games, from the latest identification:
 

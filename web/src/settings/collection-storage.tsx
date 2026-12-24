@@ -7,20 +7,17 @@ import React, {
   requestErrorMessage,
 } from '@collector/runtime';
 import type { components } from '../generated/api';
-import { profileLabel } from '../shared/audio-profiles';
 import { bytes } from '../shared/work-progress';
 
-// Settings → This collection → Storage: where space goes besides the
-// originals, and what can be cleared. Extra formats (FLAC or Opus copies kept
-// beside the originals), server folder files left after their import, and
-// removed entries. Reads lists only, never files. Ships in
-// collection-access.js. Owned by chunk S2.
+// Settings → This collection → Storage: server folder files left after their
+// import, and removed entries. Reads lists only, never files. Ships in
+// collection-access.js.
 
 type S = components['schemas'];
 type Collection = S['PresentedCollection'];
 type Import = S['IngestSummary'];
 type ImportPage = S['Page_IngestSummary'];
-type StoragePage = 'preparation' | 'library-removed';
+type StoragePage = 'library-removed';
 
 export default function CollectionStorage({
   collection,
@@ -33,13 +30,6 @@ export default function CollectionStorage({
 }) {
   return (
     <div className="collection-storage">
-      {collection.supports_listening && (
-        <ExtraFormats
-          collection={collection.id}
-          onOpen={() => onPage('preparation')}
-          onSessionExpired={onSessionExpired}
-        />
-      )}
       <InboxFiles collection={collection.id} onSessionExpired={onSessionExpired} />
       <section aria-labelledby="storage-removed">
         <h3 id="storage-removed">Removed entries</h3>
@@ -52,77 +42,6 @@ export default function CollectionStorage({
         </button>
       </section>
     </div>
-  );
-}
-
-// Space used by each extra format, across the whole collection.
-function ExtraFormats({
-  collection,
-  onOpen,
-  onSessionExpired,
-}: {
-  collection: string;
-  onOpen: () => void;
-  onSessionExpired: () => void;
-}) {
-  const [totals, setTotals] = useState<S['SavedFormatTotal'][]>();
-  const [error, setError] = useState('');
-  useEffect(() => {
-    const controller = new AbortController();
-    setTotals(undefined);
-    setError('');
-    api<S['SavedFormatsPage']>(`/saved-formats?collection_id=${collection}&limit=1`, {
-      signal: controller.signal,
-      operation: 'Read extra formats',
-    })
-      .then((page) => {
-        if (!controller.signal.aborted)
-          setTotals([...page.totals].sort((a, b) => b.bytes - a.bytes));
-      })
-      .catch((e) => {
-        if (controller.signal.aborted) return;
-        if (isApiRequestError(e) && e.code === 'unauthenticated') onSessionExpired();
-        else setError(requestErrorMessage(e));
-      });
-    return () => controller.abort();
-  }, [collection]);
-  const sum = totals?.reduce((all, total) => all + total.bytes, 0) ?? 0;
-  return (
-    <section aria-labelledby="storage-formats">
-      <h3 id="storage-formats">Extra formats</h3>
-      <p>
-        FLAC or Opus copies kept beside the originals, made when someone asked for them. Removing
-        one frees its space; the originals stay and still play.
-      </p>
-      {!totals && !error && <p role="status">Loading…</p>}
-      {error && (
-        <p role="alert" className="notice error">
-          {error}
-        </p>
-      )}
-      {totals &&
-        (totals.length ? (
-          <>
-            <ul className="storage-totals">
-              {totals.map((total) => (
-                <li key={profileLabel(total.profile)}>
-                  <strong>{profileLabel(total.profile)}</strong>
-                  <span>{bytes(total.bytes)}</span>
-                  <small>
-                    {total.albums} {total.albums === 1 ? 'album' : 'albums'}
-                  </small>
-                </li>
-              ))}
-            </ul>
-            {totals.length > 1 && <p>{bytes(sum)} in all.</p>}
-          </>
-        ) : (
-          <p className="muted">No extra formats. Every album plays from its originals.</p>
-        ))}
-      <button type="button" onClick={onOpen}>
-        Open extra formats
-      </button>
-    </section>
   );
 }
 

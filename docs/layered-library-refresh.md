@@ -92,7 +92,7 @@ backoff while keeping the last complete cache.
   after a complete enumeration; an interrupted refresh never wipes the cache. Access
   denial hides the denied scope immediately.
 - The track token covers inventory, recorded layout and tags, selected sources, disc
-  inclusion, effective metadata, prepared audio, visibility, role and language.
+  inclusion, effective metadata, track availability, visibility, role and language.
   Artwork-only edits do not invalidate tracks; title edits do not invalidate audio files.
 - An artwork change invalidates only that rendition. Old revision URLs never serve new
   bytes. Thumbnails use private caching only. The native reader limits thumbnails to 2 MiB.

@@ -46,12 +46,13 @@ refuses a module that pulls in React, a `.tsx` component or `src/runtime.ts`. Wh
 rule lives inside a component, move it into a `.ts` module and test it there. A
 browser journey then needs only one case showing the screen uses the rule.
 
-The music preparation tests call real command-line encoders: `opusenc` (from the
-`opus-tools` package), `flac` and `ffmpeg`. Install them once:
+Some Rust and browser tests call real command-line tools: `ffmpeg` (for on-demand
+audio conversion) and `flac` / `metaflac` (for test fixtures and tag checks).
+Install them once:
 
 ```sh
-brew install opus-tools flac ffmpeg                  # macOS
-sudo apt-get install -y opus-tools flac ffmpeg       # Debian or Ubuntu
+brew install flac ffmpeg                  # macOS
+sudo apt-get install -y flac ffmpeg       # Debian or Ubuntu
 ```
 
 Some Rust tests run real `flac` and `ffmpeg`. They find them on `PATH`, so a plain
@@ -101,7 +102,7 @@ Journeys run side by side, half as many at once as the machine has cores; set
 `COLLECTOR_TEST_JOBS=1` to run them one after another. Each journey has its own
 server, ports, data directory and browser. Output from each journey is printed
 in one piece when it ends. The journeys that measure timing or play real audio
-(`cd-library`, `opus-preparation`, `local-playback`, `library-paging`, `remote-media`, `scale`) run
+(`cd-library`, `local-playback`, `library-paging`, `remote-media`, `scale`) run
 afterwards, one at a time.
 
 When you change a screen, run its
@@ -116,7 +117,7 @@ Useful environment variables:
 | `COLLECTOR_SERVER_BINARY`, `COLLECTOR_MEDIA_BINARY` | Executables under test (default `target/debug/…`). |
 | `COLLECTOR_TEST_BROWSER=chrome` | Use real Chrome for every journey. |
 | `CHROME_PATH` | Chrome executable location. |
-| `COLLECTOR_OPUS`, `COLLECTOR_FLAC` | Encoders for the preparation journeys. |
+| `COLLECTOR_TEST_FFMPEG`, `COLLECTOR_METAFLAC` | FFmpeg and `metaflac` executables for audio journeys. |
 | `COLLECTOR_TEST_JOBS` | How many journeys run at once (default: half the CPU cores). |
 | `JUNK_COLLECTOR_TEST_RECOVERY_INTERVAL_MS` | Debug builds only: how often the server's recovery, automatic grouping and metadata upkeep pass runs (50–5000, default 5000). `intake-review.mjs` sets 500; other journeys keep the real interval. |
 | `COLLECTOR_TEST_ORIGIN`, `COLLECTOR_TEST_PASSWORD` | Run the smoke test against an existing disposable server. Never point it at a real installation; it modifies data. |

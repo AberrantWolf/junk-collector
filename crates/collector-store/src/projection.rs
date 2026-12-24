@@ -1586,9 +1586,7 @@ pub(crate) fn publish_v3_revision_controlled<T: Serialize>(
         transaction_id,
         publication::PublicationPhase::RevisionCommitted,
     )?;
-    if let Some(job) = derivative_job {
-        lock(&store.db)?.execute("UPDATE private.jobs SET phase='revision_committed',cancellation_requested=0 WHERE id=? AND kind='music_derivative'", [job.to_string()]).map_err(storage)?;
-    }
+    let _ = derivative_job;
     drop(_publication_gate);
     store
         .publication_fault

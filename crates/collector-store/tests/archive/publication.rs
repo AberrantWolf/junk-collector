@@ -5,14 +5,14 @@ use collector_app::{
     CollectionTypeAdministrationService, CollectionTypePort, CommandContext, ComponentDetails,
     ContentPort, CorrectLoanCommand, CreateAssetCommand, CreateCollectionCommand,
     CreateImportCommand, CredentialKind, DisposeSpecimenCommand, FrozenAcquisitionJob,
-    FrozenJobInput, FrozenPreparationMember, IdempotencyPort, ImportCandidate,
-    ImportCatalogSnapshotCommand, ImportDeclaredFile, ImportIdentityDecision, ImportPhase,
-    ImportPort, ImportRecord, ImportReviewDecision, ImportSourceKind, ImportSourceSummary,
-    ImportView, IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
-    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand, PrepareMusicAlbum,
-    PrepareMusicTrack, ProcessingExecutionContext, ProcessingPort, ProcessingQuery,
-    ProviderArtworkLink, ProviderPort, ProviderRequest, ProviderResponse, ProviderStreamResponse,
-    ProvisionalImportPort, PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
+    FrozenJobInput, IdempotencyPort, ImportCandidate, ImportCatalogSnapshotCommand,
+    ImportDeclaredFile, ImportIdentityDecision, ImportPhase, ImportPort, ImportRecord,
+    ImportReviewDecision, ImportSourceKind, ImportSourceSummary, ImportView,
+    IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
+    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand,
+    ProcessingExecutionContext, ProcessingPort, ProcessingQuery, ProviderArtworkLink, ProviderPort,
+    ProviderRequest, ProviderResponse, ProviderStreamResponse, ProvisionalImportPort,
+    PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
     RefreshProviderMetadataCommand, ReturnLoanCommand, ReturnedPossession, ReviewImportCommand,
     SaveItemCommand, SnapshotPort, SnapshotQuery, SnapshotRecord, SpecimenDetails,
     StartIngestCommand, StartLoanCommand, StartProcessingCommand, StreamingProviderPort,
@@ -362,8 +362,6 @@ fn removed_item_is_recoverable_and_keeps_inventory_across_reindex() {
                 plan: pending_plan,
                 analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: Some(collector_app::IngestDestination {
                     item_id: saved.id,
                     expected_revision: saved.revision,
@@ -1416,8 +1414,6 @@ fn guided_existing_destination_receipt_replays_before_upload_after_an_item_edit(
         plan,
         analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
         enrichment: IngestEnrichmentPolicy::None,
-        prepare_music: false,
-        audio_preparation: None,
         destination: Some(collector_app::IngestDestination {
             item_id: existing.id,
             expected_revision: existing.revision,
@@ -1474,8 +1470,6 @@ fn guided_discard_reclaims_only_unpublished_staging_and_denies_other_users() {
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::Automatic,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -3612,636 +3606,6 @@ fn domain_patch_receipts_bind_original_request_not_resolved_payload() {
 }
 
 #[test]
-fn derivative_jobs_converge_replay_keep_track_ownership_and_survive_item_edits_reindex() {
-    let (_root, store, actor, service, collection) = setup();
-    let imported = derivative_import(&service, &actor, collection.id);
-    let encoder = Arc::new(DerivativeFixtureEncoder::new());
-    let service = Arc::new(service.with_audio_converter(encoder.clone()));
-    let key = command();
-    let first = service
-        .prepare_music_derivative(
-            &actor,
-            imported.capture_id,
-            derivative_command(&imported, 1),
-            &key,
-        )
-        .unwrap();
-    assert_eq!(
-        first,
-        service
-            .prepare_music_derivative(
-                &actor,
-                imported.capture_id,
-                derivative_command(&imported, 1),
-                &key
-            )
-            .unwrap()
-    );
-    let duplicate = service
-        .prepare_music_derivative(
-            &actor,
-            imported.capture_id,
-            derivative_command(&imported, 1),
-            &command(),
-        )
-        .unwrap();
-    let second = service
-        .prepare_music_derivative(
-            &actor,
-            imported.capture_id,
-            derivative_command(&imported, 2),
-            &command(),
-        )
-        .unwrap();
-    std::thread::scope(|scope| {
-        for _ in 0..3 {
-            let service = &service;
-            scope.spawn(move || service.run_next_job("derivative-worker").unwrap());
-        }
-    });
-    while service.run_next_job("derivative-worker").unwrap() {}
-    for job in [first, duplicate, second] {
-        assert_eq!(service.job(&actor, job).unwrap().state, JobState::Completed);
-    }
-    let capture = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-    assert_eq!(capture.representations.len(), 3);
-    assert_eq!(capture.revision, Revision(3));
-    for representation in &capture.representations[1..] {
-        assert_eq!(representation.files.len(), 1);
-        let recipe = store.recipe(RecipeId(representation.id.0)).unwrap();
-        assert_eq!(recipe.tracks.len(), 1);
-        assert_eq!(
-            recipe.tracks[0].length.0,
-            if recipe.tracks[0].position == 1 {
-                3 * 588
-            } else {
-                2 * 588
-            }
-        );
-        assert_eq!(
-            recipe.tracks[0].start.0,
-            if recipe.tracks[0].position == 1 {
-                0
-            } else {
-                3 * 588
-            }
-        );
-    }
-    let draft = item(collection.id);
-    let saved = service
-        .save_item(
-            &actor,
-            draft.id,
-            SaveItemCommand::from(draft),
-            Revision(0),
-            &command(),
-        )
-        .unwrap();
-    let mut associated = capture.clone();
-    associated.association.item_id = Some(saved.id);
-    Catalog::save_capture(store.as_ref(), associated, capture.revision).unwrap();
-    assert_eq!(
-        service
-            .browse_presented(
-                &actor,
-                BrowseQuery {
-                    listening_only: false,
-                    filter: BrowseFilter::Playable,
-                    ..Default::default()
-                }
-            )
-            .unwrap()
-            .items
-            .iter()
-            .map(|v| v.id)
-            .collect::<Vec<_>>(),
-        vec![saved.id]
-    );
-
-    let mut edit = Catalog::item(store.as_ref(), saved.id).unwrap();
-    edit.title = "Manual edit survives".into();
-    let rev = edit.revision;
-    service
-        .save_item(
-            &actor,
-            edit.id,
-            SaveItemCommand::from(edit),
-            rev,
-            &command(),
-        )
-        .unwrap();
-    store.reindex().unwrap();
-    let edited = Catalog::item(store.as_ref(), saved.id).unwrap();
-    assert_eq!(edited.title, "Manual edit survives");
-    assert_eq!(edited.captures[0].representations.len(), 3);
-    for r in &edited.captures[0].representations[1..] {
-        assert_eq!(
-            resource_bytes(ContentPort::representation(store.as_ref(), saved.id, r.id, 0).unwrap()),
-            b"fixture output"
-        );
-    }
-    let disabled = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
-    assert_eq!(
-        disabled
-            .prepare_music_derivative(
-                &actor,
-                imported.capture_id,
-                derivative_command(&imported, 1),
-                &key
-            )
-            .unwrap(),
-        first
-    );
-    assert!(matches!(
-        disabled.prepare_music_derivative(
-            &actor,
-            imported.capture_id,
-            derivative_command(&imported, 1),
-            &command()
-        ),
-        Err(Error::Unavailable(_))
-    ));
-    assert!(matches!(
-        service.prepare_music_derivative(
-            &actor,
-            imported.capture_id,
-            derivative_command(&imported, 2),
-            &key
-        ),
-        Err(Error::IdempotencyConflict)
-    ));
-}
-
-#[test]
-fn derivative_publication_failures_restart_without_reencoding_committed_output() {
-    use collector_store::PublicationFaultPoint as Point;
-    for point in derivative_phases() {
-        let before_commit = matches!(
-            point,
-            Point::Prepared | Point::BytesStaged | Point::PayloadPublished
-        );
-        let (root, store, actor, service, collection) = setup();
-        let imported = derivative_import(&service, &actor, collection.id);
-        drop(service);
-        drop(store);
-        let store = Arc::new(
-            Store::open_with_publication_fault(
-                root.path().join("archive"),
-                root.path().join("state"),
-                Arc::new(FailPublicationOnce {
-                    point,
-                    failed: AtomicBool::new(false),
-                }),
-            )
-            .unwrap(),
-        );
-        let encoder = Arc::new(DerivativeFixtureEncoder::new());
-        let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()))
-            .with_audio_converter(encoder.clone());
-        let job = service
-            .prepare_music_derivative(
-                &actor,
-                imported.capture_id,
-                derivative_command(&imported, 1),
-                &command(),
-            )
-            .unwrap();
-        let result = service.run_next_job("derivative-fault");
-        if before_commit {
-            result.unwrap();
-            assert_eq!(service.job(&actor, job).unwrap().state, JobState::Failed);
-        } else {
-            assert!(result.is_err(), "{point:?}");
-        }
-        assert_eq!(encoder.calls.load(Ordering::SeqCst), 1);
-        drop(service);
-        drop(store);
-        if point == Point::RevisionCommitted {
-            // Model a returned I/O error after the Capture rename but before the
-            // private job checkpoint caught up. Archive bytes remain authoritative.
-            let db = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
-            db.execute(
-                "UPDATE jobs SET state='failed',phase='failed',claim_token=NULL,worker_instance=NULL,lease_expires=NULL WHERE id=?",
-                [job.to_string()],
-            )
-            .unwrap();
-        }
-        let store =
-            Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
-        let service = CollectionService::new(
-            store.clone(),
-            Arc::new(if before_commit {
-                Registry::builtins()
-            } else {
-                Registry::default()
-            }),
-        );
-        if before_commit {
-            assert_eq!(
-                Catalog::capture(store.as_ref(), imported.capture_id)
-                    .unwrap()
-                    .representations
-                    .len(),
-                1,
-                "{point:?}"
-            );
-            let service = service.with_audio_converter(encoder.clone());
-            service.retry_job(&actor, job, &command()).unwrap();
-            service.run_next_job("derivative-retry-fault").unwrap();
-            assert_eq!(
-                service.job(&actor, job).unwrap().state,
-                JobState::Completed,
-                "{point:?}"
-            );
-            assert_eq!(encoder.calls.load(Ordering::SeqCst), 2);
-        } else {
-            let other = store
-                .create_user("other-owner", "a long test password", false)
-                .unwrap();
-            Catalog::grant(store.as_ref(), collection.id, other, Role::Owner).unwrap();
-            Catalog::grant(store.as_ref(), collection.id, actor.user_id, Role::Viewer).unwrap();
-            assert!(
-                service
-                    .run_next_job("derivative-recover-no-tool-no-grant")
-                    .unwrap(),
-                "{point:?}"
-            );
-            assert_eq!(service.job(&actor, job).unwrap().state, JobState::Completed);
-            assert_eq!(encoder.calls.load(Ordering::SeqCst), 1);
-        }
-        store.reindex().unwrap();
-        assert_eq!(
-            Catalog::capture(store.as_ref(), imported.capture_id)
-                .unwrap()
-                .representations
-                .len(),
-            2
-        );
-    }
-}
-
-#[test]
-fn derivative_cancellation_at_every_publication_phase_is_atomic() {
-    use collector_store::PublicationFaultPoint as Point;
-    for point in derivative_phases() {
-        let before_commit = matches!(
-            point,
-            Point::Prepared | Point::BytesStaged | Point::PayloadPublished
-        );
-        let (root, store, actor, service, collection) = setup();
-        let imported = derivative_import(&service, &actor, collection.id);
-        drop(service);
-        drop(store);
-        let (reached_tx, reached_rx) = std::sync::mpsc::channel();
-        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
-        let store = Arc::new(
-            Store::open_with_publication_fault(
-                root.path().join("archive"),
-                root.path().join("state"),
-                Arc::new(PausePublicationPhase {
-                    point,
-                    reached: std::sync::Mutex::new(Some(reached_tx)),
-                    resume: std::sync::Mutex::new(resume_rx),
-                }),
-            )
-            .unwrap(),
-        );
-        let service = Arc::new(
-            CollectionService::new(store.clone(), Arc::new(Registry::builtins()))
-                .with_audio_converter(Arc::new(DerivativeFixtureEncoder::new())),
-        );
-        let job = service
-            .prepare_music_derivative(
-                &actor,
-                imported.capture_id,
-                derivative_command(&imported, 1),
-                &command(),
-            )
-            .unwrap();
-        std::thread::scope(|scope| {
-            let worker = scope.spawn(|| service.run_next_job("derivative-cancel-phase"));
-            reached_rx
-                .recv_timeout(std::time::Duration::from_secs(15))
-                .unwrap();
-            let cancel = store.request_job_cancellation(job, actor.user_id);
-            if before_commit {
-                cancel.unwrap();
-            } else {
-                assert!(matches!(cancel, Err(Error::CancellationTooLate)));
-            }
-            resume_tx.send(Ok(())).unwrap();
-            worker.join().unwrap().unwrap();
-        });
-        assert_eq!(
-            service.job(&actor, job).unwrap().state,
-            if before_commit {
-                JobState::Cancelled
-            } else {
-                JobState::Completed
-            },
-            "{point:?}"
-        );
-        drop(service);
-        drop(store);
-        let store = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
-        assert_eq!(
-            Catalog::capture(&store, imported.capture_id)
-                .unwrap()
-                .representations
-                .len(),
-            if before_commit { 1 } else { 2 },
-            "{point:?}"
-        );
-    }
-}
-
-#[test]
-fn derivative_real_flac_publication_uses_independent_pcm_validation() {
-    let Some(flac) = encoders::flac() else {
-        return;
-    };
-    let tool = collector_providers::ConfiguredEncoder::probe(
-        collector_providers::EncoderKind::Flac,
-        &flac,
-    )
-    .unwrap();
-    let version = tool.version().to_string();
-    let converter = collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap();
-    let (_root, store, actor, service, collection) = setup();
-    let imported = derivative_import(&service, &actor, collection.id);
-    let service = service.with_audio_converter(Arc::new(converter));
-    for position in [1, 2] {
-        let mut request = derivative_command(&imported, position);
-        request.encoder_version = version.clone();
-        let job = service
-            .prepare_music_derivative(&actor, imported.capture_id, request, &command())
-            .unwrap();
-        service.run_next_job("real-flac-publication").unwrap();
-        assert_eq!(
-            service.job(&actor, job).unwrap().state,
-            JobState::Completed,
-            "{:?}",
-            service.job(&actor, job).unwrap()
-        );
-    }
-    store.reindex().unwrap();
-    let capture = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-    assert_eq!(capture.representations.len(), 3);
-    for r in &capture.representations[1..] {
-        let recipe = store.recipe(RecipeId(r.id.0)).unwrap();
-        assert_eq!(recipe.encoder_version, version);
-        let inventory = store
-            .package_inventory(collection.id, PackageScope::Representation(r.id))
-            .unwrap();
-        let mut reader = store
-            .package_file(collection.id, inventory.scope, inventory.files[0].id)
-            .unwrap();
-        let mut magic = [0; 4];
-        reader.read_exact(&mut magic).unwrap();
-        assert_eq!(&magic, b"fLaC");
-    }
-}
-
-#[test]
-fn derivative_queued_cancellation_changed_encoder_source_bytes_and_corrupt_scratch_fail_closed() {
-    for mode in [
-        "queued_cancel",
-        "missing_encoder",
-        "changed_encoder",
-        "source_bytes",
-        "scratch_bytes",
-    ] {
-        let (root, store, actor, service, collection) = setup();
-        let imported = derivative_import(&service, &actor, collection.id);
-        let encoder = Arc::new(DerivativeFixtureEncoder::new());
-        let configured = service.with_audio_converter(encoder.clone());
-        let job = configured
-            .prepare_music_derivative(
-                &actor,
-                imported.capture_id,
-                derivative_command(&imported, 1),
-                &command(),
-            )
-            .unwrap();
-        let service = match mode {
-            "queued_cancel" => {
-                store.request_job_cancellation(job, actor.user_id).unwrap();
-                configured
-            }
-            "missing_encoder" => {
-                CollectionService::new(store.clone(), Arc::new(Registry::builtins()))
-            }
-            "changed_encoder" => configured.with_audio_converter(Arc::new(
-                collector_providers::ProcessAudioConverter::default(),
-            )),
-            "source_bytes" => {
-                let collection_path = std::fs::read_dir(root.path().join("archive/collections"))
-                    .unwrap()
-                    .next()
-                    .unwrap()
-                    .unwrap()
-                    .path();
-                let path = collection_path.join(format!(
-                    "captures/{}/payload/{}/disc.bin",
-                    imported.capture_id, imported.representation_id
-                ));
-                let mut data = std::fs::read(&path).unwrap();
-                data[0] ^= 1;
-                std::fs::write(path, data).unwrap();
-                configured
-            }
-            "scratch_bytes" => configured.with_audio_converter(Arc::new(CorruptDerivativeEncoder)),
-            _ => unreachable!(),
-        };
-        service.run_next_job("derivative-preflight").unwrap();
-        assert_eq!(
-            Catalog::capture(store.as_ref(), imported.capture_id)
-                .unwrap()
-                .representations
-                .len(),
-            1
-        );
-        assert_eq!(
-            service.job(&actor, job).unwrap().state,
-            if mode == "queued_cancel" {
-                JobState::Cancelled
-            } else {
-                JobState::Failed
-            },
-            "{mode}"
-        );
-        assert_eq!(encoder.calls.load(Ordering::SeqCst), 0, "{mode}");
-    }
-}
-
-#[test]
-fn derivative_reindex_rejects_corrupt_published_bytes_and_preserves_master() {
-    let (root, store, actor, service, collection) = setup();
-    let imported = derivative_import(&service, &actor, collection.id);
-    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-    let job = service
-        .prepare_music_derivative(
-            &actor,
-            imported.capture_id,
-            derivative_command(&imported, 1),
-            &command(),
-        )
-        .unwrap();
-    service.run_next_job("derivative-corruption").unwrap();
-    assert_eq!(service.job(&actor, job).unwrap().state, JobState::Completed);
-    let capture = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-    let collection_path = std::fs::read_dir(root.path().join("archive/collections"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let master = collection_path.join(format!(
-        "captures/{}/payload/{}/disc.bin",
-        imported.capture_id, imported.representation_id
-    ));
-    let preserved = std::fs::read(&master).unwrap();
-    let r = &capture.representations[1];
-    std::fs::write(
-        collection_path.join(format!(
-            "captures/{}/payload/{}/{}",
-            capture.id, r.id, r.files[0].name
-        )),
-        b"broken output!",
-    )
-    .unwrap();
-    assert!(store.reindex().is_err());
-    assert_eq!(std::fs::read(master).unwrap(), preserved);
-    drop(service);
-    drop(store);
-    let reopened = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
-    assert!(reopened.catalog_reused_at_startup());
-    assert!(reopened.reindex().is_err());
-}
-
-#[test]
-fn derivative_sigkill_at_each_publication_phase_recovers_original_identity() {
-    use collector_store::PublicationFaultPoint as Point;
-    use std::io::BufRead as _;
-    for point in [Point::PayloadPublished, Point::RevisionCommitted] {
-        let before_commit = matches!(
-            point,
-            Point::Prepared | Point::BytesStaged | Point::PayloadPublished
-        );
-        let (root, store, actor, service, collection) = setup();
-        let imported = derivative_import(&service, &actor, collection.id);
-        let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-        let job = service
-            .prepare_music_derivative(
-                &actor,
-                imported.capture_id,
-                derivative_command(&imported, 1),
-                &command(),
-            )
-            .unwrap();
-        drop(service);
-        drop(store);
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "subprocess_derivative_worker", "--nocapture"])
-            .env("D072_CHILD_ROOT", root.path())
-            .env("D072_CHILD_POINT", format!("{point:?}"))
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
-        loop {
-            let mut line = String::new();
-            assert_ne!(
-                output.read_line(&mut line).unwrap(),
-                0,
-                "child exited before {point:?}"
-            );
-            if line.contains("P01_PHASE:") {
-                break;
-            }
-        }
-        child.kill().unwrap();
-        child.wait().unwrap();
-        let store =
-            Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
-        let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()));
-        let encoder = Arc::new(DerivativeFixtureEncoder::new());
-        let service = if before_commit {
-            service.with_audio_converter(encoder.clone())
-        } else {
-            service
-        };
-        service.run_next_job("derivative-parent-recovery").unwrap();
-        assert_eq!(
-            service.job(&actor, job).unwrap().state,
-            JobState::Completed,
-            "{point:?}"
-        );
-        assert_eq!(
-            encoder.calls.load(Ordering::SeqCst),
-            usize::from(before_commit)
-        );
-        assert_eq!(
-            Catalog::capture(store.as_ref(), imported.capture_id)
-                .unwrap()
-                .representations
-                .len(),
-            2
-        );
-    }
-}
-
-#[test]
-fn derivative_recovery_and_reindex_reject_recipe_presentation_disagreement() {
-    for field in ["format", "role", "profile"] {
-        let (_root, store, actor, service, collection) = setup();
-        let imported = derivative_import(&service, &actor, collection.id);
-        let encoder = Arc::new(DerivativeFixtureEncoder::new());
-        let service = service.with_audio_converter(encoder.clone());
-        service
-            .prepare_music_derivative(
-                &actor,
-                imported.capture_id,
-                derivative_command(&imported, 1),
-                &command(),
-            )
-            .unwrap();
-        service.run_next_job("original-derivative").unwrap();
-        let mut capture = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-        let expected = capture.revision;
-        // Simulate a structurally valid but contradictory retained Capture. Its
-        // file digest and validation envelope still match the original output.
-        match field {
-            "format" => capture.representations[1].format = "opus".into(),
-            "role" => capture.representations[1].role = RepresentationRole::LossyDerivative,
-            "profile" => {
-                capture.representations[1].profile =
-                    Some(ConversionProfile::Opus { bitrate_kbps: 96 })
-            }
-            _ => unreachable!(),
-        }
-        Catalog::save_capture(store.as_ref(), capture, expected).unwrap();
-        let retry = service
-            .prepare_music_derivative(
-                &actor,
-                imported.capture_id,
-                derivative_command(&imported, 1),
-                &command(),
-            )
-            .unwrap();
-        service.run_next_job("retained-derivative-check").unwrap();
-        assert_eq!(
-            service.job(&actor, retry).unwrap().state,
-            JobState::Failed,
-            "{field}"
-        );
-        assert_eq!(encoder.calls.load(Ordering::SeqCst), 1);
-        let error = store.reindex().unwrap_err();
-        assert!(matches!(error, Error::Storage(_)), "{field}: {error}");
-    }
-}
-
-#[test]
 fn browse_keysets_filters_effective_titles_and_creation_order_survive_reindex() {
     let clock = Arc::new(TestClock {
         seconds: std::sync::atomic::AtomicI64::new(1_780_000_000),
@@ -4634,8 +3998,6 @@ fn clean_reimport_from_an_entry_read_during_publication_replaces_the_files() {
                     plan,
                     analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
                     enrichment: IngestEnrichmentPolicy::None,
-                    prepare_music: false,
-                    audio_preparation: None,
                     destination: Some(collector_app::IngestDestination {
                         item_id: original.id,
                         expected_revision: original.revision,
@@ -4863,8 +4225,6 @@ fn a_fault_at_any_publication_step_is_finished_on_restart_or_by_retry() {
                     plan,
                     analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
                     enrichment: IngestEnrichmentPolicy::None,
-                    prepare_music: false,
-                    audio_preparation: None,
                     destination: Some(collector_app::IngestDestination {
                         item_id: original.id,
                         expected_revision: original.revision,
@@ -6312,84 +5672,6 @@ fn snapshot_duplicate_conversion_preserves_ids_rebuilds_and_requires_verified_ba
         collector_modules::music::COVER_ART_ARCHIVE_PROVIDER_ID,
     );
 }
-
-#[test]
-fn guided_import_freezes_the_reviewed_opus_default_after_settings_change() {
-    use collector_app::{OpusImportDefault, OpusImportScope, UpdateCdLibrarySettings};
-    let (_root, _store, actor, service, collection) = setup();
-    let update = |bitrate_kbps| {
-        let current = service.cd_library_settings(&actor, collection.id).unwrap();
-        service
-            .update_cd_library_settings(
-                &actor,
-                collection.id,
-                UpdateCdLibrarySettings {
-                    expected_revision: current.revision,
-                    check_accuraterip_on_ingest: false,
-                    maximum_offset: current.maximum_offset,
-                    opus_import: Some(OpusImportDefault {
-                        scope: OpusImportScope::CdAndDigital,
-                        bitrate_kbps,
-                    }),
-                },
-                &command(),
-            )
-            .unwrap();
-    };
-    update(96);
-    let bytes = include_bytes!("../fixtures/digital-audio/01.flac");
-    let plan = service
-        .plan_ingest(
-            &actor,
-            PlanIngestCommand {
-                collection_id: collection.id,
-                packages: vec![IngestPackageSelection {
-                    album_tracks: None,
-                    purchase: None,
-                    source: ImportSourceSummary {
-                        kind: ImportSourceKind::Browser,
-                        label: None,
-                        package_name: "Reviewed album".into(),
-                    },
-                    anchor_file_index: None,
-                    files: vec![UploadFile {
-                        name: "01.flac".into(),
-                        bytes: ByteLength(bytes.len() as u64),
-                        sha256: None,
-                        visibility: None,
-                    }],
-                }],
-            },
-        )
-        .unwrap();
-    assert_eq!(plan.opus_import.unwrap().bitrate_kbps, 96);
-    update(192);
-    let input = StartIngestCommand {
-        purchase: None,
-        clean_reimport: None,
-        plan,
-        analysis: collector_app::IngestAnalysisPolicy::Automatic,
-        enrichment: IngestEnrichmentPolicy::None,
-        prepare_music: false,
-        audio_preparation: None,
-        destination: None,
-    };
-    let key = command();
-    let admitted = service.start_ingest(&actor, input.clone(), &key).unwrap();
-    let id = admitted.imports[0].import_id;
-    let profile = Some(ConversionProfile::Opus { bitrate_kbps: 96 });
-    assert_eq!(admitted.imports[0].preparation_profile, profile);
-    let replayed = service.start_ingest(&actor, input, &key).unwrap();
-    assert_eq!(replayed.imports[0].import_id, id);
-    assert_eq!(
-        service
-            .ingest_detail(&actor, id)
-            .unwrap()
-            .summary
-            .preparation_profile,
-        profile
-    );
-}
 #[test]
 fn mixed_format_album_preserves_every_original_and_defaults_to_flac_across_reindex() {
     let (_root, store, actor, service, collection) = setup();
@@ -6613,7 +5895,7 @@ fn game_disc_audio_import_preparation_search_playlists_and_reindex() {
             &command(),
         )
         .unwrap();
-    let service = base.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
+    let service = base;
     let cue=b"FILE \"disc.bin\" BINARY\n TRACK 01 MODE2/2352\n INDEX 01 00:00:00\n TRACK 02 AUDIO\n INDEX 00 00:00:01\n INDEX 01 00:00:02\n TRACK 03 AUDIO\n INDEX 00 00:00:03\n INDEX 01 00:00:04\n";
     let pcm = vec![0x55; 6 * 2352];
     let plan = service
@@ -6657,8 +5939,6 @@ fn game_disc_audio_import_preparation_search_playlists_and_reindex() {
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -6747,8 +6027,8 @@ fn game_disc_audio_import_preparation_search_playlists_and_reindex() {
     assert!(songs.items[0].sources.iter().all(|v| v.track_position == 2
         && v.source_representation_id == source
         && v.title == "Game theme"));
-    // Catalog reads and admission use recorded geometry even when the large
-    // master is temporarily offline. Byte validation belongs to the worker.
+    // Catalog reads use recorded geometry even when the large master is
+    // temporarily offline. Streaming checks the payload.
     let paths = files_named(&root.path().join("archive"), "disc.bin");
     assert_eq!(paths.len(), 1);
     let held = paths[0].with_extension("held");
@@ -6762,33 +6042,37 @@ fn game_disc_audio_import_preparation_search_playlists_and_reindex() {
             .count(),
         2
     );
-    let batch = service
-        .prepare_music_album(
-            &actor,
-            id,
-            PrepareMusicAlbum {
-                profile: collector_core::ConversionProfile::Flac,
-                source_representation_ids: vec![source],
-            },
-            &command(),
-        )
-        .unwrap();
-    provider_drain(&service);
-    let result = service
-        .music_preparation_batch(&actor, batch.batch_id)
-        .unwrap();
-    assert_eq!(result.failed, 2, "{result:?}");
-    assert_eq!(result.succeeded, 0);
-    assert_eq!(store.capture(capture.id).unwrap().representations.len(), 1);
+    assert!(
+        service
+            .music_stream(
+                &actor,
+                id,
+                source,
+                collector_app::MusicStreamRequest {
+                    coordinate: collector_app::StreamCoordinate::Track(2),
+                    codec: collector_app::StreamCodec::Flac,
+                    start_ms: 0,
+                },
+                &|| Ok(()),
+            )
+            .is_err()
+    );
     std::fs::rename(held, &paths[0]).unwrap();
-    service
-        .retry_music_preparation_batch(&actor, batch.batch_id, &command())
-        .unwrap();
-    provider_drain(&service);
-    let result = service
-        .music_preparation_batch(&actor, batch.batch_id)
-        .unwrap();
-    assert_eq!(result.succeeded, 2, "{result:?}");
+    assert!(
+        service
+            .music_stream(
+                &actor,
+                id,
+                source,
+                collector_app::MusicStreamRequest {
+                    coordinate: collector_app::StreamCoordinate::Track(2),
+                    codec: collector_app::StreamCodec::Flac,
+                    start_ms: 0,
+                },
+                &|| Ok(()),
+            )
+            .is_ok()
+    );
     store.reindex().unwrap();
     let albums = service
         .listening_albums(
@@ -6821,13 +6105,15 @@ fn game_disc_audio_import_preparation_search_playlists_and_reindex() {
         .unwrap();
     assert!(historical.entries.items.iter().all(|entry| matches!(
         entry.availability,
-        collector_app::ListEntryAvailability::Available { .. }
+        collector_app::ListEntryAvailability::ModuleUnavailable
     )));
 
-    assert!(snapshot.tracks.iter().all(|v| matches!(
-        v.state,
-        collector_app::MusicTrackAvailabilityState::Available { .. }
-    )));
+    assert!(
+        snapshot
+            .tracks
+            .iter()
+            .all(|v| v.can_stream_original && v.is_disc_track && v.can_export_flac)
+    );
 }
 
 #[test]
@@ -7571,7 +6857,6 @@ fn cd_check_defaults_and_workers_are_scoped_revisioned_and_persisted() {
     let defaults = service.cd_library_settings(&actor, collection.id).unwrap();
     assert!(defaults.check_accuraterip_on_ingest);
     let update = UpdateCdLibrarySettings {
-        opus_import: None,
         expected_revision: defaults.revision,
         check_accuraterip_on_ingest: false,
         maximum_offset: 0,
@@ -7825,57 +7110,6 @@ fn digital_source_override_is_independent_validated_revision_fenced_and_reindexe
 }
 
 #[test]
-fn archive_loss_after_encoding_retains_master_and_durable_request_for_restart() {
-    let clock = Arc::new(TestClock::new(1_900_000_000));
-    let (root, store, actor, service, collection) = setup_with_clock(Some(clock.clone()));
-    let imported = derivative_import(&service, &actor, collection.id);
-    let archive = root.path().join("archive");
-    let state = root.path().join("state");
-    let encoder = Arc::new(DerivativeFixtureEncoder::new());
-    let marker = archive.join(".archive-identity");
-    let retained_marker = archive.join("fixture-disconnected-identity");
-    let from = marker.clone();
-    let to = retained_marker.clone();
-    *encoder.after_encode.lock().unwrap() = Some(Box::new(move || {
-        std::fs::rename(&from, &to).unwrap();
-    }));
-    let service = service.with_audio_converter(encoder.clone());
-    let master_before = Catalog::capture(store.as_ref(), imported.capture_id)
-        .unwrap()
-        .representations[0]
-        .clone();
-    let job = service
-        .prepare_music_derivative(
-            &actor,
-            imported.capture_id,
-            derivative_command(&imported, 1),
-            &command(),
-        )
-        .unwrap();
-    assert!(service.run_next_job("disconnected-encoder").is_err());
-    assert_eq!(encoder.calls.load(Ordering::SeqCst), 1);
-    drop(service);
-    drop(store);
-    // Startup cannot clean scratch or reconcile the Job against absent authority.
-    assert!(Store::open_existing(&archive, &state, None).is_err());
-    std::fs::rename(retained_marker, marker).unwrap();
-    clock.advance(120);
-    let store = Arc::new(Store::open_with_clock(&archive, &state, clock).unwrap());
-    let service = CollectionService::new(store.clone(), Arc::new(Registry::builtins()))
-        .with_audio_converter(encoder.clone());
-    assert_ne!(service.job(&actor, job).unwrap().state, JobState::Completed);
-    assert!(service.run_next_job("reconnected-encoder").unwrap());
-    assert_eq!(service.job(&actor, job).unwrap().state, JobState::Completed);
-    let capture = Catalog::capture(store.as_ref(), imported.capture_id).unwrap();
-    assert_eq!(capture.representations.len(), 2);
-    assert_eq!(
-        serde_json::to_value(&capture.representations[0]).unwrap(),
-        serde_json::to_value(master_before).unwrap()
-    );
-    store.reindex().unwrap();
-}
-
-#[test]
 fn guided_publication_waits_out_an_overdue_archive_check() {
     use collector_app::JobLane;
     let (root, store, actor, service, collection) = setup();
@@ -7923,8 +7157,6 @@ fn guided_publication_waits_out_an_overdue_archive_check() {
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),

@@ -382,6 +382,37 @@ pub fn validate_flac(
     Ok(())
 }
 
+/// Independently decode every frame of a FLAC stream (checking frame CRCs and
+/// STREAMINFO sample count) when no integer PCM original exists (e.g. lossy
+/// container transcoded to FLAC for browser compatibility).
+pub fn verify_flac_decodable(
+    scratch: &mut dyn Read,
+    checkpoint: &mut dyn FnMut() -> io::Result<()>,
+) -> io::Result<u64> {
+    checkpoint()?;
+    let mut decoder = claxon::FlacReader::new(scratch).map_err(io::Error::other)?;
+    let info = decoder.streaminfo();
+    let mut blocks = decoder.blocks();
+    let mut buf = Vec::new();
+    let mut total_frames = 0u64;
+    while let Some(block) = blocks.read_next_or_eof(buf).map_err(io::Error::other)? {
+        checkpoint()?;
+        total_frames = total_frames
+            .checked_add(u64::from(block.duration()))
+            .ok_or_else(|| invalid("FLAC frame count overflow"))?;
+        buf = block.into_buffer();
+    }
+    if total_frames == 0 {
+        return Err(invalid("decoded FLAC contains no audio frames"));
+    }
+    if let Some(expected) = info.samples
+        && expected != total_frames
+    {
+        return Err(invalid("decoded FLAC frame count differs from STREAMINFO"));
+    }
+    Ok(total_frames)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

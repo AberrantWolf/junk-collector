@@ -704,8 +704,6 @@ pub struct IngestPlanPackage {
     pub analysis_available: bool,
     pub metadata_available: bool,
     pub artwork_available: bool,
-    pub preparation_available: bool,
-    pub preparation_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -742,13 +740,6 @@ pub struct IngestPlan {
     pub collection_id: CollectionId,
     pub token: String,
     pub packages: Vec<IngestPlanPackage>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opus_import: Option<OpusImportDefault>,
-    /// Why no folder can get a FLAC copy on this server (no FLAC encoder).
-    /// Said once for the whole import, and only worth showing when someone
-    /// asks for FLAC; rows then carry no FLAC warning of their own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flac_unavailable: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -762,10 +753,6 @@ pub struct StartIngestCommand {
     #[serde(default)]
     pub analysis: IngestAnalysisPolicy,
     pub enrichment: IngestEnrichmentPolicy,
-    #[serde(default)]
-    pub prepare_music: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub audio_preparation: Option<ImportAudioPreparation>,
     #[serde(default)]
     pub destination: Option<IngestDestination>,
 }
@@ -826,20 +813,6 @@ pub struct GuidedIngestIntent {
     pub analysis: IngestAnalysisPolicy,
     pub enrichment: IngestEnrichmentPolicy,
     pub enrichment_error: Option<String>,
-    pub prepare_music: bool,
-    #[serde(default)]
-    pub opus_bitrate_kbps: Option<u16>,
-    pub preparation_batch_id: Option<JobId>,
-    pub preparation_error: Option<String>,
-    /// The person skipped making extra formats after it failed. The files it
-    /// made were removed, and the import no longer waits on this step.
-    #[serde(default)]
-    pub preparation_skipped: bool,
-    /// The extra formats this skipped step saved and still has to remove.
-    /// Recorded once, when the step is skipped; `None` once they are gone.
-    /// Saving the intent never writes it.
-    #[serde(default)]
-    pub preparation_skipped_copies: Option<Vec<RepresentationId>>,
     pub settled: bool,
     pub cancelled: bool,
     pub created_at: DateTime<Utc>,
@@ -878,9 +851,6 @@ pub struct IngestStepView {
     pub attempt: Option<u32>,
     pub message: Option<String>,
     pub retryable: bool,
-    /// The step is optional and failed, so the person may skip it instead
-    /// of retrying. The server decides which steps are optional.
-    pub skippable: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
@@ -958,19 +928,6 @@ pub struct IngestSummary {
     pub phase: ImportPhase,
     pub outcome: IngestStepState,
     pub enrichment: IngestEnrichmentPolicy,
-    pub prepare_music: bool,
-    pub preparation_profile: Option<ConversionProfile>,
-    /// How the extra format asked for this import went: `succeeded` only once
-    /// it was made, `failed` when it could not be, `active` while it is still
-    /// to come, `cancelled` with the import, `skipped` when none can be made
-    /// for these files (`preparation_note` says why). None when none was
-    /// asked for.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preparation: Option<IngestStepState>,
-    /// Why no extra format was made, in plain words, when that is not a
-    /// failure: the import kept its original files only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preparation_note: Option<String>,
     pub updated_at: DateTime<Utc>,
     pub permissions: IngestPermissions,
     /// For an import that needs the user and never became an entry: its
@@ -1010,13 +967,6 @@ pub struct CorrectIngestAssociationCommand {
 #[serde(deny_unknown_fields)]
 pub struct RetryIngestCommand {
     pub job_id: Option<JobId>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SkipIngestStepCommand {
-    /// The step's name, as `IngestStepView::step` gives it.
-    pub step: String,
 }
 
 /// For each capture: the import it came from, its folder name and its
@@ -1140,44 +1090,6 @@ pub trait ProvisionalImportPort: Send + Sync {
     fn cleanup_import(&self, id: ImportId) -> Result<IngestDiscardResult>;
     fn guided_cleanup_status(&self, id: ImportId) -> Result<Option<IngestDiscardResult>>;
     fn save_guided_ingest_intent(&self, intent: GuidedIngestIntent) -> Result<()>;
-    /// Mark an import's failed extra-format step skipped, in one write:
-    /// forget its failure, cancel its batch's queued and running tracks that
-    /// no other request shares, and record the copies the step saved, which
-    /// the next pass removes once.
-    fn skip_guided_preparation(
-        &self,
-        id: ImportId,
-        user: UserId,
-        copies: &[RepresentationId],
-    ) -> Result<()>;
-    /// After the next pass tried to remove a skipped step's copies: with no
-    /// error they are gone and nothing is left to remove; with an error the
-    /// step says so and a later pass tries again, after a wait that grows
-    /// with each failure.
-    fn settle_skipped_preparation_removal(&self, id: ImportId, error: Option<String>)
-    -> Result<()>;
-    /// Whether a skipped step's failed removal has waited long enough to be
-    /// tried again.
-    fn skipped_preparation_removal_due(&self, id: ImportId) -> Result<bool>;
-    /// Let the next pass try a skipped step's removal straight away, when the
-    /// person asks for it again.
-    fn hasten_skipped_preparation_removal(&self, id: ImportId) -> Result<()>;
-    /// Replace an import's saved extra-format failure, only while it still
-    /// reads `old` and the step isn't skipped, so it can't undo a skip or
-    /// overwrite a newer result.
-    fn replace_guided_preparation_error(
-        &self,
-        id: ImportId,
-        old: &str,
-        new: Option<String>,
-    ) -> Result<()>;
-    /// Imports whose extra-format step has a batch and a saved failure,
-    /// so a restart can read that failure again under today's rules.
-    fn guided_preparation_failures(
-        &self,
-        after: Option<ImportId>,
-        limit: u16,
-    ) -> Result<Vec<ImportId>>;
     /// Whether another import that hasn't finished still targets this entry.
     fn unsettled_guided_intent_targets(&self, item: ItemId, except: ImportId) -> Result<bool>;
     fn guided_import_records(
@@ -1354,8 +1266,6 @@ impl From<JobRecord> for JobView {
                     | "processing_operation"
                     | "digital_album_matching"
                     | "accuraterip_check"
-                    | "music_derivative"
-                    | "music_derivative_batch"
                     | "metadata_resolution"
                     | "bulk_intake"
                     | "metadata_existing"
@@ -1487,12 +1397,6 @@ pub trait JobPort: Send + Sync {
 
     fn enqueue_job(&self, spec: JobSpec) -> Result<JobId>;
     fn enqueue_game_identifications(&self, specs: Vec<JobSpec>) -> Result<Vec<JobId>>;
-    fn enqueue_preparation_member(
-        &self,
-        batch: JobId,
-        claim_token: &str,
-        spec: JobSpec,
-    ) -> Result<JobId>;
     fn digital_checkpoint(&self, id: JobId, user: UserId) -> Result<Option<serde_json::Value>>;
     fn wait_digital(
         &self,
@@ -1554,27 +1458,7 @@ pub trait JobPort: Send + Sync {
     ) -> Result<Page<JobRecord>>;
     fn retry_failed_job(&self, id: JobId, user: UserId) -> Result<JobId>;
     fn dismiss_metadata_lookup(&self, id: JobId, user: UserId) -> Result<()>;
-    /// Private derivative inputs; callers reduce these to a viewer-safe state.
-    fn active_derivative_jobs(&self, capture: CaptureId) -> Result<Vec<ActiveDerivativeJob>>;
     fn frozen_job_input(&self, id: JobId, user: UserId) -> Result<Option<FrozenJobInput>>;
-    fn preparation_batch_records(
-        &self,
-        user: UserId,
-        item: ItemId,
-        limit: u16,
-    ) -> Result<Vec<JobRecord>>;
-    fn cancel_preparation_batch(&self, id: JobId, user: UserId) -> Result<()>;
-    fn retry_preparation_batch(&self, id: JobId, user: UserId) -> Result<()>;
-    /// Whether a skipped batch may remove this copy: the batch's own track
-    /// job finished (so it saved the copy), and nothing else wants it — no
-    /// request for that one track, and no other live request of any person
-    /// that names the copy, whether it would make it or found it ready.
-    fn preparation_copy_removable(
-        &self,
-        batch: JobId,
-        job: JobId,
-        copy: RepresentationId,
-    ) -> Result<bool>;
 }
 
 pub trait AdministrationPort: Send + Sync {
@@ -1584,6 +1468,12 @@ pub trait AdministrationPort: Send + Sync {
         default_allowed: bool,
         command: &UpdateAudioConnectionSettings,
     ) -> Result<AudioConnectionSettings>;
+    fn audio_cache_settings(&self, defaults: AudioCachePolicy) -> Result<AudioCacheSettings>;
+    fn save_audio_cache_settings(
+        &self,
+        defaults: AudioCachePolicy,
+        command: &UpdateAudioCacheSettings,
+    ) -> Result<AudioCacheSettings>;
     fn worker_settings(&self) -> Result<WorkerSettings>;
     fn save_worker_settings(&self, command: &UpdateWorkerSettings) -> Result<WorkerSettings>;
     fn default_username(&self) -> Result<String>;

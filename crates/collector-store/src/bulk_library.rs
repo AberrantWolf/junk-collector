@@ -44,7 +44,7 @@ fn label<T: serde::Serialize>(value: T) -> Result<String> {
 fn read(db: &Connection, user: UserId, id: JobId) -> Result<PrivateBulkLibrary> {
     let raw: Option<String> = db
         .query_row(
-            "SELECT record FROM private.bulk_library WHERE id=? AND user_id=?",
+            "SELECT record FROM private.bulk_library WHERE id=? AND user_id=? AND json_extract(record,'$.summary.kind')<>'music_preparation'",
             params![id.to_string(), user.to_string()],
             |r| r.get(0),
         )
@@ -72,17 +72,6 @@ pub(crate) fn ensure_curator(
 ) -> Result<()> {
     let yes:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM private.users u JOIN private.grants g ON g.user_id=u.id WHERE u.id=? AND u.enabled=1 AND g.collection_id=? AND g.role>=1)",params![user.to_string(),collection.to_string()],|r|r.get(0)).map_err(storage)?;
     if yes { Ok(()) } else { Err(Error::Forbidden) }
-}
-pub(crate) fn add_planned_tracks(
-    db: &Connection,
-    user: UserId,
-    parent: JobId,
-    member: &collector_app::BulkLibraryMemberView,
-) -> Result<()> {
-    let mut record = read(db, user, parent)?;
-    record.summary.tracks += u32::from(member.tracks);
-    record.summary.already_ready += u32::from(member.already_ready);
-    write(db, &record)
 }
 
 fn queue_parent(db: &Connection, record: &PrivateBulkLibrary, now: i64) -> Result<()> {
@@ -119,11 +108,7 @@ impl BulkLibraryPort for Store {
         record: PrivateBulkLibrary,
         members: Vec<FrozenBulkLibraryMember>,
     ) -> Result<BulkLibrarySummary> {
-        let _writer = if record.summary.plans_during_admission {
-            None
-        } else {
-            Some(lock(&self.writer)?)
-        };
+        let _writer = lock(&self.writer)?;
         for item in members.iter().filter_map(|member| member.item.as_ref()) {
             if serde_json::to_value(self.item(item.id)?).map_err(storage)?
                 != serde_json::to_value(item).map_err(storage)?
@@ -193,7 +178,7 @@ impl BulkLibraryPort for Store {
         let page_limit = limit(page_limit)?;
         let db = lock(&self.db)?;
         let mut stmt = db
-            .prepare(&format!("SELECT record FROM private.bulk_library b WHERE user_id=? AND (? IS NULL OR id>?) AND {IN_COLLECTIONS} ORDER BY id LIMIT ?"))
+            .prepare(&format!("SELECT record FROM private.bulk_library b WHERE user_id=? AND json_extract(b.record,'$.summary.kind')<>'music_preparation' AND (? IS NULL OR id>?) AND {IN_COLLECTIONS} ORDER BY id LIMIT ?"))
             .map_err(storage)?;
         let mut items = stmt
             .query_map(
@@ -230,7 +215,7 @@ impl BulkLibraryPort for Store {
         let page_limit = limit(page_limit)?;
         let db = lock(&self.db)?;
         let mut stmt = db
-            .prepare(&format!("SELECT record FROM private.bulk_library b WHERE user_id=? AND state IN ('accepted','cancelling') AND {IN_COLLECTIONS} ORDER BY id DESC LIMIT ?"))
+            .prepare(&format!("SELECT record FROM private.bulk_library b WHERE user_id=? AND json_extract(b.record,'$.summary.kind')<>'music_preparation' AND state IN ('accepted','cancelling') AND {IN_COLLECTIONS} ORDER BY id DESC LIMIT ?"))
             .map_err(storage)?;
         let items = stmt
             .query_map(
@@ -424,59 +409,18 @@ impl BulkLibraryPort for Store {
         {
             return Err(Error::Conflict);
         }
-        match &member.preparation {
-            Some(selection)
-                if selection.revision == item.revision
-                    && matches!(&spec.frozen_input, Some(FrozenJobInput::DerivativeBatch(_))) => {}
-            None if serde_json::to_value(&spec.frozen_input).map_err(storage)?
-                == serde_json::to_value(&member.input).map_err(storage)? => {}
-            _ => return Err(Error::Conflict),
+        if serde_json::to_value(&spec.frozen_input).map_err(storage)?
+            != serde_json::to_value(&member.input).map_err(storage)?
+        {
+            return Err(Error::Conflict);
         }
-        self.enqueue_job_record_with_owners(
-            spec,
-            None,
-            Some((claim.id, &claim.claim_token, position)),
-        )
-    }
-    fn retry_bulk_preparation_member(&self, claim: &JobClaim, position: u32) -> Result<()> {
-        let _publication_gate = lock(&self.job_publication_gate)?;
-        let mut db = lock(&self.db)?;
-        let tx = db.transaction().map_err(storage)?;
-        let now = self.clock.now().timestamp();
-        let row: Option<(String, String)> = tx.query_row(
-            "SELECT m.job_id,m.collection_id
-             FROM private.bulk_library_members m
-             JOIN private.bulk_library b ON b.id=m.batch_id
-             JOIN private.jobs j ON j.id=b.id
-             WHERE b.id=? AND b.user_id=? AND b.state='accepted'
-               AND j.claim_token=? AND j.lease_expires>? AND j.state='running'
-               AND j.cancellation_requested=0 AND m.position=? AND m.state='ready' AND m.job_id IS NOT NULL",
-            params![claim.id.to_string(),claim.user_id.to_string(),claim.claim_token,now,position],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional().map_err(storage)?;
-        let (job, collection) = row.ok_or(Error::JobCancelled)?;
-        ensure_curator(&tx, claim.user_id, collection.parse().map_err(storage)?)?;
-        Self::retry_preparation_batch_in_tx(
-            &tx,
-            job.parse().map_err(storage)?,
-            claim.user_id,
-            now,
-        )?;
-        tx.execute(
-            "UPDATE private.bulk_library_members SET state='queued',record=json_set(record,'$.view.state','queued','$.view.reason',NULL)
-             WHERE batch_id=? AND position=?",
-            params![claim.id.to_string(),position],
-        ).map_err(storage)?;
-        tx.commit().map_err(storage)?;
-        Ok(())
+        self.enqueue_job_record_with_owners(spec, Some((claim.id, &claim.claim_token, position)))
     }
 
     fn bulk_library_capacity(&self, user: UserId, kind: BulkLibraryKind) -> Result<u32> {
         let db = lock(&self.db)?;
         let count: u32 = if kind == BulkLibraryKind::AccurateRip {
             db.query_row("SELECT count(*) FROM private.jobs WHERE user_id=? AND kind='accuraterip_check' AND state IN ('queued','running','cancel_requested')",[user.to_string()],|r|r.get(0)).map_err(storage)?
-        } else if kind == BulkLibraryKind::MusicPreparation {
-            db.query_row("SELECT count(*) FROM private.jobs j WHERE user_id=? AND kind='music_derivative_batch' AND cancellation_requested=0 AND (state IN ('queued','running','cancel_requested') OR EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.jobs c ON c.id=m.job_id WHERE m.batch_id=j.id AND c.state IN ('queued','running','cancel_requested')))",[user.to_string()],|r|r.get(0)).map_err(storage)?
         } else {
             db.query_row("SELECT count(*) FROM private.jobs WHERE user_id=? AND kind IN ('metadata_resolution','metadata_existing') AND state IN ('queued','running','cancel_requested')",[user.to_string()],|r|r.get(0)).map_err(storage)?
         };
@@ -534,7 +478,7 @@ impl BulkLibraryPort for Store {
     ) -> Result<Vec<PrivateBulkLibrary>> {
         let page_limit = limit(page_limit)?;
         let db = lock(&self.db)?;
-        let mut stmt=db.prepare("SELECT record FROM private.bulk_library WHERE state IN ('accepted','cancelling') AND (? IS NULL OR id>?) ORDER BY id LIMIT ?").map_err(storage)?;
+        let mut stmt=db.prepare("SELECT record FROM private.bulk_library WHERE state IN ('accepted','cancelling') AND json_extract(record,'$.summary.kind')<>'music_preparation' AND (? IS NULL OR id>?) ORDER BY id LIMIT ?").map_err(storage)?;
         stmt.query_map(
             params![
                 after.map(|id| id.to_string()),
@@ -744,20 +688,11 @@ impl Store {
         if cancel {
             tx.execute("UPDATE private.bulk_library_members SET state='cancelled',record=json_set(record,'$.view.state','cancelled') WHERE batch_id=? AND state='ready'",[id.to_string()]).map_err(storage)?;
         }
-        let retry_in_worker = !cancel && record.summary.kind == BulkLibraryKind::MusicPreparation;
-        if retry_in_worker {
-            tx.execute(
-                "UPDATE private.bulk_library_members SET state='ready',record=json_set(record,'$.view.state','ready','$.view.reason',NULL)
-                 WHERE batch_id=? AND state='failed' AND job_id IS NOT NULL",
-                [id.to_string()],
-            ).map_err(storage)?;
-        }
         let mut stmt=tx.prepare("SELECT position,record FROM private.bulk_library_members WHERE batch_id=? AND ((? AND state IN ('queued','running')) OR (? AND state='failed')) ORDER BY position").map_err(storage)?;
         let rows = stmt
-            .query_map(
-                params![id.to_string(), cancel, !cancel && !retry_in_worker],
-                |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?)),
-            )
+            .query_map(params![id.to_string(), cancel, !cancel], |r| {
+                Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?))
+            })
             .map_err(storage)?
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(storage)?;
@@ -767,16 +702,7 @@ impl Store {
                 serde_json::from_str(&raw).map_err(storage)?;
             if cancel {
                 if let Some(job) = member.view.job_id {
-                    if record.summary.kind == BulkLibraryKind::MusicPreparation {
-                        Self::cancel_preparation_batch_in_tx(
-                            &tx,
-                            job,
-                            user,
-                            self.clock.now().timestamp(),
-                        )?;
-                    } else {
-                        tx.execute("UPDATE private.jobs SET cancellation_requested=1,state=CASE WHEN state='running' THEN 'cancel_requested' WHEN state='queued' THEN 'cancelled' ELSE state END WHERE id=? AND user_id=?",params![job.to_string(),user.to_string()]).map_err(storage)?;
-                    }
+                    tx.execute("UPDATE private.jobs SET cancellation_requested=1,state=CASE WHEN state='running' THEN 'cancel_requested' WHEN state='queued' THEN 'cancelled' ELSE state END WHERE id=? AND user_id=?",params![job.to_string(),user.to_string()]).map_err(storage)?;
                 }
             } else if matches!(member.view.state, BulkMemberState::Failed) {
                 ensure_curator(&tx, user, member.view.collection_id)?;
@@ -809,7 +735,7 @@ impl Store {
         record.summary.can_cancel = !cancel;
         record.summary.can_retry = false;
         if !cancel && record.summary.admission_error.is_some() {
-            super::jobs::requeue_failed_preparation(&tx, id, user, self.clock.now().timestamp())?;
+            super::jobs::requeue_failed_job_attempt(&tx, id, user, self.clock.now().timestamp())?;
             record.summary.admission_error = None;
         }
         write(&tx, &record)?;
@@ -908,7 +834,6 @@ mod tests {
         let id = JobId::new();
         let now = Utc::now();
         let summary = BulkLibrarySummary {
-            profile: ConversionProfile::Flac,
             id,
             kind: BulkLibraryKind::Metadata,
             metadata_mode: collector_app::MetadataBatchMode::Lookup,
@@ -922,7 +847,6 @@ mod tests {
             pending: collections.len() as u32,
             source_bytes: ByteLength(0),
             collection_ids: collections.to_vec(),
-            plans_during_admission: false,
             can_start: false,
             can_cancel: true,
             can_retry: false,
@@ -964,7 +888,6 @@ mod tests {
                 },
                 item: None,
                 input: None,
-                preparation: None,
             };
             db.execute(
                 "INSERT INTO private.bulk_library_members VALUES(?,?,?,?,'queued',NULL,?)",

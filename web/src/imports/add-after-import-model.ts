@@ -2,8 +2,8 @@ import type { components } from '../generated/api';
 import type { ReceiptFiles } from './add-sources-model';
 
 // Plain rules for the page after Start, kept apart from React so they can be
-// tested: what the finished import says, which folders got no FLAC copy, and
-// recording an email receipt on the entry an import made. Owned by chunk A4.
+// tested: what the finished import says, and recording an email receipt on
+// the entry an import made.
 
 type S = components['schemas'];
 type Session = S['IntakeSession'];
@@ -32,55 +32,6 @@ export function finishedLine(
   if (needs) parts.push(`${needs} ${needs === 1 ? 'needs' : 'need'} you`);
   if (summary.not_started) parts.push(`${summary.not_started} couldn’t start`);
   return `Import finished: ${parts.join(', ')}`;
-}
-
-// What became of a FLAC copy asked for the whole batch, from what happened to
-// each folder, never from what looked possible before:
-// - `names`/`reasons`: folders that could not get one, so they were imported
-//   with their originals only (the server's reasons, each said once). That
-//   is known before the import for some folders, and only once their files
-//   are read for others, such as an album of 32-bit float WAV;
-// - `failed`: folders whose copy was tried and failed;
-// - `made`: how many copies exist. Copies still to come are in none of these.
-// Folders that never started are left out.
-export function flacOutcome(
-  session: Pick<Session, 'audio_preparation' | 'analysis' | 'prepare_music'>,
-  members: readonly Pick<Member, 'plan' | 'error' | 'import'>[],
-) {
-  const flac =
-    session.audio_preparation?.codec === 'flac' ||
-    (!session.audio_preparation && session.prepare_music);
-  if (!flac || session.analysis === 'preserve_only')
-    return { names: [] as string[], reasons: [] as string[], failed: [] as string[], made: 0 };
-  const started = members.filter((member) => !member.error);
-  const title = (member: Pick<Member, 'plan'>) =>
-    member.plan.default_title || member.plan.source.package_name;
-  const without = started.filter(
-    (member) => !member.plan.preparation_available || member.import?.preparation === 'skipped',
-  );
-  const reason = (member: Pick<Member, 'plan' | 'import'>) =>
-    member.plan.preparation_available
-      ? member.import?.preparation_note
-      : member.plan.preparation_reason;
-  return {
-    names: without.map(title),
-    reasons: [
-      ...new Set(
-        without.flatMap((member) => {
-          const value = reason(member);
-          return value ? [value] : [];
-        }),
-      ),
-    ],
-    failed: started
-      .filter(
-        (member) => member.plan.preparation_available && member.import?.preparation === 'failed',
-      )
-      .map(title),
-    made: started.filter(
-      (member) => member.plan.preparation_available && member.import?.preparation === 'succeeded',
-    ).length,
-  };
 }
 
 // The words for the offer to remove server folder files: the same name as

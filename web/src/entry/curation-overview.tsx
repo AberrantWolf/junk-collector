@@ -332,7 +332,7 @@ export function TrackEditor({
       : discTitle(coverage, disc, index);
     // A CD import's disc is which disc of the chosen release it is; files say
     // their disc on each track.
-    const cdImport = !!first.profile;
+    const cdImport = first.is_disc_track;
     const fileDiscs = tracks.map((group) => value(group[0]).disc.trim());
     const sameDisc = fileDiscs.every((disc) => disc === fileDiscs[0]) ? fileDiscs[0] : '';
     const source = first.source_representation_id;
@@ -443,7 +443,7 @@ export function TrackEditor({
         {!other &&
           cdImport &&
           !releaseDiscs.length &&
-          groups.filter(([, value]) => !!value[0][0].profile).length > 1 &&
+          groups.filter(([, value]) => value[0][0].is_disc_track).length > 1 &&
           index === 0 && (
             <p className="muted">
               CD discs are numbered from the album’s release. Choose the release on the Identity

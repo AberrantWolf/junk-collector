@@ -271,11 +271,7 @@ impl CollectionService {
             WorkTarget::Job(id) => {
                 let job = self.jobs.job_record(*id, user)?;
                 if matches!(job.state, JobState::Queued | JobState::Running) {
-                    if job.kind == "music_derivative_batch" {
-                        self.jobs.cancel_preparation_batch(*id, user)?;
-                    } else {
-                        self.jobs.request_job_cancellation(*id, user)?;
-                    }
+                    self.jobs.request_job_cancellation(*id, user)?;
                 }
                 Ok(!matches!(
                     self.jobs.job_record(*id, user)?.state,

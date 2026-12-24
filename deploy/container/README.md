@@ -1,8 +1,8 @@
 # Container installation and updates
 
 For Linux Docker hosts and compatible Synology NAS devices, using Compose v2.
-The image includes the FLAC and Opus tools. The server runs as UID/GID 10001 and
-keeps all data outside the image.
+The image includes FFmpeg with FLAC and `libopus` support. The server runs as
+UID/GID 10001 and keeps all data outside the image.
 
 Install: [image and storage](#1-select-an-image-and-storage) → [HTTPS](#2-configure-https-access) → [initialize](#3-initialize-and-start).
 Already installed: [update](#update), [Portainer](#portainer-managed-stacks), [recovery](recovery.md).
@@ -33,7 +33,7 @@ Set in `.env`:
 
 Keep the data directory outside the checkout and bundle. SQLite and private state
 must be on the Docker host's own filesystem, not an SMB/NFS mount. Leave room for
-originals, prepared audio, resumable uploads and full backups.
+originals, the conversion cache, resumable uploads and full backups.
 
 The Compose file uses Linux host networking for its separate loopback listeners;
 Docker Desktop is not a supported target.
@@ -182,7 +182,7 @@ Write access alone never deletes sources. Do not recursively chown an existing m
 
 - Import one complete package, then download and compare its originals.
 - Restart and confirm login and item access.
-- If using audio, prepare a track, play it and seek.
+- If using audio, play a track, seek and check a download.
 - Do a [recovery drill](recovery.md).
 
 ## Backups

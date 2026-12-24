@@ -1,4 +1,3 @@
-import { opusBitrates } from '../shared/audio-profiles';
 import React, {
   useEffect,
   useState,
@@ -11,7 +10,7 @@ import type { components } from '../generated/api';
 import BulkReview from '../review/bulk-library-review';
 type S = components['schemas'];
 // One music collection's import defaults: Settings → This collection →
-// Import defaults. Loaded from curation.js. Owned by chunk S2.
+// Import defaults. Loaded from curation.js.
 export function CdSettings({
   collection,
   onSessionExpired,
@@ -22,7 +21,6 @@ export function CdSettings({
   const [value, setValue] = useState<S['CdLibrarySettings']>(),
     [automatic, setAutomatic] = useState(true),
     [offset, setOffset] = useState(2939),
-    [opus, setOpus] = useState<S['OpusImportDefault']>({ scope: 'off', bitrate_kbps: 128 }),
     [busy, setBusy] = useState(false),
     [notice, setNotice] = useState(''),
     [error, setError] = useState(''),
@@ -46,7 +44,6 @@ export function CdSettings({
           setValue(v);
           setAutomatic(v.check_accuraterip_on_ingest);
           setOffset(v.maximum_offset);
-          setOpus(v.opus_import ?? { scope: 'off', bitrate_kbps: 128 });
         }
       })
       .catch((e) => {
@@ -79,7 +76,6 @@ export function CdSettings({
       expected_revision: value.revision,
       check_accuraterip_on_ingest: automatic,
       maximum_offset: offset,
-      opus_import: opus,
     });
     if (receipt.current?.body !== body) receipt.current = { body, key: crypto.randomUUID() };
     try {
@@ -123,7 +119,6 @@ export function CdSettings({
             },
             exclusions: [],
           },
-          sources: {},
         }),
       });
       signal.throwIfAborted();
@@ -146,10 +141,7 @@ export function CdSettings({
       <form
         data-unsaved={
           !!value &&
-          (automatic !== value.check_accuraterip_on_ingest ||
-            offset !== value.maximum_offset ||
-            opus.scope !== value.opus_import?.scope ||
-            opus.bitrate_kbps !== value.opus_import?.bitrate_kbps)
+          (automatic !== value.check_accuraterip_on_ingest || offset !== value.maximum_offset)
         }
         onSubmit={(e) => {
           e.preventDefault();
@@ -175,37 +167,6 @@ export function CdSettings({
               value={offset}
               onChange={(e) => setOffset(Number(e.target.value))}
             />
-          </label>
-          <h3>Opus extra format</h3>
-          <p className="muted">
-            A smaller Opus copy kept beside the originals, for phones and slow connections. Albums
-            play without one.
-          </p>
-          <label>
-            Make an Opus extra format for
-            <select
-              aria-label="Make an Opus extra format for"
-              value={opus.scope}
-              onChange={(e) => setOpus({ ...opus, scope: e.target.value as S['OpusImportScope'] })}
-            >
-              <option value="off">No imports</option>
-              <option value="cd">CD imports</option>
-              <option value="cd_and_digital">CD and digital album imports</option>
-            </select>
-          </label>
-          <label>
-            Opus bitrate
-            <select
-              aria-label="Opus bitrate"
-              value={opus.bitrate_kbps}
-              onChange={(e) => setOpus({ ...opus, bitrate_kbps: Number(e.target.value) })}
-            >
-              {opusBitrates.map((rate) => (
-                <option key={rate} value={rate}>
-                  {rate} kbps VBR
-                </option>
-              ))}
-            </select>
           </label>
           <button className="primary">Save import defaults</button>
         </fieldset>

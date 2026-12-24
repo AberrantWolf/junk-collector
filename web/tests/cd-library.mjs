@@ -130,7 +130,6 @@ try {
         plan,
         analysis: 'preserve_only',
         enrichment: 'none',
-        prepare_music: false,
         purchase: null,
         clean_reimport: null,
         destination: null,
@@ -321,20 +320,20 @@ try {
   await expect(player.getByLabel('Opus bitrate (kbps)')).toBeHidden();
   await page.setViewportSize({ width: 1440, height: 1000 });
   const seek = player.getByRole('slider', { name: /Seek in / });
-  const sought = page.waitForResponse(
-    (r) =>
-      r.request().method() === 'GET' &&
-      r.url().includes('/music-stream/') &&
-      r.url().includes('start_ms=2500'),
-  );
   await seek.evaluate((slider) => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(slider, '2.5');
     slider.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  assert.equal((await sought).status(), 200);
-  await expect.poll(() => audio.evaluate((a) => !a.paused && a.currentTime > 0.1)).toBe(true);
+  await expect
+    .poll(async () => {
+      const playing = await audio.evaluate((a) => !a.paused);
+      return playing ? Number(await seek.inputValue()) : 0;
+    })
+    .toBeGreaterThan(2.55);
   await player.getByRole('button', { name: 'Pause', exact: true }).click();
-  await expect.poll(() => audio.evaluate((a) => a.paused && !a.hasAttribute('src'))).toBe(true);
+  await expect.poll(() => audio.evaluate((a) => a.paused)).toBe(true);
+  const cacheBeforeFlac = (await page.evaluate(() => readCatalog('/api/v1/admin/audio-cache')))
+    .file_count;
   await player.getByLabel('Playback format').selectOption('high_bandwidth');
   const flac = page.waitForResponse(
     (r) =>
@@ -346,6 +345,50 @@ try {
   assert.equal((await flac).headers()['content-type'], 'audio/flac');
   await expect.poll(() => audio.evaluate((a) => !a.paused && a.currentTime > 0.1)).toBe(true);
   await player.getByRole('button', { name: 'Pause', exact: true }).click();
+  // Wait for FLAC cache promotion (file_count increases beyond the earlier Opus entry) and confirm repeat playback serves byte ranges.
+  await expect
+    .poll(async () => {
+      const stats = await page.evaluate(() => readCatalog('/api/v1/admin/audio-cache'));
+      return stats.file_count;
+    })
+    .toBeGreaterThan(cacheBeforeFlac);
+  const cachedFlac = page.waitForResponse(
+    (r) =>
+      r.request().method() === 'HEAD' &&
+      r.url().includes('/music-stream/') &&
+      r.url().includes('mode=high_bandwidth'),
+  );
+  await player.getByRole('button', { name: 'Play', exact: true }).click();
+  const cachedFlacHead = await cachedFlac;
+  assert.equal(cachedFlacHead.headers()['accept-ranges'], 'bytes');
+  assert.ok(Number(cachedFlacHead.headers()['content-length']) > 0);
+  await player.getByRole('button', { name: 'Pause', exact: true }).click();
+  // Settings → Server → Performance shows live conversion cache stats, updates policy, and empties the cache.
+  const perf = await settingsSection(page, 'Performance');
+  const cacheSection = perf.getByRole('region', { name: 'Conversion cache' });
+  await expect(cacheSection).toBeVisible();
+  await cacheSection.getByLabel('Tracks ahead').fill('3');
+  await cacheSection.getByRole('button', { name: 'Save cache settings', exact: true }).click();
+  await expect
+    .poll(
+      async () =>
+        (await page.evaluate(() => readCatalog('/api/v1/admin/audio-cache'))).tracks_ahead,
+    )
+    .toBe(3);
+  await cacheSection.getByRole('button', { name: 'Empty cache', exact: true }).click();
+  await cacheSection.getByRole('button', { name: 'Confirm empty cache', exact: true }).click();
+  await expect
+    .poll(
+      async () => (await page.evaluate(() => readCatalog('/api/v1/admin/audio-cache'))).file_count,
+    )
+    .toBe(0);
+  await page
+    .getByRole('navigation', { name: 'Places' })
+    .getByRole('button', { name: 'Library', exact: true })
+    .click();
+  if ((await album.locator('button.collection-row').getAttribute('aria-expanded')) !== 'true') {
+    await album.locator('button.collection-row').click();
+  }
   await player.getByLabel('Playback format').selectOption('original');
   const original = page.waitForResponse(
     (r) =>

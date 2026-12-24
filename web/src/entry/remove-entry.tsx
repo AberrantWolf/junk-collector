@@ -154,9 +154,9 @@ export function RemoveEntryDialog({
         </h2>
         {already ? (
           <p>
-            The entry, its files{size ? ` (${bytes(size)})` : ''}, extra formats, covers, copy
-            records, names and details, and import history are deleted for good. Works, editions and
-            lists it appeared in are kept.
+            The entry, its files{size ? ` (${bytes(size)})` : ''}, covers, copy records, names and
+            details, and import history are deleted for good. Works, editions and lists it appeared
+            in are kept.
           </p>
         ) : (
           <div className="remove-entry-choices" role="radiogroup" aria-label="What to remove">
@@ -164,13 +164,13 @@ export function RemoveEntryDialog({
             {option(
               'files',
               'Delete its files, keep the entry',
-              `Its original files${size ? ` (${bytes(size)})` : ''}, extra formats and check results are deleted for good. The entry and its physical copy records stay, for example after giving a copy away.`,
+              `Its original files${size ? ` (${bytes(size)})` : ''} and check results are deleted for good. The entry and its physical copy records stay, for example after giving a copy away.`,
               removalChoiceDisabled(item, 'files', !!removedHere),
             )}
             {option(
               'everything',
               'Delete everything',
-              `The entry, its files${size ? ` (${bytes(size)})` : ''}, extra formats, covers, copy records, names and details, and import history are deleted for good. Use this for an entry imported by mistake. Lists it appeared in are kept.`,
+              `The entry, its files${size ? ` (${bytes(size)})` : ''}, covers, copy records, names and details, and import history are deleted for good. Use this for an entry imported by mistake. Lists it appeared in are kept.`,
             )}
           </div>
         )}
@@ -268,8 +268,8 @@ export function DeleteFilesDialog({
         </button>
         <h2 id="delete-files-title">Delete {title}?</h2>
         <p>
-          Its original files{size ? ` (${bytes(size)})` : ''}, extra formats and check results are
-          deleted for good. The rest of “{item.title}” stays.
+          Its original files{size ? ` (${bytes(size)})` : ''} and check results are deleted for
+          good. The rest of “{item.title}” stays.
         </p>
         {copy && !shared && (
           <label className={`remove-entry-option permanent ${removeCopy ? 'checked' : ''}`}>

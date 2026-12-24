@@ -16,7 +16,11 @@ mod bulk_library;
 mod collection_lists;
 mod collection_management;
 mod commands;
+mod derivative_migration;
 mod derivatives;
+pub use derivative_migration::{
+    DerivativeImportOutcome, DerivativeMigrationReport, LegacyDerivativeEntry,
+};
 mod faults;
 mod files;
 mod group_publication;
@@ -45,13 +49,12 @@ mod work_history;
 mod write_admission;
 pub(crate) use chrono::Utc;
 pub(crate) use collector_app::{
-    AccessPort, AccountView, ActiveDerivativeJob, AdministrationPort, AssetState,
-    AuthenticatedPrincipal, AuthenticationPort, Catalog, CollectionTypeAuthorityFact,
-    CollectionTypePendingReference, CollectionTypePort, CollectionTypeSnapshot, ContentPort,
-    CreateAssetCommand, CredentialKind, EnrollmentPort, EnrollmentStart, EnrollmentView,
-    FrozenJobInput, GrantView, IdempotencyPort, ImportPort, JobClaim, JobPort, JobRecord, JobSpec,
-    MediaResource, MetadataAuthorityRecord, NativeCredentialIssue, NativeDeviceView,
-    ReceiptDecision, SessionView, StoredPasskey,
+    AccessPort, AccountView, AdministrationPort, AssetState, AuthenticatedPrincipal,
+    AuthenticationPort, Catalog, CollectionTypeAuthorityFact, CollectionTypePendingReference,
+    CollectionTypePort, CollectionTypeSnapshot, ContentPort, CreateAssetCommand, CredentialKind,
+    EnrollmentPort, EnrollmentStart, EnrollmentView, FrozenJobInput, GrantView, IdempotencyPort,
+    ImportPort, JobClaim, JobPort, JobRecord, JobSpec, MediaResource, MetadataAuthorityRecord,
+    NativeCredentialIssue, NativeDeviceView, ReceiptDecision, SessionView, StoredPasskey,
 };
 pub use collector_app::{Upload, UploadFile};
 pub(crate) use collector_core::*;
@@ -126,6 +129,12 @@ pub trait Clock: Send + Sync {
 
 pub struct SystemClock {
     started: std::time::Instant,
+}
+
+impl Store {
+    pub fn state_dir(&self) -> &Path {
+        &self.state
+    }
 }
 
 impl Default for SystemClock {

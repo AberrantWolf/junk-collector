@@ -51,8 +51,6 @@ pub struct LibraryEntry {
     pub files_only: Option<String>,
     pub digital_audio: bool,
     pub accuraterip: Option<Vec<PresentedAudioCheck>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub preparation: Vec<PreparationReadiness>,
     /// Set when Review lists this entry under Needs you: the Library row
     /// shows one small mark that says what and leads to the entry's problem
     /// strip. Worked out on every read from recorded reasons and work state
@@ -121,7 +119,6 @@ impl LibraryEntry {
             files_only: None,
             digital_audio: false,
             accuraterip: None,
-            preparation: Vec::new(),
             needs_you: None,
         }
     }
@@ -169,7 +166,6 @@ impl From<PresentedItem> for LibraryEntry {
             files_only: item.files_only,
             digital_audio: item.digital_audio,
             accuraterip: item.accuraterip,
-            preparation: Vec::new(),
             needs_you: None,
         }
     }
@@ -179,13 +175,9 @@ impl CollectionService {
     pub(crate) fn library_namespace(&self) -> Result<String> {
         Ok(Digest::sha256(
             &serde_json::to_vec(&(
-                "library-row-v9",
+                "library-row-v10",
                 env!("CARGO_PKG_VERSION"),
                 self.modules.descriptors(),
-                ConversionProfile::PRESETS
-                    .iter()
-                    .map(|profile| self.encoder_availability(profile))
-                    .collect::<Vec<_>>(),
             ))
             .map_err(|error| Error::Storage(error.to_string()))?,
         )
@@ -209,29 +201,12 @@ impl CollectionService {
                 return Err(Error::Conflict);
             }
             let effective = self.effective_metadata_for_language(&item, &build.language)?;
-            let (tracks, incomplete_coverage) = if item.deleted {
-                (Vec::new(), false)
-            } else {
-                self.recorded_preparation_tracks(build.actor.user_id, &item)?
-            };
-            let readiness = if role >= Role::Curator
-                && !item.deleted
-                && self.modules.supports_listening(&item.domain.module)
-            {
-                ConversionProfile::PRESETS
-                    .iter()
-                    .map(|profile| {
-                        let plan =
-                            crate::album_preparation::album_plan_for_item(&item, &tracks, profile);
-                        PreparationReadiness::from_plan(&plan, incomplete_coverage)
-                    })
-                    .collect()
-            } else {
+            let tracks = if item.deleted {
                 Vec::new()
+            } else {
+                self.music_track_availability_recorded(build.actor.user_id, &item)?
             };
-            let mut entry =
-                LibraryEntry::from(self.presented(item, role, &build.actor, effective)?);
-            entry.preparation = readiness;
+            let entry = LibraryEntry::from(self.presented(item, role, &build.actor, effective)?);
             // Reasons only known once the tracks are read are saved for this
             // version before its summary: the build is done only once the
             // summary is saved, so a failure or crash before then repeats

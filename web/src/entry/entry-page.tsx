@@ -300,14 +300,11 @@ export default function EntryPage(props: Props) {
     onOpenActivity: actions.onActivity,
     onChanged: changed,
     onSessionExpired,
-    editor,
   };
   const facts = type.components.facts?.(entry) ?? [entry.subtitle].filter(Boolean);
-  // Extra formats are on the Files tab, the same place the strip leads to.
   const menu = entryMenuItems(entry, curation, {
     ...actions,
     onOpenEntry: props.onOpenEntry,
-    onExtraFormats: () => go({ kind: 'place', tab: 'files', section: 'entry-extra-formats' }),
   });
   const { HeaderActions } = type.components;
   const fixContext: FixContext = entryFixContext(entry, type, props.canAdminister);

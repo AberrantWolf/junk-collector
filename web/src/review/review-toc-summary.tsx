@@ -15,7 +15,7 @@ function formatDuration(ms: number | null): string {
 }
 
 function trackLengthMs(row: TrackRow): number | null {
-  const rate = row.audio_format?.sample_rate ?? (row.profile ? 44100 : undefined);
+  const rate = row.audio_format?.sample_rate ?? (row.is_disc_track ? 44100 : undefined);
   const frames = Number(row.frame_count);
   return rate && Number.isFinite(frames) && frames > 0 ? Math.round((frames * 1000) / rate) : null;
 }
@@ -94,11 +94,7 @@ export function ReviewTocSummary({ item }: { item: Item }) {
     { position: number; title: string; ms: number | null }[]
   >();
   if (loaded?.tracks) {
-    const originalsFirst = [
-      ...loaded.tracks.filter((row) => !row.profile),
-      ...loaded.tracks.filter((row) => row.profile),
-    ];
-    for (const row of originalsFirst) {
+    for (const row of loaded.tracks) {
       const list = tracksBySource.get(row.source_representation_id) ?? [];
       if (list.some((existing) => existing.position === row.track_position)) continue;
       list.push({

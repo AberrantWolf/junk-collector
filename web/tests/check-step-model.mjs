@@ -1,6 +1,6 @@
 // Model tests for the Add page's check step: which folders need a decision,
-// which carry a note, which are ready, and when an extra-format warning is
-// worth showing. The number of folders must never change the answer.
+// which carry a note, and which are ready. The number of folders must never
+// change the answer.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadSource } from './support/load-source.mjs';
@@ -28,8 +28,6 @@ const plan = (files, extra = {}) => ({
   analysis_available: true,
   metadata_available: true,
   artwork_available: true,
-  preparation_available: false,
-  preparation_reason: null,
   music_actions_available: true,
   ...extra,
 });
@@ -152,7 +150,7 @@ test('checkSummary and checkFolder classify ready, decided, noted, and blocked f
   });
 });
 
-test('folder facts, FLAC outcomes, and stable folder keys', () => {
+test('folder facts and stable folder keys', () => {
   // One line per folder: what plays and what was left out.
   {
     const files = [file('WAV/01.wav'), file('WAV/02.wav'), file('MP3/01.mp3')];
@@ -177,57 +175,6 @@ test('folder facts, FLAC outcomes, and stable folder keys', () => {
         destinationItem: { id: 'i', title: 'Harbour Lights' },
       }),
       /Harbour Lights/,
-    );
-  }
-
-  // What choosing FLAC will do, only once FLAC is chosen. Folders that cannot
-  // get a copy (or need none) are named, not counted as failures; the import
-  // still goes ahead for them without a copy.
-  {
-    const can = plan(flacFiles, { preparation_available: true, default_title: 'Can' });
-    const cannot = plan(flacFiles, {
-      preparation_available: false,
-      default_title: 'CD',
-      preparation_reason:
-        'Choose which file describes the CD (its .cue or .toc) before making a FLAC copy.',
-    });
-    const playsAsIs = plan(flacFiles, { default_title: 'Already FLAC' });
-    for (const choice of ['default', 'none', '128'])
-      assert.equal(
-        model.flacOutcome(choice, [cannot, playsAsIs]),
-        undefined,
-        `${choice} asks for no FLAC`,
-      );
-    assert.equal(
-      model.flacOutcome('flac', [can, can]),
-      undefined,
-      'nothing to say when every folder gets a copy',
-    );
-    const outcome = model.flacOutcome('flac', [can, cannot, playsAsIs, cannot]);
-    assert.equal(outcome.copies, 1);
-    assert.equal(outcome.total, 4);
-    assert.deepEqual(outcome.without, ['CD', 'Already FLAC', 'CD']);
-    assert.equal(outcome.reasons.length, 1, 'the same reason is said once');
-    assert.equal(
-      outcome.unexplained,
-      1,
-      'a folder with no reason of its own is counted so the bar can say why',
-    );
-    assert.equal(model.flacOutcome('flac', []), undefined);
-    assert.equal(outcome.noEncoder, false);
-    // No FLAC encoder on this server: no folder gets one, and that is why.
-    const none = model.flacOutcome(
-      'flac',
-      [playsAsIs, playsAsIs],
-      'FLAC encoder is not configured',
-    );
-    assert.equal(none.noEncoder, true);
-    assert.equal(none.copies, 0);
-    assert.equal(none.unexplained, 0, 'no folder is left to "need none"');
-    assert.equal(
-      model.flacOutcome('128', [playsAsIs], 'FLAC encoder is not configured'),
-      undefined,
-      'only said when FLAC is chosen',
     );
   }
 

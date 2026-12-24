@@ -83,16 +83,13 @@ pub(crate) fn install(connection: &Connection) -> Result<()> {
     }
     db.execute_batch("CREATE TABLE IF NOT EXISTS library_clock(token TEXT NOT NULL); INSERT INTO library_clock SELECT hex(randomblob(16)) WHERE NOT EXISTS(SELECT 1 FROM library_clock);
         CREATE TABLE IF NOT EXISTS private.library_clock(token TEXT NOT NULL); INSERT INTO private.library_clock SELECT hex(randomblob(16)) WHERE NOT EXISTS(SELECT 1 FROM private.library_clock);") .map_err(storage)?;
-    // Derivative Jobs are keyed by Capture and survive reassociation. Resolve
-    // the current owning Item when the library worker drains the invalidations.
-    db.execute_batch("CREATE TABLE IF NOT EXISTS private.library_dirty(item_id TEXT PRIMARY KEY);
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS private.library_dirty(item_id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS private.library_dirty_captures(capture_id TEXT PRIMARY KEY);
-        CREATE TRIGGER IF NOT EXISTS private.library_derivative_admitted AFTER INSERT ON jobs WHEN NEW.kind='music_derivative' BEGIN
-            INSERT OR IGNORE INTO library_dirty_captures SELECT json_extract(NEW.request,'$.capture_id') WHERE json_extract(NEW.request,'$.capture_id') IS NOT NULL;
-        END;
-        CREATE TRIGGER IF NOT EXISTS private.library_derivative_state AFTER UPDATE OF state ON jobs WHEN NEW.kind='music_derivative' AND NEW.state<>OLD.state BEGIN
-            INSERT OR IGNORE INTO library_dirty_captures SELECT json_extract(NEW.request,'$.capture_id') WHERE json_extract(NEW.request,'$.capture_id') IS NOT NULL;
-        END;").map_err(storage)?;
+        DROP TRIGGER IF EXISTS private.library_derivative_admitted;
+        DROP TRIGGER IF EXISTS private.library_derivative_state;",
+    )
+    .map_err(storage)?;
     for (schema, tables) in [
         (
             "main",
@@ -659,168 +656,6 @@ mod tests {
             db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
                 .unwrap()
         });
-    }
-
-    #[test]
-    fn preparation_list_uses_only_compact_rows_even_when_pending() {
-        use collector_app::{LibrarySummaryState as State, MetadataCareQuery};
-        let (_root, store, actor, service, saved) = fixture();
-        let profile = ConversionProfile::Opus { bitrate_kbps: 128 };
-        let mut query = MetadataCareQuery {
-            collection_id: Some(saved.collection_id),
-            search: "recorded".into(),
-            reason: None,
-            level: None,
-            needs_attention: true,
-            setup_system: None,
-            intake_id: None,
-            include_polish: false,
-            metadata_status: None,
-            module: None,
-            item_id: None,
-            cursor: None,
-            limit: Some(1),
-        };
-        deny_details(&store);
-        assert!(
-            service
-                .music_album_preparation_plan(&actor, saved.id, &profile)
-                .is_err()
-        );
-        let cold = service
-            .preparation_care(&actor, query.clone(), &profile)
-            .unwrap();
-        assert_eq!(cold.summary_state, State::Pending);
-        assert!(cold.items.is_empty());
-        allow_details(&store);
-        drain(&service);
-        deny_details(&store);
-        let warm = service
-            .preparation_care(&actor, query.clone(), &profile)
-            .unwrap();
-        assert_eq!(warm.summary_state, State::Ready);
-        assert_eq!(warm.items[0].item.id, saved.id);
-        assert!(warm.items[0].readiness.as_ref().unwrap().needs_attention);
-        assert_ne!(warm.catalog_revision, cold.catalog_revision);
-        query.search = "elsewhere".into();
-        let excluded = service.preparation_care(&actor, query, &profile).unwrap();
-        assert!(excluded.items.is_empty());
-        assert_eq!(excluded.summary_state, State::Ready);
-    }
-
-    #[test]
-    fn start_preparation_freezes_more_than_one_page_without_reading_album_details() {
-        use collector_app::{
-            BulkLibraryState, LibrarySelection, MetadataCareQuery, StartLibraryPreparation,
-        };
-
-        let (root, store, actor, service, saved) = fixture();
-        for index in 0..64 {
-            let mut album = saved.clone();
-            album.id = ItemId::new();
-            album.title = format!("Recorded album {index:02}");
-            Catalog::save(&*store, album, Revision(0)).unwrap();
-        }
-        let mut other = saved.clone();
-        other.id = ItemId::new();
-        other.title = "Outside the search".into();
-        Catalog::save(&*store, other, Revision(0)).unwrap();
-        let viewer = store
-            .create_user("batch-viewer", "a long viewer password", false)
-            .unwrap();
-        Catalog::grant(&*store, saved.collection_id, viewer, Role::Viewer).unwrap();
-        drain(&service);
-        deny_details(&store);
-        assert!(matches!(
-            service.start_library_preparation(
-                &Principal {
-                    user_id: viewer,
-                    administrator: false,
-                    device_id: None
-                },
-                StartLibraryPreparation {
-                    profile: ConversionProfile::Opus { bitrate_kbps: 128 },
-                    selection: LibrarySelection::Explicit {
-                        items: vec![saved.id]
-                    },
-                    sources: Default::default(),
-                },
-                &CommandContext::new("viewer-cannot-prepare").unwrap(),
-            ),
-            Err(Error::Forbidden)
-        ));
-        let receipt = CommandContext::new("prepare-all-with-compact-rows").unwrap();
-        let request = StartLibraryPreparation {
-            profile: ConversionProfile::Opus { bitrate_kbps: 128 },
-            selection: LibrarySelection::AllMatching {
-                query: MetadataCareQuery {
-                    collection_id: Some(saved.collection_id),
-                    search: "recorded".into(),
-                    reason: None,
-                    level: None,
-                    needs_attention: true,
-                    setup_system: None,
-                    intake_id: None,
-                    include_polish: false,
-                    metadata_status: None,
-                    module: None,
-                    item_id: None,
-                    cursor: None,
-                    limit: Some(50),
-                },
-                exclusions: vec![saved.id],
-            },
-            sources: Default::default(),
-        };
-        let batch = service
-            .start_library_preparation(&actor, request.clone(), &receipt)
-            .unwrap();
-        assert_eq!(batch.state, BulkLibraryState::Accepted);
-        assert_eq!(batch.selected, 64);
-        assert_eq!(batch.pending, 64);
-        assert_eq!(batch.tracks, 0);
-        assert_eq!(
-            service
-                .start_library_preparation(&actor, request, &receipt)
-                .unwrap()
-                .id,
-            batch.id
-        );
-        let members = service
-            .bulk_library_members(&actor, batch.id, None, 100)
-            .unwrap()
-            .items;
-        assert_eq!(members.len(), 64);
-        assert!(
-            members
-                .iter()
-                .all(|member| member.item_id != saved.id && member.job_id.is_none())
-        );
-        allow_details(&store);
-        drop(service);
-        drop(store);
-        let reopened = Store::open(root.path().join("archive"), root.path().join("state")).unwrap();
-        let claim = reopened
-            .claim_job("resumed-preparation", 30)
-            .unwrap()
-            .unwrap();
-        assert_eq!(claim.id, batch.id);
-        assert_eq!(claim.user_id, actor.user_id);
-
-        // Ready members can appear just before the worker commits completion.
-        reopened
-            .complete_job(claim.id, &claim.claim_token, serde_json::json!({}))
-            .unwrap();
-        collector_app::BulkLibraryPort::reconcile_bulk_library(&reopened, actor.user_id, batch.id)
-            .unwrap();
-        assert_eq!(
-            reopened
-                .claim_job("wake-coordinator", 30)
-                .unwrap()
-                .unwrap()
-                .id,
-            batch.id
-        );
     }
 
     #[test]

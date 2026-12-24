@@ -12,13 +12,13 @@ absolute paths for a permanent installation.
 
 | Option | Default | Effect |
 |---|---|---|
-| `archive` | `".collector/archive"` | Originals, collection manifests, revisions, artwork, prepared audio and evidence. |
-| `state` | `".collector/state"` | SQLite databases, accounts, credentials, TLS keys, jobs and upload/processing scratch. |
+| `archive` | `".collector/archive"` | Originals, collection manifests, revisions, artwork and evidence. |
+| `state` | `".collector/state"` | SQLite databases, accounts, credentials, TLS keys, jobs, conversion cache (default) and upload/processing scratch. |
 | `multi_user` | `true` | Users type their username at sign-in. `false` uses the default account and disables new account creation. Both modes require a password. |
 
 Keep `state` on local disk even if `archive` is on a NAS, and keep it private to the
-server account: it holds credentials and TLS keys. Leave room for originals, prepared
-audio, uploads and conversion scratch.
+server account: it holds credentials and TLS keys. Leave room for originals, uploads,
+the conversion cache and temporary scratch.
 
 ## Listeners and browser access
 
@@ -78,9 +78,12 @@ state = "/var/lib/junk-collector"
 allowed_origins = ["http://localhost:9842"]
 
 [encoders]
-flac = "/usr/bin/flac"
-# opus = "/usr/bin/opusenc"
-# ffmpeg = "/usr/bin/ffmpeg"
+ffmpeg = "/usr/bin/ffmpeg"
+
+[audio_cache]
+# path = "/var/cache/junk-collector/audio"
+max_bytes = 5368709120
+tracks_ahead = 2
 
 [providers]
 musicbrainz_user_agent = "JunkCollector/0.1.0 (you@example.com)"
@@ -89,24 +92,36 @@ musicbrainz_user_agent = "JunkCollector/0.1.0 (you@example.com)"
 rips = "/srv/incoming"
 ```
 
-## Live playback format
+## Playback format and conversion cache
 
 Choose **Playback format** in the player or **Settings → Playback**, which explains each
 choice. It is saved per account per browser and applies from the next track.
 
 - **Original** serves the WAV, FLAC or MP3 file; raw CD tracks are served as seekable
   16-bit stereo WAV.
-- **High Bandwidth** (default) serves FLAC/MP3 originals, reuses prepared FLAC, and
-  converts WAV and CD audio to FLAC on the fly.
-- **Low Bandwidth** uses Opus, 128 kbps VBR by default (6–256 kbps), reusing a matching
-  prepared copy when there is one.
+- **High Bandwidth** (default) serves FLAC/MP3 originals directly and converts WAV and
+  CD audio to FLAC on demand, storing verified results in the conversion cache.
+- **Low Bandwidth** converts tracks to Opus, 128 kbps VBR by default (6–256 kbps),
+  storing results in the conversion cache.
 
 The stream API takes `mode=original|high_bandwidth|low_bandwidth` (default high) and
-`bitrate` for low bandwidth. Files and CD WAV support byte ranges; live streams seek by
-reopening at `start_ms`. Live conversion needs FFmpeg with FLAC and libopus (included in
-the container; set `encoders.ffmpeg` or put it on PATH otherwise). The server runs up to
-eight live encoders, two per session or app credential. Live playback writes nothing to
-the archive.
+`bitrate` for low bandwidth. Files, CD WAV and cache-backed conversions (including
+in-progress cached streams) support byte ranges; direct uncached streams (such as
+when `max_bytes = 0`) seek by reopening at `start_ms`. Conversion needs FFmpeg
+with `flac` and `libopus` encoders (included in the container; set `encoders.ffmpeg` or
+put `ffmpeg` on PATH otherwise). Playback and caching write nothing to the archive.
+
+```toml
+[audio_cache]
+path = "/var/cache/junk-collector/audio"   # default: <state>/audio-cache
+max_bytes = 5368709120                     # 5 GiB default; 0 disables persistent caching
+tracks_ahead = 2                           # 0..20 upcoming tracks to prefetch
+```
+
+**Settings → Server → Performance → Conversion cache** shows live cache usage, edits
+`max_bytes` and `tracks_ahead` at runtime (persisted across restarts), and provides a
+confirmed **Empty cache** action. Changing `path` requires editing `collector.toml` and
+restarting.
 
 ## CD library defaults
 
@@ -122,7 +137,7 @@ runs a one-off check over existing originals that are not yet confirmed.
 
 ```toml
 [jobs]
-processing_workers = 4   # copying, analysis, saving originals, extra formats
+processing_workers = 4   # copying, analysis, saving originals, verification
 copy_workers = 1         # 1..processing_workers; concurrent inbox copies
 ```
 
@@ -131,19 +146,18 @@ Performance → Background workers** saves an override that survives restart; lo
 lets running jobs finish. More workers mean more CPU, memory and disk contention.
 
 The scheduler favours finishing a disc that is already copied before starting the next
-copy, and gives metadata lookups priority over queued encoding.
+copy, and gives metadata lookups priority over other background work.
 
 ## Audio encoders
 
 | Option | Effect |
 |---|---|
-| `[encoders].flac` | `flac` path or name. Enables FLAC extra formats. |
-| `[encoders].opus` | `opusenc` path or name. Enables 96/128/192 kbps Opus extra formats. |
-| `[encoders].ffmpeg` | FFmpeg for live playback; defaults to `ffmpeg` on PATH. |
+| `[encoders].ffmpeg` | FFmpeg path or name with `flac` and `libopus` support; defaults to `ffmpeg` on PATH. |
 
-All are optional and checked at startup and by `doctor`. Use absolute paths for a
-service, whose PATH may differ from your shell. Prepared audio is stored alongside the
-original, never in place of it. See [audio support and extra formats](audio-preparation.md).
+FFmpeg is optional and checked at startup and by `doctor`. Use an absolute path for a
+service, whose PATH may differ from your shell. Older `[encoders].flac` and
+`[encoders].opus` keys are ignored with a startup warning. See
+[audio support and conversion cache](audio-preparation.md).
 
 ## Metadata and artwork providers
 

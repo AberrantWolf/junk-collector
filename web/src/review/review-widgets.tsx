@@ -12,7 +12,6 @@ import React, {
 import { useBrowseScrollRestore, type BrowseRestore } from '../shell/browse-scroll-restore';
 import type { components } from '../generated/api';
 import GuidedIngest from './guided-ingest';
-import { IngestFormatNote } from '../imports/ingest-status';
 import { importStep } from '../shared/import-step';
 import { plainAccept, type ReviewReasonView } from './review-reasons';
 import BulkReview from './bulk-library-review';
@@ -373,7 +372,6 @@ export function IngestRow({
             {summary.file_count === 1 ? 'file' : 'files'} · {bytes(summary.total_bytes)}
             {summary.capture_revision != null ? ' · originals saved ✓' : ''}
           </small>
-          <IngestFormatNote summary={summary} />
         </span>
       </button>
       {action}

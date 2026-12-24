@@ -330,7 +330,7 @@ fn parse(row: StoredImport) -> Result<ImportRecord> {
 /// cleanup (about the server folder, not the import) do not count. A disc
 /// check or cover fetch that stopped counts. The job condition names the
 /// user so the `jobs_import_owner` index is used.
-pub(crate) const IMPORT_NEEDS_YOU: &str = "(g.enrichment_error IS NOT NULL OR g.preparation_error IS NOT NULL OR g.cd_check_error IS NOT NULL OR EXISTS(SELECT 1 FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.kind<>'inbox_cleanup' AND j.state='failed' AND NOT (j.kind='music_derivative_batch' AND g.preparation_skipped=1) AND NOT EXISTS(SELECT 1 FROM private.jobs later WHERE later.user_id=j.user_id AND json_extract(later.request,'$.import_id')=imports.id AND later.kind=j.kind AND (later.created_at,later.id)>(j.created_at,j.id)) AND NOT (j.kind='import_staging' AND imports.phase NOT IN ('staging','cancelled') AND NOT EXISTS(SELECT 1 FROM json_each(imports.files) f WHERE json_extract(f.value,'$.received_bytes') IS NOT json_extract(f.value,'$.bytes') OR json_extract(f.value,'$.digest') IS NULL))))";
+pub(crate) const IMPORT_NEEDS_YOU: &str = "(g.enrichment_error IS NOT NULL OR g.cd_check_error IS NOT NULL OR EXISTS(SELECT 1 FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.kind<>'inbox_cleanup' AND j.state='failed' AND NOT EXISTS(SELECT 1 FROM private.jobs later WHERE later.user_id=j.user_id AND json_extract(later.request,'$.import_id')=imports.id AND later.kind=j.kind AND (later.created_at,later.id)>(j.created_at,j.id)) AND NOT (j.kind='import_staging' AND imports.phase NOT IN ('staging','cancelled') AND NOT EXISTS(SELECT 1 FROM json_each(imports.files) f WHERE json_extract(f.value,'$.received_bytes') IS NOT json_extract(f.value,'$.bytes') OR json_extract(f.value,'$.digest') IS NULL))))";
 /// The SQL condition, over a `private.imports` row named `imports`, for one
 /// import status: `active` (still working), `attention` (needs the user),
 /// `attention_without_entry` (needs the user and never became a live entry)
@@ -542,12 +542,12 @@ impl Store {
             }
             insert_import(tx, record)?;
             tx.execute(
-                "INSERT INTO private.guided_ingest_intents(purchase,import_id,user_id,plan_token,target_item_id,created_item,default_title,anchor_file_index,analysis,clean_reimport,enrichment,enrichment_error,prepare_music,preparation_batch_id,preparation_error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?,NULL,NULL,?,?)",
-                params![intent.purchase.as_ref().map(serde_json::to_string).transpose().map_err(storage)?,intent.import_id.to_string(),intent.user_id.to_string(),intent.plan_token,intent.target_item_id.to_string(),intent.created_item,intent.default_title,intent.anchor_file_index.map(|value| value as i64),analysis(intent.analysis),intent.clean_reimport.as_ref().map(serde_json::to_string).transpose().map_err(storage)?,enrichment(intent.enrichment),intent.prepare_music,intent.created_at.timestamp(),intent.updated_at.timestamp()],
+                "INSERT INTO private.guided_ingest_intents(purchase,import_id,user_id,plan_token,target_item_id,created_item,default_title,anchor_file_index,analysis,clean_reimport,enrichment,enrichment_error,prepare_music,preparation_batch_id,preparation_error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,0,NULL,NULL,?,?)",
+                params![intent.purchase.as_ref().map(serde_json::to_string).transpose().map_err(storage)?,intent.import_id.to_string(),intent.user_id.to_string(),intent.plan_token,intent.target_item_id.to_string(),intent.created_item,intent.default_title,intent.anchor_file_index.map(|value| value as i64),analysis(intent.analysis),intent.clean_reimport.as_ref().map(serde_json::to_string).transpose().map_err(storage)?,enrichment(intent.enrichment),intent.created_at.timestamp(),intent.updated_at.timestamp()],
             )
             .map_err(storage)?;
             tx.execute(
-                "UPDATE private.guided_ingest_intents SET cd_check_settings=?,bulk_context=?,opus_bitrate_kbps=? WHERE import_id=?",
+                "UPDATE private.guided_ingest_intents SET cd_check_settings=?,bulk_context=? WHERE import_id=?",
                 params![
                     intent.cd_check_settings.as_ref().map(serde_json::to_string).transpose().map_err(storage)?,
                     intent
@@ -556,7 +556,6 @@ impl Store {
                         .map(serde_json::to_string)
                         .transpose()
                         .map_err(storage)?,
-                    intent.opus_bitrate_kbps,
                     intent.import_id.to_string()
                 ],
             )
@@ -813,7 +812,7 @@ impl ProvisionalImportPort for Store {
                     EXISTS(SELECT 1 FROM private.jobs j
                       WHERE j.user_id=g.user_id AND json_extract(j.request,'$.import_id')=g.import_id
                         AND j.kind!='inbox_cleanup' AND j.state IN ('queued','running','cancel_requested'))
-                    OR (g.enrichment_error IS NULL AND g.preparation_error IS NULL
+                    OR (g.enrichment_error IS NULL
                       AND NOT EXISTS(SELECT 1 FROM private.jobs j
                         WHERE j.user_id=g.user_id AND json_extract(j.request,'$.import_id')=g.import_id
                           AND j.kind!='inbox_cleanup' AND j.state IN ('failed','cancelled')
@@ -1267,38 +1266,32 @@ impl ProvisionalImportPort for Store {
     fn guided_ingest_intent(&self, id: ImportId) -> Result<Option<GuidedIngestIntent>> {
         self.read_db()?
             .query_row(
-                "SELECT user_id,plan_token,target_item_id,default_title,enrichment,enrichment_error,created_at,updated_at,settled,cancelled,prepare_music,preparation_batch_id,preparation_error,anchor_file_index,created_item,analysis,clean_reimport,bulk_context,purchase,cd_check_settings,cd_check_error,opus_bitrate_kbps,preparation_skipped,preparation_skipped_copies FROM private.guided_ingest_intents WHERE import_id=?",
+                "SELECT user_id,plan_token,target_item_id,default_title,enrichment,enrichment_error,created_at,updated_at,settled,cancelled,anchor_file_index,created_item,analysis,clean_reimport,bulk_context,purchase,cd_check_settings,cd_check_error FROM private.guided_ingest_intents WHERE import_id=?",
                 [id.to_string()],
-                |row| Ok((row.get::<_, String>(0)?,row.get::<_, String>(1)?,row.get::<_, String>(2)?,row.get::<_, String>(3)?,row.get::<_, String>(4)?,row.get::<_, Option<String>>(5)?,row.get::<_, i64>(6)?,row.get::<_, i64>(7)?,row.get::<_, bool>(8)?,row.get::<_, bool>(9)?,row.get::<_, bool>(10)?,row.get::<_, Option<String>>(11)?,row.get::<_, Option<String>>(12)?,row.get::<_, Option<i64>>(13)?,row.get::<_, bool>(14)?,row.get::<_, String>(15)?,row.get::<_, Option<String>>(16)?,row.get::<_, Option<String>>(17)?,row.get::<_, Option<String>>(18)?,row.get::<_, Option<String>>(19)?,row.get::<_, Option<String>>(20)?,row.get::<_, Option<u16>>(21)?,row.get::<_, bool>(22)?,row.get::<_, Option<String>>(23)?)),
+                |row| Ok((row.get::<_, String>(0)?,row.get::<_, String>(1)?,row.get::<_, String>(2)?,row.get::<_, String>(3)?,row.get::<_, String>(4)?,row.get::<_, Option<String>>(5)?,row.get::<_, i64>(6)?,row.get::<_, i64>(7)?,row.get::<_, bool>(8)?,row.get::<_, bool>(9)?,row.get::<_, Option<i64>>(10)?,row.get::<_, bool>(11)?,row.get::<_, String>(12)?,row.get::<_, Option<String>>(13)?,row.get::<_, Option<String>>(14)?,row.get::<_, Option<String>>(15)?,row.get::<_, Option<String>>(16)?,row.get::<_, Option<String>>(17)?)),
             )
             .optional()
             .map_err(storage)?
             .map(|row| {
                 Ok(GuidedIngestIntent {
-                    cd_check_settings:row.19.map(|v|serde_json::from_str(&v).map_err(storage)).transpose()?,
-                    cd_check_error:row.20,
-            purchase: row.18.map(|value|serde_json::from_str(&value).map_err(storage)).transpose()?,
+                    cd_check_settings:row.16.map(|v|serde_json::from_str(&v).map_err(storage)).transpose()?,
+                    cd_check_error:row.17,
+                    purchase: row.15.map(|value|serde_json::from_str(&value).map_err(storage)).transpose()?,
                     import_id: id,
-                    bulk_context: row.17.map(|value|serde_json::from_str(&value).map_err(storage)).transpose()?,
+                    bulk_context: row.14.map(|value|serde_json::from_str(&value).map_err(storage)).transpose()?,
                     user_id: row.0.parse().map_err(storage)?,
                     plan_token: row.1,
                     target_item_id: row.2.parse().map_err(storage)?,
-                    clean_reimport: row.16.map(|value|serde_json::from_str(&value).map_err(storage)).transpose()?,
-                    created_item: row.14,
-                    analysis: parse_analysis(&row.15)?,
+                    clean_reimport: row.13.map(|value|serde_json::from_str(&value).map_err(storage)).transpose()?,
+                    created_item: row.11,
+                    analysis: parse_analysis(&row.12)?,
                     default_title: row.3,
                     anchor_file_index: row
-                        .13
+                        .10
                         .map(|value| usize::try_from(value).map_err(storage))
                         .transpose()?,
                     enrichment: parse_enrichment(&row.4)?,
                     enrichment_error: row.5,
-                    prepare_music: row.10,
-                    opus_bitrate_kbps: row.21,
-                    preparation_batch_id: row.11.map(|value| value.parse().map_err(storage)).transpose()?,
-                    preparation_error: row.12,
-                    preparation_skipped: row.22,
-                    preparation_skipped_copies: row.23.map(|value| serde_json::from_str(&value).map_err(storage)).transpose()?,
                     settled: row.8,
                     cancelled: row.9,
                     created_at: chrono::DateTime::from_timestamp(row.6, 0).ok_or_else(|| Error::Storage("guided intent creation timestamp is invalid".into()))?,
@@ -1404,138 +1397,12 @@ impl ProvisionalImportPort for Store {
             .map_err(storage)
     }
 
-    fn settle_skipped_preparation_removal(
-        &self,
-        id: ImportId,
-        error: Option<String>,
-    ) -> Result<()> {
-        let removed = error.is_none();
-        // A failed removal is tried again after a wait that doubles with each
-        // failure, from 5 seconds up to an hour, so a lasting problem (a
-        // folder the server may not change) isn't retried every few seconds.
-        lock(&self.db)?
-            .execute(
-                "UPDATE private.guided_ingest_intents
-                 SET preparation_error=?1,
-                     preparation_skipped_copies=CASE WHEN ?2 THEN NULL ELSE preparation_skipped_copies END,
-                     preparation_removal_due_at=CASE WHEN ?2 THEN NULL
-                         ELSE ?3 + min(5 * (1 << min(preparation_removal_attempts, 10)), 3600) END,
-                     preparation_removal_attempts=CASE WHEN ?2 THEN 0 ELSE preparation_removal_attempts + 1 END,
-                     updated_at=?3
-                 WHERE import_id=?4 AND preparation_skipped=1",
-                params![error, removed, self.clock.now().timestamp(), id.to_string()],
-            )
-            .map_err(storage)?;
-        Ok(())
-    }
-
-    fn skipped_preparation_removal_due(&self, id: ImportId) -> Result<bool> {
-        Ok(self
-            .read_db()?
-            .query_row(
-                "SELECT coalesce(preparation_removal_due_at, 0) <= ? FROM private.guided_ingest_intents WHERE import_id=?",
-                params![self.clock.now().timestamp(), id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(storage)?
-            .unwrap_or(false))
-    }
-
-    fn hasten_skipped_preparation_removal(&self, id: ImportId) -> Result<()> {
-        lock(&self.db)?
-            .execute(
-                "UPDATE private.guided_ingest_intents SET preparation_removal_due_at=NULL
-                 WHERE import_id=? AND preparation_skipped=1 AND preparation_skipped_copies IS NOT NULL",
-                params![id.to_string()],
-            )
-            .map_err(storage)?;
-        Ok(())
-    }
-
-    fn replace_guided_preparation_error(
-        &self,
-        id: ImportId,
-        old: &str,
-        new: Option<String>,
-    ) -> Result<()> {
-        lock(&self.db)?
-            .execute(
-                "UPDATE private.guided_ingest_intents SET preparation_error=?,updated_at=?
-                 WHERE import_id=? AND preparation_error=? AND preparation_skipped=0 AND cancelled=0",
-                params![new, self.clock.now().timestamp(), id.to_string(), old],
-            )
-            .map_err(storage)?;
-        Ok(())
-    }
-
-    fn skip_guided_preparation(
-        &self,
-        id: ImportId,
-        user: UserId,
-        copies: &[RepresentationId],
-    ) -> Result<()> {
-        let _publication_gate = lock(&self.job_publication_gate)?;
-        let mut db = lock(&self.db)?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage)?;
-        let batch: Option<String> = tx
-            .query_row(
-                "SELECT preparation_batch_id FROM private.guided_ingest_intents
-                 WHERE import_id=? AND user_id=? AND cancelled=0 AND prepare_music=1",
-                params![id.to_string(), user.to_string()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(storage)?
-            .ok_or(Error::Conflict)?;
-        let now = self.clock.now().timestamp();
-        // Left unsettled so the next pass removes the files the step made.
-        tx.execute(
-            "UPDATE private.guided_ingest_intents
-             SET preparation_skipped=1,preparation_error=NULL,preparation_skipped_copies=?,
-                 preparation_removal_attempts=0,preparation_removal_due_at=NULL,settled=0,updated_at=?
-             WHERE import_id=? AND user_id=?",
-            params![serde_json::to_string(copies).map_err(storage)?, now, id.to_string(), user.to_string()],
-        )
-        .map_err(storage)?;
-        if let Some(batch) = batch {
-            Self::cancel_preparation_batch_in_tx(&tx, batch.parse().map_err(storage)?, user, now)?;
-        }
-        self.record_command(&tx, &())?;
-        tx.commit().map_err(storage)
-    }
-
-    fn guided_preparation_failures(
-        &self,
-        after: Option<ImportId>,
-        limit: u16,
-    ) -> Result<Vec<ImportId>> {
-        let db = self.read_db()?;
-        let mut statement = db
-            .prepare(
-                "SELECT import_id FROM private.guided_ingest_intents
-                 WHERE preparation_error IS NOT NULL AND preparation_batch_id IS NOT NULL
-                   AND preparation_skipped=0 AND cancelled=0 AND (?1 IS NULL OR import_id>?1)
-                 ORDER BY import_id LIMIT ?2",
-            )
-            .map_err(storage)?;
-        statement
-            .query_map(params![after.map(|id| id.to_string()), limit], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(storage)?
-            .map(|row| row.map_err(storage)?.parse().map_err(storage))
-            .collect()
-    }
-
     fn save_guided_ingest_intent(&self, intent: GuidedIngestIntent) -> Result<()> {
         let mut db = lock(&self.db)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
-        let changed = tx.execute("UPDATE private.guided_ingest_intents SET cd_check_error=?,enrichment_error=?,prepare_music=?,preparation_batch_id=?,preparation_error=CASE WHEN preparation_skipped=1 AND ?6=0 THEN preparation_error ELSE ?5 END,preparation_skipped=MAX(preparation_skipped,?6),updated_at=?,settled=CASE WHEN cancelled=1 THEN 1 ELSE ? END,cancelled=MAX(cancelled,?) WHERE import_id=? AND user_id=? AND plan_token=? AND target_item_id=?", params![intent.cd_check_error,intent.enrichment_error,intent.prepare_music,intent.preparation_batch_id.map(|id| id.to_string()),intent.preparation_error,intent.preparation_skipped,intent.updated_at.timestamp(),intent.settled,intent.cancelled,intent.import_id.to_string(),intent.user_id.to_string(),intent.plan_token,intent.target_item_id.to_string()]).map_err(storage)?;
+        let changed = tx.execute("UPDATE private.guided_ingest_intents SET cd_check_error=?,enrichment_error=?,updated_at=?,settled=CASE WHEN cancelled=1 THEN 1 ELSE ? END,cancelled=MAX(cancelled,?) WHERE import_id=? AND user_id=? AND plan_token=? AND target_item_id=?", params![intent.cd_check_error,intent.enrichment_error,intent.updated_at.timestamp(),intent.settled,intent.cancelled,intent.import_id.to_string(),intent.user_id.to_string(),intent.plan_token,intent.target_item_id.to_string()]).map_err(storage)?;
         if changed != 1 {
             return Err(Error::Conflict);
         }
@@ -1654,13 +1521,6 @@ impl ProvisionalImportPort for Store {
                 SELECT j.id FROM private.jobs j
                 WHERE j.user_id=?1 AND json_extract(j.request,'$.import_id')=?2
                   AND j.kind!='inbox_cleanup'
-                UNION
-                SELECT m.job_id FROM private.preparation_members m
-                JOIN private.guided_ingest_intents g ON g.preparation_batch_id=m.batch_id
-                JOIN private.jobs parent ON parent.id=m.batch_id
-                JOIN private.jobs child ON child.id=m.job_id
-                WHERE g.user_id=?1 AND g.import_id=?2
-                  AND (parent.cancellation_requested=0 OR child.state='cancel_requested')
             ), current_work AS (
                 SELECT j.kind, COALESCE(a.state,j.state) AS state,
                        COALESCE(a.phase,j.phase) AS phase,
@@ -1830,19 +1690,8 @@ impl Store {
         now: i64,
     ) -> Result<()> {
         let ids = serde_json::to_string(imports).map_err(storage)?;
-        let batches = {
-            let mut statement=tx.prepare("SELECT id FROM private.jobs WHERE user_id=? AND kind='music_derivative_batch' AND json_extract(request,'$.import_id') IN (SELECT value FROM json_each(?))").map_err(storage)?;
-            statement
-                .query_map(params![user.to_string(), ids], |r| r.get::<_, String>(0))
-                .map_err(storage)?
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(storage)?
-        };
-        for batch in batches {
-            Self::cancel_preparation_batch_in_tx(tx, batch.parse().map_err(storage)?, user, now)?;
-        }
         tx.execute("DELETE FROM private.scan_requests WHERE kind='import' AND owner IN (SELECT value FROM json_each(?))",[&ids]).map_err(storage)?;
-        tx.execute("UPDATE private.jobs SET state=CASE WHEN state='queued' THEN 'cancelled' ELSE 'cancel_requested' END,phase=CASE WHEN state='queued' THEN 'cancelled' ELSE phase END,cancellation_requested=1,updated_at=? WHERE user_id=? AND state IN ('queued','running') AND json_extract(request,'$.import_id') IN (SELECT value FROM json_each(?)) AND NOT EXISTS(SELECT 1 FROM private.scan_requests sr WHERE sr.job_id=jobs.id AND sr.kind='direct') AND (kind<>'music_derivative' OR (direct_request=0 AND NOT EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.jobs parent ON parent.id=m.batch_id WHERE m.job_id=jobs.id AND parent.cancellation_requested=0 AND parent.state<>'cancelled')))",params![now,user.to_string(),ids]).map_err(storage)?;
+        tx.execute("UPDATE private.jobs SET state=CASE WHEN state='queued' THEN 'cancelled' ELSE 'cancel_requested' END,phase=CASE WHEN state='queued' THEN 'cancelled' ELSE phase END,cancellation_requested=1,updated_at=? WHERE user_id=? AND state IN ('queued','running') AND json_extract(request,'$.import_id') IN (SELECT value FROM json_each(?)) AND NOT EXISTS(SELECT 1 FROM private.scan_requests sr WHERE sr.job_id=jobs.id AND sr.kind='direct')",params![now,user.to_string(),ids]).map_err(storage)?;
         tx.execute("UPDATE private.guided_ingest_intents SET cancelled=1,settled=1 WHERE import_id IN (SELECT value FROM json_each(?))",[ids]).map_err(storage)?;
         Ok(())
     }

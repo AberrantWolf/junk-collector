@@ -1250,19 +1250,6 @@ impl ProcessingPort for Store {
     fn conversion_scratch(&self) -> Result<Box<dyn collector_app::ConversionScratch>> {
         crate::derivatives::scratch(self)
     }
-    fn derivative_committed(&self, frozen: &collector_app::FrozenDerivativeJob) -> Result<bool> {
-        self.derivative_is_committed(frozen)
-    }
-    fn publish_derivative(
-        &self,
-        claim: &JobClaim,
-        frozen: &collector_app::FrozenDerivativeJob,
-        validation: &collector_app::ConversionValidation,
-        scratch: &mut dyn collector_app::ConversionScratch,
-        checkpoint: &mut dyn FnMut() -> Result<()>,
-    ) -> Result<()> {
-        self.publish_music_derivative(claim, frozen, validation, scratch, checkpoint)
-    }
 
     fn package_inventory(
         &self,
@@ -1595,9 +1582,6 @@ impl ProcessingPort for Store {
     fn recipe(&self, id: RecipeId) -> Result<ConversionRecipe> {
         let db = lock(&self.db)?;
         projected_record(&db, "conversion_recipes", &id.to_string())
-    }
-    fn discard_unlisted_derivatives(&self, capture: CaptureId) -> Result<u64> {
-        self.discard_unlisted_derivative_payloads(capture)
     }
     fn publish_recipe(
         &self,

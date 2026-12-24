@@ -269,7 +269,6 @@ export default function CollectionMaintenance({
           metadata_mode: mode,
           ...(mode === 'refresh_adopted' ? { acquire_artwork: acquireArtwork } : {}),
           selection,
-          sources: {},
         }),
         operation:
           mode === 'refresh_adopted'

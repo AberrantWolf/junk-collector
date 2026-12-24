@@ -136,49 +136,6 @@ impl Store {
             .collect()
     }
 
-    pub(crate) fn active_derivative_job_records(
-        &self,
-        capture: CaptureId,
-    ) -> Result<Vec<collector_app::ActiveDerivativeJob>> {
-        let db = self.read_db()?;
-        let mut statement = db
-            .prepare(
-                "SELECT j.id,j.user_id,p.frozen_input
-                 FROM private.processing_jobs p
-                 JOIN private.jobs j ON j.id=p.job_id
-                 WHERE j.kind='music_derivative'
-                   AND j.state IN ('queued','running','cancel_requested')
-                   AND json_extract(j.request,'$.capture_id')=?
-                 ORDER BY j.created_at,j.id LIMIT 1000",
-            )
-            .map_err(storage)?;
-        let rows = statement
-            .query_map([capture.to_string()], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(storage)?;
-        let mut active = Vec::new();
-        for value in rows {
-            let (id, user_id, value) = value.map_err(storage)?;
-            let input: FrozenJobInput = serde_json::from_str(&value).map_err(storage)?;
-            if let FrozenJobInput::Derivative(job) = input
-                && job.capture_id == capture
-            {
-                job.validate()?;
-                active.push(collector_app::ActiveDerivativeJob {
-                    id: id.parse().map_err(storage)?,
-                    user_id: user_id.parse().map_err(storage)?,
-                    input: job,
-                });
-            }
-        }
-        Ok(active)
-    }
-
     pub(crate) fn metadata_artwork_selection_record(
         &self,
         claim: &JobClaim,
@@ -224,243 +181,24 @@ impl Store {
         id: JobId,
         user: UserId,
     ) -> Result<Option<FrozenJobInput>> {
-        let value: Option<String> = self
+        let (kind, value): (String, Option<String>) = self
             .read_db()?
             .query_row(
-                "SELECT p.frozen_input FROM private.jobs j
+                "SELECT j.kind, p.frozen_input FROM private.jobs j
                  LEFT JOIN private.processing_jobs p ON p.job_id=j.id
                  WHERE j.id=? AND j.user_id=?",
                 params![id.to_string(), user.to_string()],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(storage)?
             .ok_or(Error::NotFound)?;
+        if matches!(kind.as_str(), "music_derivative" | "music_derivative_batch") {
+            return Ok(None);
+        }
         value
             .map(|value| serde_json::from_str(&value).map_err(storage))
             .transpose()
-    }
-
-    pub(crate) fn preparation_batch_record_page(
-        &self,
-        user: UserId,
-        item: ItemId,
-        limit: u16,
-    ) -> Result<Vec<JobRecord>> {
-        if limit == 0 || limit > 100 {
-            return Err(Error::Invalid("batch list limit must be 1–100".into()));
-        }
-        let db = lock(&self.db)?;
-        let mut statement = db
-            .prepare(
-                "SELECT id,user_id,collection_id,item_id,kind,state,phase,
-                   completed_units,total_units,attempt,created_at,updated_at,error,limitation,result
-                 FROM private.jobs
-                 WHERE user_id=? AND item_id=? AND kind='music_derivative_batch'
-                 ORDER BY (cancellation_requested=0 AND (state IN ('queued','running','cancel_requested') OR EXISTS(
-                   SELECT 1 FROM private.preparation_members m JOIN private.jobs child ON child.id=m.job_id
-                   WHERE m.batch_id=private.jobs.id AND child.state IN ('queued','running','cancel_requested')))) DESC,
-                   created_at DESC,id DESC LIMIT ?",
-            )
-            .map_err(storage)?;
-        let rows = statement
-            .query_map(
-                params![user.to_string(), item.to_string(), limit],
-                read_job_record,
-            )
-            .map_err(storage)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(storage)?
-            .into_iter()
-            .map(parse_job_record)
-            .collect()
-    }
-
-    fn preparation_batch_input(
-        tx: &rusqlite::Transaction<'_>,
-        id: JobId,
-        user: UserId,
-    ) -> Result<collector_app::FrozenDerivativeBatchJob> {
-        let (kind, value): (String, String) = tx
-            .query_row(
-                "SELECT j.kind,p.frozen_input FROM private.jobs j
-                 JOIN private.processing_jobs p ON p.job_id=j.id
-                 WHERE j.id=? AND j.user_id=?",
-                params![id.to_string(), user.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(storage)?
-            .ok_or(Error::NotFound)?;
-        if kind != "music_derivative_batch" {
-            return Err(Error::NotFound);
-        }
-        let FrozenJobInput::DerivativeBatch(frozen) =
-            serde_json::from_str(&value).map_err(storage)?
-        else {
-            return Err(Error::Storage(
-                "batch frozen input has the wrong kind".into(),
-            ));
-        };
-        frozen.validate()?;
-        Ok(frozen)
-    }
-
-    pub(crate) fn cancel_preparation_batch_record(&self, id: JobId, user: UserId) -> Result<()> {
-        let _publication_gate = lock(&self.job_publication_gate)?;
-        let mut db = lock(&self.db)?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage)?;
-        Self::cancel_preparation_batch_in_tx(&tx, id, user, self.clock.now().timestamp())?;
-        self.record_command(&tx, &())?;
-        tx.commit().map_err(storage)
-    }
-
-    pub(crate) fn cancel_preparation_batch_in_tx(
-        tx: &rusqlite::Transaction<'_>,
-        id: JobId,
-        user: UserId,
-        now: i64,
-    ) -> Result<()> {
-        let frozen = Self::preparation_batch_input(tx, id, user)?;
-        tx.execute(
-            "UPDATE private.jobs SET cancellation_requested=1,
-               state=CASE WHEN state='running' THEN 'cancel_requested'
-                          WHEN state='queued' THEN 'cancelled' ELSE state END,
-               phase=CASE WHEN state IN ('completed','failed','cancelled') THEN 'batch_cancelled'
-                          ELSE phase END,updated_at=?
-             WHERE id=? AND user_id=?",
-            params![now, id.to_string(), user.to_string()],
-        )
-        .map_err(storage)?;
-        for member in frozen.members {
-            let collector_app::FrozenPreparationMember::Prepare { job_id, .. } = member else {
-                continue;
-            };
-            let (direct, shared): (bool, bool) = tx.query_row(
-                "SELECT COALESCE((SELECT direct_request FROM private.jobs WHERE id=?1),0)<>0,
-                   EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.jobs j ON j.id=m.batch_id
-                          WHERE m.job_id=?1 AND m.batch_id<>?2 AND j.cancellation_requested=0 AND j.state<>'cancelled')",
-                params![job_id.to_string(),id.to_string()], |row| Ok((row.get(0)?,row.get(1)?))
-            ).map_err(storage)?;
-            if !collector_app::may_cancel_preparation_child(direct, shared) {
-                continue;
-            }
-            tx.execute(
-                "UPDATE private.jobs SET
-                   state=CASE WHEN state='running' THEN 'cancel_requested'
-                              WHEN state='queued' THEN 'cancelled' ELSE state END,
-                   phase=CASE WHEN state='queued' THEN 'cancelled' ELSE phase END,
-                   cancellation_requested=CASE WHEN state IN ('queued','running','cancel_requested') THEN 1 ELSE cancellation_requested END,
-                   updated_at=?
-                 WHERE id=? AND user_id=? AND state IN ('queued','running','cancel_requested')
-                   AND phase<>'revision_committed'",
-                params![now, job_id.to_string(), user.to_string()],
-            )
-            .map_err(storage)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn retry_preparation_batch_record(&self, id: JobId, user: UserId) -> Result<()> {
-        let _publication_gate = lock(&self.job_publication_gate)?;
-        let mut db = lock(&self.db)?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage)?;
-        Self::retry_preparation_batch_in_tx(&tx, id, user, self.clock.now().timestamp())?;
-        self.record_command(&tx, &())?;
-        tx.commit().map_err(storage)
-    }
-
-    pub(crate) fn retry_preparation_batch_in_tx(
-        tx: &rusqlite::Transaction<'_>,
-        id: JobId,
-        user: UserId,
-        now: i64,
-    ) -> Result<()> {
-        if job_generation_obsolete(tx, id)? {
-            return Err(Error::Conflict);
-        }
-        Self::ensure_work_retry_allowed(tx, id, user)?;
-        let frozen = Self::preparation_batch_input(tx, id, user)?;
-        let request: String = tx
-            .query_row(
-                "SELECT request FROM private.jobs WHERE id=?",
-                [id.to_string()],
-                |row| row.get(0),
-            )
-            .map_err(storage)?;
-        ensure_bulk_allows_work(tx, &serde_json::from_str(&request).map_err(storage)?)?;
-        ensure_album_admission_capacity(tx, user, id)?;
-        let mut missing = false;
-        for member in &frozen.members {
-            let collector_app::FrozenPreparationMember::Prepare { job_id, .. } = member else {
-                continue;
-            };
-            let state: Option<String> = tx
-                .query_row(
-                    "SELECT state FROM private.jobs WHERE id=? AND user_id=?",
-                    params![job_id.to_string(), user.to_string()],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(storage)?;
-            match state.as_deref() {
-                Some("failed" | "cancelled") => {
-                    requeue_failed_preparation(tx, *job_id, user, now)?;
-                }
-                Some("cancel_requested") => return Err(Error::CommandInProgress),
-                None => missing = true,
-                _ => {}
-            }
-        }
-        let (parent_state, parent_request): (String, String) = tx
-            .query_row(
-                "SELECT state,request FROM private.jobs WHERE id=? AND user_id=?",
-                params![id.to_string(), user.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(storage)?;
-        let request: serde_json::Value = serde_json::from_str(&parent_request).map_err(storage)?;
-        ensure_import_allows_work(tx, &request)?;
-        if parent_state == "cancel_requested" {
-            return Err(Error::CommandInProgress);
-        }
-        requeue_failed_preparation(tx, id, user, now)?;
-        if missing || matches!(parent_state.as_str(), "failed" | "cancelled") {
-            tx.execute(
-                "UPDATE private.jobs SET state='queued',phase='queued',completed_units=0,
-                   error=NULL,cancellation_requested=0,worker_instance=NULL,
-                   lease_expires=NULL,claim_token=NULL,updated_at=? WHERE id=? AND user_id=?",
-                params![now, id.to_string(), user.to_string()],
-            )
-            .map_err(storage)?;
-        } else {
-            tx.execute(
-                "UPDATE private.jobs SET cancellation_requested=0,
-                   phase=CASE WHEN phase='batch_cancelled' THEN 'completed' ELSE phase END,
-                   updated_at=? WHERE id=? AND user_id=?",
-                params![now, id.to_string(), user.to_string()],
-            )
-            .map_err(storage)?;
-        }
-        let parent_request: serde_json::Value =
-            serde_json::from_str(&parent_request).map_err(storage)?;
-        if let Some(import) = parent_request
-            .get("import_id")
-            .and_then(serde_json::Value::as_str)
-        {
-            tx.execute(
-                "UPDATE private.guided_ingest_intents
-                 SET settled=0,preparation_error=NULL,preparation_skipped=0,preparation_skipped_copies=NULL,
-                     preparation_removal_attempts=0,preparation_removal_due_at=NULL,updated_at=? WHERE import_id=?",
-                params![now, import],
-            )
-            .map_err(storage)?;
-        }
-        Ok(())
     }
 
     pub(crate) fn reconcile_job_publications(&self) -> Result<()> {
@@ -469,7 +207,7 @@ impl Store {
             let mut statement = db
                 .prepare(
                     "SELECT id,kind,item_id,request,state FROM private.jobs
-                     WHERE state IN ('running','cancel_requested') OR (kind='music_derivative' AND state='failed')",
+                     WHERE state IN ('running','cancel_requested')",
                 )
                 .map_err(storage)?;
             statement
@@ -537,17 +275,6 @@ impl Store {
             } else if kind == "provider_acquisition" {
                 let db = lock(&self.db)?;
                 db.query_row("SELECT EXISTS(SELECT 1 FROM private.processing_jobs p JOIN snapshots s ON s.id=json_extract(p.output_references,'$[0]') WHERE p.job_id=? AND p.checkpoint='snapshot_committed')",[&id],|r|r.get::<_,bool>(0)).map_err(storage)?
-            } else if kind == "music_derivative" {
-                let request: serde_json::Value = serde_json::from_str(&request).map_err(storage)?;
-                let capture: CaptureId =
-                    serde_json::from_value(request["capture_id"].clone()).map_err(storage)?;
-                let representation: RepresentationId =
-                    serde_json::from_value(request["representation_id"].clone())
-                        .map_err(storage)?;
-                self.capture(capture)?
-                    .representations
-                    .iter()
-                    .any(|r| r.id == representation)
             } else if kind == "processing_operation" {
                 let request: serde_json::Value = serde_json::from_str(&request).map_err(storage)?;
                 request
@@ -595,20 +322,12 @@ impl Store {
     }
 
     pub(crate) fn enqueue_job_record(&self, spec: JobSpec) -> Result<JobId> {
-        self.enqueue_job_record_with_batch(spec, None)
+        self.enqueue_job_record_with_owners(spec, None)
     }
 
-    pub(crate) fn enqueue_job_record_with_batch(
-        &self,
-        spec: JobSpec,
-        batch: Option<(JobId, &str)>,
-    ) -> Result<JobId> {
-        self.enqueue_job_record_with_owners(spec, batch, None)
-    }
     pub(crate) fn enqueue_job_record_with_owners(
         &self,
         mut spec: JobSpec,
-        batch: Option<(JobId, &str)>,
         bulk: Option<(JobId, &str, u32)>,
     ) -> Result<JobId> {
         let _publication_gate = lock(&self.job_publication_gate)?;
@@ -731,37 +450,6 @@ impl Store {
             }
         }
         ensure_import_allows_work(&tx, &spec.request)?;
-        if let Some((parent, token)) = batch {
-            let allowed: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM private.jobs j
-                JOIN private.preparation_members m ON m.batch_id=j.id
-                WHERE j.id=? AND j.user_id=? AND j.state='running' AND j.cancellation_requested=0
-                  AND j.claim_token=? AND m.job_id=? AND NOT EXISTS(SELECT 1 FROM private.work_history h WHERE h.user_id=j.user_id AND (h.pending=1 OR h.archived=1) AND (h.target='job:'||j.id OR h.target='import:'||json_extract(j.request,'$.import_id'))))",
-                    params![
-                        parent.to_string(),
-                        spec.user_id.to_string(),
-                        token,
-                        spec.id.to_string()
-                    ],
-                    |row| row.get(0),
-                )
-                .map_err(storage)?;
-            let parent_request: String = tx
-                .query_row(
-                    "SELECT request FROM private.jobs WHERE id=?",
-                    [parent.to_string()],
-                    |r| r.get(0),
-                )
-                .map_err(storage)?;
-            ensure_bulk_allows_work(
-                &tx,
-                &serde_json::from_str(&parent_request).map_err(storage)?,
-            )?;
-            if !allowed {
-                return Err(Error::JobCancelled);
-            }
-        }
         let scan_key = scan_key_for_spec(&tx, &spec)?;
         if let Some(key) = &scan_key {
             ensure_import_allows_work(&tx, &spec.request)?;
@@ -840,30 +528,6 @@ impl Store {
                 );
             }
         }
-        if let Some(FrozenJobInput::Derivative(mut proposed)) = spec.frozen_input.clone() {
-            let retained: Option<String> = tx
-                .query_row(
-                    "SELECT frozen_input FROM private.processing_jobs WHERE job_id=?",
-                    [spec.id.to_string()],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(storage)?;
-            if let Some(retained) = retained {
-                let FrozenJobInput::Derivative(original) =
-                    serde_json::from_str(&retained).map_err(storage)?
-                else {
-                    return Err(Error::IdempotencyConflict);
-                };
-                proposed.created_at = original.created_at;
-                // Shared work keeps the reason of whoever asked first.
-                proposed.requested_by = original.requested_by;
-                frozen_input = Some(
-                    serde_json::to_string(&FrozenJobInput::Derivative(proposed))
-                        .map_err(storage)?,
-                );
-            }
-        }
         let existing: Option<StoredJobIdentity> = tx
             .query_row(
                 "SELECT user_id,kind,collection_id,item_id,request FROM private.jobs WHERE id=?",
@@ -892,9 +556,6 @@ impl Store {
                 return Err(Error::IdempotencyConflict);
             }
         } else {
-            if spec.kind == "music_derivative_batch" {
-                ensure_album_admission_capacity(&tx, spec.user_id, spec.id)?;
-            }
             ensure_import_allows_work(&tx, &spec.request)?;
             let item_gen: Option<i64> = tx
                 .query_row(
@@ -964,56 +625,12 @@ impl Store {
             && spec.request["retry_skipped_identification"].as_bool() == Some(true)
         {
             let import = spec.request["import_id"].as_str().ok_or(Error::Conflict)?;
-            reopen_guided_import_after_job_failure(&tx, import, &spec.kind)?;
-        }
-        if spec.kind == "music_derivative" && batch.is_none() {
-            tx.execute(
-                "UPDATE private.jobs SET direct_request=1 WHERE id=?",
-                [spec.id.to_string()],
-            )
-            .map_err(storage)?;
-        }
-        if let Some(FrozenJobInput::DerivativeBatch(batch)) = &spec.frozen_input {
-            if let Some(import) = spec
-                .request
-                .get("import_id")
-                .and_then(serde_json::Value::as_str)
-            {
-                let changed = tx.execute("UPDATE private.guided_ingest_intents SET preparation_batch_id=?1 WHERE import_id=?2 AND user_id=?3 AND cancelled=0 AND (preparation_batch_id IS NULL OR preparation_batch_id=?1)",
-                    params![spec.id.to_string(), import, spec.user_id.to_string()]).map_err(storage)?;
-                if changed != 1 {
-                    return Err(Error::Conflict);
-                }
-            }
-            for member in &batch.members {
-                if let collector_app::FrozenPreparationMember::Prepare { job_id, .. } = member {
-                    tx.execute("INSERT OR IGNORE INTO private.preparation_members(batch_id,job_id) VALUES(?,?)", params![spec.id.to_string(),job_id.to_string()]).map_err(storage)?;
-                }
-            }
-        }
-        if spec.kind == "music_derivative" {
-            requeue_failed_preparation(&tx, spec.id, spec.user_id, now)?;
+            reopen_guided_import_after_job_failure(&tx, import)?;
         }
         if let Some((parent, _, position)) = bulk {
             let raw:String=tx.query_row("SELECT record FROM private.bulk_library_members WHERE batch_id=? AND position=?",params![parent.to_string(),position],|r|r.get(0)).map_err(storage)?;
             let mut member: collector_app::FrozenBulkLibraryMember =
                 serde_json::from_str(&raw).map_err(storage)?;
-            if member.preparation.is_some()
-                && let Some(FrozenJobInput::DerivativeBatch(batch)) = &spec.frozen_input
-            {
-                member.view.tracks = batch.members.len() as u16;
-                member.view.already_ready = batch
-                    .members
-                    .iter()
-                    .filter(|track| {
-                        matches!(
-                            track,
-                            collector_app::FrozenPreparationMember::AlreadyAvailable { .. }
-                        )
-                    })
-                    .count() as u16;
-                crate::bulk_library::add_planned_tracks(&tx, spec.user_id, parent, &member.view)?;
-            }
             member.view.job_id = Some(spec.id);
             member.view.state = collector_app::BulkMemberState::Queued;
             tx.execute("UPDATE private.bulk_library_members SET job_id=?,state='queued',record=? WHERE batch_id=? AND position=?",params![spec.id.to_string(),serde_json::to_string(&member).map_err(storage)?,parent.to_string(),position]).map_err(storage)?;
@@ -1083,8 +700,7 @@ impl Store {
                     phase='revision_committed' OR id IN (SELECT job_id FROM private.import_publication_stages))))
               ) OR (?3 IS NOT 1 AND state='cancel_requested' AND
                     (worker_instance IS NULL OR worker_instance<>?1 OR lease_expires<=?2)
-                    AND (kind IN ('music_derivative','music_derivative_batch')
-                         OR id IN (SELECT child FROM private.digital_children))))",
+                    AND id IN (SELECT child FROM private.digital_children)))",
             params![worker_instance, now, publication],
             |row| row.get(0),
         ).map_err(storage)?;
@@ -1095,14 +711,14 @@ impl Store {
         let now = self.clock.now().timestamp();
         let lease_expires = now.saturating_add(lease_seconds);
         let settle_needed: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM private.jobs WHERE state='cancel_requested' AND (worker_instance IS NULL OR worker_instance<>?1 OR lease_expires<=?2) AND (kind IN ('music_derivative','music_derivative_batch') OR id IN (SELECT child FROM private.digital_children)))",
+            "SELECT EXISTS(SELECT 1 FROM private.jobs WHERE state='cancel_requested' AND (worker_instance IS NULL OR worker_instance<>?1 OR lease_expires<=?2) AND id IN (SELECT child FROM private.digital_children))",
             params![worker_instance, now], |row| row.get(0),
         ).map_err(storage)?;
         if settle_needed {
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(storage)?;
-            tx.execute("UPDATE private.jobs SET state='cancelled',phase='cancelled',worker_instance=NULL,claim_token=NULL,lease_expires=NULL,updated_at=?1 WHERE state='cancel_requested' AND (worker_instance IS NULL OR worker_instance<>?2 OR lease_expires<=?1) AND (kind IN ('music_derivative','music_derivative_batch') OR id IN (SELECT child FROM private.digital_children))",params![now,worker_instance]).map_err(storage)?;
+            tx.execute("UPDATE private.jobs SET state='cancelled',phase='cancelled',worker_instance=NULL,claim_token=NULL,lease_expires=NULL,updated_at=?1 WHERE state='cancel_requested' AND (worker_instance IS NULL OR worker_instance<>?2 OR lease_expires<=?1) AND id IN (SELECT child FROM private.digital_children)",params![now,worker_instance]).map_err(storage)?;
             crate::acquisitions::reconcile_provider_work_tx(&tx)?;
             tx.commit().map_err(storage)?;
         }
@@ -1396,10 +1012,6 @@ impl Store {
             )
             .map_err(storage)?;
         if changed != 1 {
-            // Preparation cancellation can win after the worker's last checkpoint.
-            if self.settle_cancelled_claim(&tx, id, claim_token, true)? {
-                return tx.commit().map_err(storage);
-            }
             return Err(Error::CommandInProgress);
         }
         let value: serde_json::Value = serde_json::from_str(&result).map_err(storage)?;
@@ -1428,7 +1040,7 @@ impl Store {
                 params![message, self.clock.now().timestamp(), id.to_string(), claim_token],
             )
             .map_err(storage)?;
-        if changed != 1 && !self.settle_cancelled_claim(&db, id, claim_token, true)? {
+        if changed != 1 {
             return Err(Error::CommandInProgress);
         }
         Ok(())
@@ -1453,34 +1065,18 @@ impl Store {
 
     pub(crate) fn cancel_claimed_job_record(&self, id: JobId, claim_token: &str) -> Result<()> {
         let db = self.db.lock_urgent()?;
-        if !self.settle_cancelled_claim(&db, id, claim_token, false)? {
-            return Err(Error::CommandInProgress);
-        }
-        Ok(())
-    }
-
-    fn settle_cancelled_claim(
-        &self,
-        db: &rusqlite::Connection,
-        id: JobId,
-        claim_token: &str,
-        preparation_only: bool,
-    ) -> Result<bool> {
         let changed = db
             .execute(
                 "UPDATE private.jobs SET state='cancelled',phase='cancelled',error=NULL,
                    worker_instance=NULL,lease_expires=NULL,claim_token=NULL,updated_at=?
-                 WHERE id=? AND claim_token=? AND state='cancel_requested'
-                   AND (NOT ? OR kind IN ('music_derivative','music_derivative_batch'))",
-                params![
-                    self.clock.now().timestamp(),
-                    id.to_string(),
-                    claim_token,
-                    preparation_only
-                ],
+                 WHERE id=? AND claim_token=? AND state='cancel_requested'",
+                params![self.clock.now().timestamp(), id.to_string(), claim_token],
             )
             .map_err(storage)?;
-        Ok(changed == 1)
+        if changed != 1 {
+            return Err(Error::CommandInProgress);
+        }
+        Ok(())
     }
 
     pub(crate) fn cancellation_requested_record(
@@ -1549,15 +1145,6 @@ impl Store {
         if state == "completed" || phase == "revision_committed" {
             return Err(Error::CancellationTooLate);
         }
-        if kind == "music_derivative" {
-            let shared: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.jobs j ON j.id=m.batch_id
-                 WHERE m.job_id=? AND j.cancellation_requested=0 AND j.state<>'cancelled')",
-                [id.to_string()], |row| row.get(0)).map_err(storage)?;
-            if shared {
-                return Err(Error::Conflict);
-            }
-        }
         if kind == "game_catalog_scan" {
             tx.execute("UPDATE private.jobs SET cancellation_requested=1,state=CASE WHEN state='queued' THEN 'cancelled' ELSE 'cancel_requested' END WHERE id IN (SELECT job_id FROM private.scan_requests WHERE kind='game_batch' AND owner=?) AND state IN ('queued','running','cancel_requested') AND NOT EXISTS(SELECT 1 FROM private.scan_requests r WHERE r.job_id=jobs.id AND (r.kind<>'game_batch' OR r.owner<>?))",params![id.to_string(),id.to_string()]).map_err(storage)?;
             tx.execute(
@@ -1608,13 +1195,6 @@ impl Store {
             )
             .map_err(storage)?;
             cancel_job_import(&tx, &kind, &request, self.clock.now().timestamp())?;
-        }
-        if kind == "music_derivative" {
-            tx.execute(
-                "UPDATE private.jobs SET direct_request=0 WHERE id=?",
-                [id.to_string()],
-            )
-            .map_err(storage)?;
         }
         crate::acquisitions::reconcile_provider_work_tx(&tx)?;
         self.record_command(&tx, &())?;
@@ -1819,7 +1399,6 @@ impl Store {
                     | "processing_operation"
                     | "digital_album_matching"
                     | "accuraterip_check"
-                    | "music_derivative"
                     | "metadata_resolution"
                     | "bulk_intake"
                     | "metadata_existing"
@@ -1883,7 +1462,7 @@ impl Store {
             }
             for (child, _) in children {
                 let child_id = child.parse().map_err(storage)?;
-                requeue_failed_preparation(tx, child_id, user, self.clock.now().timestamp())?;
+                requeue_failed_job_attempt(tx, child_id, user, self.clock.now().timestamp())?;
                 tx.execute("DELETE FROM private.acquisition_links WHERE owner_job=? AND snapshot_id IS NULL AND acquisition_job IN (SELECT id FROM private.jobs WHERE state IN ('failed','cancelled'))",[child]).map_err(storage)?;
             }
             tx.execute("UPDATE private.jobs SET checkpoint=json_set(checkpoint,'$.artwork_error',NULL) WHERE id=? AND checkpoint IS NOT NULL",[id.to_string()]).map_err(storage)?;
@@ -1915,7 +1494,7 @@ impl Store {
             .map_err(storage)?;
         }
         if let Some(import) = request.get("import_id").and_then(serde_json::Value::as_str) {
-            reopen_guided_import_after_job_failure(tx, import, &kind)?;
+            reopen_guided_import_after_job_failure(tx, import)?;
         }
         let mut result = prior_result
             .as_deref()
@@ -1988,13 +1567,11 @@ fn cancel_job_import(
 fn reopen_guided_import_after_job_failure(
     tx: &rusqlite::Transaction<'_>,
     import: &str,
-    kind: &str,
 ) -> Result<()> {
     tx.execute(
-        "UPDATE private.guided_ingest_intents SET settled=0,enrichment_error=NULL,
-         preparation_error=CASE WHEN ?2='import_analysis' AND preparation_batch_id IS NULL THEN NULL ELSE preparation_error END
+        "UPDATE private.guided_ingest_intents SET settled=0,enrichment_error=NULL
          WHERE import_id=?1 AND cancelled=0",
-        params![import, kind],
+        params![import],
     )
     .map_err(storage)?;
     Ok(())
@@ -2036,7 +1613,7 @@ fn ensure_import_work(
     Ok(())
 }
 
-pub(crate) fn requeue_failed_preparation(
+pub(crate) fn requeue_failed_job_attempt(
     tx: &rusqlite::Transaction<'_>,
     id: JobId,
     user: UserId,
@@ -2060,32 +1637,18 @@ pub(crate) fn requeue_failed_preparation(
         .unwrap_or_else(|| serde_json::json!({}));
     let object = result
         .as_object_mut()
-        .ok_or_else(|| Error::Storage("invalid preparation history".into()))?;
+        .ok_or_else(|| Error::Storage("invalid job retry history".into()))?;
     let failures = object
         .entry("prior_failures")
         .or_insert_with(|| serde_json::json!([]))
         .as_array_mut()
-        .ok_or_else(|| Error::Storage("invalid preparation attempts".into()))?;
+        .ok_or_else(|| Error::Storage("invalid job retry attempts".into()))?;
     failures.push(
         serde_json::json!({"attempt":attempt,"state":state,"error":error,"failed_at":finished}),
     );
     tx.execute("UPDATE private.jobs SET state='queued',phase='queued',completed_units=0,attempt=attempt+1,error=NULL,result=?,
         cancellation_requested=0,worker_instance=NULL,lease_expires=NULL,claim_token=NULL,updated_at=? WHERE id=? AND user_id=?",
         params![serde_json::to_string(&result).map_err(storage)?,now,id.to_string(),user.to_string()]).map_err(storage)?;
-    Ok(())
-}
-
-fn ensure_album_admission_capacity(
-    tx: &rusqlite::Transaction<'_>,
-    user: UserId,
-    id: JobId,
-) -> Result<()> {
-    let pending: u32 = tx.query_row("SELECT COUNT(*) FROM private.jobs j WHERE user_id=?1 AND id<>?2 AND kind='music_derivative_batch' AND cancellation_requested=0
-        AND (state IN ('queued','running','cancel_requested') OR EXISTS(SELECT 1 FROM private.preparation_members m JOIN private.jobs child ON child.id=m.job_id
-        WHERE m.batch_id=j.id AND child.state IN ('queued','running','cancel_requested')))", params![user.to_string(), id.to_string()], |row| row.get(0)).map_err(storage)?;
-    if pending >= collector_app::MAX_ACTIVE_MUSIC_PREPARATION_BATCHES {
-        return Err(Error::Unavailable("Too many albums are waiting for extra formats; wait for one to finish or cancel some of the work.".into()));
-    }
     Ok(())
 }
 
@@ -2252,7 +1815,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
         let specs = {
-            let mut stmt=tx.prepare("SELECT j.id,j.user_id,j.collection_id,j.item_id,j.kind,j.phase,j.total_units,j.request,p.frozen_input FROM private.jobs j JOIN private.processing_jobs p ON p.job_id=j.id LEFT JOIN private.scan_admissions a ON a.job_id=j.id WHERE a.job_id IS NULL").map_err(storage)?;
+            let mut stmt=tx.prepare("SELECT j.id,j.user_id,j.collection_id,j.item_id,j.kind,j.phase,j.total_units,j.request,p.frozen_input FROM private.jobs j JOIN private.processing_jobs p ON p.job_id=j.id LEFT JOIN private.scan_admissions a ON a.job_id=j.id WHERE a.job_id IS NULL AND j.kind NOT IN ('music_derivative','music_derivative_batch')").map_err(storage)?;
             let rows = stmt
                 .query_map([], |r| {
                     Ok((

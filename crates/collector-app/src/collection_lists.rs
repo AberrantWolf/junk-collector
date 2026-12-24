@@ -751,12 +751,11 @@ impl CollectionService {
                                     file_index: *file_index,
                                     media_type: media_type.clone(),
                                 },
-                                MusicTrackAvailabilityState::Preparing => {
-                                    ListEntryAvailability::Preparing
-                                }
                                 MusicTrackAvailabilityState::Unavailable { .. } => {
-                                    if self.modules.has_module(&item.domain.module) {
-                                        ListEntryAvailability::NeedsPreparation
+                                    if row.can_stream_original {
+                                        ListEntryAvailability::Streamable
+                                    } else if self.modules.has_module(&item.domain.module) {
+                                        ListEntryAvailability::SourceUnavailable
                                     } else {
                                         ListEntryAvailability::ModuleUnavailable
                                     }

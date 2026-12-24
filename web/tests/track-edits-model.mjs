@@ -179,7 +179,7 @@ test('album-wide format and copy choices compose consistently', () => {
         audio_format: { codec: 'mp3', channels: 2, sample_rate: 44100 },
         album_selection: 'excluded',
       }),
-      row('p', 1, { profile: { codec: 'flac' } }),
+      row('p', 1, { is_disc_track: true }),
     ];
     const choices = edits.formatChoices(rows);
     assert.deepEqual(choices, [
@@ -191,7 +191,7 @@ test('album-wide format and copy choices compose consistently', () => {
         { source: 'p', position: 1, album: false },
         { source: 'p', position: 2, album: true },
       ],
-      'extra formats are not originals and get no choice',
+      'CD disc tracks get no file-format choice',
     );
     assert.deepEqual(edits.formatChanges(rows, 'p', ''), [
       { source: 'p', position: 1, album: null },
@@ -284,8 +284,7 @@ test('album-wide format and copy choices compose consistently', () => {
 
   // A CD set and a purchase of the same album are two copies.
   {
-    const rip = (source, disc) =>
-      row(source, 1, { disc_position: disc, profile: { codec: 'flac' } });
+    const rip = (source, disc) => row(source, 1, { disc_position: disc, is_disc_track: true });
     const copies = edits.albumCopies(
       [
         rip('cd1', 1),

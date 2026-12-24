@@ -481,6 +481,92 @@ pub fn repack(
     })
 }
 
+/// Verify an Ogg Opus stream has valid page CRCs, serial/sequence continuity,
+/// `OpusHead` BOS, `OpusTags`, at least one audio page, and a clean EOS flag.
+pub fn verify_ogg_opus(
+    reader: &mut dyn Read,
+    checkpoint: &mut dyn FnMut() -> io::Result<()>,
+) -> io::Result<u64> {
+    checkpoint()?;
+    let mut source = HashedRead {
+        reader,
+        hash: Sha256::new(),
+    };
+    let head_page =
+        read_page(&mut source, checkpoint)?.ok_or_else(|| invalid("Opus stream is empty"))?;
+    if head_page.header_type & 0x02 == 0
+        || head_page.header_type & 0x01 != 0
+        || head_page.sequence != 0
+        || !head_page.payload.starts_with(b"OpusHead")
+        || head_page.payload.len() < 19
+        || head_page.segments.last().is_none_or(|&s| s == 255)
+    {
+        return Err(invalid("Opus stream requires an OpusHead BOS page"));
+    }
+    let serial = head_page.serial;
+    let mut header_bytes = 0usize;
+    let mut header_pages = 0usize;
+    let mut expected_seq = 1u32;
+    loop {
+        header_pages += 1;
+        if header_pages > MAX_HEADER_PAGES {
+            return Err(invalid("too many OpusTags pages"));
+        }
+        let page = read_page(&mut source, checkpoint)?
+            .ok_or_else(|| invalid("Opus stream ended before OpusTags"))?;
+        if page.serial != serial || page.sequence != expected_seq {
+            return Err(invalid("invalid Ogg Opus header sequence"));
+        }
+        expected_seq = expected_seq
+            .checked_add(1)
+            .ok_or_else(|| invalid("Ogg page sequence overflow"))?;
+        if header_pages == 1 {
+            if page.header_type & 0x01 != 0 || !page.payload.starts_with(b"OpusTags") {
+                return Err(invalid("Opus stream missing OpusTags header"));
+            }
+        } else if page.header_type & 0x01 == 0 {
+            return Err(invalid("truncated OpusTags continuation"));
+        }
+        header_bytes = header_bytes
+            .checked_add(page.payload.len())
+            .ok_or_else(|| invalid("OpusTags size overflow"))?;
+        if header_bytes > MAX_HEADER_BYTES {
+            return Err(invalid("OpusTags exceeds 32 MiB"));
+        }
+        if page.segments.iter().filter(|&&s| s < 255).count() > 1 {
+            return Err(invalid("unexpected extra packet on OpusTags page"));
+        }
+        if page.segments.last().is_some_and(|&s| s < 255) {
+            break;
+        }
+    }
+
+    let mut audio_pages = 0u64;
+    let mut saw_eos = false;
+    while let Some(page) = read_page(&mut source, checkpoint)? {
+        if saw_eos {
+            return Err(invalid("unexpected trailing Ogg page after EOS"));
+        }
+        if page.serial != serial || page.sequence != expected_seq {
+            return Err(invalid("invalid Ogg Opus audio page sequence"));
+        }
+        expected_seq = expected_seq
+            .checked_add(1)
+            .ok_or_else(|| invalid("Ogg page sequence overflow"))?;
+        if page.header_type & 0x02 != 0 {
+            return Err(invalid("unexpected BOS flag on Ogg Opus audio page"));
+        }
+        audio_pages += 1;
+        if page.header_type & 0x04 != 0 {
+            saw_eos = true;
+        }
+    }
+    if audio_pages == 0 || !saw_eos {
+        return Err(invalid("Opus stream contains no complete audio pages"));
+    }
+    Ok(audio_pages)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

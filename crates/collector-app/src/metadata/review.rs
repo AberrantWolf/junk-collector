@@ -1371,7 +1371,6 @@ impl CollectionService {
                 .any(|asset| asset.kind == AssetKind::Cover),
             last_lookup_no_match,
             identification: identification.as_ref(),
-            partial_saved_format: self.care.partial_saved_format(item.id)?,
             missing_audio: missing_audio
                 .as_ref()
                 .map(|(reason, files)| (*reason, files.as_str())),

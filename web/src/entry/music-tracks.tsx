@@ -1,7 +1,5 @@
-import { profileLabel } from '../shared/audio-profiles';
 import { LazyManagement } from '@collector/runtime';
 import ActionMenu from '../shared/action-menu';
-import InfoHelp from '../shared/info-help';
 import { importOrigin } from '../shared/import-origin';
 import React, {
   useEffect,
@@ -23,8 +21,7 @@ type Availability = components['schemas']['MusicTrackAvailability'];
 type Coverage = components['schemas']['MusicAlbumCoverage'];
 type Item = components['schemas']['PresentedItem'];
 // The track list of an album or a game's soundtrack, for listening: each
-// disc and track with Play and its formats to download. Extra formats are
-// made and removed on the Files tab (extra-formats.tsx), not here.
+// disc and track with Play and on-demand downloads.
 type Props = {
   item: Item;
   onSessionExpired: () => void;
@@ -41,8 +38,9 @@ type Props = {
 };
 
 function stateLabel(row: Availability): string {
-  if (row.state.status === 'available') return `${(row.state.length / 1048576).toFixed(1)} MiB`;
-  return row.state.status === 'preparing' ? 'Being made…' : row.state.reason;
+  return row.state.status === 'available'
+    ? `${(row.state.length / 1048576).toFixed(1)} MiB`
+    : row.state.reason;
 }
 function mediaUrl(itemId: string, row: Availability): string | null {
   return row.state.status === 'available'
@@ -56,12 +54,7 @@ function canDecode(row: Availability): boolean {
   );
 }
 function preferredAvailable(group: Availability[]): Availability | undefined {
-  const available = group.filter((row) => row.state.status === 'available' && canDecode(row));
-  return (
-    available.find((row) => !row.profile) ||
-    available.find((row) => row.profile?.codec === 'flac') ||
-    available[0]
-  );
+  return group.find((row) => row.state.status === 'available' && canDecode(row));
 }
 export function playableTrack(group: Availability[]): Availability | undefined {
   return (
@@ -92,7 +85,6 @@ export function queueTrack(item: QueueSource, row: Availability) {
     sourceId: row.source_representation_id,
     sourcePosition: row.track_position,
     seconds: row.frame_count / (row.audio_format?.sample_rate || 44100) || undefined,
-    opusBitrate: row.profile?.codec === 'opus' ? row.profile.bitrate_kbps : undefined,
     liveOnly: !saved,
   };
 }
@@ -191,7 +183,7 @@ export function discTitle(
     (value) => `${value.capture_id}/${value.source_representation_id}` === key,
   );
   const medium = source?.medium_position;
-  const files = tracks[0].some((row) => !row.profile);
+  const files = tracks[0].some((row) => !row.is_disc_track);
   const disc = files ? sharedDisc(tracks) : undefined;
   if (medium) return `Album disc ${medium}`;
   if (disc) return `Disc ${disc}`;
@@ -243,6 +235,7 @@ export default function MusicTracks({
   const [rows, setRows] = useState<Availability[]>([]);
   const trackCache = useRef<{ revision: string; rows: Availability[] } | undefined>(undefined);
   const [coverage, setCoverage] = useState<Coverage>();
+  const [directDownloadsAllowed, setDirectDownloadsAllowed] = useState(true);
   // "Edit tracks": the switch, and whether its form holds unsaved changes.
   const [editing, setEditing] = useState(false);
   const [showCredits, setShowCredits] = useState(false);
@@ -330,17 +323,24 @@ export default function MusicTracks({
     setLoading(true);
     async function load() {
       try {
-        const summary = await api<components['schemas']['TrackSummary']>(
-          `/items/${item.id}/client-tracks/summary`,
-          { signal: controller.signal },
-        );
+        const [summary, routes] = await Promise.all([
+          api<components['schemas']['TrackSummary']>(`/items/${item.id}/client-tracks/summary`, {
+            signal: controller.signal,
+          }),
+          api<components['schemas']['LocalPlaybackDescriptor']>('/playback/routes', {
+            signal: controller.signal,
+          }).catch(() => undefined),
+        ]);
         if (controller.signal.aborted) return;
         if (summary.pending) {
           timer = setTimeout(load, 1500);
           return;
         }
+        const cacheRevision = routes
+          ? `${summary.tracks_revision}:${routes.remote_media_allowed ? '1' : '0'}`
+          : undefined;
         let next =
-          trackCache.current?.revision === summary.tracks_revision
+          cacheRevision && trackCache.current?.revision === cacheRevision
             ? trackCache.current.rows
             : undefined;
         if (!next) {
@@ -359,7 +359,9 @@ export default function MusicTracks({
             next.push(...page.items);
             cursor = page.next_cursor ?? undefined;
           } while (cursor !== undefined);
-          trackCache.current = { revision: summary.tracks_revision, rows: next };
+          if (cacheRevision) {
+            trackCache.current = { revision: cacheRevision, rows: next };
+          }
         }
         const nextCoverage = item.supports_listening
           ? await api<Coverage>(`/items/${item.id}/music-disc-coverage`, {
@@ -369,6 +371,7 @@ export default function MusicTracks({
         if (controller.signal.aborted) return;
         setRows(next);
         setCoverage((current) => retainUnchanged(current, nextCoverage));
+        if (routes) setDirectDownloadsAllowed(routes.remote_media_allowed);
         setLoading(false);
         const outputs = JSON.stringify(
           next
@@ -387,10 +390,7 @@ export default function MusicTracks({
           notifiedOutputs.current = outputs;
           callbacks.current.onPrepared(saved);
         }
-        timer = setTimeout(
-          load,
-          next.some((row) => row.state.status === 'preparing') ? 1500 : 5000,
-        );
+        timer = setTimeout(load, 5000);
       } catch (value) {
         if (!controller.signal.aborted) {
           setLoading(false);
@@ -560,12 +560,21 @@ export default function MusicTracks({
           )}
         </header>
         <small className="playback-source">{importNote(item, first)}</small>
-        {tracks.map((group, index) => {
+        {tracks.map((group) => {
           const first = group[0];
           const playable = playableRow(group);
-          const flac = group.find(
-            (row) => row.profile?.codec === 'flac' && row.state.status === 'available',
-          );
+          const originalCodec = first.audio_format?.codec.toUpperCase() || 'Original';
+          const showFlacExport =
+            directDownloadsAllowed &&
+            first.can_export_flac &&
+            (item.album_downloads || first.audio_format?.codec !== 'flac');
+          const showDirectOriginal =
+            directDownloadsAllowed &&
+            first.state.status === 'available' &&
+            (!showFlacExport || first.audio_format?.codec !== 'flac');
+          const flacExportLabel = item.album_downloads
+            ? 'Download FLAC with album details and available cover art'
+            : 'Download FLAC';
           return (
             <div
               className="music-track"
@@ -598,9 +607,9 @@ export default function MusicTracks({
                   first.artist.trim().toLowerCase() !== item.subtitle.trim().toLowerCase() && (
                     <small className="track-artist">{first.artist}</small>
                   )}
-                {!first.profile && first.disc_position && sharedDisc(tracks) === undefined && (
-                  <small>Disc {first.disc_position}</small>
-                )}
+                {!first.is_disc_track &&
+                  first.disc_position &&
+                  sharedDisc(tracks) === undefined && <small>Disc {first.disc_position}</small>}
                 <ActionMenu label={`Track ${first.track_position} actions`}>
                   {onAddToList && (
                     <button
@@ -658,65 +667,32 @@ export default function MusicTracks({
                   })()}
                 </small>
               )}
-              <div className="track-formats" role="group" aria-label="Track formats">
-                {group.map((row) => {
-                  const label = row.profile
-                    ? profileLabel(row.profile)
-                    : `${row.audio_format?.codec.toUpperCase() || 'Audio'} original`;
-                  const compactLabel = !row.profile
-                    ? row.audio_format?.codec.toUpperCase() || 'Original'
-                    : row.profile.codec === 'flac'
-                      ? 'FLAC'
-                      : `${group.find((value) => value.profile?.codec === 'opus') === row ? 'Opus ' : ''}${row.profile.bitrate_kbps}k`;
-                  const detail = `${label}: ${stateLabel(row)}`;
-                  if (row.state.status === 'available') {
-                    const enriched = row.profile?.codec === 'flac' && item.album_downloads;
-                    const url = enriched
-                      ? `/api/v1/items/${item.id}/music-exports/${row.source_representation_id}/${row.track_position}`
-                      : mediaUrl(item.id, row)!;
-                    return (
-                      <a
-                        className="track-format ready"
-                        key={label}
-                        href={url}
-                        download
-                        aria-label={
-                          enriched
-                            ? 'Download FLAC with album details and available cover art'
-                            : `Download ${label} · ${stateLabel(row)}`
-                        }
-                        title={
-                          enriched
-                            ? 'Download FLAC with album details and available cover art'
-                            : `Download ${detail}`
-                        }
-                      >
-                        <span aria-hidden="true">✓</span> {compactLabel}
-                      </a>
-                    );
-                  }
-                  if (row.state.status === 'preparing')
-                    return (
-                      <span
-                        className="track-format preparing"
-                        key={label}
-                        role="img"
-                        aria-label={`${label}: Being made…`}
-                        title={`${label}: Being made…`}
-                      >
-                        <span aria-hidden="true">…</span> {compactLabel}
-                      </span>
-                    );
-                  // A missing saved copy isn't a problem: the original plays through live
-                  // conversion. Extra formats are made on the Files tab.
-                  return null;
-                })}
-                {flac && !canDecode(flac) && (
-                  <InfoHelp label="FLAC playback">
-                    This browser can’t play FLAC. Download the file to play it in another app.
-                  </InfoHelp>
-                )}
-              </div>
+              {(showFlacExport || showDirectOriginal) && (
+                <div className="track-formats" role="group" aria-label="Track formats">
+                  {showFlacExport && (
+                    <a
+                      className="track-format ready"
+                      href={`/api/v1/items/${item.id}/music-exports/${first.source_representation_id}/${first.track_position}`}
+                      download
+                      aria-label={flacExportLabel}
+                      title={flacExportLabel}
+                    >
+                      <span aria-hidden="true">✓</span> FLAC
+                    </a>
+                  )}
+                  {showDirectOriginal && (
+                    <a
+                      className="track-format ready"
+                      href={mediaUrl(item.id, first)!}
+                      download
+                      aria-label={`Download ${originalCodec} original · ${stateLabel(first)}`}
+                      title={`Download ${originalCodec} original: ${stateLabel(first)}`}
+                    >
+                      <span aria-hidden="true">✓</span> {originalCodec}
+                    </a>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}
@@ -804,22 +780,19 @@ export default function MusicTracks({
           <ActionMenu label="Album actions">
             {coverage?.album_zip_available && (
               <a href={`/api/v1/items/${item.id}/music-exports/album.zip`} download>
-                {coverage.album_export_profiles?.some((p) => p.codec === 'flac')
+                {coverage.album_zip_all_lossless
                   ? 'Download album (FLAC .zip)'
                   : 'Download album (.zip)'}
               </a>
             )}
-            {(coverage?.album_export_profiles ?? [])
-              .filter((profile) => profile.codec === 'opus')
-              .map((profile) => (
-                <a
-                  key={`opus-${profile.bitrate_kbps}`}
-                  href={`/api/v1/items/${item.id}/music-exports/album.zip?opus_bitrate_kbps=${profile.bitrate_kbps}`}
-                  download
-                >
-                  Download album (Opus {profile.bitrate_kbps}k .zip)
-                </a>
-              ))}
+            {coverage?.album_opus_available && (
+              <a
+                href={`/api/v1/items/${item.id}/music-exports/album.zip?opus_bitrate_kbps=128`}
+                download
+              >
+                Download album (Opus 128k .zip)
+              </a>
+            )}
             {onAddToList && discs.length > 0 && (
               <button onClick={() => onAddToList()}>Add album to list</button>
             )}

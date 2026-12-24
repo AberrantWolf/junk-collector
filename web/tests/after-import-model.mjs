@@ -1,13 +1,13 @@
-// Model tests for the Add page after Start: what a finished import says, the
-// folders that got no FLAC copy, and recording an email receipt on the entry
-// an import made, exactly once, with a crash or lost answer at each step.
+// Model tests for the Add page after Start: what a finished import says, and
+// recording an email receipt on the entry an import made, exactly once, with
+// a crash or lost answer at each step.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadSource } from './support/load-source.mjs';
 
 const model = await loadSource('imports/add-after-import-model', { allow: ['runtime'] });
 
-test('finished summary, FLAC shortfall, and cleanup question', () => {
+test('finished summary and cleanup question', () => {
   // The finished line adds up to what was asked for.
   assert.equal(
     model.finishedLine({
@@ -41,62 +41,6 @@ test('finished summary, FLAC shortfall, and cleanup question', () => {
   assert.equal(model.someNames(['A', 'B', 'C', 'D']), 'A, B, C and D');
   assert.equal(model.someNames(['A', 'B', 'C', 'D', 'E']), 'A, B, C and 2 more');
 
-  // Folders without a FLAC copy are named only when FLAC was asked for, and
-  // folders that never started are not counted among them.
-  const plan = (title, available, reason = null) => ({
-    default_title: title,
-    preparation_available: available,
-    preparation_reason: reason,
-    source: { kind: 'inbox', label: 'Music drop', package_name: title },
-  });
-  // What each folder's copy came to, never what looked possible before.
-  const done = (state) => ({ import: { preparation: state } });
-  const folders = [
-    { plan: plan('Harbour Lights', true), ...done('succeeded') },
-    { plan: plan('Mixed Formats', true), ...done('failed') },
-    { plan: plan('Still going', true), ...done('active') },
-    { plan: plan('Sampler', false, 'Mixed formats.'), import: {} },
-    { plan: plan('Other', false, 'Mixed formats.'), import: {} },
-    { plan: plan('Night Songs', false), import: {} },
-    { plan: plan('Broken', true), error: 'refused' },
-    // Its files turned out to be float WAV: no FLAC, and no failure either.
-    {
-      plan: plan('Float album', true),
-      import: { preparation: 'skipped', preparation_note: 'All float WAV.' },
-    },
-  ];
-  const flac = {
-    audio_preparation: { codec: 'flac' },
-    analysis: 'automatic',
-    prepare_music: false,
-  };
-  const outcome = model.flacOutcome(flac, folders);
-  assert.equal(outcome.made, 1, 'only a copy that exists counts as made');
-  assert.deepEqual(outcome.failed, ['Mixed Formats'], 'a failed copy is named as failed');
-  assert.deepEqual(
-    outcome.names,
-    ['Sampler', 'Other', 'Night Songs', 'Float album'],
-    'folders that could not get one, known before or after reading their files; one that never started is not counted',
-  );
-  assert.deepEqual(outcome.reasons, ['Mixed formats.', 'All float WAV.'], 'each reason once');
-  assert.ok(
-    !outcome.failed.includes('Still going') && !outcome.names.includes('Still going'),
-    'a copy still to come is not claimed either way',
-  );
-  const none = { names: [], reasons: [], failed: [], made: 0 };
-  assert.deepEqual(
-    model.flacOutcome({ ...flac, audio_preparation: { codec: 'none' } }, folders),
-    none,
-  );
-  assert.deepEqual(model.flacOutcome({ ...flac, analysis: 'preserve_only' }, folders), none);
-  assert.equal(
-    model.flacOutcome(
-      { audio_preparation: null, analysis: 'automatic', prepare_music: true },
-      folders,
-    ).made,
-    1,
-    'the older FLAC flag counts too',
-  );
   const namedCleanup = model.cleanupQuestion(6, 'Music drop');
   assert.ok(namedCleanup.includes('6') && namedCleanup.includes('Music drop'));
   const unnamedCleanup = model.cleanupQuestion(1, '');

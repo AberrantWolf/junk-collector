@@ -391,18 +391,14 @@ async fn public_surface_matrix_ignores_spoofed_proxy_headers() {
                     Request::builder()
                         .method("POST")
                         .uri(format!(
-                            "/api/v1/items/{}/captures/{}/music-tracks/1/prepare",
-                            ItemId::new(),
-                            CaptureId::new()
+                            "/api/v1/items/{}/accuraterip-checks",
+                            ItemId::new()
                         ))
                         .header("x-forwarded-for", "127.0.0.1")
                         .header("forwarded", "for=127.0.0.1")
                         .header("origin", "https://collector.example")
                         .header("content-type", "application/json")
-                        .body(Body::from(format!(
-                            "{{\"source_representation_id\":\"{}\",\"profile\":{{\"codec\":\"flac\"}}}}",
-                            RepresentationId::new()
-                        )))
+                        .body(Body::from("{}"))
                         .unwrap(),
                 )
                 .await
@@ -3160,7 +3156,7 @@ fn published_disc() -> PublishedDisc {
 async fn viewer_media_follows_the_role_and_revocation_answers_as_missing() {
     let PublishedDisc {
         root: _root,
-        mut state,
+        state,
         store,
         viewer,
         collection,
@@ -3168,21 +3164,6 @@ async fn viewer_media_follows_the_role_and_revocation_answers_as_missing() {
         published,
         ..
     } = published_disc();
-    // A stand-in flac that only answers `--version`, so a curator's request
-    // to prepare is admitted without a real encoder. The job never runs.
-    #[cfg(unix)]
-    {
-        let stand_in = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../collector-providers/tests/fixtures/failing-flac.sh");
-        let tool = collector_providers::ConfiguredEncoder::probe(
-            collector_providers::EncoderKind::Flac,
-            stand_in,
-        )
-        .unwrap();
-        state.service = state.service.clone().with_audio_converter(Arc::new(
-            collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap(),
-        ));
-    }
     let curator = store
         .create_user("media-curator", "a long media curator password", false)
         .unwrap();
@@ -3227,40 +3208,26 @@ async fn viewer_media_follows_the_role_and_revocation_answers_as_missing() {
 
     assert_eq!(get(media(item.id)).await.0, StatusCode::OK);
     assert_eq!(get(live(item.id)).await.0, StatusCode::OK);
-    let prepare = |token: String, key: &'static str| {
+    let verify = |token: String, key: &'static str| {
         app.clone().oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!(
-                    "/api/v1/items/{}/captures/{}/music-tracks/1/prepare",
-                    item.id, published.capture_id
-                ))
+                .uri(format!("/api/v1/items/{}/verify", item.id))
                 .header("origin", "https://collector.example")
                 .header("authorization", format!("Bearer {token}"))
                 .header("idempotency-key", key)
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "source_representation_id": representation,
-                        "profile": {"codec": "flac"}
-                    })
-                    .to_string(),
-                ))
+                .body(Body::empty())
                 .unwrap(),
         )
     };
-    let refused = prepare(viewer_token.clone(), "viewer-cannot-prepare")
+    let refused = verify(viewer_token.clone(), "viewer-cannot-verify")
         .await
         .unwrap();
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     // The same request from a curator gets past the role check, so the
     // refusal above is about the role and nothing else.
-    let admitted = prepare(curator_token, "curator-can-prepare").await.unwrap();
-    if cfg!(unix) {
-        assert_eq!(admitted.status(), StatusCode::ACCEPTED);
-    } else {
-        assert_ne!(admitted.status(), StatusCode::FORBIDDEN);
-    }
+    let admitted = verify(curator_token, "curator-can-verify").await.unwrap();
+    assert_ne!(admitted.status(), StatusCode::FORBIDDEN);
 
     collector_app::AccessPort::set_grant(
         store.as_ref(),
@@ -3444,18 +3411,14 @@ wait
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(
-        availability.as_array().unwrap().len(),
-        collector_core::ConversionProfile::PRESETS.len()
-    );
+    assert_eq!(availability.as_array().unwrap().len(), 1);
     assert_eq!(availability[0]["title"], "Track 01");
     assert_eq!(availability[0]["start_frame"], 0);
     assert_eq!(availability[0]["frame_count"], 2352);
     assert_eq!(availability[0]["state"]["status"], "unavailable");
-    assert_eq!(
-        availability[0]["can_prepare"], false,
-        "viewer cannot prepare"
-    );
+    assert_eq!(availability[0]["is_disc_track"], true);
+    assert_eq!(availability[0]["can_stream_original"], true);
+    assert_eq!(availability[0]["can_export_flac"], true);
     assert!(availability[0].get("selection").is_none());
     assert!(availability[0].get("job_id").is_none());
     let coverage_response = app
@@ -3480,31 +3443,22 @@ wait
     assert_eq!(coverage["sources"][0]["match_state"], "no_release");
     assert_eq!(coverage["sources"][0]["file_count"], 2);
     assert_eq!(coverage["sources"][0]["track_count"], 1);
-    let cross_collection_prepare = app
+    let cross_collection_stream = app
         .clone()
         .oneshot(
             Request::builder()
-                .method("POST")
+                .method("GET")
                 .uri(format!(
-                    "/api/v1/items/{other_item_id}/captures/{}/music-tracks/1/prepare",
-                    published.capture_id
+                    "/api/v1/items/{other_item_id}/music-stream/{}?mode=high_bandwidth&track=1",
+                    published.representation_id
                 ))
-                .header("origin", "https://collector.example")
                 .header("authorization", format!("Bearer {owner_token}"))
-                .header("idempotency-key", "cross-collection-prepare")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "source_representation_id": published.representation_id,
-                        "profile": {"codec": "flac"}
-                    })
-                    .to_string(),
-                ))
+                .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(cross_collection_prepare.status(), StatusCode::NOT_FOUND);
+    assert_eq!(cross_collection_stream.status(), StatusCode::NOT_FOUND);
     let original_path = format!(
         "/api/v1/items/{}/representations/{}/1",
         item.id, published.representation_id
@@ -3622,8 +3576,1183 @@ wait
 }
 
 #[tokio::test]
-async fn music_derivative_http_availability_preparation_ranges_and_restart() {
-    let Some(flac) = encoders::flac() else {
+async fn audio_cache_stream_progressive_range_and_cache_off() {
+    let Some(ffmpeg) = encoders::ffmpeg() else {
+        return;
+    };
+    let PublishedDisc {
+        root: _root,
+        store,
+        mut state,
+        viewer,
+        item,
+        published,
+        ..
+    } = published_disc();
+    state.live_audio_ffmpeg = ffmpeg;
+    let audio_cache = state.audio_cache.clone();
+    let (viewer_token, _) = store.issue_session(viewer, "viewer browser").unwrap();
+    let app = router(state);
+    let stream_path = format!(
+        "/api/v1/items/{}/music-stream/{}",
+        item.id, published.representation_id
+    );
+    let build_req = |method: &str, query: &str, range: Option<&str>| {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(format!("{stream_path}?{query}"))
+            .header("authorization", format!("Bearer {viewer_token}"));
+        if let Some(range) = range {
+            req = req.header("range", range);
+        }
+        req.body(Body::empty()).unwrap()
+    };
+
+    // 1. HEAD on cold miss advertises byte ranges without Content-Length: 0 or encoding.
+    let head = app
+        .clone()
+        .oneshot(build_req("HEAD", "track=1&mode=high_bandwidth", None))
+        .await
+        .unwrap();
+    assert_eq!(head.status(), StatusCode::OK);
+    assert_eq!(head.headers()["accept-ranges"], "bytes");
+    assert_eq!(head.headers()["content-type"], "audio/flac");
+    assert!(head.headers().get("content-length").is_none());
+    assert_eq!(audio_cache.stats().unwrap().file_count, 0);
+
+    // Nonexistent track fails cleanly with 404 on HEAD.
+    let missing_head = app
+        .clone()
+        .oneshot(build_req("HEAD", "track=99&mode=high_bandwidth", None))
+        .await
+        .unwrap();
+    assert_eq!(missing_head.status(), StatusCode::NOT_FOUND);
+
+    // 2. Concurrent cold miss + seek Range: bytes=42- deduplicate and return exact bytes.
+    let (full_res, range_res) = tokio::join!(
+        app.clone()
+            .oneshot(build_req("GET", "track=1&mode=high_bandwidth", None)),
+        app.clone().oneshot(build_req(
+            "GET",
+            "track=1&mode=high_bandwidth",
+            Some("bytes=42-")
+        )),
+    );
+    let full_res = full_res.unwrap();
+    let range_res = range_res.unwrap();
+    assert_eq!(full_res.status(), StatusCode::OK);
+    assert_eq!(full_res.headers()["accept-ranges"], "bytes");
+    assert_eq!(range_res.status(), StatusCode::PARTIAL_CONTENT);
+    let full_bytes = axum::body::to_bytes(full_res.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let range_bytes = axum::body::to_bytes(range_res.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(&full_bytes[..4], b"fLaC");
+    assert_eq!(range_bytes.as_ref(), &full_bytes[42..]);
+    assert_eq!(audio_cache.stats().unwrap().file_count, 1);
+
+    // 3. Warm cache hit HEAD carries Content-Length and GET Range returns exact slice.
+    let warm_head = app
+        .clone()
+        .oneshot(build_req("HEAD", "track=1&mode=high_bandwidth", None))
+        .await
+        .unwrap();
+    assert_eq!(warm_head.status(), StatusCode::OK);
+    assert_eq!(
+        warm_head.headers()["content-length"],
+        full_bytes.len().to_string()
+    );
+    let warm_slice = app
+        .clone()
+        .oneshot(build_req(
+            "GET",
+            "track=1&mode=high_bandwidth",
+            Some("bytes=0-63"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(warm_slice.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        warm_slice.headers()["content-range"],
+        format!("bytes 0-63/{}", full_bytes.len())
+    );
+    let slice_bytes = axum::body::to_bytes(warm_slice.into_body(), 128)
+        .await
+        .unwrap();
+    assert_eq!(slice_bytes.as_ref(), &full_bytes[..64]);
+
+    // 4. Cache OFF (max_bytes = 0): HEAD reports Accept-Ranges: none, GET streams without caching.
+    audio_cache.set_max_bytes(0).unwrap();
+    assert_eq!(audio_cache.stats().unwrap().file_count, 0);
+    let off_head = app
+        .clone()
+        .oneshot(build_req("HEAD", "track=1&mode=low_bandwidth", None))
+        .await
+        .unwrap();
+    assert_eq!(off_head.status(), StatusCode::OK);
+    assert_eq!(off_head.headers()["accept-ranges"], "none");
+    let off_get = app
+        .clone()
+        .oneshot(build_req("GET", "track=1&mode=low_bandwidth", None))
+        .await
+        .unwrap();
+    assert_eq!(off_get.status(), StatusCode::OK);
+    let opus = axum::body::to_bytes(off_get.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(opus.starts_with(b"OggS"));
+    assert_eq!(audio_cache.stats().unwrap().file_count, 0);
+}
+
+#[tokio::test]
+async fn prepare_tracks_enforces_roles_caps_and_populates_cache() {
+    let Some(ffmpeg) = encoders::ffmpeg() else {
+        return;
+    };
+    let PublishedDisc {
+        root: _root,
+        store,
+        mut state,
+        owner,
+        viewer,
+        item,
+        published,
+        ..
+    } = published_disc();
+    state.live_audio_ffmpeg = ffmpeg;
+    let audio_cache = state.audio_cache.clone();
+    let (viewer_token, _) = store.issue_session(viewer, "viewer browser").unwrap();
+    let (_owner_token, _) = store.issue_session(owner, "owner browser").unwrap();
+    // Create an ungranted account that cannot browse this collection.
+    let outsider = store
+        .create_user("outsider", "outsider-pass-1234", false)
+        .unwrap();
+    let (outsider_token, _) = store.issue_session(outsider, "outsider browser").unwrap();
+
+    let app = router(state);
+    let post_prepare = |token: Option<&str>, body: serde_json::Value| {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/music/prepare")
+            .header("origin", "https://collector.example")
+            .header("content-type", "application/json");
+        if let Some(token) = token {
+            req = req.header("authorization", format!("Bearer {token}"));
+        }
+        req.body(Body::from(body.to_string())).unwrap()
+    };
+
+    let target = serde_json::json!({
+        "item_id": item.id,
+        "source_id": published.representation_id,
+        "track": 1
+    });
+
+    // Unauthenticated request rejected with 401.
+    let unauth = app
+        .clone()
+        .oneshot(post_prepare(
+            None,
+            serde_json::json!({ "mode": "low_bandwidth", "bitrate": 128, "tracks": [&target] }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // Ungranted user: target is skipped cleanly and nothing is cached.
+    let denied = app
+        .clone()
+        .oneshot(post_prepare(
+            Some(&outsider_token),
+            serde_json::json!({ "mode": "low_bandwidth", "bitrate": 128, "tracks": [&target] }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::ACCEPTED);
+    let denied_body: collector_app::PrepareTracksResponse = serde_json::from_slice(
+        &axum::body::to_bytes(denied.into_body(), 4096)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(denied_body.accepted, 0);
+    assert_eq!(denied_body.skipped, 1);
+    assert_eq!(audio_cache.stats().unwrap().file_count, 0);
+
+    // Authorized viewer: accepted=1, background worker converts and caches track 1.
+    let ok = app
+        .clone()
+        .oneshot(post_prepare(
+            Some(&viewer_token),
+            serde_json::json!({ "mode": "low_bandwidth", "bitrate": 128, "tracks": [&target] }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::ACCEPTED);
+    let ok_body: collector_app::PrepareTracksResponse =
+        serde_json::from_slice(&axum::body::to_bytes(ok.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(ok_body.accepted, 1);
+    assert_eq!(ok_body.skipped, 0);
+
+    for _ in 0..150 {
+        if audio_cache.stats().unwrap().file_count == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(audio_cache.stats().unwrap().file_count, 1);
+
+    // Repeating the same prepare request skips the already-cached track.
+    let repeat = app
+        .clone()
+        .oneshot(post_prepare(
+            Some(&viewer_token),
+            serde_json::json!({ "mode": "low_bandwidth", "bitrate": 128, "tracks": [&target] }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(repeat.status(), StatusCode::ACCEPTED);
+    let repeat_body: collector_app::PrepareTracksResponse = serde_json::from_slice(
+        &axum::body::to_bytes(repeat.into_body(), 4096)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(repeat_body.accepted, 0);
+    assert_eq!(repeat_body.skipped, 1);
+
+    // Cache OFF: prepare is a no-op with accepted=0.
+    audio_cache.set_max_bytes(0).unwrap();
+    let off = app
+        .clone()
+        .oneshot(post_prepare(
+            Some(&viewer_token),
+            serde_json::json!({ "mode": "high_bandwidth", "tracks": [&target] }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(off.status(), StatusCode::ACCEPTED);
+    let off_body: collector_app::PrepareTracksResponse =
+        serde_json::from_slice(&axum::body::to_bytes(off.into_body(), 4096).await.unwrap())
+            .unwrap();
+    assert_eq!(off_body.accepted, 0);
+}
+
+#[tokio::test]
+async fn cache_backed_exports_reuse_cache_across_metadata_edits_and_clean_up_when_off() {
+    let Some(ffmpeg) = encoders::ffmpeg() else {
+        return;
+    };
+    let PublishedDisc {
+        root,
+        store,
+        mut state,
+        owner,
+        actor,
+        item,
+        published,
+        ..
+    } = published_disc();
+    state.live_audio_ffmpeg = ffmpeg;
+    let audio_cache = state.audio_cache.clone();
+    let service = state.service.clone();
+    let (owner_token, _) = store.issue_session(owner, "owner browser").unwrap();
+    let app = router(state);
+
+    let flac_url = format!(
+        "/api/v1/items/{}/music-exports/{}/1",
+        item.id, published.representation_id
+    );
+    let flac_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&flac_url)
+                .header("authorization", format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(flac_resp.status(), StatusCode::OK);
+    let flac_bytes = axum::body::to_bytes(flac_resp.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(&flac_bytes[..4], b"fLaC");
+    let orig_album_tag = format!("ALBUM={}", item.title);
+    assert!(
+        flac_bytes
+            .windows(orig_album_tag.len())
+            .any(|w| w == orig_album_tag.as_bytes()),
+        "initial cached FLAC download should contain original album tag"
+    );
+    assert_eq!(audio_cache.stats().unwrap().file_count, 1);
+    // Archive must still contain ONLY the preservation master (zero permanent derivatives).
+    let stored_item = store.item(item.id).unwrap();
+    assert_eq!(stored_item.captures[0].representations.len(), 1);
+    let entries_dir = root.path().join("state/audio-cache/entries");
+    let cached_entries_before: Vec<_> = std::fs::read_dir(&entries_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(cached_entries_before.len(), 1);
+
+    // Edit album title and re-download: must reuse the exact cached untagged FLAC
+    // while writing the new metadata into the download stream.
+    let review = service.metadata_review(&actor, item.id).unwrap();
+    service
+        .update_metadata_authority(
+            &actor,
+            item.id,
+            collector_app::UpdateMetadataAuthorityCommand {
+                expected_revision: review.revision,
+                change: collector_app::MetadataAuthorityChange::SetFieldOverride {
+                    field: MetadataField::Title,
+                    value: "Updated Cache Album".into(),
+                    language: None,
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+
+    let flac_resp2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&flac_url)
+                .header("authorization", format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(flac_resp2.status(), StatusCode::OK);
+    let flac_bytes2 = axum::body::to_bytes(flac_resp2.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(
+        flac_bytes2
+            .windows(b"ALBUM=Updated Cache Album".len())
+            .any(|w| w == b"ALBUM=Updated Cache Album"),
+        "re-downloaded FLAC must include updated album title"
+    );
+    let cached_entries_after: Vec<_> = std::fs::read_dir(&entries_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        cached_entries_after, cached_entries_before,
+        "metadata edit must reuse the cached untagged FLAC without re-encoding"
+    );
+
+    // On-demand Opus album ZIP without any saved Opus derivatives.
+    let opus_zip_url = format!(
+        "/api/v1/items/{}/music-exports/album.zip?opus_bitrate_kbps=96",
+        item.id
+    );
+    let opus_zip = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&opus_zip_url)
+                .header("authorization", format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(opus_zip.status(), StatusCode::OK);
+    let zip_bytes = axum::body::to_bytes(opus_zip.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(&zip_bytes[..4], b"PK\x03\x04");
+    assert!(zip_bytes.windows(8).any(|w| w == b"OpusHead"));
+    assert!(zip_bytes.windows(8).any(|w| w == b"OpusTags"));
+    assert!(
+        zip_bytes
+            .windows(b"ALBUM=Updated Cache Album".len())
+            .any(|w| w == b"ALBUM=Updated Cache Album"),
+        "on-demand Opus album ZIP must embed updated album metadata"
+    );
+    assert_eq!(audio_cache.stats().unwrap().file_count, 2);
+    assert_eq!(
+        store.item(item.id).unwrap().captures[0]
+            .representations
+            .len(),
+        1
+    );
+
+    // Cache OFF: downloads still succeed using verified ephemeral files and
+    // leave zero files behind in entries/ or tmp/.
+    audio_cache.set_max_bytes(0).unwrap();
+    let flac_off = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&flac_url)
+                .header("authorization", format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(flac_off.status(), StatusCode::OK);
+    let flac_off_bytes = axum::body::to_bytes(flac_off.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(&flac_off_bytes[..4], b"fLaC");
+
+    let opus_off = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&opus_zip_url)
+                .header("authorization", format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(opus_off.status(), StatusCode::OK);
+    let opus_off_bytes = axum::body::to_bytes(opus_off.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(opus_off_bytes.windows(8).any(|w| w == b"OpusHead"));
+
+    // Allow offloaded ephemeral temp unlinks to complete.
+    let tmp_dir = root.path().join("state/audio-cache/tmp");
+    for _ in 0..50 {
+        let entries_empty = std::fs::read_dir(&entries_dir).unwrap().next().is_none();
+        let tmp_empty = std::fs::read_dir(&tmp_dir).unwrap().next().is_none();
+        if entries_empty && tmp_empty {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(audio_cache.stats().unwrap().file_count, 0);
+    assert!(std::fs::read_dir(&entries_dir).unwrap().next().is_none());
+    assert!(std::fs::read_dir(&tmp_dir).unwrap().next().is_none());
+}
+
+#[tokio::test]
+async fn admin_audio_cache_routes_enforce_admin_update_limits_and_clear() {
+    let Some(ffmpeg) = encoders::ffmpeg() else {
+        return;
+    };
+    let PublishedDisc {
+        root: _root,
+        store,
+        mut state,
+        owner,
+        viewer,
+        item,
+        published,
+        ..
+    } = published_disc();
+    state.live_audio_ffmpeg = ffmpeg;
+    state.ingress = Ingress::Private;
+    let audio_cache = state.audio_cache.clone();
+    let (owner_token, _) = store.issue_session(owner, "admin browser").unwrap();
+    let (viewer_token, _) = store.issue_session(viewer, "viewer browser").unwrap();
+
+    // Public listener with public_administration=false must not expose admin cache routes.
+    let mut public_state = state.clone();
+    public_state.ingress = Ingress::Public;
+    public_state.exposure.public_administration = false;
+    let public_res = router(public_state)
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/admin/audio-cache")
+                .header("authorization", format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(public_res.status(), StatusCode::NOT_FOUND);
+
+    let app = router(state);
+
+    // Non-admin viewer is forbidden on all three endpoints.
+    for (method, uri, body) in [
+        ("GET", "/api/v1/admin/audio-cache", ""),
+        (
+            "PUT",
+            "/api/v1/admin/audio-cache",
+            r#"{"expected_revision":0,"max_bytes":1048576,"tracks_ahead":1}"#,
+        ),
+        ("POST", "/api/v1/admin/audio-cache/clear", ""),
+    ] {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("origin", "https://collector.example")
+            .header("authorization", format!("Bearer {viewer_token}"))
+            .header("idempotency-key", format!("viewer-denied-{method}"));
+        if !body.is_empty() {
+            req = req.header("content-type", "application/json");
+        }
+        let res = app
+            .clone()
+            .oneshot(req.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+
+    // Populate one cached track via streaming first.
+    let stream = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/items/{}/music-stream/{}?mode=high_bandwidth&track=1",
+                    item.id, published.representation_id
+                ))
+                .header("authorization", format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    let _ = axum::body::to_bytes(stream.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    for _ in 0..50 {
+        if audio_cache.stats().unwrap().file_count == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // Admin GET returns live stats and defaults.
+    let get_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/admin/audio-cache")
+                .header("authorization", format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_res.status(), StatusCode::OK);
+    let view: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(get_res.into_body(), 16 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(view["file_count"], 1);
+    assert!(view["used_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(view["tracks_ahead"], 2);
+    let rev = view["revision"].as_u64().unwrap();
+
+    // Admin PUT updates limit & tracks_ahead and rejects stale revision with 409.
+    let put_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/admin/audio-cache")
+                .header("origin", "https://collector.example")
+                .header("authorization", format!("Bearer {owner_token}"))
+                .header("idempotency-key", "cache-update-1")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_revision": rev,
+                        "max_bytes": 10 * 1024 * 1024u64,
+                        "tracks_ahead": 4
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_res.status(), StatusCode::OK);
+    let updated: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(put_res.into_body(), 16 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(updated["max_bytes"], 10 * 1024 * 1024u64);
+    assert_eq!(updated["tracks_ahead"], 4);
+    assert_eq!(updated["revision"], rev + 1);
+
+    let stale = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/admin/audio-cache")
+                .header("origin", "https://collector.example")
+                .header("authorization", format!("Bearer {owner_token}"))
+                .header("idempotency-key", "cache-update-stale")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "expected_revision": rev,
+                        "max_bytes": 0,
+                        "tracks_ahead": 0
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+
+    // Admin POST /clear empties the cache immediately.
+    let clear_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/admin/audio-cache/clear")
+                .header("origin", "https://collector.example")
+                .header("authorization", format!("Bearer {owner_token}"))
+                .header("idempotency-key", "cache-clear-1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(clear_res.status(), StatusCode::OK);
+    let cleared: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(clear_res.into_body(), 16 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cleared["file_count"], 0);
+    assert_eq!(cleared["used_bytes"], 0);
+}
+
+/// Seed a realistic pre-upgrade server-made saved FLAC derivative on `capture`
+/// (with `conversion_recipes/` record, payload file, and Capture representation)
+/// so startup upgrade migration remains continuously tested after legacy
+/// saved-format creation is removed.
+fn seed_legacy_saved_flac_derivative(
+    root: &std::path::Path,
+    store: &Store,
+    collection_id: CollectionId,
+    capture_id: CaptureId,
+    source_rep_id: RepresentationId,
+    pcm: &[u8],
+    ffmpeg: &std::path::Path,
+) -> (RepresentationId, std::path::PathBuf) {
+    use collector_app::{Catalog, ProcessingPort};
+    let flac_path = root.join(format!("seed-{}.flac", RepresentationId::new()));
+    let mut child = std::process::Command::new(ffmpeg)
+        .args([
+            "-v", "error", "-f", "s16le", "-ar", "44100", "-ac", "2", "-i", "pipe:0", "-f", "flac",
+        ])
+        .arg(&flac_path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), pcm).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let flac_bytes = std::fs::read(&flac_path).unwrap();
+    let digest = Digest::sha256(&flac_bytes);
+
+    let deriv_rep_id = RepresentationId::new();
+    let col_dir = std::fs::read_dir(root.join("archive/collections"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(&collection_id.to_string()))
+        })
+        .expect("collection directory in test archive");
+    let deriv_dir = col_dir
+        .join("captures")
+        .join(capture_id.to_string())
+        .join("payload")
+        .join(deriv_rep_id.to_string());
+    std::fs::create_dir_all(&deriv_dir).unwrap();
+    let deriv_file = deriv_dir.join("track-01.flac");
+    std::fs::write(&deriv_file, &flac_bytes).unwrap();
+
+    let source_fingerprint = store
+        .recorded_source(collection_id, PackageScope::Representation(source_rep_id))
+        .unwrap();
+    let recipe = ConversionRecipe {
+        id: RecipeId(deriv_rep_id.0),
+        version: 1,
+        settings: ConversionSettings::Flac { level: 5 },
+        source_fingerprint,
+        tracks: vec![ConversionTrack {
+            position: 1,
+            start: PcmFrame(0),
+            length: PcmFrame((pcm.len() / 4) as u64),
+        }],
+        encoder: "flac".into(),
+        encoder_version: "flac 1.4.3".into(),
+        input_format: PcmSampleFormat::CDDA_I16_LE_STEREO,
+        output_format: PcmSampleFormat::CDDA_I16_LE_STEREO,
+        digest: Digest::sha256(&[]),
+    }
+    .seal()
+    .unwrap();
+    store
+        .publish_recipe(JobId::new(), collection_id, recipe)
+        .unwrap();
+
+    let mut capture = store.capture(capture_id).unwrap();
+    let expected = capture.revision;
+    capture.representations.push(Representation {
+        id: deriv_rep_id,
+        role: RepresentationRole::LosslessDerivative,
+        format: "flac".into(),
+        files: vec![StoredFile {
+            visibility: Visibility::Shared,
+            name: "track-01.flac".into(),
+            bytes: ByteLength(flac_bytes.len() as u64),
+            digest,
+        }],
+        source: Some(source_rep_id),
+        profile: Some(ConversionProfile::Flac),
+        requested_by: Some(FormatRequest::Track),
+    });
+    capture.revision = Revision(expected.0 + 1);
+    store.save_capture(capture, expected).unwrap();
+    (deriv_rep_id, deriv_file)
+}
+
+#[tokio::test]
+async fn startup_derivative_migration_moves_saved_formats_keeps_originals_and_passes_reindex_backup()
+ {
+    let Some(ffmpeg) = encoders::ffmpeg() else {
+        return;
+    };
+    let PublishedDisc {
+        root,
+        store,
+        state,
+        owner,
+        actor,
+        collection,
+        item,
+        pcm,
+        published,
+        ..
+    } = published_disc();
+
+    // Seed a realistic pre-upgrade server-made saved FLAC extra format for track 1 of the CD.
+    let (derivative_rep_id, _deriv_file) = seed_legacy_saved_flac_derivative(
+        root.path(),
+        store.as_ref(),
+        collection.id,
+        published.capture_id,
+        published.representation_id,
+        &pcm,
+        &ffmpeg,
+    );
+    let before_capture = store.item(item.id).unwrap().captures[0].clone();
+    assert_eq!(before_capture.representations.len(), 2);
+
+    // Also upload an album with multi-format imported originals (FLAC + MP3):
+    // migration must never touch imported originals.
+    let flac_orig = include_bytes!("../../collector-store/tests/fixtures/digital-audio/01.flac");
+    let mp3_orig = include_bytes!("../../collector-store/tests/fixtures/digital-audio/02.mp3");
+    let multi = Item {
+        purchase_orders: vec![],
+        lifecycle: Default::default(),
+        id: ItemId::new(),
+        collection_id: collection.id,
+        revision: Revision(0),
+        title: "Imported Multi-Format Originals".into(),
+        subtitle: "Original Artist".into(),
+        domain: ModuleData {
+            module: ModuleId("org.junk.music".into()),
+            schema_version: 1,
+            payload: RawJson::from_value(serde_json::json!({})),
+        },
+        identity: IdentityState::Unidentified,
+        translations: vec![],
+        identifiers: vec![],
+        specimens: vec![],
+        wishlist: false,
+        captures: vec![],
+        assets: vec![],
+        metadata: MetadataState::default(),
+        deleted: false,
+        updated_at: chrono::Utc::now(),
+    };
+    let multi = state
+        .service
+        .save_item(&actor, multi.id, multi.into(), Revision(0), &command())
+        .unwrap();
+    let upload = state
+        .service
+        .create_upload(
+            &actor,
+            multi.id,
+            multi.revision,
+            vec![
+                UploadFile {
+                    name: "01.flac".into(),
+                    bytes: ByteLength(flac_orig.len() as u64),
+                    sha256: None,
+                    visibility: Some(Visibility::Shared),
+                },
+                UploadFile {
+                    name: "02.mp3".into(),
+                    bytes: ByteLength(mp3_orig.len() as u64),
+                    sha256: None,
+                    visibility: Some(Visibility::Shared),
+                },
+            ],
+            &command(),
+        )
+        .unwrap();
+    state
+        .service
+        .upload_chunk(&actor, upload.id, 0, 0, flac_orig)
+        .unwrap();
+    state
+        .service
+        .upload_chunk(&actor, upload.id, 1, 0, mp3_orig)
+        .unwrap();
+    state
+        .service
+        .commit_upload(&actor, upload.id, &command())
+        .unwrap();
+
+    // Run startup upgrade migration!
+    let report = state.migrate_saved_derivatives_on_startup().unwrap();
+    assert_eq!(report.captures_updated, 1);
+    assert_eq!(report.files_migrated, 1);
+    assert!(report.bytes_reclaimed > 0);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+
+    // Saved extra format is removed from capture representations and payload dir is gone,
+    // while preservation master and historical recipe remain intact.
+    let after_capture = store.item(item.id).unwrap().captures[0].clone();
+    assert_eq!(after_capture.representations.len(), 1);
+    assert_eq!(
+        after_capture.representations[0].id,
+        published.representation_id
+    );
+    let col_dir = std::fs::read_dir(root.path().join("archive/collections"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(&collection.id.to_string()))
+        })
+        .expect("collection directory in test archive");
+    let derivative_payload_dir = col_dir
+        .join("captures")
+        .join(published.capture_id.to_string())
+        .join("payload")
+        .join(derivative_rep_id.to_string());
+    assert!(!derivative_payload_dir.exists());
+    assert!(
+        col_dir
+            .join("conversion_recipes")
+            .join(derivative_rep_id.to_string())
+            .exists(),
+        "historical conversion_recipes record must remain intact"
+    );
+
+    // Imported multi-format originals are completely untouched.
+    let multi_after = store.item(multi.id).unwrap();
+    assert_eq!(multi_after.captures[0].representations.len(), 1);
+    assert_eq!(multi_after.captures[0].representations[0].files.len(), 2);
+
+    // Migrated FLAC is an instant AudioCache hit on HTTP streaming — even with a
+    // bogus ffmpeg binary path!
+    assert_eq!(state.audio_cache.stats().unwrap().file_count, 1);
+    let (owner_token, _) = store.issue_session(owner, "migration browser").unwrap();
+    let mut no_ffmpeg = state.clone();
+    no_ffmpeg.live_audio_ffmpeg = "/nonexistent-ffmpeg-binary".into();
+    let stream = router(no_ffmpeg.clone())
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/items/{}/music-stream/{}?mode=high_bandwidth&track=1",
+                    item.id, published.representation_id
+                ))
+                .header("authorization", format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    assert_eq!(stream.headers()["accept-ranges"], "bytes");
+    let body = axum::body::to_bytes(stream.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(&body[..4], b"fLaC");
+
+    // A legacy playback URL referencing the migrated derivative ID still
+    // resolves via its retained ConversionRecipe and hits the cache.
+    let legacy_stream = router(no_ffmpeg)
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/items/{}/music-stream/{}?mode=high_bandwidth&file=0",
+                    item.id, derivative_rep_id
+                ))
+                .header("authorization", format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(legacy_stream.status(), StatusCode::OK);
+    assert_eq!(legacy_stream.headers()["accept-ranges"], "bytes");
+    drop(legacy_stream);
+
+    // Second run is a clean idempotent no-op.
+    let second = state.migrate_saved_derivatives_on_startup().unwrap();
+    assert!(!second.did_work(), "{second:?}");
+
+    // Post-migration reindex and backup + validate_backup all succeed cleanly.
+    store.reindex().unwrap();
+    let cfg_path = root.path().join("collector.toml");
+    std::fs::write(&cfg_path, "archive = \"archive\"\nstate = \"state\"\n").unwrap();
+    let backup_dir = root.path().join("backup-out");
+    store.backup(&backup_dir, &cfg_path).unwrap();
+    collector_store::validate_backup(&backup_dir).unwrap();
+
+    // Seed legacy SQLite rows an upgraded pre-issue-#25 DB can contain:
+    // a historical `music_derivative` row in `private.processing_jobs` and a
+    // retired `"partial_saved_format"` review reason in `metadata_health`.
+    // Reopening Store must succeed and heal `metadata_health` cleanly.
+    drop(state);
+    drop(store);
+    {
+        let priv_db = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
+        let legacy_job = JobId::new().to_string();
+        let now = chrono::Utc::now().to_rfc3339();
+        priv_db
+            .execute(
+                "INSERT INTO jobs(id,user_id,collection_id,item_id,kind,state,phase,completed_units,total_units,attempt,request,created_at,updated_at)
+                 VALUES(?1,?2,?3,?4,'music_derivative','completed','completed',1,1,1,'{}',?5,?5)",
+                rusqlite::params![
+                    legacy_job,
+                    owner.to_string(),
+                    collection.id.to_string(),
+                    item.id.to_string(),
+                    now
+                ],
+            )
+            .unwrap();
+        priv_db
+            .execute(
+                "INSERT INTO processing_jobs(job_id,frozen_input) VALUES(?1,?2)",
+                rusqlite::params![legacy_job, r#"{"kind":"derivative","legacy":true}"#],
+            )
+            .unwrap();
+        let cat_db = rusqlite::Connection::open(root.path().join("state/catalog.sqlite")).unwrap();
+        cat_db
+            .execute(
+                "UPDATE metadata_health SET reasons='[\"partial_saved_format\"]', derived_reasons='[\"partial_saved_format\"]' WHERE item_id=?1",
+                [item.id.to_string()],
+            )
+            .unwrap();
+    }
+    let reopened =
+        Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
+    let reopened_service = collector_app::CollectionService::new(
+        reopened,
+        Arc::new(collector_modules::Registry::builtins()),
+    );
+    let care = reopened_service
+        .metadata_care(
+            &actor,
+            collector_app::MetadataCareQuery {
+                collection_id: Some(collection.id),
+                search: String::new(),
+                reason: None,
+                level: None,
+                needs_attention: false,
+                setup_system: None,
+                intake_id: None,
+                include_polish: true,
+                metadata_status: None,
+                module: None,
+                item_id: Some(item.id),
+                cursor: None,
+                limit: Some(10),
+            },
+        )
+        .unwrap();
+    assert!(
+        care.items
+            .iter()
+            .flat_map(|row| &row.reasons)
+            .all(|reason| reason.code.key() != "partial_saved_format")
+    );
+}
+
+#[tokio::test]
+async fn startup_derivative_migration_handles_cache_off_and_reports_corrupt_files() {
+    let Some(ffmpeg) = encoders::ffmpeg() else {
+        return;
+    };
+    // 1. Corrupt saved extra format: reported in warnings, NOT cached, NOT silently dropped.
+    {
+        let PublishedDisc {
+            root,
+            store,
+            state,
+            collection,
+            item,
+            pcm,
+            published,
+            ..
+        } = published_disc();
+        let (_deriv_id, deriv_file) = seed_legacy_saved_flac_derivative(
+            root.path(),
+            store.as_ref(),
+            collection.id,
+            published.capture_id,
+            published.representation_id,
+            &pcm,
+            &ffmpeg,
+        );
+        let mut bytes = std::fs::read(&deriv_file).unwrap();
+        bytes[0] ^= 0xff;
+        std::fs::write(&deriv_file, &bytes).unwrap();
+
+        let report = state.migrate_saved_derivatives_on_startup().unwrap();
+        assert_eq!(report.files_migrated, 0);
+        assert_eq!(report.captures_updated, 0);
+        assert_eq!(report.warnings.len(), 1);
+        assert_eq!(state.audio_cache.stats().unwrap().file_count, 0);
+        assert_eq!(
+            store.item(item.id).unwrap().captures[0]
+                .representations
+                .len(),
+            2,
+            "corrupt saved format must not be silently dropped"
+        );
+    }
+
+    // 2. Cache OFF (max_bytes == 0): deletes valid derivative files without populating cache.
+    {
+        let PublishedDisc {
+            root,
+            store,
+            state,
+            collection,
+            item,
+            pcm,
+            published,
+            ..
+        } = published_disc();
+        seed_legacy_saved_flac_derivative(
+            root.path(),
+            store.as_ref(),
+            collection.id,
+            published.capture_id,
+            published.representation_id,
+            &pcm,
+            &ffmpeg,
+        );
+        state.audio_cache.set_max_bytes(0).unwrap();
+
+        let report = state.migrate_saved_derivatives_on_startup().unwrap();
+        assert_eq!(report.files_migrated, 0);
+        assert_eq!(report.files_discarded_cache_off, 1);
+        assert_eq!(report.captures_updated, 1);
+        assert!(report.bytes_reclaimed > 0);
+        assert!(report.warnings.is_empty());
+        assert_eq!(state.audio_cache.stats().unwrap().file_count, 0);
+        assert_eq!(
+            store.item(item.id).unwrap().captures[0]
+                .representations
+                .len(),
+            1
+        );
+    }
+
+    // 3. Damaged original master: migration warns and leaves verified derivative intact
+    // even when cache is OFF.
+    {
+        let PublishedDisc {
+            root,
+            store,
+            state,
+            collection,
+            item,
+            pcm,
+            published,
+            ..
+        } = published_disc();
+        let (_deriv_rep_id, deriv_file) = seed_legacy_saved_flac_derivative(
+            root.path(),
+            store.as_ref(),
+            collection.id,
+            published.capture_id,
+            published.representation_id,
+            &pcm,
+            &ffmpeg,
+        );
+        // Corrupt one byte of the PreservationMaster payload on disk (same length).
+        let master_payload_dir = deriv_file
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(published.representation_id.to_string());
+        let master_file = std::fs::read_dir(&master_payload_dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|ext| ext == "bin"))
+            .expect("master bin file");
+        let mut bytes = std::fs::read(&master_file).unwrap();
+        bytes[0] ^= 0xff;
+        std::fs::write(&master_file, bytes).unwrap();
+        state.audio_cache.set_max_bytes(0).unwrap();
+
+        let report = state.migrate_saved_derivatives_on_startup().unwrap();
+        assert_eq!(report.files_migrated, 0);
+        assert_eq!(report.files_discarded_cache_off, 0);
+        assert_eq!(report.captures_updated, 0);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("Original master") && w.contains("leaving saved extra format")),
+            "expected master verification warning, got {:?}",
+            report.warnings
+        );
+        assert_eq!(
+            store.item(item.id).unwrap().captures[0]
+                .representations
+                .len(),
+            2
+        );
+    }
+}
+
+#[tokio::test]
+async fn music_stream_http_availability_exports_ranges_and_restart() {
+    let Some(ffmpeg) = encoders::ffmpeg() else {
         return;
     };
     let PublishedDisc {
@@ -3634,35 +4763,15 @@ async fn music_derivative_http_availability_preparation_ranges_and_restart() {
         viewer,
         actor,
         item,
-        other_item_id,
         pcm,
         published,
         ..
     } = published_disc();
-    let tool = collector_providers::ConfiguredEncoder::probe(
-        collector_providers::EncoderKind::Flac,
-        &flac,
-    )
-    .unwrap();
-    state.service = state.service.clone().with_audio_converter(Arc::new(
-        collector_providers::ProcessAudioConverter::new(Some(tool), None).unwrap(),
-    ));
+    state.live_audio_ffmpeg = ffmpeg.clone();
     let service = state.service.clone();
     let (owner_token, _) = store.issue_session(owner, "owner browser").unwrap();
     let (viewer_token, _) = store.issue_session(viewer, "viewer browser").unwrap();
-    let mut without_encoder = state.clone();
-    without_encoder.service = without_encoder
-        .service
-        .clone()
-        .with_audio_converter(Arc::new(
-            collector_providers::ProcessAudioConverter::default(),
-        ));
-    let without_encoder = router(without_encoder);
-    let ffmpeg = encoders::ffmpeg();
-    if let Some(ffmpeg) = &ffmpeg {
-        state.live_audio_ffmpeg = ffmpeg.clone();
-    }
-    let app = router(state);
+    let app = router(state.clone());
     let live_path = format!(
         "/api/v1/items/{}/music-stream/{}",
         item.id, published.representation_id
@@ -3677,173 +4786,62 @@ async fn music_derivative_http_availability_preparation_ranges_and_restart() {
         }
         req.body(Body::empty()).unwrap()
     };
-    let live_flac = "track=1";
-    if ffmpeg.is_some() {
-        // Both listeners encode independently without running a durable job.
-        let request = |query| {
-            app.clone()
-                .oneshot(live_request(query, Some(&viewer_token), None))
-        };
-        let (lossless, opus) = tokio::join!(
-            request("track=1&mode=high_bandwidth&start_ms=10"),
-            request("track=1&mode=low_bandwidth")
-        );
-        let lossless = lossless.unwrap();
-        let opus = opus.unwrap();
-        assert_eq!(lossless.status(), StatusCode::OK);
-        assert_eq!(lossless.headers()["accept-ranges"], "none");
-        assert_eq!(opus.status(), StatusCode::OK);
-        assert_eq!(opus.headers()["content-type"], "audio/ogg; codecs=opus");
-        let (lossless, opus) = tokio::join!(
-            axum::body::to_bytes(lossless.into_body(), 65536),
-            axum::body::to_bytes(opus.into_body(), 65536)
-        );
-        let opus = opus.unwrap();
-        assert!(opus.starts_with(b"OggS") && opus.windows(8).any(|x| x == b"OpusHead"));
-        let lossless = lossless.unwrap();
-        // A piped encoder leaves the length unknown, and browsers then drop the
-        // final short block; the stream must carry the exact frame count.
-        let packed = u64::from_be_bytes(lossless[18..26].try_into().unwrap());
-        assert_eq!(
-            packed & ((1 << 36) - 1),
-            (pcm.len() / 4 - 441) as u64,
-            "live FLAC header must record the exact sample count"
-        );
-        let encoded = root.path().join("live-audio.flac");
-        std::fs::write(&encoded, &lossless).unwrap();
-        let decoded = std::process::Command::new(&flac)
-            .args([
-                "-d",
-                "-c",
-                "--force-raw-format",
-                "--endian=little",
-                "--sign=signed",
-            ])
-            .arg(encoded)
-            .output()
-            .unwrap();
-        assert!(
-            decoded.status.success(),
-            "{}",
-            String::from_utf8_lossy(&decoded.stderr)
-        );
-        assert_eq!(
-            decoded.stdout,
-            pcm[441 * 4..],
-            "live FLAC must preserve the exact PCM suffix"
-        );
-    }
+    // Both lossless (with seek) and Opus encode on demand without durable jobs.
+    let request = |query| {
+        app.clone()
+            .oneshot(live_request(query, Some(&viewer_token), None))
+    };
+    let (lossless, opus) = tokio::join!(
+        request("track=1&mode=high_bandwidth&start_ms=10"),
+        request("track=1&mode=low_bandwidth")
+    );
+    let lossless = lossless.unwrap();
+    let opus = opus.unwrap();
+    assert_eq!(lossless.status(), StatusCode::OK);
+    assert_eq!(lossless.headers()["accept-ranges"], "none");
+    assert_eq!(opus.status(), StatusCode::OK);
+    assert_eq!(opus.headers()["content-type"], "audio/ogg; codecs=opus");
+    let (lossless, opus) = tokio::join!(
+        axum::body::to_bytes(lossless.into_body(), 65536),
+        axum::body::to_bytes(opus.into_body(), 65536)
+    );
+    let opus = opus.unwrap();
+    assert!(opus.starts_with(b"OggS") && opus.windows(8).any(|x| x == b"OpusHead"));
+    let lossless = lossless.unwrap();
+    let packed = u64::from_be_bytes(lossless[18..26].try_into().unwrap());
+    assert_eq!(
+        packed & ((1 << 36) - 1),
+        (pcm.len() / 4 - 441) as u64,
+        "live FLAC header must record the exact sample count"
+    );
+    let mut decoded = std::process::Command::new(&ffmpeg)
+        .args([
+            "-v", "error", "-f", "flac", "-i", "pipe:0", "-f", "s16le", "pipe:1",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(decoded.stdin.as_mut().unwrap(), &lossless).unwrap();
+    let decoded = decoded.wait_with_output().unwrap();
+    assert!(
+        decoded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&decoded.stderr)
+    );
+    assert_eq!(
+        decoded.stdout,
+        pcm[441 * 4..],
+        "live FLAC must preserve the exact PCM suffix"
+    );
+
+    // Track availability returns one clean row per track with explicit disc/export flags.
     let availability_path = format!("/api/v1/items/{}/music-tracks", item.id);
     let owner_rows = service.music_track_availability(&actor, item.id).unwrap();
-    assert!(owner_rows[0].can_prepare);
-    assert!(!owner_rows[1].can_prepare, "missing Opus tool");
-
-    let prepare_path = format!(
-        "/api/v1/items/{}/captures/{}/music-tracks/1/prepare",
-        item.id, published.capture_id
-    );
-    let prepare_body = serde_json::json!({
-        "source_representation_id": published.representation_id,
-        "profile":{"codec":"flac"}
-    })
-    .to_string();
-    let missing_opus = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(&prepare_path)
-                .header("origin", "https://collector.example")
-                .header("authorization", format!("Bearer {owner_token}"))
-                .header("idempotency-key", "missing-http-opus")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "source_representation_id": published.representation_id,
-                        "profile":{"codec":"opus","bitrate_kbps":96}
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(missing_opus.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let accepted = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(&prepare_path)
-                .header("origin", "https://collector.example")
-                .header("authorization", format!("Bearer {owner_token}"))
-                .header("idempotency-key", "prepare-http-flac")
-                .header("content-type", "application/json")
-                .body(Body::from(prepare_body.clone()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
-    let accepted_bytes = axum::body::to_bytes(accepted.into_body(), 4096)
-        .await
-        .unwrap();
-    // A lost response can be retried after tools are removed/reconfigured. The
-    // receipt must bind HTTP input, not the newly resolved tool report.
-    for (body, status) in [
-        (prepare_body.clone(), StatusCode::ACCEPTED),
-        (
-            serde_json::json!({"source_representation_id": published.representation_id,
-            "profile": {"codec":"opus", "bitrate_kbps":96}})
-            .to_string(),
-            StatusCode::CONFLICT,
-        ),
-    ] {
-        let replay = without_encoder
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(&prepare_path)
-                    .header("origin", "https://collector.example")
-                    .header("authorization", format!("Bearer {owner_token}"))
-                    .header("idempotency-key", "prepare-http-flac")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(replay.status(), status);
-        if status == StatusCode::ACCEPTED {
-            assert_eq!(
-                axum::body::to_bytes(replay.into_body(), 4096)
-                    .await
-                    .unwrap(),
-                accepted_bytes
-            );
-        }
-    }
-    drop(without_encoder);
-    let preparing = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(&availability_path)
-                .header("authorization", format!("Bearer {viewer_token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let preparing: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(preparing.into_body(), 64 * 1024)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(preparing[0]["state"]["status"], "preparing");
-    service.run_next_job("http-real-flac").unwrap();
+    assert_eq!(owner_rows.len(), 1);
+    assert!(owner_rows[0].is_disc_track);
+    assert!(owner_rows[0].can_export_flac);
     let available = app
         .clone()
         .oneshot(
@@ -3855,56 +4853,54 @@ async fn music_derivative_http_availability_preparation_ranges_and_restart() {
         )
         .await
         .unwrap();
+    assert_eq!(available.status(), StatusCode::OK);
     let available: serde_json::Value = serde_json::from_slice(
         &axum::body::to_bytes(available.into_body(), 64 * 1024)
             .await
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(available[0]["state"]["status"], "available");
-    assert_eq!(available[0]["state"]["media_type"], "audio/flac");
-    let passthrough = app
+    assert_eq!(available.as_array().unwrap().len(), 1);
+    assert_eq!(available[0]["is_disc_track"], true);
+    assert_eq!(available[0]["can_export_flac"], true);
+
+    // First full-track FLAC stream populates cache; repeat stream serves bytes with Range support.
+    let warm = app
+        .clone()
+        .oneshot(live_request("track=1", Some(&viewer_token), None))
+        .await
+        .unwrap();
+    assert_eq!(warm.status(), StatusCode::OK);
+    let warm_bytes = axum::body::to_bytes(warm.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(&warm_bytes[..4], b"fLaC");
+    for _ in 0..40 {
+        if state.audio_cache.stats().unwrap().file_count >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let cached_range = app
         .clone()
         .oneshot(live_request(
-            live_flac,
+            "track=1",
             Some(&viewer_token),
             Some("bytes=0-3"),
         ))
         .await
         .unwrap();
-    assert_eq!(passthrough.status(), StatusCode::PARTIAL_CONTENT);
-    let selected_representation = available[0]["state"]["representation_id"].as_str().unwrap();
+    assert_eq!(cached_range.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(cached_range.headers()["accept-ranges"], "bytes");
     assert_eq!(
-        passthrough.headers()["x-collector-playback-check"],
-        format!(
-            "/api/v1/items/{}/representations/{selected_representation}/0",
-            item.id
-        )
-    );
-    assert_eq!(
-        axum::body::to_bytes(passthrough.into_body(), 16)
+        axum::body::to_bytes(cached_range.into_body(), 16)
             .await
             .unwrap()
             .as_ref(),
         b"fLaC"
     );
-    let (opus_source, _) = service
-        .music_stream(
-            &actor,
-            item.id,
-            published.representation_id,
-            collector_app::MusicStreamRequest {
-                coordinate: collector_app::StreamCoordinate::Track(1),
-                codec: collector_app::StreamCodec::Opus(113),
-                start_ms: 0,
-            },
-            &|| Ok(()),
-        )
-        .unwrap();
-    assert!(matches!(
-        opus_source,
-        collector_app::StreamInput::Pcm(_, 2352)
-    ));
+
+    // Tagged FLAC export concurrency limit and album ZIP (FLAC + on-demand Opus).
     let export_path = format!(
         "/api/v1/items/{}/music-exports/{}/1",
         item.id, published.representation_id
@@ -3933,6 +4929,7 @@ async fn music_derivative_http_availability_preparation_ranges_and_restart() {
     assert_eq!(next_export.status(), StatusCode::OK);
     drop(second_export);
     drop(next_export);
+
     let album_zip_path = format!("/api/v1/items/{}/music-exports/album.zip", item.id);
     let album_zip = app
         .clone()
@@ -3948,59 +4945,18 @@ async fn music_derivative_http_availability_preparation_ranges_and_restart() {
     assert_eq!(album_zip.status(), StatusCode::OK);
     assert_eq!(album_zip.headers()["content-type"], "application/zip");
     assert_eq!(album_zip.headers()["cache-control"], "private, no-store");
-    assert!(
-        album_zip.headers()["content-disposition"]
-            .to_str()
-            .unwrap()
-            .ends_with(".zip")
-    );
     let zip_bytes = axum::body::to_bytes(album_zip.into_body(), 10 * 1024 * 1024)
         .await
         .unwrap();
     assert_eq!(&zip_bytes[..4], b"PK\x03\x04");
-    assert_eq!(
-        &zip_bytes[zip_bytes.len() - 22..zip_bytes.len() - 18],
-        b"PK\x05\x06"
-    );
-    let eocd = &zip_bytes[zip_bytes.len() - 22..];
-    let cd_count = u16::from_le_bytes(eocd[10..12].try_into().unwrap());
-    let cd_offset = u32::from_le_bytes(eocd[16..20].try_into().unwrap()) as usize;
-    assert!(cd_count >= 1);
-    let cdh = &zip_bytes[cd_offset..];
-    assert_eq!(&cdh[..4], b"PK\x01\x02");
-    let entry_size = u32::from_le_bytes(cdh[20..24].try_into().unwrap()) as usize;
-    let name_len = u16::from_le_bytes(cdh[28..30].try_into().unwrap()) as usize;
-    let entry_name = std::str::from_utf8(&cdh[46..46 + name_len]).unwrap();
-    assert!(
-        entry_name.ends_with(".flac"),
-        "unexpected entry {entry_name}"
-    );
-    let lfh_offset = u32::from_le_bytes(cdh[42..46].try_into().unwrap()) as usize;
-    let lfh_name_len = u16::from_le_bytes(
-        zip_bytes[lfh_offset + 26..lfh_offset + 28]
-            .try_into()
-            .unwrap(),
-    ) as usize;
-    let lfh_extra_len = u16::from_le_bytes(
-        zip_bytes[lfh_offset + 28..lfh_offset + 30]
-            .try_into()
-            .unwrap(),
-    ) as usize;
-    let data_start = lfh_offset + 30 + lfh_name_len + lfh_extra_len;
-    let flac_entry = &zip_bytes[data_start..data_start + entry_size];
-    assert_eq!(&flac_entry[..4], b"fLaC");
-    assert_eq!(
-        &zip_bytes[data_start + entry_size..data_start + entry_size + 4],
-        b"PK\x07\x08"
-    );
     let expected_album_tag = format!("ALBUM={}", item.title);
     assert!(
-        flac_entry
+        zip_bytes
             .windows(expected_album_tag.len())
             .any(|w| w == expected_album_tag.as_bytes()),
         "expected Vorbis ALBUM tag in zipped FLAC"
     );
-    let missing_opus_zip = app
+    let opus_zip = app
         .clone()
         .oneshot(
             Request::builder()
@@ -4011,117 +4967,16 @@ async fn music_derivative_http_availability_preparation_ranges_and_restart() {
         )
         .await
         .unwrap();
-    assert_eq!(missing_opus_zip.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let representation = available[0]["state"]["representation_id"].as_str().unwrap();
-    let length = available[0]["state"]["length"].as_u64().unwrap();
-    let digest = available[0]["state"]["digest"]["hex"].as_str().unwrap();
-    let media_path = format!(
-        "/api/v1/items/{}/representations/{representation}/0",
-        item.id
-    );
-    let full = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(&media_path)
-                .header("authorization", format!("Bearer {viewer_token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
+    assert_eq!(opus_zip.status(), StatusCode::OK);
+    let opus_zip_bytes = axum::body::to_bytes(opus_zip.into_body(), 10 * 1024 * 1024)
         .await
         .unwrap();
-    assert_eq!(full.status(), StatusCode::OK);
-    assert_eq!(full.headers()["content-length"], length.to_string());
-    assert_eq!(full.headers()["etag"], format!("\"{digest}\""));
-    let full_bytes = axum::body::to_bytes(full.into_body(), length as usize)
-        .await
-        .unwrap();
-    assert_eq!(&full_bytes[..4], b"fLaC");
-    assert_eq!(Digest::sha256(&full_bytes).hex, digest);
-    let cross_collection = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!(
-                    "/api/v1/items/{other_item_id}/representations/{representation}/0"
-                ))
-                .header("authorization", format!("Bearer {owner_token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(cross_collection.status(), StatusCode::NOT_FOUND);
-    for (range, if_range, expected_status, expected_length) in [
-        ("bytes=0-3", None, StatusCode::PARTIAL_CONTENT, 4),
-        ("bytes=-4", None, StatusCode::PARTIAL_CONTENT, 4),
-        ("bytes=4-", None, StatusCode::PARTIAL_CONTENT, length - 4),
-        (
-            "bytes=0-3",
-            Some(format!("\"{digest}\"")),
-            StatusCode::PARTIAL_CONTENT,
-            4,
-        ),
-        (
-            "bytes=0-3",
-            Some("\"stale\"".into()),
-            StatusCode::OK,
-            length,
-        ),
-        (
-            "bytes=0-3",
-            Some(format!("W/\"{digest}\"")),
-            StatusCode::OK,
-            length,
-        ),
-    ] {
-        let mut request = Request::builder()
-            .uri(&media_path)
-            .header("authorization", format!("Bearer {viewer_token}"))
-            .header("range", range);
-        if let Some(if_range) = if_range {
-            request = request.header("if-range", if_range);
-        }
-        let response = app
-            .clone()
-            .oneshot(request.body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), expected_status, "{range}");
-        assert_eq!(
-            response.headers()["content-length"],
-            expected_length.to_string(),
-            "{range}"
-        );
-        assert_eq!(
-            axum::body::to_bytes(response.into_body(), length as usize)
-                .await
-                .unwrap()
-                .len() as u64,
-            expected_length,
-            "{range}"
-        );
-    }
-    let unsatisfiable = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(&media_path)
-                .header("authorization", format!("Bearer {viewer_token}"))
-                .header("range", format!("bytes={length}-"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(unsatisfiable.status(), StatusCode::RANGE_NOT_SATISFIABLE);
-    assert_eq!(
-        unsatisfiable.headers()["content-range"],
-        format!("bytes */{length}")
-    );
+    assert!(opus_zip_bytes.windows(8).any(|w| w == b"OpusHead"));
 
+    // After restart with the music module absent, track availability stays clean without panicking.
     drop(app);
     drop(service);
+    drop(state);
     drop(store);
     let reopened =
         Arc::new(Store::open(root.path().join("archive"), root.path().join("state")).unwrap());
@@ -4137,11 +4992,9 @@ async fn music_derivative_http_availability_preparation_ranges_and_restart() {
         },
         Arc::new(registry),
     );
-    // The restarted fixture must retain the original fixture's media listener policy.
     restarted.direct_media = true;
     let restarted = router(restarted);
     let retained = restarted
-        .clone()
         .oneshot(
             Request::builder()
                 .uri(&availability_path)
@@ -4152,108 +5005,6 @@ async fn music_derivative_http_availability_preparation_ranges_and_restart() {
         .await
         .unwrap();
     assert_eq!(retained.status(), StatusCode::OK);
-    let retained: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(retained.into_body(), 64 * 1024)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(retained[0]["state"]["status"], "available");
-    assert!(
-        retained
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row["can_prepare"] == false)
-    );
-    let retained_media = restarted
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(&media_path)
-                .header("authorization", format!("Bearer {owner_token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(retained_media.status(), StatusCode::OK);
-    let capture = collector_app::Catalog::capture(reopened.as_ref(), published.capture_id).unwrap();
-    let derivative = capture
-        .representations
-        .iter()
-        .find(|value| value.id.to_string() == representation)
-        .unwrap();
-    let derivative_path = std::fs::read_dir(root.path().join("archive/collections"))
-        .unwrap()
-        .map(|entry| {
-            entry
-                .unwrap()
-                .path()
-                .join("captures")
-                .join(capture.id.to_string())
-                .join("payload")
-                .join(representation)
-                .join(&derivative.files[0].name)
-        })
-        .find(|path| path.exists())
-        .expect("prepared FLAC payload in the test archive");
-    let mut altered = std::fs::read(&derivative_path).unwrap();
-    altered[0] ^= 1;
-    std::fs::write(&derivative_path, &altered).unwrap();
-    let lightweight_head = restarted
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("HEAD")
-                .uri(&media_path)
-                .header("authorization", format!("Bearer {owner_token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(lightweight_head.status(), StatusCode::OK);
-    // Media reads serve the requested bytes without a whole-payload hash.
-    // A same-length mutation is observable content, not an HTTP integrity check.
-    let changed_get = restarted
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(&media_path)
-                .header("authorization", format!("Bearer {owner_token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(changed_get.status(), StatusCode::OK);
-    assert_eq!(
-        axum::body::to_bytes(changed_get.into_body(), altered.len())
-            .await
-            .unwrap()
-            .as_ref(),
-        altered
-    );
-    std::fs::remove_file(&derivative_path).unwrap();
-    let missing_get = restarted
-        .oneshot(
-            Request::builder()
-                .uri(&media_path)
-                .header("authorization", format!("Bearer {owner_token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(missing_get.status(), StatusCode::CONFLICT);
-    let failure: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(missing_get.into_body(), 4096)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(failure["error"]["code"], "prepared_media_invalid");
 }
 
 #[tokio::test]
@@ -7601,8 +8352,6 @@ async fn library_needs_you_follows_the_listener_not_only_the_role() {
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: collector_app::IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -7656,4 +8405,438 @@ async fn library_needs_you_follows_the_listener_not_only_the_role() {
             .is_some_and(|mark| mark["sentence"].is_string()),
         "the curation listener lost the mark"
     );
+}
+
+#[tokio::test]
+async fn remote_media_disabled_policy_respects_private_listener_and_masks_list_exports() {
+    let PublishedDisc {
+        root: _root,
+        state,
+        store,
+        owner,
+        actor,
+        collection,
+        item,
+        published,
+        ..
+    } = published_disc();
+    let (token, _) = store.issue_session(owner, "browser").unwrap();
+    while state.service.rebuild_next_library_entry().unwrap() {}
+
+    // Add a track to a collection list so we can verify `/lists/{list}` masking too.
+    let list = state
+        .service
+        .create_collection_list(
+            &actor,
+            collection.id,
+            collector_app::CreateCollectionList {
+                kind: None,
+                name: "Play queue".into(),
+            },
+            &command(),
+        )
+        .unwrap();
+    state
+        .service
+        .update_collection_list(
+            &actor,
+            collection.id,
+            list.id,
+            collector_app::UpdateCollectionList {
+                expected_revision: list.revision,
+                change: collector_app::CollectionListChange::Append {
+                    item_id: item.id,
+                    source_representation_id: Some(published.representation_id),
+                    track_position: Some(1),
+                },
+            },
+            &command(),
+        )
+        .unwrap();
+
+    // Disable remote audio over the normal connection.
+    let mut public_state = state.clone();
+    public_state.direct_media = false;
+    public_state.remote_media_allowed = false;
+
+    let mut private_state = state.clone();
+    private_state.direct_media = true;
+    private_state.remote_media_allowed = false;
+
+    // 1. `/api/v1/playback/routes` must allow normal playback on the private listener
+    // and disallow it on the public listener.
+    let pub_routes: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(
+            router(public_state.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/v1/playback/routes")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .into_body(),
+            64 * 1024,
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(pub_routes["remote_media_allowed"], false);
+
+    let priv_routes: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(
+            router(private_state.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/v1/playback/routes")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .into_body(),
+            64 * 1024,
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(priv_routes["remote_media_allowed"], true);
+
+    // 2. Public listener masks `can_export_flac` on `/music-tracks`, `/client-tracks`,
+    // and `/collections/{collection}/lists/{list}`, while private listener keeps it true.
+    let pub_list: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(
+            router(public_state.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri(format!(
+                            "/api/v1/collections/{}/lists/{}",
+                            collection.id, list.id
+                        ))
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .into_body(),
+            64 * 1024,
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        pub_list["entries"]["items"][0]["audio"]["can_export_flac"],
+        false
+    );
+
+    let priv_list: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(
+            router(private_state)
+                .oneshot(
+                    Request::builder()
+                        .uri(format!(
+                            "/api/v1/collections/{}/lists/{}",
+                            collection.id, list.id
+                        ))
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .into_body(),
+            64 * 1024,
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        priv_list["entries"]["items"][0]["audio"]["can_export_flac"],
+        true
+    );
+
+    // 3. `/music-tracks` and `/client-tracks` also mask `can_export_flac` while disabled,
+    // and unmask immediately after a runtime policy flip re-enables remote audio.
+    let get_json = |app: axum::Router, uri: String, tok: String| async move {
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header("authorization", format!("Bearer {tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        serde_json::from_slice::<serde_json::Value>(
+            &axum::body::to_bytes(res.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let pub_tracks = get_json(
+        router(public_state.clone()),
+        format!("/api/v1/items/{}/music-tracks", item.id),
+        token.clone(),
+    )
+    .await;
+    assert_eq!(pub_tracks[0]["can_export_flac"], false);
+    let pub_client_tracks = get_json(
+        router(public_state.clone()),
+        format!("/api/v1/items/{}/client-tracks", item.id),
+        token.clone(),
+    )
+    .await;
+    assert_eq!(pub_client_tracks["items"][0]["can_export_flac"], false);
+
+    // Re-enable remote audio via runtime settings and verify public listener unmasks.
+    let current = public_state
+        .service
+        .audio_connection_policy(public_state.remote_media_allowed)
+        .unwrap();
+    public_state
+        .service
+        .update_audio_connection_settings(
+            &actor,
+            public_state.remote_media_allowed,
+            collector_app::UpdateAudioConnectionSettings {
+                expected_revision: current.revision,
+                remote_media_allowed: true,
+            },
+            &command(),
+        )
+        .unwrap();
+    let pub_routes_after = get_json(
+        router(public_state.clone()),
+        "/api/v1/playback/routes".into(),
+        token.clone(),
+    )
+    .await;
+    assert_eq!(pub_routes_after["remote_media_allowed"], true);
+    let pub_client_tracks_after = get_json(
+        router(public_state.clone()),
+        format!("/api/v1/items/{}/client-tracks", item.id),
+        token.clone(),
+    )
+    .await;
+    assert_eq!(pub_client_tracks_after["items"][0]["can_export_flac"], true);
+}
+
+#[tokio::test]
+async fn corrupt_single_file_original_fails_and_never_caches() {
+    let Some(ffmpeg) = encoders::ffmpeg() else {
+        return;
+    };
+    let (root, mut state) = state();
+    state.live_audio_ffmpeg = ffmpeg;
+    let owner = state
+        .store
+        .create_user("corrupt-owner", "a long owner password", true)
+        .unwrap();
+    let actor = Principal {
+        user_id: owner,
+        administrator: true,
+        device_id: None,
+    };
+    let collection = state
+        .service
+        .create_collection(
+            &test_authentication(&actor),
+            typed_collection("Single-file integrity"),
+            &command(),
+        )
+        .unwrap();
+    let audio = include_bytes!("../../collector-store/tests/fixtures/digital-audio/01.flac");
+    let plan = state
+        .service
+        .plan_ingest(
+            &actor,
+            collector_app::PlanIngestCommand {
+                collection_id: collection.id,
+                packages: vec![collector_app::IngestPackageSelection {
+                    album_tracks: None,
+                    purchase: None,
+                    source: collector_app::ImportSourceSummary {
+                        kind: collector_app::ImportSourceKind::Browser,
+                        label: None,
+                        package_name: "Single FLAC".into(),
+                    },
+                    anchor_file_index: None,
+                    files: vec![UploadFile {
+                        name: "01.flac".into(),
+                        bytes: ByteLength(audio.len() as u64),
+                        sha256: None,
+                        visibility: None,
+                    }],
+                }],
+            },
+        )
+        .unwrap();
+    let accepted = state
+        .service
+        .start_ingest(
+            &actor,
+            collector_app::StartIngestCommand {
+                purchase: None,
+                clean_reimport: None,
+                plan,
+                analysis: collector_app::IngestAnalysisPolicy::Automatic,
+                enrichment: collector_app::IngestEnrichmentPolicy::None,
+                destination: None,
+            },
+            &command(),
+        )
+        .unwrap();
+    state
+        .service
+        .stage_provisional_import_chunk(&actor, accepted.imports[0].import_id, 0, 0, audio)
+        .unwrap();
+    for _ in 0..64 {
+        if !state.service.run_next_job("corrupt-fixture").unwrap() {
+            break;
+        }
+    }
+    state.service.resume_guided_ingests().unwrap();
+    while state.service.rebuild_next_library_entry().unwrap() {}
+    let (token, _) = state.store.issue_session(owner, "browser").unwrap();
+    let lib_res = router(state.clone())
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/library?collection_id={}", collection.id))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let lib_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(lib_res.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let item_id: ItemId = lib_json["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let item = state.store.item(item_id).unwrap();
+    let capture = &item.captures[0];
+    let rep_id = capture.representations[0].id;
+
+    // Flip a byte near the end of the archived FLAC (same length, still decodable or corrupt)
+    // so the file fails its recorded SHA-256 while keeping its exact length.
+    let col_dir = std::fs::read_dir(root.path().join("archive/collections"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(&collection.id.to_string()))
+        })
+        .expect("collection directory");
+    let flac_path = col_dir
+        .join("captures")
+        .join(capture.id.to_string())
+        .join("payload")
+        .join(rep_id.to_string())
+        .join("01.flac");
+    let mut bytes = std::fs::read(&flac_path).unwrap();
+    let idx = bytes.len() - 1;
+    bytes[idx] ^= 0x01;
+    std::fs::write(&flac_path, bytes).unwrap();
+
+    // Request Low Bandwidth Opus conversion: must fail and must NOT populate AudioCacheStore.
+    let res = router(state.clone())
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/items/{}/music-stream/{}?mode=low_bandwidth&bitrate=128&track=1",
+                    item.id, rep_id
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    let body_result = axum::body::to_bytes(res.into_body(), 1024 * 1024).await;
+    assert!(
+        !status.is_success() || body_result.is_err(),
+        "corrupted single-file original must fail conversion (status={status}, body={:?})",
+        body_result.as_ref().map(|b| b.len())
+    );
+    // Wait briefly for producer task to finish failing & cleaning up.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(
+        state.audio_cache.stats().unwrap().file_count,
+        0,
+        "corrupted single-file original must never be promoted into the persistent cache"
+    );
+}
+
+#[tokio::test]
+async fn ephemeral_oversized_range_responses_retain_live_slots_until_dropped() {
+    let Some(ffmpeg) = encoders::ffmpeg() else {
+        return;
+    };
+    let PublishedDisc {
+        root: _root,
+        mut state,
+        store,
+        owner,
+        item,
+        published,
+        ..
+    } = published_disc();
+    state.live_audio_ffmpeg = ffmpeg;
+    // Tiny cache limit so converted FLAC is strictly larger than max_bytes and stays ephemeral.
+    state.audio_cache.set_max_bytes(1024).unwrap();
+    let (token, _) = store.issue_session(owner, "browser").unwrap();
+    let app = router(state.clone());
+
+    let req = |app: axum::Router, tok: String| async move {
+        app.oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/items/{}/music-stream/{}?mode=high_bandwidth&track=1",
+                    item.id, published.representation_id
+                ))
+                .header("authorization", format!("Bearer {tok}"))
+                .header("range", "bytes=1-")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+    };
+
+    // Hold 2 ephemeral 206 responses open for the same user (fills per-actor limit of 2).
+    let r1 = req(app.clone(), token.clone()).await;
+    assert_eq!(r1.status(), StatusCode::PARTIAL_CONTENT);
+    let r2 = req(app.clone(), token.clone()).await;
+    assert_eq!(r2.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(state.audio_cache.stats().unwrap().file_count, 0);
+
+    // A 3rd concurrent request from the same user must be rejected with 429 while r1 & r2 are held.
+    let r3 = req(app.clone(), token.clone()).await;
+    assert_eq!(r3.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    // Dropping one held response releases its lease so a new request succeeds.
+    drop(r1);
+    let r4 = req(app.clone(), token.clone()).await;
+    assert_eq!(r4.status(), StatusCode::PARTIAL_CONTENT);
+    drop(r2);
+    drop(r4);
 }

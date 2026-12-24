@@ -1,8 +1,7 @@
 //! Mechanisms for private library maintenance state and indexed queries.
 use super::*;
 use collector_app::{
-    LibraryCarePort, LibraryEntry, MetadataCareQuery, MetadataPreferences,
-    UpdateMetadataPreferences,
+    LibraryCarePort, MetadataCareQuery, MetadataPreferences, UpdateMetadataPreferences,
 };
 
 pub(crate) fn install(db: &Connection) -> Result<()> {
@@ -44,19 +43,6 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS private.metadata_preferences(user_id TEXT PRIMARY KEY REFERENCES users(id),revision INTEGER NOT NULL,language TEXT NOT NULL);").map_err(storage)?;
     Ok(())
 }
-const PREPARATION_ROWS: &str = "FROM items i
-            JOIN library_entry_basics basic ON basic.item_id=i.id
-            JOIN library_entry_versions v ON v.item_id=i.id
-            LEFT JOIN metadata_language_display d ON d.item_id=i.id AND d.language=:display
-            JOIN private.grants g ON g.collection_id=i.collection_id AND g.user_id=:user AND g.role>=1
-            JOIN private.users u ON u.id=g.user_id AND u.enabled=1
-            LEFT JOIN private.library_dirty dirty ON dirty.item_id=i.id
-            LEFT JOIN library_entries c ON c.item_id=i.id AND c.token=v.token AND c.namespace=:namespace AND c.language=:language AND c.role=g.role AND dirty.item_id IS NULL
-                AND NOT EXISTS(SELECT 1 FROM captures cap JOIN private.library_dirty_captures d ON d.capture_id=cap.id WHERE cap.item_id=i.id)
-            LEFT JOIN library_entry_attempts a ON a.item_id=i.id AND a.token=v.token AND a.namespace=:namespace AND a.language=:language AND a.role=g.role AND dirty.item_id IS NULL
-                AND NOT EXISTS(SELECT 1 FROM captures cap JOIN private.library_dirty_captures d ON d.capture_id=cap.id WHERE cap.item_id=i.id)
-            WHERE i.deleted=0 AND basic.listening=1 AND (:collection IS NULL OR i.collection_id=:collection)
-            AND (:search='' OR instr(lower(COALESCE(d.title,i.title)||' '||COALESCE(d.subtitle,i.subtitle)),lower(:search))>0)";
 
 /// The newest metadata lookup for the entry failed.
 const FAILED_LOOKUP: &str = "EXISTS(SELECT 1 FROM private.jobs j WHERE j.item_id=i.id AND j.user_id=?1 AND j.kind='metadata_resolution' AND j.state='failed' AND json_extract(j.request,'$.import_id') IS NULL AND COALESCE(json_extract(j.request,'$.dismissed'),0)=0 AND (json_extract(j.request,'$.bulk_parent') IS NULL OR EXISTS(SELECT 1 FROM private.bulk_library b WHERE b.id=json_extract(j.request,'$.bulk_parent') AND b.state IN ('accepted','completed'))) AND NOT EXISTS(SELECT 1 FROM private.jobs later WHERE later.item_id=j.item_id AND later.user_id=j.user_id AND later.kind=j.kind AND (later.created_at,later.id)>(j.created_at,j.id)))";
@@ -728,10 +714,6 @@ impl LibraryCarePort for Store {
         })
     }
 
-    fn partial_saved_format(&self, item: ItemId) -> Result<bool> {
-        partial_saved_format(&*self.read_db()?, item)
-    }
-
     fn live_review_reasons(
         &self,
         user: UserId,
@@ -957,192 +939,6 @@ impl LibraryCarePort for Store {
         groups.working_count = working.len() as u64;
         groups.working = working.into_iter().take(SHOWN).collect();
         Ok(groups)
-    }
-
-    fn saved_format_albums(
-        &self,
-        user: UserId,
-        query: &collector_app::SavedFormatsQuery,
-    ) -> Result<collector_app::SavedFormatsPage> {
-        let limit = usize::from(query.limit.unwrap_or(50).clamp(1, 100));
-        let (codec, bitrate): (Option<String>, Option<i64>) = match query.format.as_deref() {
-            None | Some("") => (None, None),
-            Some("flac") => (Some("flac".into()), None),
-            Some(value) => match value.strip_prefix("opus:").and_then(|v| v.parse().ok()) {
-                Some(kbps) => (Some("opus".into()), Some(kbps)),
-                None => return Err(Error::Invalid("unknown saved format".into())),
-            },
-        };
-        let requested = query
-            .requested_by
-            .map(|value| serde_json::to_value(value).map_err(storage))
-            .transpose()?
-            .and_then(|value| value.as_str().map(String::from));
-        let cursor = match &query.cursor {
-            Some(raw) if raw.len() <= 4096 => Some(
-                serde_json::from_slice::<(String, String)>(
-                    &hex::decode(raw).map_err(|_| Error::Invalid("invalid cursor".into()))?,
-                )
-                .map_err(|_| Error::Invalid("invalid cursor".into()))?,
-            ),
-            Some(_) => return Err(Error::Invalid("invalid cursor".into())),
-            None => None,
-        };
-        // Saved formats are representations derived from an original. Filters
-        // read catalog rows only; no payload is opened.
-        // Only copies made here (they have a conversion recipe) are listed.
-        let saved = "json_extract(r.value,'$.source') IS NOT NULL AND json_extract(r.value,'$.profile') IS NOT NULL AND EXISTS(SELECT 1 FROM conversion_recipes cr WHERE cr.id=json_extract(r.value,'$.id') AND cr.collection_id=i.collection_id) AND (?4 IS NULL OR json_extract(r.value,'$.profile.codec')=?4) AND (?5 IS NULL OR json_extract(r.value,'$.profile.bitrate_kbps')=?5) AND (?6 IS NULL OR json_extract(r.value,'$.requested_by')=?6)";
-        let scope = "i.deleted=0 AND (?2 IS NULL OR i.collection_id=?2) AND (?9 IS NULL OR i.id=?9) AND (?3='' OR instr(lower(i.title||' '||i.subtitle),lower(?3))>0)";
-        let grants = "JOIN private.grants g ON g.collection_id=i.collection_id AND g.user_id=?1 AND g.role>=1 JOIN private.users u ON u.id=g.user_id AND u.enabled=1";
-        let db = self.read_db()?;
-        let mut items = Vec::new();
-        let mut after = cursor.clone();
-        let mut more = false;
-        let mut last = None;
-        'pages: loop {
-            let sql = format!(
-                "SELECT i.record,lower(i.title) FROM items i {grants} WHERE {scope} AND EXISTS(SELECT 1 FROM captures c, json_each(c.record,'$.representations') r WHERE c.item_id=i.id AND {saved}) AND (?7 IS NULL OR (lower(i.title),i.id)>(?7,?8)) ORDER BY lower(i.title),i.id LIMIT 101"
-            );
-            let mut statement = db.prepare(&sql).map_err(storage)?;
-            let rows = statement
-                .query_map(
-                    params![
-                        user.to_string(),
-                        query.collection_id.map(|id| id.to_string()),
-                        query.search,
-                        codec,
-                        bitrate,
-                        requested,
-                        after.as_ref().map(|v| v.0.clone()),
-                        after.as_ref().map(|v| v.1.clone()),
-                        query.item_id.map(|id| id.to_string()),
-                    ],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-                )
-                .map_err(storage)?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(storage)?;
-            let exhausted = rows.len() < 101;
-            for (raw, key) in rows.into_iter().take(100) {
-                let mut item: Item = serde_json::from_str(&raw).map_err(storage)?;
-                // SQLite's lower() folds only ASCII, so the cursor keeps its key.
-                let position = (key, item.id.to_string());
-                after = Some(position.clone());
-                crate::hydrate_captures(&db, &mut item)?;
-                let mut made_here = db
-                    .prepare_cached("SELECT EXISTS(SELECT 1 FROM conversion_recipes WHERE id=?)")
-                    .map_err(storage)?;
-                let formats = collector_app::saved_formats_of(&item.captures, &mut |id| {
-                    made_here
-                        .query_row([id.to_string()], |row| row.get(0))
-                        .map_err(storage)
-                })?;
-                let album_tracks: i64 = db
-                    .query_row(
-                        "SELECT count(*) FROM music_search WHERE item_id=?",
-                        [item.id.to_string()],
-                        |row| row.get(0),
-                    )
-                    .map_err(storage)?;
-                let album_tracks = album_tracks.max(0) as u32;
-                if query.partial_only
-                    && !formats
-                        .iter()
-                        .any(|f| album_tracks > 0 && f.tracks < album_tracks)
-                {
-                    continue;
-                }
-                if query.several_opus
-                    && formats
-                        .iter()
-                        .filter(|f| matches!(f.profile, ConversionProfile::Opus { .. }))
-                        .count()
-                        < 2
-                {
-                    continue;
-                }
-                if items.len() == limit {
-                    more = true;
-                    break 'pages;
-                }
-                let artwork = db
-                    .query_row(
-                        "SELECT record FROM library_entry_basics WHERE item_id=?",
-                        [item.id.to_string()],
-                        |row| row.get::<_, String>(0),
-                    )
-                    .optional()
-                    .map_err(storage)?
-                    .and_then(|raw| serde_json::from_str::<collector_app::LibraryEntry>(&raw).ok())
-                    .and_then(|entry| entry.artwork);
-                last = Some(position);
-                items.push(collector_app::SavedFormatAlbum {
-                    item_id: item.id,
-                    collection_id: item.collection_id,
-                    title: item.title.clone(),
-                    subtitle: item.subtitle.clone(),
-                    artwork,
-                    album_tracks,
-                    formats,
-                });
-            }
-            if exhausted {
-                break;
-            }
-        }
-        let next_cursor = if more {
-            last.map(|position: (String, String)| {
-                serde_json::to_vec(&position)
-                    .map(hex::encode)
-                    .map_err(storage)
-            })
-            .transpose()?
-        } else {
-            None
-        };
-        let sql = format!(
-            "SELECT json_extract(r.value,'$.profile'),count(DISTINCT i.id),COALESCE(sum((SELECT sum(json_extract(f.value,'$.bytes')) FROM json_each(r.value,'$.files') f)),0) FROM items i {grants} JOIN captures c ON c.item_id=i.id, json_each(c.record,'$.representations') r WHERE {scope} AND {saved} GROUP BY 1 ORDER BY 1"
-        );
-        let mut statement = db.prepare(&sql).map_err(storage)?;
-        let totals = statement
-            .query_map(
-                params![
-                    user.to_string(),
-                    query.collection_id.map(|id| id.to_string()),
-                    query.search,
-                    codec,
-                    bitrate,
-                    requested,
-                    // ?7 and ?8 are the page cursor, unused for totals.
-                    None::<String>,
-                    None::<String>,
-                    query.item_id.map(|id| id.to_string()),
-                ],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                    ))
-                },
-            )
-            .map_err(storage)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(storage)?
-            .into_iter()
-            .map(|(profile, albums, bytes)| {
-                Ok(collector_app::SavedFormatTotal {
-                    profile: serde_json::from_str(&profile).map_err(storage)?,
-                    albums: albums.max(0) as u64,
-                    bytes: bytes.max(0) as u64,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(collector_app::SavedFormatsPage {
-            items,
-            next_cursor,
-            totals,
-        })
     }
 
     fn metadata_coverage_summary(
@@ -1387,219 +1183,6 @@ impl LibraryCarePort for Store {
             None
         };
         Ok(Page { items, next_cursor })
-    }
-    fn preparation_care_rows(
-        &self,
-        user: UserId,
-        query: &MetadataCareQuery,
-        profile: &ConversionProfile,
-        namespace: &str,
-        language: &str,
-    ) -> Result<collector_app::PreparationCarePage> {
-        let page_limit = query.limit.unwrap_or(50);
-        if !(1..=200).contains(&page_limit) || query.search.len() > 256 {
-            return Err(Error::Invalid(
-                "Use a 1–200 entry page and a search of at most 256 characters.".into(),
-            ));
-        }
-        let display_language = language
-            .split('-')
-            .next()
-            .unwrap_or("en")
-            .to_ascii_lowercase();
-        let profile_index = ConversionProfile::PRESETS
-            .iter()
-            .position(|p| p == profile)
-            .ok_or_else(|| Error::Invalid("Unsupported audio preparation profile".into()))?;
-        let path = format!("$.preparation[{profile_index}]");
-        let db = self.read_db()?;
-        let snapshot = db.unchecked_transaction().map_err(storage)?;
-        let revision = crate::library::revision(&snapshot)?;
-        let scope = Digest::sha256(
-            &serde_json::to_vec(&(
-                user,
-                query.collection_id,
-                &query.search,
-                query.needs_attention,
-                "preparation",
-                language,
-                profile,
-                &revision,
-            ))
-            .map_err(storage)?,
-        )
-        .hex;
-        let cursor = if let Some(raw) = &query.cursor {
-            if raw.len() > 32768 {
-                return Err(Error::Invalid("preparation cursor too large".into()));
-            }
-            let (saved, title, id): (String, String, String) =
-                serde_json::from_slice(&hex::decode(raw).map_err(storage)?).map_err(storage)?;
-            if saved != scope {
-                return Err(Error::Conflict);
-            }
-            Some((title, id))
-        } else {
-            None
-        };
-
-        let from = PREPARATION_ROWS;
-        let collection = query.collection_id.map(|id| id.to_string());
-        let user = user.to_string();
-        let common = rusqlite::named_params! {":display":display_language,":user":user,":namespace":namespace,":language":language,":collection":collection,":search":query.search};
-        let state: i64 = snapshot.query_row(&format!("SELECT COALESCE(MAX(CASE WHEN c.item_id IS NOT NULL THEN 0 WHEN a.item_id IS NULL THEN 2 ELSE 1 END),0) {from}"), common, |row| row.get(0)).map_err(storage)?;
-        let mut stmt = snapshot.prepare(&format!("SELECT COALESCE(json_remove(c.record,'$.preparation'),json_set(basic.record,'$.title',COALESCE(d.title,i.title),'$.subtitle',COALESCE(d.subtitle,i.subtitle))),
-            COALESCE(d.title_key,i.title_key), i.revision, json_extract(c.record,:profile), a.item_id IS NOT NULL
-            {from} AND (:attention=0 OR json_extract(c.record,:profile||'.needs_attention')=1)
-            AND (:after=0 OR (COALESCE(d.title_key,i.title_key),i.id)>(:title,:id))
-            ORDER BY COALESCE(d.title_key,i.title_key),i.id LIMIT :limit")).map_err(storage)?;
-        let mut parameters = common.to_vec();
-        let after = cursor.is_some();
-        let title = cursor.as_ref().map(|v| v.0.as_str()).unwrap_or("");
-        let id = cursor.as_ref().map(|v| v.1.as_str()).unwrap_or("");
-        let limit = u32::from(page_limit) + 1;
-        parameters.extend(rusqlite::named_params! {":profile":path,":attention":query.needs_attention,":after":after,":title":title,":id":id,":limit":limit});
-        let mut rows = stmt.query(parameters.as_slice()).map_err(storage)?;
-        let mut items = Vec::new();
-        let mut last = None;
-        while let Some(row) = rows.next().map_err(storage)? {
-            if items.len() == usize::from(page_limit) {
-                return Ok(collector_app::PreparationCarePage {
-                    items,
-                    next_cursor: last
-                        .map(|v| serde_json::to_vec(&v).map(hex::encode).map_err(storage))
-                        .transpose()?,
-                    catalog_revision: revision,
-                    summary_state: preparation_summary_state(state),
-                });
-            }
-            let mut item: LibraryEntry =
-                serde_json::from_str(&row.get::<_, String>(0).map_err(storage)?)
-                    .map_err(storage)?;
-            if item.summary_state == collector_app::LibrarySummaryState::Pending
-                && row.get::<_, bool>(4).map_err(storage)?
-            {
-                item.summary_state = collector_app::LibrarySummaryState::Retrying;
-            }
-            last = Some((&scope, row.get::<_, String>(1).map_err(storage)?, item.id));
-            items.push(collector_app::PreparationCareEntry {
-                item,
-                revision: Revision(row.get(2).map_err(storage)?),
-                readiness: row
-                    .get::<_, Option<String>>(3)
-                    .map_err(storage)?
-                    .map(|raw| serde_json::from_str(&raw).map_err(storage))
-                    .transpose()?,
-            });
-        }
-        Ok(collector_app::PreparationCarePage {
-            items,
-            next_cursor: None,
-            catalog_revision: revision,
-            summary_state: preparation_summary_state(state),
-        })
-    }
-    fn preparation_batch_selection(
-        &self,
-        user: UserId,
-        selection: &collector_app::LibrarySelection,
-        profile: &ConversionProfile,
-        namespace: &str,
-        language: &str,
-    ) -> Result<Vec<collector_app::PreparationBatchEntry>> {
-        let (query, explicit, exclusions) = match selection {
-            collector_app::LibrarySelection::Explicit { items } => (None, Some(items), &[][..]),
-            collector_app::LibrarySelection::AllMatching { query, exclusions } => {
-                (Some(query), None, exclusions.as_slice())
-            }
-        };
-        let display = language
-            .split('-')
-            .next()
-            .unwrap_or("en")
-            .to_ascii_lowercase();
-        let profile_index = ConversionProfile::PRESETS
-            .iter()
-            .position(|p| p == profile)
-            .ok_or_else(|| Error::Invalid("Unsupported audio preparation profile".into()))?;
-        let path = format!("$.preparation[{profile_index}].needs_attention");
-        let db = self.read_db()?;
-        let snapshot = db.unchecked_transaction().map_err(storage)?;
-        let scope = format!(
-            "{PREPARATION_ROWS}
-            AND i.id NOT IN (SELECT value FROM json_each(:exclusions))"
-        );
-        let collection = query.and_then(|q| q.collection_id).map(|id| id.to_string());
-        let user = user.to_string();
-        let exclusions = serde_json::to_string(exclusions).map_err(storage)?;
-        let common = rusqlite::named_params! {
-            ":display":display,":user":user,":namespace":namespace,":language":language,
-            ":collection":collection,":search":query.map_or("", |q| q.search.as_str()),":exclusions":exclusions
-        };
-        let attention = query.is_some_and(|q| q.needs_attention);
-        if attention
-            && snapshot
-                .query_row(
-                    &format!("SELECT EXISTS(SELECT 1 {scope} AND c.item_id IS NULL)"),
-                    common,
-                    |row| row.get::<_, bool>(0),
-                )
-                .map_err(storage)?
-        {
-            // The summary worker rebuilds stale rows within moments; callers
-            // treat this like a briefly busy catalog and try again.
-            return Err(Error::CatalogBusy);
-        }
-
-        // Use the ID index for explicit selection and freeze all matching IDs
-        // from a single read snapshot instead of re-running readiness per page.
-        let explicit_sql = if explicit.is_some() {
-            "AND i.id IN (SELECT value FROM json_each(:items))"
-        } else {
-            ""
-        };
-        let mut stmt = snapshot.prepare(&format!(
-            "SELECT i.id,i.collection_id,i.revision,COALESCE(d.title,i.title),
-                    COALESCE(json_extract(c.record,'$.artwork.id'),json_extract(basic.record,'$.artwork.id'))
-             {scope} {explicit_sql} AND (:attention=0 OR json_extract(c.record,:profile)=1)
-             ORDER BY i.id LIMIT 10001"
-        )).map_err(storage)?;
-        let mut parameters = common.to_vec();
-        parameters.extend(rusqlite::named_params! {":attention":attention,":profile":path});
-        let ids = explicit
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(storage)?;
-        if let Some(ids) = &ids {
-            parameters.push((":items", ids));
-        }
-        let mut rows = stmt.query(parameters.as_slice()).map_err(storage)?;
-        let mut entries = Vec::new();
-        while let Some(row) = rows.next().map_err(storage)? {
-            entries.push(collector_app::PreparationBatchEntry {
-                item_id: row
-                    .get::<_, String>(0)
-                    .map_err(storage)?
-                    .parse()
-                    .map_err(storage)?,
-                collection_id: row
-                    .get::<_, String>(1)
-                    .map_err(storage)?
-                    .parse()
-                    .map_err(storage)?,
-                revision: Revision(row.get(2).map_err(storage)?),
-                title: row.get(3).map_err(storage)?,
-                artwork_asset_id: row
-                    .get::<_, Option<String>>(4)
-                    .map_err(storage)?
-                    .map(|value| value.parse().map_err(storage))
-                    .transpose()?,
-            });
-        }
-        if explicit.is_some_and(|items| items.len() != entries.len()) {
-            return Err(Error::Forbidden);
-        }
-        Ok(entries)
     }
     fn metadata_preferences(&self, user: UserId) -> Result<MetadataPreferences> {
         let db = self.read_db()?;
@@ -1901,7 +1484,7 @@ pub(crate) fn live_reasons(
         .map_err(storage)?;
     let mut statement = db
         .prepare_cached(&format!(
-            "SELECT imports.id,imports.package_name,imports.phase,g.enrichment_error,g.preparation_error,g.cd_check_error,{needs},{waiting},{interrupted},(SELECT j.kind FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.kind<>'inbox_cleanup' AND j.state='failed' ORDER BY j.created_at DESC,j.id DESC LIMIT 1),(SELECT j.error FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.kind<>'inbox_cleanup' AND j.state='failed' ORDER BY j.created_at DESC,j.id DESC LIMIT 1),(SELECT j.id FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.state='failed' ORDER BY j.created_at DESC,j.id DESC LIMIT 1) FROM {ENTRY_IMPORTS} LEFT JOIN private.guided_ingest_intents g ON g.import_id=imports.id WHERE imports.user_id=?1 AND imports.phase<>'cancelled' AND COALESCE(g.cancelled,0)=0 AND {IMPORT_SHOWN} ORDER BY imports.created_at,imports.id LIMIT 64",
+            "SELECT imports.id,imports.package_name,imports.phase,g.enrichment_error,g.cd_check_error,{needs},{waiting},{interrupted},(SELECT j.kind FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.kind<>'inbox_cleanup' AND j.state='failed' ORDER BY j.created_at DESC,j.id DESC LIMIT 1),(SELECT j.error FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.kind<>'inbox_cleanup' AND j.state='failed' ORDER BY j.created_at DESC,j.id DESC LIMIT 1),(SELECT j.id FROM private.jobs j WHERE j.user_id=imports.user_id AND json_extract(j.request,'$.import_id')=imports.id AND j.state='failed' ORDER BY j.created_at DESC,j.id DESC LIMIT 1) FROM {ENTRY_IMPORTS} LEFT JOIN private.guided_ingest_intents g ON g.import_id=imports.id WHERE imports.user_id=?1 AND imports.phase<>'cancelled' AND COALESCE(g.cancelled,0)=0 AND {IMPORT_SHOWN} ORDER BY imports.created_at,imports.id LIMIT 64",
             needs = crate::provisional_imports::IMPORT_NEEDS_YOU,
             waiting = crate::provisional_imports::IMPORT_WAITING_ROW,
             interrupted = crate::provisional_imports::UPLOAD_INTERRUPTED_ROW,
@@ -1911,7 +1494,6 @@ pub(crate) fn live_reasons(
         String,
         String,
         String,
-        Option<String>,
         Option<String>,
         Option<String>,
         bool,
@@ -1935,26 +1517,13 @@ pub(crate) fn live_reasons(
                 row.get(8)?,
                 row.get(9)?,
                 row.get(10)?,
-                row.get(11)?,
             ))
         })
         .map_err(storage)?
         .collect::<rusqlite::Result<Vec<ImportRow>>>()
         .map_err(storage)?;
-    for (
-        id,
-        name,
-        phase,
-        enrichment,
-        preparation,
-        cd_check,
-        stopped,
-        waiting,
-        interrupted,
-        kind,
-        error,
-        job,
-    ) in rows
+    for (id, name, phase, enrichment, cd_check, stopped, waiting, interrupted, kind, error, job) in
+        rows
     {
         let import_id: ImportId = id.parse().map_err(storage)?;
         let base = ReviewReasonFacts {
@@ -1983,13 +1552,6 @@ pub(crate) fn live_reasons(
                     None,
                     error.as_deref().map(raw_detail),
                     retry_can_help(kind),
-                )
-            } else if let Some(error) = preparation {
-                (
-                    Some("Making an extra format".into()),
-                    None,
-                    Some(raw_detail(&error)),
-                    true,
                 )
             } else {
                 // A coordination failure of the import itself: retrying the
@@ -2081,16 +1643,6 @@ pub(crate) fn live_reasons(
         }
     }
     Ok(found)
-}
-/// A saved format with fewer tracks than the album plays. Reads catalog rows
-/// only.
-pub(crate) fn partial_saved_format(db: &Connection, item: ItemId) -> Result<bool> {
-    db.query_row(
-        "WITH saved AS (SELECT json_extract(r.value,'$.profile') AS profile,count(*) AS tracks FROM captures c, json_each(c.record,'$.representations') r WHERE c.item_id=?1 AND json_extract(r.value,'$.source') IS NOT NULL AND json_extract(r.value,'$.profile') IS NOT NULL AND EXISTS(SELECT 1 FROM conversion_recipes cr WHERE cr.id=json_extract(r.value,'$.id')) GROUP BY 1) SELECT EXISTS(SELECT 1 FROM saved WHERE tracks<(SELECT count(*) FROM music_search WHERE item_id=?1))",
-        [item.to_string()],
-        |row| row.get(0),
-    )
-    .map_err(storage)
 }
 
 /// The newest observation of one operation over a representation's current
@@ -2360,7 +1912,6 @@ pub(crate) fn project_health(db: &Connection, item: &Item) -> Result<()> {
             has_cover,
             last_lookup_no_match: last_refresh_no_match(db, item.collection_id, item.id)?,
             identification: identification.as_ref(),
-            partial_saved_format: partial_saved_format(db, item.id)?,
             missing_audio: missing_audio
                 .as_ref()
                 .map(|(reason, files)| (*reason, files.as_str())),
@@ -2378,11 +1929,8 @@ pub(crate) fn project_health(db: &Connection, item: &Item) -> Result<()> {
             reasons.retain(|reason| *reason != R::MISSING_NAME);
         }
     }
-    // Without a metadata record the shared policy did not run; add the one
-    // reason that does not depend on metadata.
-    if !had_record && partial_saved_format(db, item.id)? {
-        reasons.push(R::PARTIAL_SAVED_FORMAT);
-    }
+    // Without a metadata record the shared policy did not run; add reasons
+    // that do not depend on metadata.
     if !had_record && unnumbered_discs.is_some() {
         reasons.push(R::DISCS_NEED_NUMBERS);
     }
@@ -2518,6 +2066,44 @@ pub(crate) fn refresh_review_reasons(db: &Connection) -> Result<()> {
     }
 }
 
+/// Re-projects any `metadata_health` row that still stores the retired
+/// `partial_saved_format` review reason so upgraded catalogs never fail
+/// deserialization on Library or Review reads.
+pub(crate) fn cleanup_retired_partial_saved_format(db: &Connection) -> Result<()> {
+    let tx = db.unchecked_transaction().map_err(storage)?;
+    let stale = {
+        let mut statement = tx
+            .prepare(
+                "SELECT i.id, i.record FROM metadata_health h
+                 JOIN items i ON i.id = h.item_id
+                 WHERE instr(h.reasons, '\"partial_saved_format\"') > 0
+                    OR instr(COALESCE(h.derived_reasons, ''), '\"partial_saved_format\"') > 0",
+            )
+            .map_err(storage)?;
+        statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(storage)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage)?
+    };
+    if stale.is_empty() {
+        return Ok(());
+    }
+    for (item_id, record) in stale {
+        tx.execute(
+            "UPDATE metadata_health SET derived_token=NULL, derived_reasons='[]' WHERE item_id=?",
+            [&item_id],
+        )
+        .map_err(storage)?;
+        let mut item: Item = serde_json::from_str(&record).map_err(storage)?;
+        crate::hydrate_captures(&tx, &mut item)?;
+        project_health(&tx, &item)?;
+    }
+    tx.commit().map_err(storage)
+}
+
 pub(crate) fn install_read_clock(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE INDEX IF NOT EXISTS snapshot_response_lookup ON snapshots(collection_id,json_extract(record,'$.digest.hex'),json_extract(record,'$.acquisition_key'),id);").map_err(storage)?;
     // Per-entry metadata reads now use `library_entry_versions` for catalog
@@ -2553,15 +2139,6 @@ pub(crate) fn install_read_clock(db: &Connection) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn preparation_summary_state(state: i64) -> collector_app::LibrarySummaryState {
-    use collector_app::LibrarySummaryState::*;
-    match state {
-        0 => Ready,
-        1 => Retrying,
-        _ => Pending,
-    }
 }
 
 /// Recompute review flags that older releases kept after the user picked a

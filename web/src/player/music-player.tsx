@@ -1,5 +1,10 @@
 import PlaybackFormatControl from './playback-format';
-import { getPlaybackPreference } from './playback-preference';
+import { getPlaybackPreference, usePlaybackPreference } from './playback-preference';
+import {
+  prepareRequestSignature,
+  requestPrepareTracks,
+  selectTracksToPrepare,
+} from './prepare-tracks';
 import React, {
   useEffect,
   useRef,
@@ -107,6 +112,7 @@ async function removedMessage(
 
 export default function MusicPlayer({ onSessionExpired }: MediaSurfaceProps) {
   const queue = useMusicQueue();
+  const preference = usePlaybackPreference();
   const current = queue.tracks.find((t) => t.id === queue.current);
   const index = queue.tracks.findIndex((t) => t.id === queue.current);
   const [routeLabel, setRouteLabel] = useState('');
@@ -126,6 +132,8 @@ export default function MusicPlayer({ onSessionExpired }: MediaSurfaceProps) {
   const loaded = useRef('');
   const request = useRef<AbortController | undefined>(undefined);
   const diagnosis = useRef<AbortController | undefined>(undefined);
+  const prepareController = useRef<AbortController | undefined>(undefined);
+  const lastPrepareSignature = useRef('');
   const recoveredGrant = useRef(false);
   const streamCheck = useRef<{ track: string; path?: string } | undefined>(undefined);
   const pendingSeek = useRef<{ element: HTMLAudioElement; position: number } | undefined>(
@@ -143,6 +151,9 @@ export default function MusicPlayer({ onSessionExpired }: MediaSurfaceProps) {
       generation.current++;
       request.current?.abort();
       diagnosis.current?.abort();
+      prepareController.current?.abort();
+      prepareController.current = undefined;
+      lastPrepareSignature.current = '';
       const previous = audio.current;
       if (previous) {
         clearMusicMediaSession();
@@ -166,6 +177,9 @@ export default function MusicPlayer({ onSessionExpired }: MediaSurfaceProps) {
     generation.current++;
     request.current?.abort();
     diagnosis.current?.abort();
+    prepareController.current?.abort();
+    prepareController.current = undefined;
+    lastPrepareSignature.current = '';
     active.current = null;
     loaded.current = '';
     const element = audio.current;
@@ -273,9 +287,7 @@ export default function MusicPlayer({ onSessionExpired }: MediaSurfaceProps) {
         if (body && typeof body === 'object' && 'error' in body) {
           const detail = (body as { error?: { code?: string } }).error;
           if (detail?.code === 'prepared_media_invalid') {
-            setError(
-              'This extra format file is missing or damaged. The original files are safe; a curator can make it again.',
-            );
+            setError('This audio file is missing or damaged. Try playing the track again.');
             return;
           }
         }
@@ -434,12 +446,13 @@ export default function MusicPlayer({ onSessionExpired }: MediaSurfaceProps) {
           !track.liveOnly &&
           (requested === 'original'
             ? track.original
-            : requested === 'high_bandwidth'
-              ? ['audio/flac', 'audio/mpeg'].includes(track.mediaType)
-              : track.opusBitrate === preference.bitrate);
+            : requested === 'high_bandwidth' &&
+              ['audio/flac', 'audio/mpeg'].includes(track.mediaType));
         if (!canPlaySaved)
           throw new Error(
-            'Live conversion isn’t available on this connection. Make an extra format for this album first, or choose Original.',
+            track.liveOnly
+              ? 'Audio conversion isn’t available on this connection. Connect locally or allow remote audio playback.'
+              : 'Audio conversion isn’t available on this connection. Choose Original to play directly.',
           );
         await checkTrack(track, controller.signal, renew);
         if (!element.canPlayType(track.mediaType))
@@ -467,6 +480,13 @@ export default function MusicPlayer({ onSessionExpired }: MediaSurfaceProps) {
         loaded.current = url;
       }
       await element.play();
+      if (
+        !controller.signal.aborted &&
+        token === generation.current &&
+        audio.current === element &&
+        !element.paused
+      )
+        setState('Now playing');
     } catch (e) {
       if (controller.signal.aborted || token !== generation.current || audio.current !== element)
         return;
@@ -582,6 +602,40 @@ export default function MusicPlayer({ onSessionExpired }: MediaSurfaceProps) {
       status: playbackStatus,
     });
   }, [current?.id, playbackStatus]);
+  const prepareRequest =
+    state === 'Now playing' &&
+    !!current &&
+    active.current === current.id &&
+    normalPlaybackAvailable()
+      ? selectTracksToPrepare(queue.tracks, queue.current, preference.format, preference.bitrate)
+      : null;
+  const prepareSig = prepareRequestSignature(prepareRequest);
+  useEffect(() => {
+    if (!prepareRequest || !prepareSig) {
+      if (prepareController.current) {
+        prepareController.current.abort();
+        prepareController.current = undefined;
+        lastPrepareSignature.current = '';
+      } else if (playbackStatus === 'idle') {
+        lastPrepareSignature.current = '';
+      }
+      return;
+    }
+    if (prepareSig === lastPrepareSignature.current) return;
+    prepareController.current?.abort();
+    const controller = new AbortController();
+    prepareController.current = controller;
+    lastPrepareSignature.current = prepareSig;
+    void requestPrepareTracks(api, prepareRequest, controller.signal).then((ok) => {
+      if (prepareController.current === controller) {
+        prepareController.current = undefined;
+        if (!ok && lastPrepareSignature.current === prepareSig) {
+          lastPrepareSignature.current = '';
+        }
+      }
+    });
+  }, [prepareSig, playbackStatus]);
+  useEffect(() => () => prepareController.current?.abort(), []);
   const audioElement = (
     <audio
       ref={bindAudio}

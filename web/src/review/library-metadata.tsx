@@ -12,7 +12,6 @@ import React, {
 import { useBrowseScrollRestore, type BrowseRestore } from '../shell/browse-scroll-restore';
 import type { components } from '../generated/api';
 import GuidedIngest from './guided-ingest';
-import { IngestFormatNote } from '../imports/ingest-status';
 import { importStep } from '../shared/import-step';
 import { plainAccept, type ReviewReasonView } from './review-reasons';
 import BulkReview from './bulk-library-review';
@@ -394,7 +393,6 @@ export default function Review({
           selection: all
             ? { selection: 'all_matching', query: all, exclusions }
             : { selection: 'explicit', items: selection.map((i) => i.id) },
-          sources: {},
         }),
       });
       onScreen({ batch: result.id }, tickedRow());

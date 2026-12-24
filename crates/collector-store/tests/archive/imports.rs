@@ -5,14 +5,14 @@ use collector_app::{
     CollectionTypeAdministrationService, CollectionTypePort, CommandContext, ComponentDetails,
     ContentPort, CorrectLoanCommand, CreateAssetCommand, CreateCollectionCommand,
     CreateImportCommand, CredentialKind, DisposeSpecimenCommand, FrozenAcquisitionJob,
-    FrozenJobInput, FrozenPreparationMember, IdempotencyPort, ImportCandidate,
-    ImportCatalogSnapshotCommand, ImportDeclaredFile, ImportIdentityDecision, ImportPhase,
-    ImportPort, ImportRecord, ImportReviewDecision, ImportSourceKind, ImportSourceSummary,
-    ImportView, IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
-    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand, PrepareMusicAlbum,
-    PrepareMusicTrack, ProcessingExecutionContext, ProcessingPort, ProcessingQuery,
-    ProviderArtworkLink, ProviderPort, ProviderRequest, ProviderResponse, ProviderStreamResponse,
-    ProvisionalImportPort, PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
+    FrozenJobInput, IdempotencyPort, ImportCandidate, ImportCatalogSnapshotCommand,
+    ImportDeclaredFile, ImportIdentityDecision, ImportPhase, ImportPort, ImportRecord,
+    ImportReviewDecision, ImportSourceKind, ImportSourceSummary, ImportView,
+    IngestEnrichmentPolicy, IngestPackageSelection, JobPort, JobSpec, MediaResource,
+    MetadataAuthorityChange, MetadataAuthorityRecord, PlanIngestCommand,
+    ProcessingExecutionContext, ProcessingPort, ProcessingQuery, ProviderArtworkLink, ProviderPort,
+    ProviderRequest, ProviderResponse, ProviderStreamResponse, ProvisionalImportPort,
+    PublishProviderArtworkCommand, ReceiptDecision, RefreshMetadataCommand,
     RefreshProviderMetadataCommand, ReturnLoanCommand, ReturnedPossession, ReviewImportCommand,
     SaveItemCommand, SnapshotPort, SnapshotQuery, SnapshotRecord, SpecimenDetails,
     StartIngestCommand, StartLoanCommand, StartProcessingCommand, StreamingProviderPort,
@@ -1059,8 +1059,6 @@ fn guided_ingest_persists_selected_redumper_anchor_from_signed_plan() {
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &CommandContext::new("guided-redumper-anchor").unwrap(),
@@ -1128,8 +1126,6 @@ fn guided_ingest_acceptance_replays_stable_outputs_and_publishes_without_browser
                 plan: stale,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -1146,8 +1142,6 @@ fn guided_ingest_acceptance_replays_stable_outputs_and_publishes_without_browser
                 plan: plan.clone(),
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &key,
@@ -1162,8 +1156,6 @@ fn guided_ingest_acceptance_replays_stable_outputs_and_publishes_without_browser
                 plan: plan.clone(),
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &key,
@@ -1178,8 +1170,6 @@ fn guided_ingest_acceptance_replays_stable_outputs_and_publishes_without_browser
                 plan: plan.clone(),
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &key,
@@ -1485,8 +1475,6 @@ fn ingest_activity_distinguishes_upload_wait_queue_claim_and_cancellation() {
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: Some(collector_app::IngestDestination {
                     item_id: target.id,
                     expected_revision: target.revision,
@@ -2110,8 +2098,6 @@ fn clean_reimport_failed_replacement_keeps_original_and_explicit_reset_is_portab
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: Some(collector_app::IngestDestination {
                     item_id: original.id,
                     expected_revision: original.revision,
@@ -2190,8 +2176,6 @@ fn clean_reimport_fences_old_jobs_but_keeps_direct_scan_owners_and_later_manual_
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: Some(collector_app::IngestDestination {
                     item_id: original.id,
                     expected_revision: original.revision,
@@ -2262,8 +2246,6 @@ fn clean_reimport_fences_old_jobs_but_keeps_direct_scan_owners_and_later_manual_
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::PreserveOnly,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: Some(collector_app::IngestDestination {
                     item_id: original.id,
                     expected_revision: original.revision,
@@ -2616,9 +2598,6 @@ fn saved_intakes_page_by_creation_time_with_a_stable_tie_breaker() {
                     needs_attention: 0,
                     automatic_metadata: true,
                     analysis: Default::default(),
-                    prepare_music: false,
-                    audio_preparation: None,
-                    opus_import: None,
                     created_at: created_at.parse().unwrap(),
                     updated_at: "2026-11-07T00:00:30Z".parse().unwrap(),
                 },
@@ -2686,9 +2665,6 @@ fn bulk_intake_is_paged_durable_and_preconfirmed_groups_share_one_album() {
                 expected_files: 70,
                 automatic_metadata: false,
                 analysis: Default::default(),
-                prepare_music: false,
-                audio_preparation: None,
-                reviewed_opus_import: None,
             },
             &command(),
         )
@@ -2846,9 +2822,6 @@ fn interrupted_intake_manifest_cannot_start_a_partial_batch() {
                 expected_files: 2,
                 automatic_metadata: false,
                 analysis: Default::default(),
-                prepare_music: false,
-                audio_preparation: None,
-                reviewed_opus_import: None,
             },
             &command(),
         )
@@ -2947,9 +2920,6 @@ fn intake_destination_conflict_is_revisitable_and_does_not_stop_other_packages()
                 expected_files: 2,
                 automatic_metadata: false,
                 analysis: Default::default(),
-                prepare_music: false,
-                audio_preparation: None,
-                reviewed_opus_import: None,
             },
             &command(),
         )
@@ -3111,7 +3081,7 @@ fn float_wav_import_keeps_playback_coordinates_when_an_alternate_fails() {
         .unwrap();
     let row = rows.iter().find(|row| row.primary_playback()).unwrap();
     assert_eq!(row.audio_format.as_ref().unwrap().bits_per_sample, Some(32));
-    assert!(!row.can_prepare);
+    assert!(!row.can_export_flac);
     assert!(row.can_stream_original);
     let (input, _) = service
         .music_stream(
@@ -3171,293 +3141,6 @@ fn float_wav_import_keeps_playback_coordinates_when_an_alternate_fails() {
             .iter()
             .flat_map(|summary| &summary.limitations)
             .any(|warning| warning.contains(names[0]))
-    );
-}
-
-/// A folder whose album is all 32-bit float WAV (an MP3 copy beside it left
-/// out), imported with FLAC asked for: FLAC can't hold float samples, so the
-/// folder is imported with its originals only, and the import says why
-/// instead of reporting a failure.
-#[test]
-fn importing_an_all_float_wav_album_with_flac_says_why_there_is_no_flac() {
-    let (_root, store, actor, service, collection) = setup();
-    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-    let tracks = [float_wav(&[-0.5, 0.25, 1.25]), float_wav(&[0.5, -0.25])];
-    let mp3 = include_bytes!("../fixtures/digital-audio/02.mp3").as_slice();
-    let names = [
-        "WAV/01 Song 1.wav",
-        "WAV/02 Song 2.wav",
-        "MP3/01 Song 1.mp3",
-    ];
-    let bytes: [&[u8]; 3] = [&tracks[0], &tracks[1], mp3];
-    let plan = service
-        .plan_ingest(
-            &actor,
-            PlanIngestCommand {
-                collection_id: collection.id,
-                packages: vec![IngestPackageSelection {
-                    album_tracks: Some(
-                        names[..2]
-                            .iter()
-                            .enumerate()
-                            .map(|(index, name)| {
-                                collector_modules::music::files::MusicImportTrack {
-                                    file_name: (*name).into(),
-                                    disc_position: None,
-                                    display_position: Some(index as u16 + 1),
-                                }
-                            })
-                            .collect(),
-                    ),
-                    purchase: None,
-                    source: ImportSourceSummary {
-                        kind: ImportSourceKind::Browser,
-                        label: None,
-                        package_name: "Mixed Formats".into(),
-                    },
-                    anchor_file_index: None,
-                    files: names
-                        .iter()
-                        .zip(bytes)
-                        .map(|(name, data)| UploadFile {
-                            name: (*name).into(),
-                            bytes: ByteLength(data.len() as u64),
-                            sha256: None,
-                            visibility: Default::default(),
-                        })
-                        .collect(),
-                }],
-            },
-        )
-        .unwrap();
-    let import = service
-        .start_ingest(
-            &actor,
-            StartIngestCommand {
-                purchase: None,
-                clean_reimport: None,
-                plan,
-                analysis: collector_app::IngestAnalysisPolicy::Automatic,
-                enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: true,
-                audio_preparation: None,
-                destination: None,
-            },
-            &command(),
-        )
-        .unwrap()
-        .imports[0]
-        .import_id;
-    for (index, data) in bytes.iter().enumerate() {
-        service
-            .stage_provisional_import_chunk(&actor, import, index, 0, data)
-            .unwrap();
-    }
-    for _ in 0..30 {
-        service.resume_guided_ingests().unwrap();
-        if !service.run_next_job("all-float").unwrap() {
-            break;
-        }
-    }
-    service.resume_guided_ingests().unwrap();
-    let detail = service.ingest_detail(&actor, import).unwrap();
-    let step = detail
-        .steps
-        .iter()
-        .find(|step| step.step == "preparation")
-        .unwrap()
-        .clone();
-    assert_ne!(
-        step.state,
-        collector_app::IngestStepState::Failed,
-        "{step:?}"
-    );
-    assert!(
-        step.message
-            .as_deref()
-            .is_some_and(|message| message.contains("float") && message.contains("FLAC")),
-        "{step:?}"
-    );
-    assert_eq!(
-        detail.summary.outcome,
-        collector_app::IngestStepState::Succeeded,
-        "{detail:?}"
-    );
-    // The originals are all kept.
-    let item = store.item(detail.summary.target_item_id.unwrap()).unwrap();
-    assert_eq!(item.captures.len(), 1);
-    assert_eq!(item.captures[0].representations[0].files.len(), 3);
-}
-
-#[test]
-fn preparing_flac_after_import_leaves_float_wav_tracks_to_live_playback() {
-    let (root, _store, actor, service, collection) = setup();
-    let service = service.with_audio_converter(Arc::new(DerivativeFixtureEncoder::new()));
-    let mut float = b"RIFF\x30\0\0\0WAVEfmt \x10\0\0\0\x03\0\x01\0".to_vec();
-    float.extend(48_000u32.to_le_bytes());
-    float.extend(192_000u32.to_le_bytes());
-    float.extend(b"\x04\0\x20\0data\x0c\0\0\0");
-    for sample in [-0.5f32, 0.25, 1.25] {
-        float.extend(sample.to_le_bytes());
-    }
-    let integer = include_bytes!("../fixtures/digital-audio/03.wav").as_slice();
-    let names = ["01 integer.wav", "02 float.wav"];
-    let bytes: [&[u8]; 2] = [integer, &float];
-    let plan = service
-        .plan_ingest(
-            &actor,
-            PlanIngestCommand {
-                collection_id: collection.id,
-                packages: vec![IngestPackageSelection {
-                    album_tracks: Some(
-                        names
-                            .iter()
-                            .enumerate()
-                            .map(|(index, name)| {
-                                collector_modules::music::files::MusicImportTrack {
-                                    file_name: (*name).into(),
-                                    disc_position: None,
-                                    display_position: Some(index as u16 + 1),
-                                }
-                            })
-                            .collect(),
-                    ),
-                    purchase: None,
-                    source: ImportSourceSummary {
-                        kind: ImportSourceKind::Browser,
-                        label: None,
-                        package_name: "Float album".into(),
-                    },
-                    anchor_file_index: None,
-                    files: names
-                        .iter()
-                        .zip(bytes)
-                        .map(|(name, data)| UploadFile {
-                            name: (*name).into(),
-                            bytes: ByteLength(data.len() as u64),
-                            sha256: None,
-                            visibility: Default::default(),
-                        })
-                        .collect(),
-                }],
-            },
-        )
-        .unwrap();
-    let accepted = service
-        .start_ingest(
-            &actor,
-            StartIngestCommand {
-                purchase: None,
-                clean_reimport: None,
-                plan,
-                analysis: collector_app::IngestAnalysisPolicy::Automatic,
-                enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: true,
-                audio_preparation: None,
-                destination: None,
-            },
-            &command(),
-        )
-        .unwrap();
-    let import = accepted.imports[0].import_id;
-    for (index, data) in bytes.iter().enumerate() {
-        service
-            .stage_provisional_import_chunk(&actor, import, index, 0, data)
-            .unwrap();
-    }
-    for _ in 0..20 {
-        if !service.run_next_job("float-preparation").unwrap() {
-            break;
-        }
-    }
-    service.resume_guided_ingests().unwrap();
-    let preparation = |detail: &collector_app::IngestDetail| {
-        detail
-            .steps
-            .iter()
-            .find(|step| step.step == "preparation")
-            .unwrap()
-            .clone()
-    };
-    let detail = service.ingest_detail(&actor, import).unwrap();
-    let step = preparation(&detail);
-    // The integer WAV gets a saved FLAC; the float one plays live and is no failure.
-    assert_eq!(
-        step.state,
-        collector_app::IngestStepState::Succeeded,
-        "{step:?}"
-    );
-    assert!(
-        step.message
-            .as_deref()
-            .unwrap()
-            .contains("1 32-bit float WAV track")
-    );
-    assert_eq!(
-        detail.summary.outcome,
-        collector_app::IngestStepState::Succeeded
-    );
-
-    // A batch saved before the float WAV reason was reworded keeps the old
-    // text; the import still reads as succeeded, and shows today's words.
-    let db = rusqlite::Connection::open(root.path().join("state/private.sqlite")).unwrap();
-    let rewritten = db
-        .execute(
-            "UPDATE processing_jobs SET frozen_input=replace(frozen_input,?1,?2)
-             WHERE job_id IN (SELECT id FROM jobs WHERE kind='music_derivative_batch')
-               AND instr(frozen_input,?1)>0",
-            [
-                "This is a 32-bit float WAV, and FLAC stores only whole-number samples, so it gets no FLAC extra format. It plays with High Bandwidth or Low Bandwidth, and an Opus extra format can be made.",
-                "Choose live FLAC or Opus, or prepare a saved Opus copy of this float WAV.",
-            ],
-        )
-        .unwrap();
-    assert_eq!(rewritten, 1);
-    let detail = service.ingest_detail(&actor, import).unwrap();
-    let step = preparation(&detail);
-    assert_eq!(
-        step.state,
-        collector_app::IngestStepState::Succeeded,
-        "{step:?}"
-    );
-    assert!(
-        step.message
-            .as_deref()
-            .unwrap()
-            .contains("1 32-bit float WAV track")
-    );
-    assert_eq!(
-        detail.summary.outcome,
-        collector_app::IngestStepState::Succeeded
-    );
-
-    // An import saved before this rule kept the float track as its failure.
-    // Retrying the step clears it.
-    db.execute(
-        "UPDATE guided_ingest_intents SET preparation_error=?1 WHERE import_id=?2",
-        [
-            "Choose live FLAC or Opus, or prepare a saved Opus copy of this float WAV.",
-            &import.to_string(),
-        ],
-    )
-    .unwrap();
-    let stuck = preparation(&service.ingest_detail(&actor, import).unwrap());
-    assert_eq!(stuck.state, collector_app::IngestStepState::Failed);
-    assert!(stuck.retryable);
-    let retried = service
-        .retry_ingest(
-            &actor,
-            import,
-            collector_app::RetryIngestCommand {
-                job_id: stuck.job_id,
-            },
-            &command(),
-        )
-        .unwrap();
-    assert_eq!(
-        preparation(&retried).state,
-        collector_app::IngestStepState::Succeeded,
-        "{retried:?}"
     );
 }
 
@@ -3754,8 +3437,6 @@ fn a_waiting_import_is_a_reason_with_and_without_its_entry() {
                     .unwrap(),
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -4037,8 +3718,6 @@ fn an_interrupted_upload_is_a_reason_until_the_files_arrive() {
                 plan,
                 analysis: collector_app::IngestAnalysisPolicy::Automatic,
                 enrichment: IngestEnrichmentPolicy::None,
-                prepare_music: false,
-                audio_preparation: None,
                 destination: None,
             },
             &command(),
@@ -4214,9 +3893,6 @@ fn a_folder_waiting_its_turn_in_a_batch_upload_is_not_interrupted() {
                 expected_files: 4,
                 automatic_metadata: false,
                 analysis: Default::default(),
-                prepare_music: false,
-                audio_preparation: None,
-                reviewed_opus_import: None,
             },
             &command(),
         )

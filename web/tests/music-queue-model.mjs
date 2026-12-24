@@ -248,6 +248,58 @@ test('personal queue isolation, ordering, storage limits and sign-out', async ()
   assert.equal(model.resumeMusicPlayback(), true);
   assert.equal(pausedCalls, 1);
   assert.equal(resumedCalls, 1);
+
+  // Legacy persisted derivative queue entries normalize cleanly to on-demand streaming.
+  const legacyDerivId = randomUUID();
+  const legacyNoSourceId = randomUUID();
+  const legacySourceId = randomUUID();
+  const legacyTrackId1 = randomUUID();
+  const legacyTrackId2 = randomUUID();
+  values.set(
+    key('legacy'),
+    JSON.stringify({
+      tracks: [
+        {
+          id: legacyTrackId1,
+          itemId: itemA,
+          collectionId: randomUUID(),
+          album: 'Legacy Album',
+          title: 'Migrated Track',
+          position: 1,
+          representationId: legacyDerivId,
+          fileIndex: 0,
+          mediaType: 'audio/ogg',
+          original: false,
+          opusBitrate: 128,
+          sourceId: legacySourceId,
+          sourcePosition: 3,
+        },
+        {
+          id: legacyTrackId2,
+          itemId: itemA,
+          collectionId: randomUUID(),
+          album: 'Legacy Album',
+          title: 'Oldest Derivative Track',
+          position: 2,
+          representationId: legacyNoSourceId,
+          fileIndex: 0,
+          mediaType: 'audio/flac',
+          original: false,
+        },
+      ],
+      current: legacyTrackId1,
+    }),
+  );
+  model.setMusicQueueUser('legacy');
+  model.addMusicTracks([]);
+  const normalized = JSON.parse(values.get(key('legacy')));
+  assert.equal(normalized.current, legacyTrackId1);
+  assert.equal(normalized.tracks.length, 2);
+  assert.equal(normalized.tracks[0].representationId, legacySourceId);
+  assert.equal(normalized.tracks[0].liveOnly, true);
+  assert.equal('opusBitrate' in normalized.tracks[0], false);
+  assert.equal(normalized.tracks[1].representationId, legacyNoSourceId);
+  assert.equal(normalized.tracks[1].liveOnly, true);
   model.setMusicQueueUser('dave');
   model.addMusicTracks([first]);
   const storedBefore = values.get(key('dave'));

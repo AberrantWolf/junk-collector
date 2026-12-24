@@ -146,22 +146,17 @@ test('import step labels agree across Review, Activity, and step cards', () => {
     );
 
   // After the originals are saved, each task the server runs is its own step.
-  const format = summary({
-    phase: 'published',
-    capture_revision: 3,
-    work: [work('music_derivative')],
-  });
   const check = summary({
     phase: 'published',
     capture_revision: 3,
     work: [work('accuraterip_check')],
   });
   assert.equal(
-    new Set([lookup, format, check].map(importStep)).size,
-    3,
-    'looking up names, making the extra format and checking with AccurateRip are different steps',
+    new Set([lookup, check].map(importStep)).size,
+    2,
+    'looking up names and checking with AccurateRip are different steps',
   );
-  for (const task of [lookup, format, check])
+  for (const task of [lookup, check])
     assert.notEqual(
       importStep(task),
       presentationLabel(task.work[0].kind),
@@ -227,7 +222,6 @@ test('import step labels agree across Review, Activity, and step cards', () => {
     lookup,
     lookupQueued,
     lookupDownload,
-    format,
     check,
   ])
     assert.equal(
@@ -290,7 +284,6 @@ test('import step labels agree across Review, Activity, and step cards', () => {
     'preservation',
     'metadata',
     'artwork',
-    'preparation',
     'accuraterip',
     'workflow',
   ];
@@ -364,22 +357,12 @@ test('import step labels agree across Review, Activity, and step cards', () => {
 
   // Step card ways out follow server permissions.
   assert.deepEqual(
-    stepWaysOut({ retryable: true, skippable: true }),
-    ['retry', 'skip'],
-    'a failed optional step can be retried or skipped',
-  );
-  assert.deepEqual(
-    stepWaysOut({ retryable: true, skippable: false }),
+    stepWaysOut({ retryable: true }),
     ['retry'],
-    'a required step is never offered a skip',
+    'a failed retryable step offers retry',
   );
   assert.deepEqual(
-    stepWaysOut({ retryable: false, skippable: true }),
-    ['skip'],
-    'skip follows the server even when retry is not offered',
-  );
-  assert.deepEqual(
-    stepWaysOut({ retryable: false, skippable: false }),
+    stepWaysOut({ retryable: false }),
     [],
     'nothing is offered that the server did not offer',
   );

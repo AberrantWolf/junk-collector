@@ -231,27 +231,6 @@ export default function GuidedIngest({
       );
     });
   }
-  // Skipping an optional step that failed: the server stops its work and
-  // deletes what it made; the originals stay.
-  async function skip(step: string, name: string) {
-    if (
-      !detail ||
-      !confirm(
-        `Skip “${name}”? The extra formats this step made for this album are deleted. The original files stay and play as they are.`,
-      )
-    )
-      return;
-    await mutate(async () => {
-      setDetail(
-        await request<Detail>(`/ingests/${detail.summary.import_id}/skip`, {
-          method: 'POST',
-          body: JSON.stringify({ step }),
-        }),
-      );
-      setNotice(`Skipped “${name}”.`);
-      window.dispatchEvent(new Event('collector-jobs-updated'));
-    });
-  }
   async function retry(jobId?: string | null) {
     if (!detail) return;
     await mutate(async () => {
@@ -451,26 +430,11 @@ export default function GuidedIngest({
                 <strong>{importStepCard(step.step, step.state, detail.import.source.kind)}</strong>
                 <span>{stateLabel(step.state)}</span>
                 {step.message && <p>{step.message}</p>}
-                {stepWaysOut(step).map((way) =>
-                  way === 'retry' ? (
-                    <button key={way} disabled={busy} onClick={() => void retry(step.job_id)}>
-                      Retry this step
-                    </button>
-                  ) : (
-                    <button
-                      key={way}
-                      disabled={busy}
-                      onClick={() =>
-                        void skip(
-                          step.step,
-                          importStepCard(step.step, step.state, detail.import.source.kind),
-                        )
-                      }
-                    >
-                      Skip this step
-                    </button>
-                  ),
-                )}
+                {stepWaysOut(step).map((way) => (
+                  <button key={way} disabled={busy} onClick={() => void retry(step.job_id)}>
+                    Retry this step
+                  </button>
+                ))}
               </div>
             ))}
           </div>
@@ -528,7 +492,7 @@ export default function GuidedIngest({
           )}
           {detail.summary.outcome === 'failed' && !detail.steps.some((step) => step.retryable) && (
             <button disabled={busy} onClick={() => void retry(null)}>
-              Retry lookups and extra formats
+              Retry lookups
             </button>
           )}
           {detail.summary.permissions.can_correct_association && (

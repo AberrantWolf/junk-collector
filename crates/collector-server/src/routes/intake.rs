@@ -8,59 +8,6 @@ pub(crate) struct NewUpload {
     files: Vec<UploadFile>,
 }
 
-#[derive(Deserialize)]
-pub(crate) struct PreparationProfileQuery {
-    pub(crate) opus_bitrate_kbps: Option<u16>,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct PreparationCareQuery {
-    collection_id: Option<CollectionId>,
-    #[serde(default)]
-    search: String,
-    needs_attention: Option<bool>,
-    cursor: Option<String>,
-    limit: Option<u16>,
-    opus_bitrate_kbps: Option<u16>,
-}
-
-#[utoipa::path(get,path="/api/v1/library-care/music-preparation",params(("collection_id"=Option<CollectionId>,Query),("search"=Option<String>,Query),("needs_attention"=Option<bool>,Query),("cursor"=Option<String>,Query),("limit"=Option<u16>,Query),("opus_bitrate_kbps"=Option<u16>,Query)),responses((status=200,body=collector_app::PreparationCarePage),(status=403),(status=409)))]
-pub(crate) async fn preparation_care(
-    State(state): State<AppState>,
-    RequestPrincipal(actor): RequestPrincipal,
-    Query(query): Query<PreparationCareQuery>,
-) -> ApiResult<Json<collector_app::PreparationCarePage>> {
-    let profile = collector_core::ConversionProfile::from_opus_bitrate(query.opus_bitrate_kbps)?;
-    let filter = MetadataCareQuery {
-        collection_id: query.collection_id,
-        search: query.search,
-        needs_attention: query.needs_attention.unwrap_or(true),
-        reason: None,
-        level: None,
-        setup_system: None,
-        intake_id: None,
-        include_polish: false,
-        metadata_status: None,
-        module: None,
-        item_id: None,
-        cursor: query.cursor,
-        limit: query.limit,
-    };
-    Ok(Json(
-        blocking(move || state.service.preparation_care(&actor, filter, &profile)).await?,
-    ))
-}
-
-#[utoipa::path(get,path="/api/v1/library-care/music-preparation/revision",responses((status=200,body=String),(status=401)))]
-pub(crate) async fn preparation_revision(
-    State(state): State<AppState>,
-    _: RequestPrincipal,
-) -> ApiResult<Json<String>> {
-    Ok(Json(
-        blocking(move || state.service.preparation_revision()).await?,
-    ))
-}
-
 #[utoipa::path(post,path="/api/v1/bulk-library/preview",params(("Idempotency-Key"=String,Header)),request_body=collector_app::PreviewBulkLibrary,responses((status=200,body=collector_app::BulkLibrarySummary),(status=403),(status=409)))]
 pub(crate) async fn preview_bulk_library(
     State(state): State<AppState>,
@@ -74,23 +21,6 @@ pub(crate) async fn preview_bulk_library(
             state
                 .service
                 .preview_bulk_library(&actor, command, &context)
-        })
-        .await?,
-    ))
-}
-#[utoipa::path(post,path="/api/v1/bulk-library/music-preparation",params(("Idempotency-Key"=String,Header)),request_body=collector_app::StartLibraryPreparation,responses((status=200,body=collector_app::BulkLibrarySummary),(status=403),(status=409)))]
-pub(crate) async fn start_library_preparation(
-    State(state): State<AppState>,
-    RequestPrincipal(actor): RequestPrincipal,
-    headers: HeaderMap,
-    Json(command): Json<collector_app::StartLibraryPreparation>,
-) -> ApiResult<Json<collector_app::BulkLibrarySummary>> {
-    let context = command_context(&headers)?;
-    Ok(Json(
-        blocking(move || {
-            state
-                .service
-                .start_library_preparation(&actor, command, &context)
         })
         .await?,
     ))
@@ -646,25 +576,6 @@ pub(crate) async fn retry_ingest(
     let context = command_context(&headers)?;
     Ok(Json(
         blocking(move || state.service.retry_ingest(&actor, id, command, &context)).await?,
-    ))
-}
-
-#[utoipa::path(post, path = "/api/v1/ingests/{id}/skip", params(("id" = ImportId, Path), ("Idempotency-Key" = String, Header)), request_body = SkipIngestStepCommand, responses((status = 200, body = IngestDetail), (status = 403), (status = 404), (status = 409), (status = 422)))]
-pub(crate) async fn skip_ingest_step(
-    State(state): State<AppState>,
-    RequestPrincipal(actor): RequestPrincipal,
-    headers: HeaderMap,
-    Path(id): Path<ImportId>,
-    Json(command): Json<SkipIngestStepCommand>,
-) -> ApiResult<Json<IngestDetail>> {
-    let context = command_context(&headers)?;
-    Ok(Json(
-        blocking(move || {
-            state
-                .service
-                .skip_ingest_step(&actor, id, command, &context)
-        })
-        .await?,
     ))
 }
 

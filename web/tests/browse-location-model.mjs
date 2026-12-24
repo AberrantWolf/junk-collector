@@ -15,7 +15,6 @@ test('a shared link opens the same view it was copied from', () => {
     '/review?tab=progress&intake=k1&ingest=g1&attention=all',
     '/imports?attach=i9',
     '/lists?list=l1',
-    '/library-care/music-preparation?opus_bitrate_kbps=96&attention=all',
     '/activity',
     '/entry/i1/tracks?from=review&queue=q1&collection=c1',
     '/settings/music/storage?collection=c1',
@@ -24,10 +23,9 @@ test('a shared link opens the same view it was copied from', () => {
 });
 
 test('unknown values fall back to defaults instead of reaching the server', () => {
-  const view = at('/?sort=drop_table&filter=everything&opus_bitrate_kbps=999');
+  const view = at('/?sort=drop_table&filter=everything');
   assert.equal(view.sort, 'title');
   assert.equal(view.filter, 'all');
-  assert.equal(view.preparationPreset, 'flac');
   assert.equal(at('/nowhere').page, 'library');
   assert.equal(at('/entry').page, 'library', 'an entry address without an id opens the Library');
   assert.equal(

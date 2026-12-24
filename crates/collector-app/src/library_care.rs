@@ -97,8 +97,6 @@ pub trait LibraryCarePort: Send + Sync {
         user: UserId,
         collection_id: CollectionId,
     ) -> Result<MetadataCoverageSummary>;
-    /// Whether a saved format covers fewer tracks than the album plays.
-    fn partial_saved_format(&self, item: ItemId) -> Result<bool>;
     /// Reasons of one entry worked out when read (a failed lookup or import,
     /// an import waiting for a choice, other failed work, a grouping
     /// proposal, blocked album playback): the same rules the Review list
@@ -129,12 +127,6 @@ pub trait LibraryCarePort: Send + Sync {
     fn review_done(&self, user: UserId, query: &ReviewDoneQuery) -> Result<Page<ReviewDoneEntry>>;
     /// Entry and import ids of one batch import, by where they stand now.
     fn intake_review_groups(&self, user: UserId, intake: JobId) -> Result<IntakeReviewGroups>;
-    /// Albums with saved (non-original) formats, with totals per format.
-    fn saved_format_albums(
-        &self,
-        user: UserId,
-        query: &crate::SavedFormatsQuery,
-    ) -> Result<crate::SavedFormatsPage>;
     /// Entry counts per review level across collections the user curates,
     /// under the same filters the Review lists use.
     fn review_counts(&self, user: UserId, query: &ReviewCountsQuery) -> Result<ReviewCounts>;
@@ -145,22 +137,6 @@ pub trait LibraryCarePort: Send + Sync {
         after: Option<ItemId>,
         limit: u16,
     ) -> Result<Page<Item>>;
-    fn preparation_care_rows(
-        &self,
-        user: UserId,
-        query: &MetadataCareQuery,
-        profile: &ConversionProfile,
-        namespace: &str,
-        language: &str,
-    ) -> Result<PreparationCarePage>;
-    fn preparation_batch_selection(
-        &self,
-        user: UserId,
-        selection: &crate::LibrarySelection,
-        profile: &ConversionProfile,
-        namespace: &str,
-        language: &str,
-    ) -> Result<Vec<crate::PreparationBatchEntry>>;
     fn metadata_preferences(&self, user: UserId) -> Result<MetadataPreferences>;
     fn save_metadata_preferences(
         &self,
@@ -316,88 +292,6 @@ impl CollectionService {
                 .catalog_parsers
                 .contains_key(collector_modules::music::DISCOGS_PROVIDER_ID);
         Ok(summary)
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct PreparationReadiness {
-    pub discs: u16,
-    pub tracks: u32,
-    pub ready: u32,
-    pub preparing: u32,
-    pub needs_attention: bool,
-    #[serde(default)]
-    pub incomplete_coverage: bool,
-}
-
-impl PreparationReadiness {
-    pub(crate) fn from_plan(plan: &MusicAlbumPreparationPlan, incomplete_coverage: bool) -> Self {
-        let mut summary = Self {
-            discs: plan.discs.len().try_into().unwrap_or(u16::MAX),
-            tracks: 0,
-            ready: 0,
-            preparing: 0,
-            needs_attention: incomplete_coverage || plan.discs.is_empty(),
-            incomplete_coverage,
-        };
-        for disc in &plan.discs {
-            // Alternatives represent the same disc. Prefer a complete source,
-            // then the most ready source, without adding duplicate track counts.
-            if let Some(source) = disc.sources.iter().max_by_key(|source| {
-                (
-                    source.track_count == source.already_available,
-                    source.already_available,
-                    source.preparing,
-                    source.track_count,
-                )
-            }) {
-                summary.tracks += u32::from(source.track_count);
-                summary.ready += u32::from(source.already_available);
-                summary.preparing += u32::from(source.preparing);
-                summary.needs_attention |= source.track_count != source.already_available;
-            }
-        }
-        summary
-    }
-}
-
-#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
-pub struct PreparationCareEntry {
-    pub item: LibraryEntry,
-    pub revision: Revision,
-    pub readiness: Option<PreparationReadiness>,
-}
-
-#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
-pub struct PreparationCarePage {
-    pub items: Vec<PreparationCareEntry>,
-    pub next_cursor: Option<String>,
-    pub catalog_revision: String,
-    pub summary_state: LibrarySummaryState,
-}
-
-impl CollectionService {
-    pub fn preparation_revision(&self) -> Result<String> {
-        self.care.library_revision()
-    }
-
-    pub fn preparation_care(
-        &self,
-        actor: &Principal,
-        query: MetadataCareQuery,
-        profile: &ConversionProfile,
-    ) -> Result<PreparationCarePage> {
-        if let Some(collection) = query.collection_id {
-            self.authorize(actor, collection, Action::Curate)?;
-        }
-        profile.validate()?;
-        self.care.preparation_care_rows(
-            actor.user_id,
-            &query,
-            profile,
-            &self.library_namespace()?,
-            &self.metadata_language(actor.user_id)?,
-        )
     }
 }
 

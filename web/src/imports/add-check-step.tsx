@@ -1,6 +1,5 @@
 import ImportFileTree from './import-file-tree';
 import { compareImportFiles } from './import-file-order';
-import { opusBitrates, type ImportPreparationChoice } from '../shared/audio-profiles';
 import React, {
   useEffect,
   useRef,
@@ -18,7 +17,6 @@ import {
   checkFolder,
   folderFacts,
   folderDestination,
-  flacOutcome,
   folderKey,
   type S,
   type Item,
@@ -106,13 +104,6 @@ function switchNote(kind: ImportsState['carry']['kind']) {
     return 'First choose the same files again above: after a reload the browser needs them again before they can be checked in another collection.';
   return 'Every folder is skipped, so there is nothing to take to another collection. Bring one back first.';
 }
-
-const names = (list: string[]) =>
-  list.length > 3
-    ? `${list.slice(0, 2).join(', ')} and ${list.length - 2} more`
-    : list.length > 1
-      ? `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`
-      : (list[0] ?? '');
 
 // Wide windows show the options in the pinned bar; narrow ones fold them so
 // the bar stays one line tall.
@@ -598,118 +589,39 @@ function FolderDetails({
   );
 }
 
-// "Also save as": the extra format made after the import. The collection's
-// own default is named, so nobody has to look it up.
-function ExtraFormat({
-  value,
-  onChange,
-  settings,
-  plans,
-  disabled,
-}: {
-  value: ImportPreparationChoice;
-  onChange: (v: ImportPreparationChoice) => void;
-  settings: S['OpusImportDefault'] | null | undefined;
-  plans: Plan[];
-  disabled: boolean;
-}) {
-  const count =
-    settings?.scope === 'cd_and_digital'
-      ? plans.length
-      : settings?.scope === 'cd'
-        ? plans.filter((plan) => plan.anchors.some((anchor) => anchor.selected)).length
-        : 0;
-  const fallback = count
-    ? `Opus ${settings!.bitrate_kbps} kbps${count < plans.length ? ` for ${count} of ${plans.length} folders` : ''}`
-    : 'nothing extra';
-  return (
-    <label>
-      Also save as
-      <select
-        aria-label="Also save as"
-        disabled={disabled}
-        value={value}
-        onChange={(e) => onChange(e.target.value as ImportPreparationChoice)}
-      >
-        <option value="default">
-          Collection default · {settings === undefined ? 'Loading…' : fallback}
-        </option>
-        <option value="none">Nothing extra</option>
-        <option
-          value="flac"
-          disabled={!plans.some((plan) => plan.preparation_available) && value !== 'flac'}
-        >
-          FLAC
-        </option>
-        {opusBitrates.map((rate) => (
-          <option value={rate} key={rate}>
-            Opus {rate} kbps
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
 function StartBar({ state }: { state: ImportsState }) {
   const {
     checked,
     packages,
-    audioChoice,
-    setAudioChoice,
     automatic,
     setAutomatic,
     preserveOnly,
     setPreserveOnly,
-    musicCollection,
-    opusDefault,
     reviewLocked,
     busy,
     hydrated,
     draftKey,
     needsReviewedFiles,
-    pending,
     savedDraft,
     draft,
     start,
   } = state;
   const wide = useWide();
-  // Skipped folders get no extra format and hold nothing up.
-  const plans = state.plans.filter((_, pos) => !packages[pos]?.skipped);
   const allSkipped = !packages.some((entry) => !entry.skipped);
-  // Only what the person asked for: said once FLAC is chosen. It never holds
-  // Start: folders without a copy are imported without one.
-  const flac =
-    musicCollection && !preserveOnly && !pending
-      ? flacOutcome(audioChoice, plans, state.flacUnavailable)
-      : undefined;
   const waiting = checked.decide.filter(
     (pos) => checkFolder(packages[pos], state.plans[pos]).blocksStart,
   ).length;
   const blocked =
-    busy ||
-    allSkipped ||
-    checked.blocked ||
-    hydrated !== draftKey ||
-    needsReviewedFiles ||
-    (!pending &&
-      musicCollection &&
-      !preserveOnly &&
-      audioChoice === 'default' &&
-      opusDefault === undefined);
+    busy || allSkipped || checked.blocked || hydrated !== draftKey || needsReviewedFiles;
   const why = allSkipped
     ? 'Every folder is skipped. Bring one back to import it.'
     : waiting
       ? `${plural(waiting, 'folder needs', 'folders need')} a decision above.`
-      : flac?.noEncoder
-        ? 'This server can’t make FLAC copies (no FLAC encoder is set up), so every folder is imported with its original files only.'
-        : flac
-          ? `${flac.copies ? `FLAC copies for ${flac.copies} of ${flac.total} folders.` : 'No folder here gets a FLAC copy.'} No copy for ${names(flac.without)}${flac.unexplained ? ': they need none, or have nothing to play' : ''}.${flac.reasons.length ? ' ' + flac.reasons.join(' ') : ''}`
-          : needsReviewedFiles
-            ? 'Reselect the same files above to continue.'
-            : savedDraft === draft
-              ? 'Choices saved'
-              : 'Saving choices…';
+      : needsReviewedFiles
+        ? 'Reselect the same files above to continue.'
+        : savedDraft === draft
+          ? 'Choices saved'
+          : 'Saving choices…';
   const options = (
     <>
       <label>
@@ -721,15 +633,6 @@ function StartBar({ state }: { state: ImportsState }) {
         />{' '}
         Look up metadata
       </label>
-      {musicCollection && !preserveOnly && (
-        <ExtraFormat
-          value={audioChoice}
-          onChange={setAudioChoice}
-          settings={opusDefault}
-          plans={plans}
-          disabled={reviewLocked}
-        />
-      )}
       <label>
         <input
           type="checkbox"
@@ -737,26 +640,11 @@ function StartBar({ state }: { state: ImportsState }) {
           disabled={reviewLocked}
           onChange={(e) => setPreserveOnly(e.target.checked)}
         />{' '}
-        Save originals only (no lookups or extra formats)
+        Save originals only (no lookups)
       </label>
     </>
   );
-  const chosen = preserveOnly
-    ? 'originals only'
-    : [
-        automatic ? 'look up metadata' : 'no lookups',
-        musicCollection
-          ? audioChoice === 'default'
-            ? 'collection default'
-            : audioChoice === 'none'
-              ? 'nothing extra'
-              : audioChoice === 'flac'
-                ? 'also FLAC'
-                : `also Opus ${audioChoice} kbps`
-          : '',
-      ]
-        .filter(Boolean)
-        .join(' · ');
+  const chosen = preserveOnly ? 'originals only' : automatic ? 'look up metadata' : 'no lookups';
   return (
     <div className="check-start-bar" role="region" aria-label="Start import">
       <TickBar state={state} />

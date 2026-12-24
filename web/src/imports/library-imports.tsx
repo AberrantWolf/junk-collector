@@ -1,6 +1,5 @@
 import { audioFormat, freezeTrackOrder } from './import-file-order';
 import { albumRoot as isAlbumFolder, intakeBatches } from './intake-plan';
-import { importPreparation, type ImportPreparationChoice } from '../shared/audio-profiles';
 import IngestStatus from './ingest-status';
 import React, {
   useEffect,
@@ -114,17 +113,9 @@ function useImportsPage({
     [files, setFiles] = useState<File[]>([]),
     [packages, setPackages] = useState<Package[]>([]),
     [plans, setPlans] = useState<Plan[]>([]),
-    [flacUnavailable, setFlacUnavailable] = useState<string | null>(null),
     [unassigned, setUnassigned] = useState<string[]>([]),
     [unassignedPage, setUnassignedPage] = useState(0),
     [automatic, setAutomatic] = useState(true),
-    [audioChoice, setAudioChoice] = useState<ImportPreparationChoice>('default'),
-    [opusReview, setOpusReview] = useState<{
-      collection: string;
-      userId: string;
-      plans: Plan[];
-      settings: S['OpusImportDefault'];
-    }>(),
     [source, setSource] = useState<'browser' | 'inbox'>('browser'),
     [manual, setManual] = useState<boolean>(),
     [inboxes, setInboxes] = useState<S['InboxSourceView'][]>(),
@@ -226,33 +217,6 @@ function useImportsPage({
   const scope = useRef(new AbortController());
   const draftKey = `collector:intake-draft:${userId}:${collection}`;
   const pendingKey = draftKey + ':manifest';
-  const opusDefault =
-    opusReview?.collection === collection &&
-    opusReview.userId === userId &&
-    opusReview.plans === plans
-      ? opusReview.settings
-      : undefined;
-  useEffect(() => {
-    setOpusReview(undefined);
-    if (!collection || !musicCollection || !plans.length) return;
-    const controller = new AbortController();
-    void api<S['CdLibrarySettings']>(`/collections/${collection}/cd-settings`, {
-      signal: controller.signal,
-    })
-      .then((settings) => {
-        if (!controller.signal.aborted)
-          setOpusReview({
-            collection,
-            userId,
-            plans,
-            settings: settings.opus_import ?? { scope: 'off', bitrate_kbps: 128 },
-          });
-      })
-      .catch((e) => {
-        if (!controller.signal.aborted) fail(e);
-      });
-    return () => controller.abort();
-  }, [collection, musicCollection, userId, plans]);
   const sourceBusy = busy || hydrated !== draftKey;
   const reviewLocked = sourceBusy || !!pending;
   function fail(e: unknown) {
@@ -302,8 +266,6 @@ function useImportsPage({
         unassigned: string[];
         source: 'browser' | 'inbox';
         automatic: boolean;
-        prepare?: boolean;
-        audioChoice?: ImportPreparationChoice;
         folderLayout?: FolderLayout;
         receipt?: ReceiptFiles;
       }>(draftKey),
@@ -317,7 +279,6 @@ function useImportsPage({
         setSource(d?.source || 'browser');
         setFolderLayout(d?.folderLayout ?? 'auto');
         setAutomatic(d?.automatic ?? true);
-        setAudioChoice(d?.audioChoice ?? (d?.prepare ? 'flac' : 'default'));
         setReceipt(d?.receipt?.collection === collection ? d.receipt : undefined);
         setPending(p);
         setHydrated(draftKey);
@@ -340,8 +301,8 @@ function useImportsPage({
     return () => scope.current.abort();
   }, [userId, collection]);
   const draft = React.useMemo(
-    () => ({ packages, plans, unassigned, source, automatic, audioChoice, folderLayout, receipt }),
-    [packages, plans, unassigned, source, automatic, audioChoice, folderLayout, receipt],
+    () => ({ packages, plans, unassigned, source, automatic, folderLayout, receipt }),
+    [packages, plans, unassigned, source, automatic, folderLayout, receipt],
   );
   const [savedDraft, setSavedDraft] = useState<typeof draft>();
   useEffect(() => {
@@ -658,7 +619,6 @@ function useImportsPage({
             { signal },
           );
           if (!packagesDone) found.push(...page.packages.items);
-          setFlacUnavailable(page.flac_unavailable ?? null);
           if (!unusedDone) unused.push(...page.unassigned_files.items);
           cursor = page.packages.next_cursor ?? null;
           unusedCursor = page.unassigned_files.next_cursor ?? null;
@@ -681,7 +641,6 @@ function useImportsPage({
           }),
         });
         found.push(...plan.packages);
-        setFlacUnavailable(plan.flac_unavailable ?? null);
       }
       signal.throwIfAborted();
       replaceReview(found, unused, selected);
@@ -705,7 +664,6 @@ function useImportsPage({
           body: JSON.stringify({ collection_id: collection, packages }),
         });
         found.push(...plan.packages);
-        setFlacUnavailable(plan.flac_unavailable ?? null);
       }
       signal.throwIfAborted();
       replaceReview(found, [], []);
@@ -842,12 +800,7 @@ function useImportsPage({
           key: crypto.randomUUID(),
           packages: included,
           automatic: automatic && !preserveOnly,
-          prepare: false,
           analysis: preserveOnly ? 'preserve_only' : 'automatic',
-          audio_preparation:
-            musicCollection && !preserveOnly ? importPreparation(audioChoice) : undefined,
-          reviewed_opus_import:
-            musicCollection && audioChoice === 'default' && !preserveOnly ? opusDefault : undefined,
           receipt: receipt?.collection === collection ? receipt : undefined,
         };
         await saveDraft(pendingKey, intent);
@@ -864,9 +817,6 @@ function useImportsPage({
               collection_id: collection,
               automatic_metadata: intent.automatic,
               analysis: intent.analysis ?? 'automatic',
-              prepare_music: intent.prepare,
-              audio_preparation: intent.audio_preparation,
-              reviewed_opus_import: intent.reviewed_opus_import,
               expected_packages: intent.packages.length,
               expected_files: intent.packages.reduce((n, p) => n + p.package.files.length, 0),
             }),
@@ -1027,17 +977,12 @@ function useImportsPage({
     setPackages,
     plans,
     setPlans,
-    flacUnavailable,
     unassigned,
     setUnassigned,
     unassignedPage,
     setUnassignedPage,
     automatic,
     setAutomatic,
-    audioChoice,
-    setAudioChoice,
-    opusReview,
-    setOpusReview,
     source,
     setSource,
     manual,
@@ -1084,7 +1029,6 @@ function useImportsPage({
     scope,
     draftKey,
     pendingKey,
-    opusDefault,
     sourceBusy,
     reviewLocked,
     fail,

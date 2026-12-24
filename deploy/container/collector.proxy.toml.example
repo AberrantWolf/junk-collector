@@ -17,8 +17,7 @@ public_curation = false
 public_administration = false
 
 [encoders]
-flac = "/usr/bin/flac"
-opus = "/usr/bin/opusenc"
+ffmpeg = "/usr/bin/ffmpeg"
 
 # Optional metadata acquisition; replace with a real contact before enabling.
 # [providers]

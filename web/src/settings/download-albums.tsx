@@ -48,10 +48,12 @@ function filenameFromResponse(response: Response, fallbackTitle: string): string
   return sanitizeZipFilename(fallbackTitle);
 }
 
+const OPUS_BITRATES = [64, 96, 128, 160, 192, 256] as const;
+
 function predictedFilename(album: Album, format: string): string {
   if (format.startsWith('opus:')) {
     const bitrate = Number(format.slice(5));
-    if (bitrate > 0 && album.opus_bitrates?.includes(bitrate)) {
+    if (bitrate > 0 && album.opus_available) {
       return sanitizeZipFilename(album.title, ` (Opus ${bitrate}k)`);
     }
   }
@@ -61,7 +63,7 @@ function predictedFilename(album: Album, format: string): string {
 function albumDownloadUrl(album: Album, format: string): string {
   if (format.startsWith('opus:')) {
     const bitrate = Number(format.slice(5));
-    if (bitrate > 0 && album.opus_bitrates?.includes(bitrate)) {
+    if (bitrate > 0 && album.opus_available) {
       return `/api/v1/items/${album.item_id}/music-exports/album.zip?opus_bitrate_kbps=${bitrate}`;
     }
   }
@@ -145,11 +147,8 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
           (a) => a.title.toLowerCase().includes(term) || a.subtitle.toLowerCase().includes(term),
         );
 
-  const opusBitrateSet = new Set<number>();
-  for (const album of catalog?.albums ?? []) {
-    for (const rate of album.opus_bitrates ?? []) opusBitrateSet.add(rate);
-  }
-  const opusBitrates = [...opusBitrateSet].sort((a, b) => a - b);
+  const anyOpusAvailable = (catalog?.albums ?? []).some((album) => album.opus_available);
+  const opusBitrates = anyOpusAvailable ? OPUS_BITRATES : [];
 
   const selectedAlbums: Album[] = (catalog?.albums ?? []).filter((a) => selected.has(a.item_id));
   const allSelected = !!catalog && selectedAlbums.length === catalog.albums.length;
@@ -227,6 +226,7 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
 
       setProgress(`Downloading ${i + 1} of ${albumsToDownload.length}: ${album.title}…`);
       let activeFilename: string | null = null;
+      let existedBefore = false;
       let activeWritable: WritableStream<Uint8Array> | null = null;
       try {
         const response = await fetch(albumDownloadUrl(album, format), {
@@ -262,8 +262,9 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
           }
         };
 
-        activeFilename = filename;
+        existedBefore = await fileExistsInDirectory(dirHandle, filename);
         const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
+        activeFilename = filename;
         const writable = await fileHandle.createWritable();
         activeWritable = writable;
         const counter = new TransformStream<Uint8Array, Uint8Array>({
@@ -286,7 +287,7 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
             // ignore cleanup errors
           }
         }
-        if (activeFilename && dirHandle.removeEntry) {
+        if (activeFilename && !existedBefore && dirHandle.removeEntry) {
           try {
             await dirHandle.removeEntry(activeFilename);
           } catch {
@@ -363,7 +364,7 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
                     <option value="default">Best available (FLAC / tagged originals)</option>
                     {opusBitrates.map((rate) => (
                       <option key={rate} value={`opus:${rate}`}>
-                        Opus {rate}k (falls back to default if not prepared)
+                        Opus {rate}k (converted on demand)
                       </option>
                     ))}
                   </select>
@@ -509,9 +510,7 @@ export default function DownloadAlbums({ collection, onSessionExpired }: Collect
                           <small className="muted">
                             {album.track_count} {album.track_count === 1 ? 'track' : 'tracks'} ·{' '}
                             {album.all_lossless ? 'FLAC' : 'Original'}
-                            {album.opus_bitrates?.length
-                              ? ` · Opus ${album.opus_bitrates.map((r) => `${r}k`).join(', ')}`
-                              : ''}
+                            {album.opus_available ? ' · Opus' : ''}
                           </small>
                         </span>
                       </label>

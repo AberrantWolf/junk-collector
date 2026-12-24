@@ -20,15 +20,13 @@ type Props = {
   canEdit: boolean;
   onSelect: (id: string) => void;
   onEntry: (id: string) => void;
-  onPrepare: (id: string) => void;
   onSessionExpired: () => void;
 };
 const status = (e: Entry) =>
   ({
     entry: '',
     available: 'Ready',
-    preparing: 'Making an extra format',
-    needs_preparation: 'Needs an extra format',
+    streamable: 'Ready',
     source_unavailable: 'Original file missing',
     entry_removed: 'Entry removed',
     module_unavailable: 'Can’t play',
@@ -40,7 +38,6 @@ export default function CollectionLists({
   canEdit,
   onSelect,
   onEntry,
-  onPrepare,
   onSessionExpired,
 }: Props) {
   const [lists, setLists] = useState<Summary[]>([]);
@@ -258,7 +255,6 @@ export default function CollectionLists({
             seconds: row
               ? row.frame_count / (row.audio_format?.sample_rate || 44100) || undefined
               : undefined,
-            opusBitrate: row?.profile?.codec === 'opus' ? row.profile.bitrate_kbps : undefined,
             liveOnly: !saved,
           },
         ];
@@ -444,6 +440,7 @@ export default function CollectionLists({
                       <small>{status(entry)}</small>
                       <div className="profile-actions">
                         {(entry.availability.status === 'available' ||
+                          entry.availability.status === 'streamable' ||
                           entry.audio?.can_stream_original) && (
                           <button disabled={busy} onClick={() => void play(false, entry)}>
                             Play track
@@ -452,15 +449,6 @@ export default function CollectionLists({
                         {entry.item_id && (
                           <button onClick={() => onEntry(entry.item_id!)}>Open entry</button>
                         )}
-                        {canEdit &&
-                          entry.item_id &&
-                          ['needs_preparation', 'preparing'].includes(
-                            entry.availability.status,
-                          ) && (
-                            <button onClick={() => onPrepare(entry.item_id!)}>
-                              Make an extra format
-                            </button>
-                          )}
                       </div>
                     </div>
                     {canEdit && view.list.can_edit && (

@@ -6,20 +6,20 @@ import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { openEntry, entryTab } from './shell.mjs';
+import { openEntry } from './shell.mjs';
 import { randomBytes } from 'node:crypto';
 import { clickAction } from './actions.mjs';
 import { fixturePorts } from './support/runtime.mjs';
 const ports = await fixturePorts(3);
 const root = path.resolve(import.meta.dirname, '../..');
-const flacPath =
-  process.env.COLLECTOR_TEST_FLAC ||
-  spawnSync('which', ['flac'], { encoding: 'utf8' }).stdout?.trim();
-assert.ok(flacPath, 'Install flac or set COLLECTOR_TEST_FLAC before game-audio acceptance');
+const ffmpegPath =
+  process.env.COLLECTOR_TEST_FFMPEG ||
+  spawnSync('which', ['ffmpeg'], { encoding: 'utf8' }).stdout?.trim();
+assert.ok(ffmpegPath, 'Install ffmpeg or set COLLECTOR_TEST_FFMPEG before game-audio acceptance');
 assert.equal(
-  spawnSync(flacPath, ['--version'], { timeout: 10000 }).status,
+  spawnSync(ffmpegPath, ['-version'], { timeout: 10000 }).status,
   0,
-  'The test FLAC encoder must be executable',
+  'The test FFmpeg encoder must be executable',
 );
 const scratch = await mkdtemp(path.join(tmpdir(), 'collector-game-audio-'));
 const config = path.join(scratch, 'collector.toml');
@@ -59,7 +59,7 @@ if (process.env.COLLECTOR_GAME_CUE) {
 }
 await writeFile(
   config,
-  `archive = "${scratch}/archive"\nstate = "${scratch}/state"\npublic_bind = "127.0.0.1:${ports[0]}"\nprivate_bind = "127.0.0.1:${ports[1]}"\nlan_bind = "127.0.0.1:${ports[2]}"\nlocal_playback_bind = "127.0.0.1:0"\nauthentication_origin = "${origin}"\nallowed_origins = ["${origin}"]\ntls_names = ["localhost", "127.0.0.1"]\nendpoints = ["${origin}"]\n[exposure]\npublic_curation = true\npublic_administration = true\n[encoders]\nflac = ${JSON.stringify(flacPath)}\n[inboxes]\npurchases = "${scratch}"\n`,
+  `archive = "${scratch}/archive"\nstate = "${scratch}/state"\npublic_bind = "127.0.0.1:${ports[0]}"\nprivate_bind = "127.0.0.1:${ports[1]}"\nlan_bind = "127.0.0.1:${ports[2]}"\nlocal_playback_bind = "127.0.0.1:0"\nauthentication_origin = "${origin}"\nallowed_origins = ["${origin}"]\ntls_names = ["localhost", "127.0.0.1"]\nendpoints = ["${origin}"]\n[exposure]\npublic_curation = true\npublic_administration = true\n[encoders]\nffmpeg = ${JSON.stringify(ffmpegPath)}\n[inboxes]\npurchases = "${scratch}"\n`,
 );
 const binary =
   process.env.COLLECTOR_SERVER_BINARY || path.join(root, 'target/debug/collector-server');
@@ -157,40 +157,17 @@ try {
   await expect(
     editor.locator('.music-track[data-track-position="2"] .track-title strong'),
   ).toHaveAttribute('title', 'Game theme');
-  await entryTab(page, 'files');
-  const formats = editor.getByRole('region', { name: 'Extra formats' });
-  await formats.getByLabel('Add a format').selectOption('flac');
-  await formats.getByRole('button', { name: 'Add', exact: true }).click();
-  await expect
-    .poll(
-      async () => {
-        const rows = await page.evaluate(async (id) => {
-          const rows = [];
-          let cursor, revision;
-          do {
-            const query = new URLSearchParams();
-            if (cursor !== undefined) query.set('cursor', String(cursor));
-            if (revision) query.set('revision', revision);
-            const response = await fetch(`/api/v1/items/${id}/client-tracks?${query}`);
-            if (response.status === 409 || response.status === 503) return [];
-            if (!response.ok) throw Error(`Track page failed: ${response.status}`);
-            const page = await response.json();
-            if (page.summary.pending) return [];
-            revision = page.summary.tracks_revision;
-            rows.push(...page.items);
-            if (page.next_cursor != null && cursor !== undefined && page.next_cursor <= cursor)
-              throw Error('Nonadvancing track cursor');
-            cursor = page.next_cursor ?? undefined;
-          } while (cursor !== undefined);
-          return rows;
-        }, item);
-        return rows.filter(
-          (row) => row.profile?.codec === 'flac' && row.state.status === 'available',
-        ).length;
-      },
-      { timeout: process.env.COLLECTOR_GAME_CUE ? 600000 : 60000 },
-    )
-    .toBe(trackCount);
+  // Per-track on-demand FLAC export works for game soundtrack disc tracks.
+  const flacLinks = tracks.locator('a.track-format.ready[href*="/music-exports/"]');
+  await expect(flacLinks).toHaveCount(trackCount);
+  const flacHref = await flacLinks.first().getAttribute('href');
+  assert.ok(flacHref);
+  const exported = await page.evaluate(async (href) => {
+    const response = await fetch(href);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return { status: response.status, magic: String.fromCharCode(...bytes.slice(0, 4)) };
+  }, flacHref);
+  assert.deepEqual(exported, { status: 200, magic: 'fLaC' });
   await openEntry(page, item, 'overview');
   await expect(
     tracks.locator('.music-track[data-track-position="2"] .track-title strong'),

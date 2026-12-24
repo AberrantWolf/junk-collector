@@ -81,11 +81,6 @@ test('problemFix maps each action to a direct fix or destination', () => {
   assert.deepEqual(fix('number_discs', none, listens), { kind: 'tracks' });
 
   // Files tab places.
-  assert.deepEqual(fix('extra_formats'), {
-    kind: 'place',
-    tab: 'files',
-    section: 'entry-extra-formats',
-  });
   assert.deepEqual(
     fix('check_again'),
     { kind: 'place', tab: 'files', section: 'entry-imports' },
@@ -215,16 +210,7 @@ test('Review rows, opening places, panel fixes, context, and strip content', () 
   );
   assert.deepEqual(
     kinds(
-      [
-        reason([
-          'edit_tracks',
-          'number_discs',
-          'extra_formats',
-          'check_again',
-          'group_album',
-          'keep_separate',
-        ]),
-      ],
+      [reason(['edit_tracks', 'number_discs', 'check_again', 'group_album', 'keep_separate'])],
       listens,
     ),
     [],
@@ -283,11 +269,6 @@ test('Review rows, opening places, panel fixes, context, and strip content', () 
     section: 'fix-group',
     fallback: undefined,
   });
-  assert.deepEqual(openingPlace([reason(['extra_formats'])], plain), {
-    tab: 'files',
-    section: 'entry-extra-formats',
-    fallback: undefined,
-  });
   assert.deepEqual(
     openingPlace([reason(['retry', 'discard_import'], { import_id: 'i1' })], plain),
     { tab: 'overview' },
@@ -333,10 +314,6 @@ test('Review rows, opening places, panel fixes, context, and strip content', () 
     kind: 'entry',
     place: { tab: 'overview', tracks: true },
   });
-  assert.deepEqual(panel('extra_formats'), {
-    kind: 'entry',
-    place: { tab: 'files', section: 'entry-extra-formats', fallback: undefined },
-  });
   assert.deepEqual(panel('check_again'), {
     kind: 'entry',
     place: { tab: 'files', section: 'entry-imports', fallback: undefined },
@@ -346,7 +323,7 @@ test('Review rows, opening places, panel fixes, context, and strip content', () 
     { kind: 'entry', place: { tab: 'files', section: 'entry-imports', fallback: undefined } },
     "an entry's imports without a named import",
   );
-  for (const action of ['edit_tracks', 'extra_formats', 'check_again'])
+  for (const action of ['edit_tracks', 'check_again'])
     assert.equal(leadsTo(panel(action)), 'entry', `${action} says it opens the entry page`);
   assert.deepEqual(panel('open_import', { import_id: 'i1' }), { kind: 'work', work: 'import:i1' });
   assert.equal(leadsTo(panel('open_import', { import_id: 'i1' })), 'activity');

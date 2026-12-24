@@ -18,5 +18,14 @@ fn retained_private_intake_plans_do_not_require_new_presentation_fields() {
         .as_object_mut()
         .unwrap()
         .remove("music_actions_available");
-    assert_eq!(round_trip, old);
+    let mut expected = old;
+    expected
+        .as_object_mut()
+        .unwrap()
+        .remove("preparation_available");
+    expected
+        .as_object_mut()
+        .unwrap()
+        .remove("preparation_reason");
+    assert_eq!(round_trip, expected);
 }

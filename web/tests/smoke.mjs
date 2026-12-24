@@ -82,8 +82,10 @@ const providerPng = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
   'base64',
 );
-const hasFlac = spawnSync('flac', ['--version'], { encoding: 'utf8' }).status === 0;
-const flacPath = hasFlac ? spawnSync('which', ['flac'], { encoding: 'utf8' }).stdout.trim() : '';
+const hasFlac = spawnSync('ffmpeg', ['-version'], { encoding: 'utf8' }).status === 0;
+const ffmpegPath = hasFlac
+  ? spawnSync('which', ['ffmpeg'], { encoding: 'utf8' }).stdout.trim()
+  : '';
 const trackFrames = [225 * 588, 226 * 588];
 const frames = trackFrames[0] + trackFrames[1];
 const sum32 = (first, last) =>
@@ -215,7 +217,7 @@ await writeFile(
 const binary =
   process.env.COLLECTOR_SERVER_BINARY || path.join(root, 'target/debug/collector-server');
 if (hasFlac) {
-  await writeFile(config, `\n[encoders]\nflac = "${flacPath}"\n`, { flag: 'a' });
+  await writeFile(config, `\n[encoders]\nffmpeg = "${ffmpegPath}"\n`, { flag: 'a' });
 }
 await writeFile(
   config,
@@ -1501,34 +1503,7 @@ try {
   );
   await entryTab(page, 'files');
   if (hasFlac) {
-    // Extra formats on the Files tab: one line per format, made for the whole album.
-    const preparation = cdCurator.getByRole('region', { name: 'Extra formats' });
-    await preparation.waitFor();
-    const inventoryRevision = await page.evaluate(async () => {
-      const id = localStorage.getItem('primary-music-item-id');
-      return (await readCatalog(`/api/v1/items/${id}`)).revision;
-    });
-    await preparation.getByLabel('Add a format').selectOption('flac');
-    await preparation.getByRole('button', { name: 'Add', exact: true }).click();
-    const albumBatch = preparation.getByRole('listitem', { name: 'FLAC' });
-    await expect
-      .poll(
-        async () =>
-          (await getJson(`/items/${primaryId}/music-preparation-batches`)).some(
-            (batch) =>
-              batch.members.length === 2 &&
-              batch.succeeded === 2 &&
-              batch.queued === 0 &&
-              batch.running === 0,
-          ),
-        { timeout: 30000 },
-      )
-      .toBe(true);
-    await expect(albumBatch).toContainText('2 of 2 tracks');
-    await expect(
-      albumBatch.getByRole('button', { name: 'Finish' }),
-      'completed album still offers preparation',
-    ).toHaveCount(0);
+    // On-demand FLAC exports are available immediately from the Overview track list.
     await entryTab(page, 'overview');
     const prepared = cdCurator
       .getByRole('region', { name: 'Album tracks' })
@@ -1542,33 +1517,18 @@ try {
     const media = await page.evaluate(async (href) => {
       const full = await fetch(href);
       const bytes = new Uint8Array(await full.arrayBuffer());
-      const partial = await fetch(href, { headers: { Range: 'bytes=0-3' } });
       return {
         status: full.status,
         length: bytes.length,
         magic: String.fromCharCode(...bytes.slice(0, 4)),
-        etag: full.headers.get('etag'),
-        partialStatus: partial.status,
-        partialLength: (await partial.arrayBuffer()).byteLength,
       };
     }, hrefs[0]);
     assert.equal(media.status, 200);
     assert.equal(media.magic, 'fLaC');
     assert.ok(media.length > 4);
-    assert.match(media.etag, /^"[0-9a-f]{64}"$/);
-    assert.equal(media.partialStatus, 206);
-    assert.equal(media.partialLength, 4);
     await page.evaluate(
       (values) => sessionStorage.setItem('prepared-flac-urls', JSON.stringify(values)),
       hrefs,
-    );
-    assert.equal(
-      await page.evaluate(async () => {
-        const id = localStorage.getItem('primary-music-item-id');
-        return (await readCatalog(`/api/v1/items/${id}`)).revision;
-      }),
-      inventoryRevision,
-      'preparation unexpectedly needed an inventory revision',
     );
     // The compact track list is the entry page's Overview.
     const refreshedPlayer = cdCurator.getByRole('region', { name: 'Album tracks' });
@@ -1762,10 +1722,10 @@ try {
     const expected = await playbackPage.evaluate(async (id) => {
       const rows = await readCatalog(`/api/v1/items/${id}/music-tracks`);
       return rows
-        .filter((row) => row.profile.codec === 'flac' && row.state.status === 'available')
+        .filter((row) => row.is_disc_track && row.can_stream_original)
         .map((row) => ({
           position: row.track_position,
-          representation: row.state.representation_id,
+          representation: row.source_representation_id,
           capture: row.capture_id,
           source: row.source_representation_id,
         }));
@@ -1778,20 +1738,11 @@ try {
     );
     await expect(album.locator('.music-disc')).toHaveCount(1);
     await expect(album.locator('.music-track')).toHaveCount(2);
-    assert.equal(
-      await album.locator('.music-track').nth(0).getAttribute('data-representation-id'),
-      expected[0].representation,
-    );
-    assert.equal(
-      await album.locator('.music-track').nth(1).getAttribute('data-representation-id'),
-      expected[1].representation,
-    );
     await playbackPage.evaluate(() => {
       window.savedCanPlayType = HTMLMediaElement.prototype.canPlayType;
       HTMLMediaElement.prototype.canPlayType = () => '';
     });
     await clickAction(album, 'Refresh tracks');
-    await album.getByRole('button', { name: 'About FLAC playback', exact: true }).first().waitFor();
     assert.equal(await player.count(), 0, 'the player bar appeared with nothing queued');
     assert.equal(
       await album.getByRole('link', { name: /FLAC/ }).count(),
@@ -1832,6 +1783,12 @@ try {
       expected[0].representation,
       'playback did not bind the first immutable track',
     );
+    assert.ok(
+      (await player.locator('audio').getAttribute('src'))?.includes(
+        `track=${expected[0].position}`,
+      ),
+      'initial playback did not bind track 1',
+    );
     await player.getByRole('button', { name: 'Pause', exact: true }).click();
     const pausedAt = await player
       .locator('audio')
@@ -1856,28 +1813,49 @@ try {
       return audio && audio.currentTime >= 1.4 && audio.currentTime <= 2.2;
     });
     await player.getByRole('button', { name: 'Next track' }).click();
-    await playbackPage.waitForFunction((id) => {
-      const audio = document.querySelector('.music-player audio');
-      return audio?.dataset.representationId === id && !audio.paused && audio.currentTime > 0.05;
-    }, expected[1].representation);
+    await playbackPage.waitForFunction(
+      ({ id, pos }) => {
+        const audio = document.querySelector('.music-player audio');
+        return (
+          audio?.dataset.representationId === id &&
+          audio.getAttribute('src')?.includes(`track=${pos}`) &&
+          !audio.paused &&
+          audio.currentTime > 0.05
+        );
+      },
+      { id: expected[1].representation, pos: expected[1].position },
+    );
     await expect(player.locator('audio')).toHaveAttribute(
       'data-representation-id',
       expected[1].representation,
     );
     await player.getByRole('button', { name: 'Previous track' }).click();
-    await playbackPage.waitForFunction((id) => {
-      const audio = document.querySelector('.music-player audio');
-      return audio?.dataset.representationId === id && !audio.paused && audio.currentTime > 0.05;
-    }, expected[0].representation);
+    await playbackPage.waitForFunction(
+      ({ id, pos }) => {
+        const audio = document.querySelector('.music-player audio');
+        return (
+          audio?.dataset.representationId === id &&
+          audio.getAttribute('src')?.includes(`track=${pos}`) &&
+          !audio.paused &&
+          audio.currentTime > 0.05
+        );
+      },
+      { id: expected[0].representation, pos: expected[0].position },
+    );
     await player.locator('audio').evaluate((element) => {
       element.currentTime = element.duration - 0.25;
     });
     await playbackPage.waitForFunction(
-      (id) => {
+      ({ id, pos }) => {
         const audio = document.querySelector('.music-player audio');
-        return audio?.dataset.representationId === id && !audio.paused && audio.currentTime > 0.05;
+        return (
+          audio?.dataset.representationId === id &&
+          audio.getAttribute('src')?.includes(`track=${pos}`) &&
+          !audio.paused &&
+          audio.currentTime > 0.05
+        );
       },
-      expected[1].representation,
+      { id: expected[1].representation, pos: expected[1].position },
       { timeout: 5000 },
     );
     await expect(
@@ -2029,13 +2007,6 @@ try {
   ]);
   await guided.locator('.check-folder').first().waitFor();
   assert.equal(await guided.getByLabel('Look up metadata').isChecked(), true);
-  if (hasFlac) {
-    assert.equal(
-      await guided.getByLabel('Also save as').locator('option[value=flac]').isDisabled(),
-      false,
-    );
-    await guided.getByLabel('Also save as').selectOption('flac');
-  }
   let releaseGuided;
   const guidedHeld = new Promise((resolve) => {
     releaseGuided = resolve;
@@ -2074,11 +2045,6 @@ try {
       timeout: 30000,
     })
     .toMatch(/^[0-9a-f-]{36}$/);
-  if (hasFlac)
-    assert.ok(
-      (await getJson(`/ingests/${guidedImportId}`)).steps.some((step) => /prepar/.test(step.step)),
-      'guided import did not plan audio preparation',
-    );
   for (
     let attempt = 0;
     attempt < 100 && !metadataRequests.some((value) => value.startsWith('/ws/2/discid/'));
@@ -2490,30 +2456,21 @@ try {
   await opaqueRow.getByRole('button', { name: /^Open / }).click();
   await page.locator('h1#entry-title').waitFor();
   if (hasFlac) {
-    const retained = await page.evaluate(async () => {
-      const [url] = JSON.parse(sessionStorage.getItem('prepared-flac-urls'));
+    const retained = await page.evaluate(async (id) => {
+      const entry = await readCatalog(`/api/v1/items/${id}`);
+      const rep = entry.captures[0].representations[0];
+      const url = `/api/v1/items/${id}/representations/${rep.id}/${rep.files[0].index}`;
       const response = await fetch(url, { headers: { Range: 'bytes=0-3' } });
       return {
         status: response.status,
-        magic: String.fromCharCode(...new Uint8Array(await response.arrayBuffer())),
+        bytes: (await response.arrayBuffer()).byteLength,
       };
-    });
+    }, primaryId);
     assert.deepEqual(
       retained,
-      { status: 206, magic: 'fLaC' },
-      'published FLAC was unreadable after restart with its module unavailable',
+      { status: 206, bytes: 4 },
+      'preserved original was unreadable after restart with its module unavailable',
     );
-    const opaquePlayer = page.getByRole('region', { name: 'Music player' });
-    await page
-      .locator('.entry-actions')
-      .getByRole('button', { name: 'Add to queue', exact: true })
-      .click();
-    await page.getByRole('button', { name: /^Resume queue/ }).click();
-    await page.waitForFunction(() => {
-      const audio = document.querySelector('.music-player audio');
-      return audio && !audio.paused && audio.currentTime > 0.1;
-    });
-    await opaquePlayer.getByRole('button', { name: 'Pause', exact: true }).click();
   }
   assert.equal(
     await page

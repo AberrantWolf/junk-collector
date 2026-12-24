@@ -28,6 +28,7 @@ pub struct ServerFileSettings {
     pub encoders: Vec<EncoderSetting>,
     /// The file's worker limits; Settings → Performance can override them.
     pub jobs: collector_app::JobSettings,
+    pub audio_cache: AudioCacheFileSetting,
     pub backup_reminder: Option<BackupReminderFileSetting>,
     pub inboxes: Vec<InboxSetting>,
     pub musicbrainz_contact_set: bool,
@@ -54,7 +55,7 @@ pub enum ListenerAccess {
 }
 #[derive(Clone, Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct EncoderSetting {
-    /// `flac`, `opus` or `ffmpeg`.
+    /// `ffmpeg`.
     pub tool: String,
     pub path: Option<String>,
     pub state: EncoderState,
@@ -71,6 +72,22 @@ pub enum EncoderState {
     Unavailable,
     /// Used as named, without a check at start.
     NotChecked,
+}
+#[derive(Clone, Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct AudioCacheFileSetting {
+    pub path: String,
+    pub max_bytes: u64,
+    pub tracks_ahead: u8,
+}
+impl Default for AudioCacheFileSetting {
+    fn default() -> Self {
+        let policy = collector_app::AudioCachePolicy::default();
+        Self {
+            path: String::new(),
+            max_bytes: policy.max_bytes,
+            tracks_ahead: policy.tracks_ahead,
+        }
+    }
 }
 #[derive(Clone, Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct BackupReminderFileSetting {
@@ -949,9 +966,22 @@ pub(crate) async fn collection_list_view(
 ) -> ApiResult<Json<collector_app::CollectionListView>> {
     Ok(Json(
         blocking(move || {
-            state
+            let downloads_allowed = state.direct_media
+                || state
+                    .service
+                    .audio_connection_policy(state.remote_media_allowed)?
+                    .remote_media_allowed;
+            let mut view = state
                 .service
-                .collection_list_view(&actor, collection, list, query)
+                .collection_list_view(&actor, collection, list, query)?;
+            if !downloads_allowed {
+                for entry in &mut view.entries.items {
+                    if let Some(audio) = entry.audio.as_mut() {
+                        audio.can_export_flac = false;
+                    }
+                }
+            }
+            Ok(view)
         })
         .await?,
     ))
@@ -1085,6 +1115,117 @@ pub(crate) async fn update_worker_settings(
             state
                 .service
                 .update_worker_settings(&actor, command, &context)
+        })
+        .await?,
+    ))
+}
+
+#[derive(Clone, Debug, serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct AudioCacheAdminView {
+    revision: Revision,
+    max_bytes: u64,
+    tracks_ahead: u8,
+    defaults: collector_app::AudioCachePolicy,
+    used_bytes: u64,
+    file_count: u64,
+    active_conversions: u64,
+    path: String,
+}
+
+fn audio_cache_path_display(state: &AppState) -> String {
+    if !state.file_settings.audio_cache.path.is_empty() {
+        state.file_settings.audio_cache.path.clone()
+    } else {
+        state.audio_cache.store().root().display().to_string()
+    }
+}
+
+fn build_audio_cache_admin_view(
+    state: &AppState,
+    settings: collector_app::AudioCacheSettings,
+    stats: collector_app::AudioCacheStats,
+) -> AudioCacheAdminView {
+    AudioCacheAdminView {
+        revision: settings.revision,
+        max_bytes: settings.max_bytes,
+        tracks_ahead: settings.tracks_ahead,
+        defaults: state.audio_cache_defaults,
+        used_bytes: stats.used_bytes,
+        file_count: stats.file_count,
+        active_conversions: stats.active_conversions,
+        path: audio_cache_path_display(state),
+    }
+}
+
+#[utoipa::path(get, path="/api/v1/admin/audio-cache", responses((status=200,body=AudioCacheAdminView),(status=403)))]
+pub(crate) async fn audio_cache_admin(
+    State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
+) -> ApiResult<Json<AudioCacheAdminView>> {
+    Ok(Json(
+        blocking(move || {
+            let settings = state
+                .service
+                .audio_cache_settings(&actor, state.audio_cache_defaults)?;
+            let stats = state.audio_cache.stats()?;
+            Ok(build_audio_cache_admin_view(&state, settings, stats))
+        })
+        .await?,
+    ))
+}
+
+#[utoipa::path(put, path="/api/v1/admin/audio-cache", params(("Idempotency-Key" = String, Header)), request_body=collector_app::UpdateAudioCacheSettings, responses((status=200,body=AudioCacheAdminView),(status=400),(status=403),(status=409)))]
+pub(crate) async fn update_audio_cache_admin(
+    State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
+    headers: HeaderMap,
+    Json(command): Json<collector_app::UpdateAudioCacheSettings>,
+) -> ApiResult<Json<AudioCacheAdminView>> {
+    let context = command_context(&headers)?;
+    Ok(Json(
+        blocking(move || {
+            let _guard = state.audio_cache_admin_lock.lock().map_err(|_| {
+                Error::Unavailable("conversion cache settings lock poisoned".into())
+            })?;
+            let _saved = state.service.update_audio_cache_settings(
+                &actor,
+                state.audio_cache_defaults,
+                command,
+                &context,
+            )?;
+            let latest = state
+                .service
+                .audio_cache_policy(state.audio_cache_defaults)?;
+            state
+                .audio_prefetch
+                .set_enabled(latest.policy().effective_tracks_ahead() > 0);
+            let stats = state.audio_cache.set_max_bytes(latest.max_bytes)?;
+            Ok(build_audio_cache_admin_view(&state, latest, stats))
+        })
+        .await?,
+    ))
+}
+
+#[utoipa::path(post, path="/api/v1/admin/audio-cache/clear", params(("Idempotency-Key" = String, Header)), responses((status=200,body=AudioCacheAdminView),(status=403)))]
+pub(crate) async fn clear_audio_cache_admin(
+    State(state): State<AppState>,
+    RequestPrincipal(actor): RequestPrincipal,
+    headers: HeaderMap,
+) -> ApiResult<Json<AudioCacheAdminView>> {
+    let context = command_context(&headers)?;
+    Ok(Json(
+        blocking(move || {
+            let _guard = state.audio_cache_admin_lock.lock().map_err(|_| {
+                Error::Unavailable("conversion cache settings lock poisoned".into())
+            })?;
+            let stats = state.service.clear_audio_cache(&actor, &context, || {
+                state.audio_prefetch.cancel_pending();
+                state.audio_cache.clear()
+            })?;
+            let settings = state
+                .service
+                .audio_cache_settings(&actor, state.audio_cache_defaults)?;
+            Ok(build_audio_cache_admin_view(&state, settings, stats))
         })
         .await?,
     ))

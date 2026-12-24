@@ -93,16 +93,14 @@ export function ImportProgress() {
 // The actions an entry offers in its "⋯" menu on the entry page. Empty for a viewer, so callers show no menu then.
 export type EntryMenuHandlers = {
   onAddToList: () => void;
-  onExtraFormats: () => void;
   onActivity: () => void;
   onManageAccess: () => void;
   onRestore: () => void;
   onRemove: () => void;
   onOpenEntry: (item: string) => void;
 };
-// What the shell does for the entry's menu, given the loaded entry. The
-// entry page adds the rest itself: Extra formats opens its own Files tab.
-export type EntryActions = Omit<EntryMenuHandlers, 'onExtraFormats' | 'onOpenEntry'>;
+// What the shell does for the entry's menu, given the loaded entry.
+export type EntryActions = Omit<EntryMenuHandlers, 'onOpenEntry'>;
 export function entryMenuItems(
   item: Item,
   curation: boolean,
@@ -121,12 +119,6 @@ export function entryMenuItems(
     items.push(
       <button key="list" onClick={handlers.onAddToList}>
         Add to list
-      </button>,
-    );
-  if (canEdit && !item.deleted && item.supports_listening)
-    items.push(
-      <button key="formats" onClick={handlers.onExtraFormats}>
-        Extra formats
       </button>,
     );
   if (canEdit)
